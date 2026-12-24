@@ -701,9 +701,17 @@ impl PumpCore {
         self.serve_header(out);
         self.header = Some(maker());
         for slot in 0..self.table.len() {
-            if let Some((native, _)) = self.table.open_at(slot) {
+            if let Some((native, id)) = self.table.open_at(slot) {
+                self.with_header(|line| line.opened(id));
                 self.header_moment(out, native, HeaderMoment::Opened);
             }
+        }
+    }
+
+    /// Calls `call` for the line of the headers, when there is one.
+    fn with_header(&mut self, call: impl FnOnce(&mut dyn HeaderLine)) {
+        if let Some(line) = self.header.as_deref_mut() {
+            call(line);
         }
     }
 
@@ -747,6 +755,10 @@ impl PumpCore {
             self.start();
         }
         self.apply(event, at, end);
+        if let Some(line) = self.header.as_deref_mut() {
+            let window = event.window().and_then(|native| self.table.find(native));
+            line.event(window.map(|(_, id)| id), event);
+        }
         self.hand_event(event, at);
     }
 
@@ -948,30 +960,50 @@ impl PumpCore {
     fn revoke_surfaces(&mut self, revoked: bool) {
         self.suspended = revoked;
         for slot in 0..self.table.len() {
-            let Some((_, id)) = self.table.open_at(slot) else {
-                continue;
-            };
-            let Some(taken) = self.taken_back.get_mut(slot) else {
-                continue;
-            };
-            let was_revoked = core::mem::replace(taken, revoked);
-            if revoked {
-                self.with_lines(None, |line, view| {
-                    line.notice(WindowNotice::SurfaceRevoked { id }, view);
-                    // Before the callback returns: the system may free the window after it.
-                    line.release(id, view, ReleaseWait::UntilReleased);
-                    view.set_surface(id, SurfaceState::Revoked);
-                });
-            } else {
-                if !was_revoked {
-                    continue;
-                }
-                self.with_lines(None, |line, view| {
-                    view.set_surface(id, SurfaceState::None);
-                    line.notice(WindowNotice::SurfaceRestored { id }, view);
-                });
-                tell(&self.outlets, facts::Topic::SurfaceRestored, id, 0);
+            if let Some((_, id)) = self.table.open_at(slot) {
+                self.revoke_surface(slot, id, revoked);
             }
+        }
+    }
+
+    /// The surface of the window `id` of `slot` taken back (`revoked`) or given back.
+    fn revoke_surface(&mut self, slot: usize, id: WindowId, revoked: bool) {
+        let Some(taken) = self.taken_back.get_mut(slot) else {
+            return;
+        };
+        let was_revoked = core::mem::replace(taken, revoked);
+        if revoked {
+            self.with_lines(None, |line, view| {
+                line.notice(WindowNotice::SurfaceRevoked { id }, view);
+                // Before the callback returns: the system may free the window after it.
+                line.release(id, view, ReleaseWait::UntilReleased);
+                view.set_surface(id, SurfaceState::Revoked);
+            });
+        } else if was_revoked {
+            self.with_lines(None, |line, view| {
+                view.set_surface(id, SurfaceState::None);
+                line.notice(WindowNotice::SurfaceRestored { id }, view);
+            });
+            tell(&self.outlets, facts::Topic::SurfaceRestored, id, 0);
+        }
+    }
+
+    /// The child `id` of `slot` put over `parent` from now on; nothing for a window that would be over
+    /// itself, or where the system refuses.
+    fn put_over(&mut self, id: WindowId, parent: WindowId, out: &mut dyn NativeWindows) {
+        let mut under = Some(parent);
+        while let Some(window) = under {
+            if window == id {
+                return;
+            }
+            under = self.parents.get(index_of(window)).copied().flatten();
+        }
+        let native = self.table.native_of(id).map(|(_, native)| native);
+        if let (Some(native), Some(over)) = (native, self.open_native(parent))
+            && out.put_over(native, over)
+            && let Some(kept) = self.parents.get_mut(index_of(id))
+        {
+            *kept = Some(parent);
         }
     }
 
@@ -1063,6 +1095,10 @@ impl PumpCore {
                 }
                 Request::Change { id, changes } => {
                     self.change(id, &changes, out);
+                    self.shared.board.done_pending(id);
+                }
+                Request::Raise { id, raise } => {
+                    self.change(id, &raise.changes(), out);
                     self.shared.board.done_pending(id);
                 }
                 Request::Destroy { id } => self.close(id, out),
@@ -1286,6 +1322,7 @@ impl PumpCore {
                 self.tell(facts::Topic::Created, id, 0);
                 self.notify_lines(WindowNotice::Created { id });
                 self.with_events(Some(&mut *out), |line, view| line.opened(id, view));
+                self.with_header(|line| line.opened(id));
                 self.header_moment(out, created.id, HeaderMoment::Opened);
                 // Created while the system holds the surfaces back: its surface is held back
                 // too, as those of the windows open at `Suspended`, and given back at `Resumed`.
@@ -1306,6 +1343,7 @@ impl PumpCore {
             Err(()) => {
                 self.shared.counts.refused.fetch_add(1, Ordering::Relaxed);
                 self.shared.board.free(id);
+                self.with_header(|line| line.closed(id));
                 self.with_events(None, |line, _| line.closed(id));
             }
         }
@@ -1318,6 +1356,20 @@ impl PumpCore {
         let Some((slot, native)) = self.table.native_of(id) else {
             return;
         };
+        let mut raised = false;
+        for change in changes {
+            match change {
+                WindowChange::Over(parent) => {
+                    raised = true;
+                    self.put_over(id, *parent, out);
+                }
+                // The surfaces the system holds back stay so until it gives them back.
+                WindowChange::Surface(held) if !(*held && self.suspended) => {
+                    self.revoke_surface(slot, id, !held);
+                }
+                _ => {}
+            }
+        }
         let Some(described) = self.table.described_mut(slot) else {
             return;
         };
@@ -1342,6 +1394,9 @@ impl PumpCore {
                 refuse(change, &unknown_display());
                 continue;
             }
+            if matches!(change, WindowChange::Over(_) | WindowChange::Surface(_)) {
+                continue;
+            }
             // A header of the interface's leaves the window no frame to give or to take.
             if own_header && matches!(change, WindowChange::Decorations(_)) {
                 refuse(change, &header_conflict());
@@ -1361,7 +1416,17 @@ impl PumpCore {
                 && out
                     .header_window(native)
                     .is_some_and(|window| window.full_screen());
-            if !left_by_line && let Err(error) = out.change(native, change) {
+            // A child raised again never takes the focus of its parent.
+            let shown_by_line = raised
+                && *change == WindowChange::Visible(true)
+                && self.header.as_mut().is_some_and(|line| {
+                    out.header_window(native)
+                        .is_some_and(|window| line.show_raised(id, window))
+                });
+            if !left_by_line
+                && !shown_by_line
+                && let Err(error) = out.change(native, change)
+            {
                 refuse(change, &error);
                 continue;
             }
@@ -1414,7 +1479,10 @@ impl PumpCore {
                 | WindowChange::Place(_)
                 | WindowChange::LeastSize(_)
                 | WindowChange::CompositionArea { .. }
-                | WindowChange::DocumentEdited(_) => {}
+                | WindowChange::DocumentEdited(_)
+                | WindowChange::PassesPointer(_)
+                | WindowChange::Over(_)
+                | WindowChange::Surface(_) => {}
             }
         }
         let hidden = flag::hidden(described.flags);
@@ -1617,6 +1685,7 @@ impl PumpCore {
         }
         self.tell(facts::Topic::Destroyed, id, 0);
         self.notify_lines(WindowNotice::Destroyed { id });
+        self.with_header(|line| line.closed(id));
         self.with_events(None, |line, _| line.closed(id));
     }
 
@@ -1693,6 +1762,11 @@ impl HeaderWindows for HeaderView<'_, '_> {
     fn window(&mut self, id: WindowId) -> Option<&dyn HeaderWindow> {
         let (_, native) = self.table.native_of(id)?;
         self.out.header_window(native)
+    }
+
+    fn frame_of(&mut self, id: WindowId) -> Option<WindowFrame> {
+        let (_, native) = self.table.native_of(id)?;
+        self.out.frame_of(native)
     }
 
     fn asked(&self, id: WindowId) -> bool {

@@ -384,7 +384,8 @@ fn busy() -> EngineError {
 impl SystemUi {
     /// The window a box is attached to: `asked` when it is known, else the window in use, else that of
     /// the last alert that waits, else of the last box of files, which took the keyboard from it, else
-    /// the first one a person sees, else the first one open. None when none is open.
+    /// the first one a person sees, else the first one open. None when none is open. Never a surface
+    /// raised over a window, which closes as the box comes: the window under it.
     ///
     /// # Errors
     ///
@@ -395,11 +396,15 @@ impl SystemUi {
     ) -> Result<Option<WindowId>, EngineError> {
         if let Some(parent) = asked {
             self.known(parent)?;
-            return Ok(Some(parent));
+            return Ok(Some(self.popups.state().root(parent)));
         }
+        let popups = self.popups.state();
         let mut windows = Vec::new();
         let _being_written = self.windows.windows(&mut windows);
-        let open = || windows.iter().filter(|window| window.created);
+        let open = || {
+            let ours = windows.iter().filter(|window| window.created);
+            ours.filter(|window| !popups.pooled(window.id))
+        };
         Ok(open()
             .find(|window| window.focused)
             .or_else(|| {
@@ -408,6 +413,6 @@ impl SystemUi {
             })
             .or_else(|| open().find(|window| window.visible && !window.minimized))
             .or_else(|| open().next())
-            .map(|window| window.id))
+            .map(|window| popups.root(window.id)))
     }
 }

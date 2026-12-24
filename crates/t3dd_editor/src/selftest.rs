@@ -101,7 +101,8 @@ const WORLD_TIMEOUT: Duration = Duration::from_secs(10);
 const HIDDEN_HOLD: Duration = Duration::from_millis(1500);
 
 /// Fixed (structure): the step of the clock the bubbles of help read, in whole milliseconds: one
-/// that rested its delay by that clock may have rested up to a step less.
+/// that rested its delay by that clock may have rested up to a step less. Not a setting: it follows the
+/// unit of that clock.
 const BUBBLE_CLOCK: Duration = Duration::from_millis(1);
 
 /// Fixed (structure): the updates of the screen in a row that may give no image to present into.

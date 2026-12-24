@@ -408,13 +408,16 @@ impl SetValues {
                 WindowChange::Maximized(on) => {
                     out.maximized = Some(was.map_or(*on, |view| view.maximized));
                 }
-                // The last four are the interface's own, asked by no field of the command.
+                // The last ones are the interface's own, asked by no field of the command.
                 WindowChange::Focus
                 | WindowChange::Attention(_)
                 | WindowChange::Place(_)
                 | WindowChange::LeastSize(_)
                 | WindowChange::CompositionArea { .. }
-                | WindowChange::DocumentEdited(_) => {}
+                | WindowChange::DocumentEdited(_)
+                | WindowChange::PassesPointer(_)
+                | WindowChange::Over(_)
+                | WindowChange::Surface(_) => {}
             }
         }
         out

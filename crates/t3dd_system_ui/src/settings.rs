@@ -1,5 +1,6 @@
 //! The settings of the module `system_ui`: `system_ui.buttons.*`, `system_ui.header.*`,
-//! `system_ui.full_screen.*`, `system_ui.os_dialog.*` and `system_ui.notification.*`.
+//! `system_ui.full_screen.*`, `system_ui.os_dialog.*`, `system_ui.notification.*` and
+//! `system_ui.popup.*`.
 
 use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingChoice, Settings};
@@ -243,6 +244,82 @@ pub struct NotificationSettings {
     pub enabled: bool,
 }
 
+/// The windows the lists, the chooser of colours and the bubbles open in (`system_ui.popup.*`).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "system_ui.popup_settings",
+    version = 1,
+    default,
+    editor(title = "Lists and bubbles over a window", category = "general")
+)]
+#[settings(domain = "system_ui.popup", group = none)]
+pub struct PopupSettings {
+    /// The windows kept for the surfaces; one more raised at the same time makes its own window, which
+    /// goes as it closes.
+    #[reflect(range(0..=16), unit = "count(windows)", editor(title = "Windows kept ready", category = "general"))]
+    #[setting(default = 3, machine = none,
+              origin = "reasoning: a list, the list it opens, and a bubble (011-presentation 14.8)",
+              scope = global, sources = "user, session", writer = player)]
+    pub pool: u32,
+
+    /// How long a hidden window keeps what draws it, in milliseconds.
+    #[reflect(range(0..=3_600_000), unit = "ms", editor(title = "Time a hidden window keeps its images", category = "general"))]
+    #[setting(default = 30_000, machine = none,
+              origin = "reasoning: a person who opens lists opens the next one within half a minute (011-presentation 14.8)",
+              scope = global, sources = "user, session", writer = player)]
+    pub keep_ms: u64,
+
+    /// The most bytes the images of the hidden windows take, estimated; past it, the one hidden first
+    /// gives its own back. 0: half of the largest screen for each window kept.
+    #[reflect(range(0..=1_073_741_824), unit = "bytes", editor(title = "Memory of the hidden windows", category = "general"))]
+    #[setting(default = 0, machine = none,
+              origin = "reasoning: a rule on the largest screen, read when it is applied (011-presentation 14.8)",
+              scope = global, sources = "user, session", writer = player)]
+    pub pool_bytes: u64,
+
+    /// Whether the windows are made before the first surface, which then opens as fast as the next ones.
+    #[reflect(editor(title = "Make the windows ahead", category = "general"))]
+    #[setting(default = false, machine = none,
+              origin = "reasoning: a program that raises no surface makes no window for them",
+              scope = global, sources = "user, session", writer = player)]
+    pub prewarm: bool,
+
+    /// Whether the wheel turned elsewhere closes the surfaces.
+    #[reflect(editor(title = "Close on the wheel elsewhere", category = "general"))]
+    #[setting(default = true, machine = none,
+              origin = "reasoning: what is under a list moves away from it (011-presentation 14.8)",
+              scope = user, sources = "user, session", writer = player)]
+    pub close_on_outside_wheel: bool,
+
+    /// How long the program is without the focus before the surfaces close, in milliseconds: the system
+    /// takes the focus from a window some time before it gives it to the next one.
+    #[reflect(range(0..=5000), unit = "ms", editor(title = "Time without the focus before closing", category = "general"))]
+    #[setting(default = 100, machine = none,
+              origin = "reasoning: under what a person sees, over the time the focus takes between two windows",
+              scope = global, sources = "user, session", writer = player)]
+    pub focus_settle_ms: u64,
+}
+
+impl PopupSettings {
+    /// [`Self::pool`], as a length.
+    pub(crate) fn places(&self) -> usize {
+        usize::try_from(self.pool).unwrap_or(usize::MAX)
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl PopupSettings {
+    /// [`Self::keep_ms`], as a duration.
+    pub(crate) const fn keep(&self) -> t3dd_base::NanoDuration {
+        t3dd_base::NanoDuration::from_millis(self.keep_ms)
+    }
+
+    /// [`Self::focus_settle_ms`], as a duration.
+    pub(crate) const fn focus_settle(&self) -> t3dd_base::NanoDuration {
+        t3dd_base::NanoDuration::from_millis(self.focus_settle_ms)
+    }
+}
+
 /// The settings of the module, as its last change left them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Values {
@@ -251,4 +328,5 @@ pub(crate) struct Values {
     pub(crate) full_screen: FullScreenSettings,
     pub(crate) os_dialog: OsDialogSettings,
     pub(crate) notification: NotificationSettings,
+    pub(crate) popup: PopupSettings,
 }

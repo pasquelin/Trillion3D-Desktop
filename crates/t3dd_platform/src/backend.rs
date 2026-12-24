@@ -223,6 +223,18 @@ impl PlatformEvent<'_> {
             Self::Motion { .. } | Self::Suspended | Self::Resumed => None,
         }
     }
+
+    /// Whether a button of the mouse or a finger goes down.
+    pub const fn presses(&self) -> bool {
+        matches!(
+            self,
+            Self::MouseButton { down: true, .. }
+                | Self::Touch {
+                    phase: TouchPhase::Start,
+                    ..
+                }
+        )
+    }
 }
 
 /// The unit of a displacement of the wheel, as the system gives it.
@@ -369,6 +381,11 @@ pub trait NativeWindows {
     ///
     /// `window.system_refused`.
     fn change(&mut self, id: NativeWindowId, change: &WindowChange) -> Result<(), WindowError>;
+
+    /// Puts the child `id` over `parent` from now on (`WindowChange::Over`); whether the system does it.
+    fn put_over(&mut self, _id: NativeWindowId, _parent: NativeWindowId) -> bool {
+        false
+    }
 
     /// Destroys a window: the realisation drops its hold, on the main thread.
     fn destroy(&mut self, id: NativeWindowId);

@@ -1,5 +1,5 @@
 //! The module `system_ui`: a module a project chooses, which requires `window`. Its installation
-//! hands the loop of the windows the line of the headers and of the alerts, or says the system is not
+//! hands the loop of the windows the line of the headers, of the boxes and of the surfaces, or says the system is not
 //! served; its stop asks that line to give everything back to the system. It has no point of service.
 
 use core::sync::atomic::Ordering;
@@ -8,24 +8,30 @@ use std::sync::Arc;
 use t3dd_base::{EngineError, ModuleName};
 use t3dd_ecs::{Resource, ResourceSet, World};
 use t3dd_module::{
-    HeldResource, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
+    FactOutbox, HeldResource, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
     RunningModule, ServiceContext, StartOutput, StopContext, TopicEmitter,
 };
-use t3dd_platform::WindowClient;
+use t3dd_platform::{WindowClient, WindowId};
 use t3dd_reflect::{Reflect, value_as};
-use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue};
+use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue, fact_names};
 
 use crate::alert::AlertShared;
 use crate::file_dialog::FileDialogShared;
 use crate::notification::NotificationShared;
+use crate::popup::{PopupShared, PopupTold};
 use crate::settings::{
     ButtonsSettings, FullScreenSettings, HeaderSettings, NotificationSettings, OsDialogSettings,
-    Values,
+    PopupSettings, Values,
 };
 use crate::state::{Shared, SystemUi};
 
 /// Fixed (format): the name a project takes the module under, its domain of commands.
 pub const MODULE_NAME: ModuleName = ModuleName("system_ui");
+
+// The settings, under this module, name it as the provider of its fact without seeing this name.
+t3dd_base::named_below! {
+    MODULE_NAME.0 => t3dd_settings::fact_providers::SYSTEM_UI,
+}
 
 /// The state of the module in the world: what its commands and the interface reach.
 #[derive(Debug, Reflect, Resource)]
@@ -80,15 +86,18 @@ impl ModuleDefinition for SystemUiModule {
             FullScreenSettings::DECL,
             OsDialogSettings::DECL,
             NotificationSettings::DECL,
+            PopupSettings::DECL,
         ] {
             declared.settings(set);
         }
+        declared.fact(fact_names::PLATFORM_APPEARANCE_SCROLLBARS);
         declared.error_codes(&crate::codes::LIST);
         declared.resources(&SYSTEM_UI_RESOURCES);
         declared.commands(&crate::commands::SET);
         declared.commands(&crate::alert_commands::SET);
         declared.commands(&crate::file_dialog_commands::SET);
         declared.commands(&crate::notification_commands::SET);
+        declared.commands(&crate::popup_commands::SET);
         Ok(declared)
     }
 
@@ -104,6 +113,7 @@ impl ModuleDefinition for SystemUiModule {
                 full_screen: context.settings_or_default(FullScreenSettings::DECL),
                 os_dialog: context.settings_or_default(OsDialogSettings::DECL),
                 notification: context.settings_or_default(NotificationSettings::DECL),
+                popup: context.settings_or_default(PopupSettings::DECL),
             },
             events: Events {
                 buttons_changed: context.emitter(crate::commands::BUTTONS_CHANGED.name)?,
@@ -113,6 +123,14 @@ impl ModuleDefinition for SystemUiModule {
             file_dialog_answered: context.emitter(crate::file_dialog_commands::ANSWERED.name)?,
             file_dialog_cancelled: context.emitter(crate::file_dialog_commands::CANCELLED.name)?,
             notification_refused: context.emitter(crate::notification_commands::REFUSED.name)?,
+            popups: PopupEvents {
+                opened: context.emitter(crate::popup_commands::OPENED.name)?,
+                moved: context.emitter(crate::popup_commands::MOVED.name)?,
+                closed: context.emitter(crate::popup_commands::CLOSED.name)?,
+                activation: context.emitter(crate::popup_commands::ACTIVATION_CHANGED.name)?,
+                box_opened: context.emitter(crate::popup_commands::BOX_OPENED.name)?,
+            },
+            facts: context.facts_out().clone(),
         }))
     }
 }
@@ -126,6 +144,35 @@ struct Prepared {
     file_dialog_answered: TopicEmitter,
     file_dialog_cancelled: TopicEmitter,
     notification_refused: TopicEmitter,
+    popups: PopupEvents,
+    facts: FactOutbox,
+}
+
+/// What emits the events of the surfaces.
+struct PopupEvents {
+    opened: TopicEmitter,
+    moved: TopicEmitter,
+    closed: TopicEmitter,
+    activation: TopicEmitter,
+    box_opened: TopicEmitter,
+}
+
+impl PopupEvents {
+    fn tell(&self, told: PopupTold) {
+        let of = |id: u64, window: WindowId, word: u64| {
+            let raw = window.raw();
+            let (slot, generation) = (u64::from(raw.index()), raw.generation().get());
+            [id, slot, u64::from(generation), word, 0, 0]
+        };
+        let (event, words) = match told {
+            PopupTold::Opened(id, window) => (&self.opened, of(id, window, 0)),
+            PopupTold::Moved(id, window) => (&self.moved, of(id, window, 0)),
+            PopupTold::Closed(id, window, cause) => (&self.closed, of(id, window, cause.word())),
+            PopupTold::Active(active) => (&self.activation, [u64::from(active), 0, 0, 0, 0, 0]),
+            PopupTold::BoxOpened { files } => (&self.box_opened, [u64::from(files), 0, 0, 0, 0, 0]),
+        };
+        event.emit(words);
+    }
 }
 
 /// What emits the events of the module.
@@ -186,11 +233,19 @@ impl PreparedModule for Prepared {
                 refused.emit([refusal.word(), 0, 0, 0, 0, 0]);
             }),
         ));
+        let events = self.popups;
+        let loop_client = client.clone();
+        let popups = Arc::new(PopupShared::new(Box::new(move |told| {
+            events.tell(told);
+            // The interface hears it, and the main thread follows the pool.
+            loop_client.wake_loop();
+        })));
         let ui = SystemUi {
             shared,
             alerts,
             file_dialogs,
             notifications,
+            popups,
             windows: client.clone(),
             available: cfg!(target_os = "macos"),
         };
@@ -198,12 +253,13 @@ impl PreparedModule for Prepared {
             .insert_resource(SystemUiState { ui: ui.clone() })
             .map_err(|error| not_installed(&error))?;
         output.resource(HeldResource::of::<SystemUiState>(STATE_RESOURCE));
-        serve(&client, &ui, self.events)?;
+        serve(&client, &ui, self.events, self.facts)?;
         (self.given)(&ui);
         Ok(Box::new(Running {
             shared: ui.shared,
             alerts: ui.alerts,
             file_dialogs: ui.file_dialogs,
+            popups: ui.popups,
             client,
         }))
     }
@@ -221,19 +277,26 @@ fn bundle_identifier() -> Option<String> {
     }
 }
 
-/// Hands the loop the line of the headers, of the alerts and of the boxes of files.
+/// Hands the loop the line of the headers, of the alerts, of the boxes of files and of the surfaces.
 #[cfg(target_os = "macos")]
-fn serve(client: &WindowClient, ui: &SystemUi, events: Events) -> Result<(), EngineError> {
+fn serve(
+    client: &WindowClient,
+    ui: &SystemUi,
+    events: Events,
+    facts: FactOutbox,
+) -> Result<(), EngineError> {
     use crate::shell::appkit::AppKitSheets;
     use crate::shell::header::{
         appkit,
         line::{ButtonsLine, Told},
     };
     use crate::shell::line::SystemLine;
+    use crate::shell::popup::{PopupsLine, appkit::AppKitDesk};
     use crate::shell::sheet::SheetsLine;
 
     let (shared, alerts) = (Arc::clone(&ui.shared), Arc::clone(&ui.alerts));
     let file_dialogs = Arc::clone(&ui.file_dialogs);
+    let (popups, windows) = (Arc::clone(&ui.popups), client.clone());
     client
         .serve_headers(Box::new(move || {
             let alerts = SheetsLine::new(
@@ -246,6 +309,8 @@ fn serve(client: &WindowClient, ui: &SystemUi, events: Events) -> Result<(), Eng
                 Arc::clone(&shared),
                 Box::new(AppKitSheets::default()),
             );
+            let desk = AppKitDesk::new(windows.clone(), facts);
+            let popups = PopupsLine::new(popups, Arc::clone(&shared), windows, Box::new(desk));
             let header = ButtonsLine::new(
                 shared,
                 Box::new(appkit::boxed),
@@ -261,7 +326,7 @@ fn serve(client: &WindowClient, ui: &SystemUi, events: Events) -> Result<(), Eng
             );
             Box::new(SystemLine {
                 header,
-                parts: vec![Box::new(alerts), Box::new(file_dialogs)],
+                parts: vec![Box::new(alerts), Box::new(file_dialogs), Box::new(popups)],
             })
         }))
         .map_err(|error| error.0)
@@ -269,8 +334,18 @@ fn serve(client: &WindowClient, ui: &SystemUi, events: Events) -> Result<(), Eng
 
 /// Says that this system is not served.
 #[cfg(not(target_os = "macos"))]
-fn serve(client: &WindowClient, _ui: &SystemUi, _events: Events) -> Result<(), EngineError> {
+fn serve(
+    client: &WindowClient,
+    _ui: &SystemUi,
+    _events: Events,
+    facts: FactOutbox,
+) -> Result<(), EngineError> {
     client.headers_unavailable();
+    // Absent rather than guessed: `system_ui.status` says this system is not served.
+    facts.publish(
+        fact_names::PLATFORM_APPEARANCE_SCROLLBARS,
+        t3dd_settings::FactValue::Absent,
+    )?;
     Ok(())
 }
 
@@ -279,6 +354,7 @@ struct Running {
     shared: Arc<Shared>,
     alerts: Arc<AlertShared>,
     file_dialogs: Arc<FileDialogShared>,
+    popups: Arc<PopupShared>,
     client: WindowClient,
 }
 
@@ -303,8 +379,11 @@ impl RunningModule for Running {
             next.os_dialog = os_dialog.clone();
         } else if let Some(notification) = value_as::<NotificationSettings>(values) {
             next.notification = notification.clone();
+        } else if let Some(popup) = value_as::<PopupSettings>(values) {
+            next.popup = popup.clone();
         }
         self.shared.values.store(Arc::new(next));
+        self.popups.note_changed();
         self.client.wake_loop();
     }
 

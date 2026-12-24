@@ -3,7 +3,9 @@
 
 use t3dd_base::Nanos;
 use t3dd_math::PAIR_PARTS;
-use t3dd_platform::{HeaderLine, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows, WindowId};
+use t3dd_platform::{
+    HeaderLine, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows, PlatformEvent, WindowId,
+};
 
 use super::SystemPart;
 use super::header::line::ButtonsLine;
@@ -16,6 +18,24 @@ pub(crate) struct SystemLine {
 }
 
 impl HeaderLine for SystemLine {
+    fn opened(&mut self, id: WindowId) {
+        for part in &mut self.parts {
+            part.opened(id);
+        }
+    }
+
+    fn event(&mut self, id: Option<WindowId>, event: &PlatformEvent<'_>) {
+        for part in &mut self.parts {
+            part.event(id, event);
+        }
+    }
+
+    fn closed(&mut self, id: WindowId) {
+        for part in &mut self.parts {
+            part.closed(id);
+        }
+    }
+
     fn moment(
         &mut self,
         id: WindowId,
@@ -41,11 +61,21 @@ impl HeaderLine for SystemLine {
     }
 
     fn pressed(&mut self, id: WindowId, window: &dyn HeaderWindow) -> HeaderPress {
-        self.header.pressed(id, window)
+        let press = self.header.pressed(id, window);
+        if press != HeaderPress::Passed {
+            for part in &mut self.parts {
+                part.pressed(id);
+            }
+        }
+        press
     }
 
     fn leave_full_screen(&mut self, id: WindowId, window: &dyn HeaderWindow, now: Nanos) -> bool {
         self.header.leave_full_screen(id, window, now)
+    }
+
+    fn show_raised(&mut self, _id: WindowId, window: &dyn HeaderWindow) -> bool {
+        self.parts.iter_mut().any(|part| part.show_raised(window))
     }
 
     fn serve(&mut self, windows: &mut dyn HeaderWindows, now: Nanos) {
