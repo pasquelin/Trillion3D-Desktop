@@ -14,6 +14,7 @@ use t3dd_platform::{
 };
 
 use crate::codes;
+use crate::menu::MenuShared;
 use crate::settings::{BandFill, Values};
 
 /// Where the buttons of a window are.
@@ -273,10 +274,12 @@ impl Shared {
     }
 }
 
-/// The headers of the windows, as the interface asks them from any thread.
+/// The headers of the windows and the menus of the system, as the interface asks them from any
+/// thread.
 #[derive(Clone, Debug)]
 pub struct SystemUi {
     pub(crate) shared: Arc<Shared>,
+    pub(crate) menus: Arc<MenuShared>,
     pub(crate) windows: WindowClient,
     pub(crate) available: bool,
 }
@@ -393,13 +396,13 @@ impl SystemUi {
             .map_err(|error| error.0)
     }
 
-    /// Whether the header of `window` is ours, on a system served.
-    fn own(&self, window: WindowId) -> Result<(), EngineError> {
+    /// Whether `what` is served here and now.
+    pub(crate) fn serving(&self, what: &'static str) -> Result<(), EngineError> {
         if !self.available {
             return Err(EngineError::new(
                 codes::UNAVAILABLE,
-                t3dd_base::message!("the header of the interface is not available on this system yet";
-                    hint = "the windows keep the header of the system"),
+                t3dd_base::message!("{what} is not available on this system yet", what = what;
+                    hint = "read system_ui.status: the interface shows its own meanwhile"),
             ));
         }
         if self.shared.stopping.load(Ordering::Acquire) {
@@ -409,6 +412,12 @@ impl SystemUi {
                     hint = "switch it on, then ask for its service again"),
             ));
         }
+        Ok(())
+    }
+
+    /// Whether the header of `window` is ours, on a system served.
+    fn own(&self, window: WindowId) -> Result<(), EngineError> {
+        self.serving("the header of the interface")?;
         let view = self.windows.window(window).map_err(|error| error.0)?;
         if view.header == WindowHeader::Own {
             return Ok(());

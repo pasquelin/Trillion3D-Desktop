@@ -1,6 +1,6 @@
 //! The commands of the domain `system_ui` and its event.
 
-pub(crate) use set::{BUTTONS_CHANGED, EXIT_GIVEN_UP, SET};
+pub(crate) use set::{BUTTONS_CHANGED, EXIT_GIVEN_UP, SET, WINDOW_MAX_BYTES, window_of};
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
@@ -13,11 +13,13 @@ mod set {
     use t3dd_platform::{SystemButtonsRow, WindowId};
 
     use crate::codes::{HEADER_NOT_OWN, ROW_INVALID, UNAVAILABLE};
+    use crate::menu::{ABSENT_PATH, SYSTEM_PATH};
     use crate::module::SystemUiState;
     use crate::state::{ExitAsked, SystemUi};
 
     /// Read from `t3dd_base::RAW_HANDLE_TEXT_BYTES`: the longest identifier of a window.
-    const WINDOW_MAX_BYTES: u32 = t3dd_base::exact_u32_of_usize(t3dd_base::RAW_HANDLE_TEXT_BYTES);
+    pub(crate) const WINDOW_MAX_BYTES: u32 =
+        t3dd_base::exact_u32_of_usize(t3dd_base::RAW_HANDLE_TEXT_BYTES);
 
     /// An exit from the full screen a command asked, not finished yet.
     #[t3dd_command::command_result]
@@ -44,6 +46,16 @@ mod set {
         /// Why it is not; absent when it is.
         #[reflect(trusted)]
         pub reason: Option<String>,
+        /// The way the bar of menus takes: `system`, or `absent` where it is not served.
+        #[reflect(trusted)]
+        pub app_menu: String,
+        /// Whether the bar of the system shows our rows.
+        pub app_menu_shown: bool,
+        /// The way a menu of the right click takes: `system`, or `absent` where it is not served.
+        #[reflect(trusted)]
+        pub context_menu: String,
+        /// How long menus of the right click held the main thread, in milliseconds.
+        pub context_menu_held_ms: u64,
         /// The rows the system refused, or moved the buttons off.
         pub buttons_unplaced: u64,
         /// The full screens in which the header could not be held.
@@ -78,16 +90,22 @@ mod set {
         }
     }
 
-    /// The headers drawn by the interface: served on this system or not, and what did not go.
+    /// The headers drawn by the interface and the menus of the system: served here or not, and what
+    /// did not go.
     #[command(name = "system_ui.status", effect = observe, scope = global, idempotent, example(args = "{}"))]
     fn system_ui_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Status, CommandError> {
         ctx.with_module_state::<SystemUiState, _>(|state| {
             let counts = &state.ui.shared.counts;
             let count = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
             let available = state.ui.available();
+            let path = if available { SYSTEM_PATH } else { ABSENT_PATH };
             Status {
                 available,
                 reason: (!available).then(|| UNAVAILABLE.as_str().to_owned()),
+                app_menu: path.to_owned(),
+                app_menu_shown: state.ui.app_menu_shown(),
+                context_menu: path.to_owned(),
+                context_menu_held_ms: state.ui.menus.held_ms(),
                 buttons_unplaced: count(&counts.unplaced),
                 full_screen_unheld: count(&counts.unheld),
                 full_screen_bar_not_hidden: count(&counts.bar_not_hidden),
@@ -142,7 +160,7 @@ mod set {
     }
 
     /// The window `text` names: a text that does not read as one is a bad argument.
-    fn window_of(text: &str) -> Result<WindowId, CommandError> {
+    pub(crate) fn window_of(text: &str) -> Result<WindowId, CommandError> {
         WindowId::parse(text).map_err(|_| {
             CommandError::new(
                 t3dd_command::codes::INVALID_ARGUMENTS,

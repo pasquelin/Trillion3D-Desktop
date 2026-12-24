@@ -1,0 +1,119 @@
+//! What follows the tables asked, at each turn of the main thread: the bar written when its table
+//! changes, a menu of the right click opened when one is asked, the rows chosen said.
+//!
+//! At rest a turn compares two pointers: no call to the system, no allocation, no wake asked.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use t3dd_base::Nanos;
+use t3dd_math::PAIR_PARTS;
+use t3dd_platform::{HeaderWindow, HeaderWindows};
+
+use crate::menu::{MenuFrom, MenuOrigin, MenuRow, MenuRows, MenuShared};
+
+/// The calls to the system for the menus, on the main thread.
+pub(crate) trait MenusBridge {
+    /// Shows `rows` in the bar of the application, or gives back the bar before; whether the system
+    /// shows them.
+    fn show_bar(&mut self, rows: Option<&MenuRows>) -> bool;
+    /// Opens `rows` over `window`, its top left corner at `at_px`, and returns once it is closed:
+    /// whether a row was chosen, which [`Self::clicked`] then names, now or at a later turn.
+    fn open(
+        &mut self,
+        request: u64,
+        window: &dyn HeaderWindow,
+        at_px: [f64; PAIR_PARTS],
+        rows: &[MenuRow],
+    ) -> bool;
+    /// Lets go of the menu opened last.
+    fn let_go(&mut self);
+    /// The next row chosen in the menus this holds, and its menu.
+    fn clicked(&mut self) -> Option<(MenuFrom, u32)>;
+}
+
+/// The menus of the main thread.
+pub(crate) struct MenusLine {
+    shared: Arc<MenuShared>,
+    bridge: Box<dyn MenusBridge>,
+    /// The rows given to the bar.
+    shown: Option<MenuRows>,
+    /// The menu closed by a choice the system has not named yet.
+    unnamed: Option<u64>,
+    /// The turn asked: what was said while the main thread was held is served then.
+    again: Option<Nanos>,
+    ended: bool,
+}
+
+impl MenusLine {
+    pub(crate) fn new(shared: Arc<MenuShared>, bridge: Box<dyn MenusBridge>) -> Self {
+        Self {
+            shared,
+            bridge,
+            shown: None,
+            unnamed: None,
+            again: None,
+            ended: false,
+        }
+    }
+
+    pub(crate) fn serve(&mut self, windows: &mut dyn HeaderWindows, now: Nanos) {
+        self.again = None;
+        if self.shared.ended() {
+            if self.shown.take().is_some() {
+                self.bridge.show_bar(None);
+            }
+            self.bridge.let_go();
+            self.ended = true;
+            return;
+        }
+        self.say_choices(now);
+        if !self.shared.bar_is(self.shown.as_ref()) {
+            self.shown = self.shared.bar();
+            let shows = self.bridge.show_bar(self.shown.as_ref());
+            self.shared.say_bar_shown(shows);
+        }
+        if let Some(asked) = self.shared.take_asked() {
+            let _zone = t3dd_profiling::cpu_zone!("system_ui.menu.open");
+            self.bridge.let_go();
+            // A window closed since shows nothing.
+            let chosen = windows.window(asked.window).is_some_and(|window| {
+                let opened = Instant::now();
+                let chosen = self
+                    .bridge
+                    .open(asked.request, window, asked.at_px, &asked.rows);
+                self.shared.add_held(opened.elapsed());
+                chosen
+            });
+            self.say_choices(now);
+            if !chosen {
+                self.shared.dismiss(asked.request);
+            }
+            self.unnamed = Some(asked.request);
+            // What other threads asked meanwhile woke the loop of the menu, not ours.
+            self.again = Some(now);
+        }
+        if let Some(request) = self.unnamed
+            && !self.shared.pending(request)
+        {
+            self.bridge.let_go();
+            self.unnamed = None;
+        }
+    }
+
+    /// Says the rows a person chose since the last turn; the interface reads them at the next one.
+    fn say_choices(&mut self, now: Nanos) {
+        while let Some((from, row)) = self.bridge.clicked() {
+            self.shared.chosen(from, row, MenuOrigin::Person);
+            self.again = Some(now);
+        }
+    }
+
+    pub(crate) fn due(&self) -> Option<Nanos> {
+        self.again
+    }
+
+    pub(crate) fn ended(&self) -> bool {
+        self.ended
+    }
+}

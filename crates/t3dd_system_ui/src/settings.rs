@@ -1,5 +1,5 @@
-//! The settings of the module `system_ui`: `system_ui.buttons.*`, `system_ui.header.*` and
-//! `system_ui.full_screen.*`.
+//! The settings of the module `system_ui`: `system_ui.buttons.*`, `system_ui.header.*`,
+//! `system_ui.full_screen.*` and `system_ui.menu.*`.
 
 use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingChoice, Settings};
@@ -182,10 +182,51 @@ pub struct FullScreenSettings {
     pub settle_every_ms: u64,
 }
 
+/// The menus of the system (`system_ui.menu.*`).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "system_ui.menu_settings",
+    version = 1,
+    default,
+    editor(title = "Menus of the system", category = "general")
+)]
+#[settings(domain = "system_ui.menu", group = none)]
+pub struct MenuSettings {
+    /// The most rows a menu holds, what hangs from it comprised.
+    #[reflect(range(16..=8192), unit = "count(rows)", editor(title = "Rows of a menu", category = "general"))]
+    #[setting(default = 1024, machine = none,
+              origin = "reasoning: the bar of a large editor holds a few hundred rows",
+              scope = global, sources = "user, session", writer = player)]
+    pub rows_max: u32,
+
+    /// The menus of the right click whose answer is kept, the newest first.
+    #[reflect(range(1..=256), unit = "count(menus)", editor(title = "Answers of the menus kept", category = "general"))]
+    #[setting(default = 16, machine = none,
+              origin = "reasoning: one menu is open at a time; the others wait for a slow reader",
+              scope = global, sources = "user, session", writer = player)]
+    pub answers_kept: u32,
+
+    /// The rows chosen that wait for the interface; past it, the oldest goes. Taken by the next start
+    /// of the module.
+    #[reflect(range(8..=1024), unit = "count(choices)", editor(title = "Choices of the menus waiting", category = "general"))]
+    #[setting(default = 64, machine = none,
+              origin = "reasoning: a person chooses a row or two a second, the interface reads at each turn",
+              scope = global, sources = "user, session", writer = player)]
+    pub choices_max: u32,
+
+    /// How long `system_ui.context_menu.wait` waits at most, in milliseconds.
+    #[reflect(range(0..=60_000), unit = "ms", editor(title = "Longest wait for a menu", category = "general"))]
+    #[setting(default = 5000, machine = none,
+              origin = "reasoning: a wait holds a thread of work asleep; ask again past it",
+              scope = global, sources = "user, session", writer = player)]
+    pub wait_max_ms: u32,
+}
+
 /// The settings of the module, as its last change left them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Values {
     pub(crate) buttons: ButtonsSettings,
     pub(crate) header: HeaderSettings,
     pub(crate) full_screen: FullScreenSettings,
+    pub(crate) menu: MenuSettings,
 }

@@ -10,7 +10,7 @@ they look right in light and dark mode, in a window without the focus, and to a 
 | Windows, Linux and the others | not available yet: the module runs, `system_ui.status` says `available: false`, and `window.create` refuses `header: own` (`window.header_unavailable`) |
 
 A new project does not take the module: a window keeps the title bar of the system. The module
-requires `window`. The editor takes it for its own window: its settings are on the page General of
+also shows [the menus of the system](system-menus.md). It requires `window`. The editor takes it for its own window: its settings are on the page General of
 the window of settings.
 
 ## A window with your header

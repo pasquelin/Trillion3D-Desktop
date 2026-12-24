@@ -2,7 +2,7 @@
 
 - **Famille** : P2
 - **État** : PAS FAIT
-- **Ce que c'est** : le temps de la fenêtre pour le service « menus (la barre et le menu du clic droit du système, d'une seule table) » de `system_ui` (contenu non décrit dans le découpage)
+- **Ce que c'est** : le temps de la fenêtre pour le service « menus (la barre et le menu du clic droit du système, d'une seule table) » de `system_ui` (contenu écrit ci-dessous)
 
 ## La ligne du plan, telle qu'écrite
 
@@ -12,11 +12,67 @@ Source :
 - `docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/033-presentation-questions-pour-le-mainteneur.md`
 
 - **Lot** : `fenetre-menu-natif`
-- **Contenu** : non dit dans le découpage. Ce que l'éditeur en attend : « chaque service de `system_ui` remplace l'écriture de l'éditeur, dans le même temps » ; le service ici : menus (la barre et le menu du clic droit du système, d'une seule table).
-- **Fichiers** : non dit dans le découpage
-- **Dépend de** : non dit dans le découpage
-- **Critère de fin** : non dit dans le découpage
+- **Contenu** : non dit dans le découpage ; écrit ci-dessous. Ce que l'éditeur en attend : « chaque service de `system_ui` remplace l'écriture de l'éditeur, dans le même temps » ; le service ici : menus (la barre et le menu du clic droit du système, d'une seule table).
+- **Fichiers** : non dit dans le découpage ; écrit ci-dessous
+- **Dépend de** : non dit dans le découpage ; écrit ci-dessous
+- **Critère de fin** : non dit dans le découpage ; écrit ci-dessous
 - **Débloque** : la spec 244 du plan (`editeur-services-systeme`, un temps par service)
+
+## Contenu, tiré de la présentation validée (part macOS)
+
+Les renvois 14.x nomment des parties validées de la présentation (`011-affichage-a-l-ecran-et-latence`). Leur texte complet a été retiré par le commit `6e98e0341`. Lis-le par `git show 6e98e0341^:<dossier de la spec 011>/amendements/014-…`.
+
+| Partie | Ce que ce lot en fait sous macOS |
+|--------|----------------------------------|
+| 14.1 | Le service vit dans le module `system_ui`. Éteint, il ne coûte rien. |
+| 14.4 | La barre de menus du système, faite par `muda`, sans `unsafe`. Les menus de l'application, « Fenêtre » et « Aide » vont aux places attendues du système. |
+| 14.6 | Le menu du clic droit du système. Son chemin se dit `system` ou `absent`. Le choix arrive avec son origine. |
+| 14.7 | Le menu ouvert tient le fil principal. Les images continuent. Ce temps est compté. |
+| 14.8 | Commandes `system_ui.context_menu.create`, `.wait` et `.destroy`. `system_ui.status` dit le chemin de chaque menu. Là où rien n'est servi, `create` répond `absent` et sa raison. |
+| 14.10 | L'ouverture d'un menu en un point d'une fenêtre passe par la crate de frontière. |
+
+**Fichiers** : `crates/t3dd_system_ui/` (`src/menu.rs`, `src/menu_commands.rs`, `src/shell/line.rs`, `src/shell/menu/`, `src/test_support.rs`, `tests/system_menus.rs`, `tests/context_menu.rs`) ; `crates/t3dd_metal_bridge/src/system_menu.rs` ; `docs/help/en/gpu-and-display/system-menus.md` ; `tools/crates.tsv` et la carte des crates ; les deux listes de réglages tenues par les essais de l'éditeur (`tests/fixtures/declared-names.txt` et `engine-sets.txt`).
+
+**Dépend de** : `fenetre-en-tete` (spec 403), fusionné : le module, sa ligne sur le fil principal.
+
+**Essais nommés** (14.1 et 14.12) : `context_menu_keeps_presenting`, `menu_choice_arrives_as_a_record`, `menu_choice_carries_its_origin`, `system_ui_off_costs_nothing`.
+
+## Critère de fin
+
+1. Un menu du clic droit du système s'ouvre sous macOS (14.12). La barre de menus du système vient de la même table.
+2. Chaque essai nommé est vert, et sa faute a été vue rouge.
+3. Au repos, le service n'alloue rien et ne demande aucun réveil.
+4. Aucun `unsafe` neuf.
+5. Sous Windows et Linux, tout compile. Le service répond « non disponible » par son nom.
+6. Une passe en fenêtre vraie ouvre un menu, le ferme et lit un choix, avec l'accord du mainteneur.
+
+## Précisions écrites par ce lot
+
+1. **Les contrats vivent dans `t3dd_system_ui`**, et non dans `t3dd_platform` (14.1). La boucle des fenêtres n'en lit aucun. `t3dd_platform` ne change pas.
+2. **La table est plate.** Chaque ligne nomme le menu qui la porte (`under`). Elle sert la barre et le clic droit. Ses sortes : action, coche, trait, titre de groupe, menu, menu « Fenêtre », menu « Aide ».
+3. **La table est donnée entière à chaque changement.** Les mêmes lignes dans le même ordre s'écrivent sur place : un menu ouvert ne se ferme pas. Une autre forme refait la barre.
+4. **La coche montrée est celle de la table.** Le système coche une ligne de lui-même au clic : le service remet la coche de la table.
+5. **La barre d'avant revient** quand la table est retirée ou le module éteint. Si un autre propriétaire a mis la sienne entre-temps, elle reste.
+6. **Un seul menu du clic droit à la fois.** Un nouveau ferme celui d'avant, dit « fermé sans choix ».
+7. **Le choix arrive par deux voies** : une file bornée que lit l'interface (`next_menu_choice`), et un événement. L'anneau d'entrée du fil principal (`entrees-porte`) n'existe pas encore : le choix y passera quand il existera.
+8. **L'origine** dit une personne ou une commande. Une commande choisit une ligne par `system_ui.menu.simulate`. Une ligne grisée est refusée, comme à une personne.
+9. **Les images des lignes** se donnent en Rust seulement. Une commande ne les porte pas.
+10. **Le temps du fil principal** est dit par `system_ui.status` (`context_menu_held_ms`), et non par `window.main_busy_ms` (14.7) : cette mesure n'existe pas, et le module `window` appartient à un autre lot.
+11. **Le réglage `system_ui.app_menu.layout`** (14.8) n'est pas déclaré : il ne sert que Windows et Linux, et attend la question 13.
+12. **Aucun `unsafe` neuf.** `muda` ouvre un menu en un point par un appel `unsafe`. Le service reprend donc le menu à AppKit : il le pose comme barre, le relit, puis remet la barre d'avant, dans le même tour. AppKit l'ouvre ensuite par un appel sûr.
+13. **Le menu reste sur l'écran** : son coin est ramené dans la partie visible.
+14. **Ouvre le menu au relâcher du bouton.** Le menu du système prend tous les gestes de la souris. Ouvert à l'appui, il garde le relâcher, et l'interface croit le bouton tenu.
+15. **Après un menu, la boucle fait un tour de plus.** La bibliothèque des fenêtres perd les réveils envoyés pendant que le menu est ouvert.
+16. **Limite : un seul lecteur des clics par processus.** `muda` donne tous les clics à un seul endroit. L'éditeur pose le sien : dans l'éditeur, les clics de ces menus vont chez lui jusqu'à la spec 358.
+17. **Quatre réglages** : `system_ui.menu.rows_max`, `.answers_kept`, `.choices_max` et `.wait_max_ms`.
+18. **`context_menu_keeps_presenting` ne présente pas d'image** : la crate est sous le module `present`. Un fil y lit la fenêtre au rythme des images, et mesure l'attente la plus longue pendant que le menu est ouvert. L'image à l'écran se vérifie à l'œil, dans l'essai à la main du rapport.
+
+## Sources (macOS, API publiques seulement ; lues le 2026-12-24)
+
+1. Ouvrir un menu : [`popUp(positioning:at:in:)`](https://developer.apple.com/documentation/appkit/nsmenu/popup(positioning:at:in:)). Rend vrai quand une ligne est choisie, faux quand le menu est fermé sans choix.
+2. Fermer un menu : [`cancelTracking()`](https://developer.apple.com/documentation/appkit/nsmenu/canceltracking()). « Dismisses the menu and ends all menu tracking ».
+3. La barre : [`mainMenu`](https://developer.apple.com/documentation/appkit/nsapplication/mainmenu), que l'application lit et change.
+4. La bibliothèque des menus : [`muda`](https://docs.rs/muda), version 0.21 déjà prise par le dépôt ; un seul lecteur des clics par processus.
 
 ## Attend
 

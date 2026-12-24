@@ -1,0 +1,169 @@
+//! A menu of the right click over a real window, without the harness: the menus of the system live
+//! on the main thread
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif/001-fenetre-menu-natif.md`).
+//!
+//! **Run only when asked**: it opens a window, and two menus it closes itself. Leave the mouse and the
+//! keyboard alone meanwhile. To run it, on a machine with a screen:
+//!
+//! ```text
+//! T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test context_menu
+//! ```
+
+/// The `main` of a program of one test of a window, shared by such programs.
+#[macro_use]
+#[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
+mod one_test_on_main;
+
+#[cfg(all(debug_assertions, target_os = "macos"))]
+#[path = "common/hosted.rs"]
+mod hosted;
+
+/// The name of the one test of the binary.
+const NAME: &str = "context_menu_keeps_presenting";
+
+#[cfg(all(debug_assertions, target_os = "macos"))]
+mod apple {
+    use std::time::{Duration, Instant};
+
+    use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+    use t3dd_base::{HostKind, HostSet};
+    use t3dd_module::PresentModule;
+    use t3dd_platform::test_support::outcome::Ran;
+    use t3dd_platform::test_support::{WINDOW_LOOP_NOT_ASKED, window_loop_tests_asked};
+    use t3dd_platform::winit_backend::WinitBackend;
+    use t3dd_platform::{WindowClient, WindowHeader, WindowId};
+    use t3dd_system_ui::{
+        ContextMenuState, MenuChoice, MenuFrom, MenuOrigin, MenuRow, MenuRowKind, SystemUi,
+        system_ui,
+    };
+
+    use crate::hosted::{Hosted, args, client, run_loop};
+
+    static SYSTEM_UI: PresentModule = PresentModule::new(
+        t3dd_system_ui::MODULE_NAME,
+        &[],
+        HostSet::of(&[HostKind::Game]),
+        &t3dd_system_ui::MODULE,
+    );
+
+    /// Fixed (test): how long the menu stays open, how often the thread of the images asks the
+    /// windows meanwhile, and the longest it may take between two times.
+    const OPEN_FOR: Duration = Duration::from_secs(1);
+    const IMAGE_EVERY: Duration = Duration::from_millis(16);
+    const IMAGE_GAP_MAX: Duration = Duration::from_millis(100);
+
+    /// The arguments of the menu asked, after the window.
+    const MENU: &str = ",\"left_px\":80,\"top_px\":80,\"rows\":[\
+        {\"id\":1,\"words\":\"Copy\"},{\"id\":2,\"words\":\"Grid\",\"kind\":\"tick\",\"on\":true}]";
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) -> Result<(), String> {
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || done())
+            .then_some(())
+            .ok_or_else(|| what.to_owned())
+    }
+
+    /// Opens the menu by its command, `request` the number it is to have.
+    fn open(
+        hosted: &mut Hosted,
+        ui: &SystemUi,
+        window: WindowId,
+        request: u64,
+    ) -> Result<(), String> {
+        let opened = hosted.call("system_ui.context_menu.create", &args(window, MENU));
+        eprintln!("{opened}");
+        until("the menu opens", || {
+            ui.context_menu(request) == Some(ContextMenuState::Open)
+        })
+    }
+
+    /// The longest time between two images while the menu is open, each reading the window as an image
+    /// does.
+    fn longest_gap(client: &WindowClient, window: WindowId) -> Duration {
+        let (start, mut last, mut longest) = (Instant::now(), Instant::now(), Duration::ZERO);
+        while start.elapsed() < OPEN_FOR {
+            let _view = client.window(window);
+            std::thread::sleep(IMAGE_EVERY);
+            longest = longest.max(last.elapsed());
+            last = Instant::now();
+        }
+        longest
+    }
+
+    fn drive(client: WindowClient) -> Result<(), String> {
+        let mut hosted = Hosted::new(&SYSTEM_UI, client.clone());
+        let ui = system_ui(&hosted.world).ok_or("the module runs")?;
+        let window = hosted.window(WindowHeader::System);
+
+        open(&mut hosted, &ui, window, 1)?;
+        // The menu holds the main thread: a bar asked now waits, the images do not.
+        ui.set_app_menu(Some(vec![MenuRow {
+            id: 9,
+            kind: MenuRowKind::Menu,
+            words: "App".into(),
+            ..MenuRow::default()
+        }]))
+        .map_err(|error| format!("{error:?}"))?;
+        let gap = longest_gap(&client, window);
+        eprintln!("the longest time between two images, the menu open: {gap:?}");
+        if ui.context_menu(1) != Some(ContextMenuState::Open) || ui.app_menu_shown() {
+            return Err(
+                "the menu did not hold the main thread for the time of the test".to_owned(),
+            );
+        }
+        if gap > IMAGE_GAP_MAX {
+            return Err(format!("the images waited for the menu: {gap:?}"));
+        }
+        let closed = hosted.call("system_ui.context_menu.destroy", "{\"request\":1}");
+        let waited = hosted.call(
+            "system_ui.context_menu.wait",
+            "{\"request\":1,\"timeout_ms\":1000}",
+        );
+        if !waited.contains("\"state\":\"dismissed\"") {
+            return Err(format!("{closed} then {waited}"));
+        }
+        until("the bar shows once the menu is closed", || {
+            ui.app_menu_shown()
+        })?;
+        eprintln!("{}", hosted.call("system_ui.status", "{}"));
+
+        open(&mut hosted, &ui, window, 2)?;
+        hosted.call("system_ui.menu.simulate", "{\"request\":2,\"row\":2}");
+        let wanted = MenuChoice {
+            from: MenuFrom::Context(2),
+            row: 2,
+            origin: MenuOrigin::Command,
+        };
+        let came = ui.next_menu_choice();
+        if came != Some(wanted) {
+            return Err(format!("{came:?} instead of {wanted:?}"));
+        }
+        ui.set_app_menu(None)
+            .map_err(|error| format!("{error:?}"))?;
+        until("the menu closed lets the main thread go", || {
+            !ui.app_menu_shown()
+        })?;
+        client
+            .request_destroy(window)
+            .map_err(|error| format!("{error:?}"))?;
+        until("the window closes", || client.window(window).is_err())
+    }
+
+    pub(crate) fn run() -> Ran {
+        if !window_loop_tests_asked() {
+            return Ok(Some(WINDOW_LOOP_NOT_ASKED));
+        }
+        let backend = WinitBackend::new()
+            .map_err(|refused| format!("the loop of winit is refused: {refused}"))?;
+        let client = client();
+        let driven = client.clone();
+        // `Hosted` asks the loop to leave as it drops, a panic included.
+        let driver = std::thread::spawn(move || drive(driven));
+        run_loop(&client, Box::new(backend));
+        driver
+            .join()
+            .unwrap_or_else(|_| Err("the driver panicked".to_owned()))
+            .map(|()| None)
+    }
+}
+
+one_test_on_main!(NAME, all(debug_assertions, target_os = "macos"), apple::run);

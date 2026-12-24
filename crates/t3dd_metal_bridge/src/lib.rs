@@ -40,7 +40,8 @@
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`); and the presentation layer of a window; under macOS, the place of the three buttons
 //! of the system of that window, in a row of its own header (F35), and, in the full screen of the
 //! system, the head of that window held whole: the detached title bar hidden, three buttons made by
-//! AppKit on the row and their signs, the band of the menu bar read (F36).
+//! AppKit on the row and their signs, the band of the menu bar read (F36); a menu of the system
+//! opened at a point of a window (F37).
 //!
 //! **Every `unsafe` of the crate** is a native call of the audit (its `// SAFETY:` names the line
 //! P of the audit it rests on and what holds it), or a mark `Send` or `Sync` of the `unsafe` of
@@ -82,12 +83,14 @@ mod seal;
 #[cfg(test)]
 mod sealed_tests;
 mod surface;
+#[cfg(target_os = "macos")]
+mod system_menu;
 mod table;
 mod times;
 mod upload;
 mod window_buttons;
 
-// The surface of the crate: the functions of the audit it holds (F1 to F36) and the types
+// The surface of the crate: the functions of the audit it holds (F1 to F37) and the types
 // they take and give; nothing else is public.
 pub use access::{
     ACCESS_RECORD_BYTES, AccessCheck, AccessCheckReport, AccessEntry, AccessMask, CutEntry,
@@ -143,6 +146,8 @@ pub use surface::{
     SurfaceColorSpace, SurfaceCounters, SurfaceImage, SurfaceTimes, create_surface, main_thread,
     media_time,
 };
+#[cfg(target_os = "macos")]
+pub use system_menu::pop_up_menu;
 #[cfg(feature = "table-measure")]
 pub use table::take_table_time;
 pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};
