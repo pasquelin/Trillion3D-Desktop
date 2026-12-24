@@ -36,7 +36,7 @@ Le banc est écrit et GitHub le contrôle. Les comptes exacts sont faits. Les du
 | Chaîne (4), par DXIL | non mesurée : attend la question 7 |
 | Couverture de rust-gpu | non mesurée : attend la question 5 |
 
-Comptes exacts, au niveau `speed`, six sondes ensemble. Source : passage GitHub 51479232625, commit `fe3bf64db`, `slangc` 2026.24, `metal` 32023.883, `spirv-cross` au commit `9386697e`. Le Mac de mesure a un autre `metal` : ses comptes peuvent différer.
+Comptes exacts, au niveau `speed`, six sondes ensemble. Source : passage GitHub 51479232512 (contrôle `shader chains`, fichier `prep-shaders-metal-exact`), commit `fe3bf64db`, `slangc` 2026.24, `metal` 32023.883, `spirv-cross` au commit `9386697e`. Le Mac de mesure a un autre `metal` : ses comptes peuvent différer.
 
 | Chaîne | Metal | Fonctions refusées | Octets | Instructions | Mêmes octets aux deux tours | Tampon | Bloc de données poussées |
 |--------|-------|:--:|--:|--:|:--:|--:|--:|

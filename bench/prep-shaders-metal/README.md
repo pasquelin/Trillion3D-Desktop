@@ -210,7 +210,7 @@ Par cas, dans `exact.cases` :
 | `air.all_instructions` | nombre | même compte sur toutes les fonctions du module |
 | `air.code_hash` | empreinte | FNV-1a 64 bits du texte de l'AIR, lignes du fichier et nom de l'initialiseur retirés |
 | `air.function_constants` | oui ou non | sonde `alu` : le module déclare `!air.function_constants` |
-| `air.layout` | octets | sonde `layout` : octets du type pointé par chaque argument du point d'entrée, mémoire du device (tampons) et mémoire constante (bloc des données poussées) ; `*_scalar` vrai si tous valent 28 |
+| `air.layout` | octets | sonde `layout` : octets du type pointé par chaque argument du point d'entrée, mémoire du device (tampons) et mémoire constante (bloc des données poussées) ; `*_scalar` vrai si tous valent 28 ; `null` si le banc ne sait pas lire le type d'un argument |
 | `air.tile_read` | oui ou non | sonde `fetch` : un argument porte `air.render_target` (lecture de la cible dans la tuile) |
 | `air.tile_function` | oui ou non | sonde `tile` : un argument porte `air.imageblock` (une fonction de tuile) |
 
@@ -222,6 +222,9 @@ Par chaîne, version et niveau, toutes les sondes ensemble :
   chaîne n'écrit pas de fonction de tuile. Ce texte est lu à la main le 2026-12-21, pour les
   versions qu'il nomme ; le passage ne le relit pas.
 - `durations.chains` : somme des temps médians.
+
+Un cas qui échoue à un tour, même tard, ne garde ni compte ni temps : `failure` dit pourquoi. Les
+autres cas continuent.
 
 Par paire de chaînes :
 

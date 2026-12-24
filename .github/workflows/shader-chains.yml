@@ -40,12 +40,8 @@ jobs:
       - uses: actions/checkout@v7
       - name: Toolchain of rust-toolchain.toml
         run: rustup toolchain install --no-self-update --profile minimal
-      - uses: Swatinem/rust-cache@v2
-        with:
-          cache-on-failure: true
-          workspaces: |
-            bench/prep-shaders-metal
-            bench/prep-memoire
+      # No cache: these two projects compile in seconds, and GitHub keeps 10 GB of caches for the whole
+      # repository, which those of develop need (issue #305).
       # The arguments of `dev.bench.check` for one project. `prep-memoire` reads its text settings
       # through the same piece of `bench/shared`.
       - name: Format, lints and tests of the bench
@@ -79,8 +75,6 @@ jobs:
         env:
           T3DD_PREP_SHADERS_METAL_SAMPLES: "2"
         run: |
-          # Set by the cache action; the bench refuses a variable that changes its build.
-          unset CARGO_INCREMENTAL
           export T3DD_PREP_SHADERS_METAL_SLANGC="$PWD/target/tools/slang/bin/slangc"
           export T3DD_PREP_SHADERS_METAL_SPIRV_CROSS="$PWD/target/tools/spirv-cross/build/spirv-cross"
           cargo run --locked --manifest-path "$BENCH/Cargo.toml" \

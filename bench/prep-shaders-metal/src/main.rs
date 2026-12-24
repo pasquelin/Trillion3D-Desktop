@@ -142,6 +142,22 @@ impl Record {
         (self.failure.is_none() && self.compilations > 1).then_some(self.library_hashes.len() == 1)
     }
 
+    /// The case does not compile, for the reason `why`: what the rounds before kept of it is
+    /// dropped, so that no count and no time of it is written.
+    fn fail(&mut self, why: String) {
+        *self = Self {
+            lines: std::mem::take(&mut self.lines),
+            failure: Some(why),
+            ..Self::default()
+        };
+    }
+
+    /// The bytes of the library when it holds every entry point: a library that lacks one is not
+    /// compared by its bytes.
+    fn whole_library_bytes(&self) -> Option<u64> {
+        self.entry_instructions.and(self.library_bytes)
+    }
+
     /// The entry points of `probe` the chain refused: those the library does not hold.
     fn refused(&self, probe: &Probe) -> Vec<&'static str> {
         probe
@@ -262,14 +278,19 @@ fn read_air(
                 read["tile_function"] = json!(air.tile_function);
             }
             Reading::Layout => {
-                let mut device = Vec::new();
-                let mut constant = Vec::new();
-                for entry in case.probe.entries {
-                    device.extend(air.pointee_bytes(entry.name, air::DEVICE_SPACE));
-                    constant.extend(air.pointee_bytes(entry.name, air::CONSTANT_SPACE));
-                }
-                let scalar = |bytes: &[u64]| {
-                    !bytes.is_empty() && bytes.iter().all(|b| *b == probes::SCALAR_SHARED_BYTES)
+                let pointed = |space| -> Option<Vec<u64>> {
+                    let entries = case.probe.entries.iter();
+                    let bytes: Option<Vec<Vec<u64>>> = entries
+                        .map(|entry| air.pointee_bytes(entry.name, space))
+                        .collect();
+                    bytes.map(|bytes| bytes.concat())
+                };
+                let (device, constant) = (pointed(air::DEVICE_SPACE), pointed(air::CONSTANT_SPACE));
+                // Null when an argument is not read: nothing is said of a layout not seen.
+                let scalar = |bytes: &Option<Vec<u64>>| {
+                    bytes
+                        .as_ref()
+                        .map(|bytes| bytes.iter().all(|b| *b == probes::SCALAR_SHARED_BYTES))
                 };
                 read["layout"] = json!({
                     "scalar_bytes": probes::SCALAR_SHARED_BYTES,
@@ -402,7 +423,7 @@ fn exact_comparisons(cases: &[Case], records: &[Record]) -> Vec<Value> {
                 json!({
                     "same_air_code": a.code_hash.zip(b.code_hash).map(|(x, y)| x == y),
                     "entry_instructions": [a.entry_instructions, b.entry_instructions],
-                    "library_bytes": [a.library_bytes, b.library_bytes],
+                    "library_bytes": [a.whole_library_bytes(), b.whole_library_bytes()],
                 }),
             )
         })
@@ -476,7 +497,7 @@ fn exact_chains(cases: &[Case], records: &[Record]) -> Vec<Value> {
             "said": chain.said,
             "compiles_every_probe": ats.iter().all(|at| records[*at].failure.is_none()),
             "refused_functions": refused,
-            "library_bytes": sum(&|r| r.library_bytes),
+            "library_bytes": sum(&Record::whole_library_bytes),
             "library_bytes_same_every_round": same_bytes.map(|same| same.iter().all(|s| *s)),
             "entry_instructions": sum(&|r| r.entry_instructions),
             "function_constants": reading("function_constants"),
@@ -577,6 +598,79 @@ fn not_measured_here() -> Vec<Value> {
     ]
 }
 
+/// Compiles every case once per round, in an order drawn from the seed, under `work_root`. A case
+/// that fails, its library or its AIR not read included, is recorded so and leaves the rounds
+/// after it: the others go on.
+fn compile_rounds(
+    s: &Settings,
+    tools: &tools::Tools,
+    cases: &[Case],
+    shaders: &Path,
+    work_root: &Path,
+) -> Vec<Record> {
+    let shown = Shown::new(shaders, work_root);
+    let mut records: Vec<Record> = cases.iter().map(|_| Record::default()).collect();
+    let mut order: Vec<usize> = (0..cases.len()).collect();
+    let mut draw = SplitMix64::labelled(s.seed, "order of the cases");
+    for round in 0..s.rounds() {
+        let kept = round >= s.warmup;
+        draw.shuffle(&mut order);
+        bench_runner::say!("round {} of {}", round + 1, s.rounds());
+        for &at in &order {
+            let case = &cases[at];
+            let record = &mut records[at];
+            if record.failure.is_some() {
+                continue;
+            }
+            let source = shaders.join(case.probe.source_file());
+            let work = work_root.join(case.name());
+            if record.lines.is_empty() {
+                record.lines = shown.lines(&case.steps(tools, &source, &work), &work);
+            }
+            if let Err(why) = compile_once(tools, case, &source, &work, &shown, record, kept) {
+                record.fail(why);
+            }
+        }
+    }
+    records
+}
+
+/// One compilation of `case`, kept in `record`: its library at every round, its AIR at the
+/// first, its times when `kept`.
+fn compile_once(
+    tools: &tools::Tools,
+    case: &Case,
+    source: &Path,
+    work: &Path,
+    shown: &Shown,
+    record: &mut Record,
+    kept: bool,
+) -> Result<(), String> {
+    let (total, by_tool) = compile(tools, case, source, work, shown, &record.lines)?;
+    let library = work.join(chains::LIBRARY_FILE);
+    let bytes =
+        fs::read(&library).map_err(|e| shown.text(&format!("{}: {e}", library.display())))?;
+    record.compilations += 1;
+    record
+        .library_hashes
+        .insert(fnv1a(bench_runner::FNV_OFFSET_BASIS, &bytes));
+    if record.air.is_none() {
+        record.library_bytes = Some(bytes.len() as u64);
+        let (air, hash, entries) =
+            read_air(tools, case, &library).map_err(|why| shown.text(&why))?;
+        record.air = Some(air);
+        record.code_hash = Some(hash);
+        record.entry_instructions = entries;
+    }
+    if kept {
+        record.times.push(total);
+        for (tool, ms) in by_tool {
+            record.tool_times.entry(tool).or_default().push(ms);
+        }
+    }
+    Ok(())
+}
+
 impl PrepShadersMetal {
     fn read_settings(&self) -> Result<&Settings, Stop> {
         bench_runner::read_before(&self.settings, bench_runner::THE_SETTINGS)
@@ -612,53 +706,7 @@ impl Bench for PrepShadersMetal {
         let cases = cases(s)?;
         let shaders: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR")).join(SHADERS_FOLDER);
         let work_root = context.raw.join(WORK_FOLDER);
-        let shown = Shown::new(&shaders, &work_root);
-        let mut records: Vec<Record> = cases.iter().map(|_| Record::default()).collect();
-        let mut order: Vec<usize> = (0..cases.len()).collect();
-        let mut draw = SplitMix64::labelled(s.seed, "order of the cases");
-        for round in 0..s.rounds() {
-            let kept = round >= s.warmup;
-            draw.shuffle(&mut order);
-            bench_runner::say!("round {} of {}", round + 1, s.rounds());
-            for &at in &order {
-                let case = &cases[at];
-                let record = &mut records[at];
-                if record.failure.is_some() {
-                    continue;
-                }
-                let source = shaders.join(case.probe.source_file());
-                let work = work_root.join(case.name());
-                if record.lines.is_empty() {
-                    record.lines = shown.lines(&case.steps(tools, &source, &work), &work);
-                }
-                match compile(tools, case, &source, &work, &shown, &record.lines) {
-                    Err(why) => record.failure = Some(why),
-                    Ok((total, by_tool)) => {
-                        let library = work.join(chains::LIBRARY_FILE);
-                        let bytes = fs::read(&library)
-                            .map_err(|e| Stop::Failed(format!("{}: {e}", library.display())))?;
-                        record.compilations += 1;
-                        record
-                            .library_hashes
-                            .insert(fnv1a(bench_runner::FNV_OFFSET_BASIS, &bytes));
-                        if record.air.is_none() {
-                            record.library_bytes = Some(bytes.len() as u64);
-                            let (air, hash, entries) =
-                                read_air(tools, case, &library).map_err(Stop::Failed)?;
-                            record.air = Some(air);
-                            record.code_hash = Some(hash);
-                            record.entry_instructions = entries;
-                        }
-                        if kept {
-                            record.times.push(total);
-                            for (tool, ms) in by_tool {
-                                record.tool_times.entry(tool).or_default().push(ms);
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let records = compile_rounds(s, tools, &cases, &shaders, &work_root);
         if work_root.exists() {
             fs::remove_dir_all(&work_root)
                 .map_err(|e| Stop::Failed(format!("{}: {e}", work_root.display())))?;
@@ -728,6 +776,61 @@ mod tests {
             json!(["material_fragment"])
         );
         assert_eq!(exact["chains"][1]["entry_instructions"], Value::Null);
+        assert_eq!(exact["chains"][0]["library_bytes"], json!(10));
+        assert_eq!(exact["chains"][1]["library_bytes"], Value::Null);
+        assert_eq!(
+            exact["comparisons"][0]["library_bytes"],
+            json!([10, Value::Null])
+        );
+    }
+
+    /// A case that fails at a later round keeps nothing of the rounds before: no count, no time.
+    #[test]
+    fn a_late_failure_keeps_no_count_and_no_time() {
+        let (cases, mut records) = two_records();
+        records[0].fail("the tool stopped".to_owned());
+        let exact = exact(&cases, &records);
+        assert_eq!(exact["chains"][0]["library_bytes"], Value::Null);
+        assert_eq!(exact["chains"][0]["entry_instructions"], Value::Null);
+        assert_eq!(exact["cases"][0]["failure"], json!("the tool stopped"));
+        let durations = durations(&cases, &records);
+        assert_eq!(
+            durations["chains"][0]["sum_of_median_compile_ms"],
+            Value::Null
+        );
+        assert_eq!(
+            durations["chains"][1]["sum_of_median_compile_ms"],
+            json!(2.0)
+        );
+    }
+
+    /// Tools that end well and write no library fail their case alone: the rounds end, and the
+    /// failure names the file by its short name.
+    #[cfg(unix)]
+    #[test]
+    fn a_library_not_written_fails_its_case_alone() {
+        let folder = TestFolder::new("prep-shaders-metal-no-library");
+        let done = PathBuf::from("/usr/bin/true");
+        let tools = tools::Tools {
+            slangc: done.clone(),
+            metal: done.clone(),
+            metallib: done,
+            ..tools::Tools::default()
+        };
+        let (cases, _) = two_records();
+        let settings = settings::read(true);
+        assert!(settings.is_ok());
+        let shaders = Path::new(env!("CARGO_MANIFEST_DIR")).join(SHADERS_FOLDER);
+        let work_root = folder.join(WORK_FOLDER);
+        if let Ok(s) = &settings {
+            let records = compile_rounds(s, &tools, &cases, &shaders, &work_root);
+            assert_eq!(records.len(), cases.len());
+            for record in &records {
+                let failure = record.failure.as_deref().unwrap_or_default();
+                assert!(failure.starts_with("work/"), "{failure}");
+                assert!(failure.contains(chains::LIBRARY_FILE), "{failure}");
+            }
+        }
     }
 
     /// One compilation says nothing of the bytes from one compilation to the next.

@@ -265,24 +265,19 @@ impl Air {
     }
 
     /// The bytes of the type each pointer argument of the function `name` points to, in the
-    /// address space `space` (`1` device, `2` constant), in the order of the arguments; a type
-    /// this reading does not know is left out.
-    pub fn pointee_bytes(&self, name: &str, space: u32) -> Vec<u64> {
-        let arguments = self
-            .signatures
-            .get(name)
-            .and_then(|line| Some(&line[line.find('(')? + 1..line.rfind(')')?]));
-        let Some(arguments) = arguments else {
-            return Vec::new();
-        };
-        let mark = format!(" addrspace({space})*");
-        top_level_items(arguments)
+    /// address space `space` (`1` device, `2` constant), in the order of the arguments; `None`
+    /// when the function has no such argument, or one whose type this reading does not know (a
+    /// pointer that does not write what it points to, `ptr`, included).
+    pub fn pointee_bytes(&self, name: &str, space: u32) -> Option<Vec<u64>> {
+        let line = self.signatures.get(name)?;
+        let arguments = &line[line.find('(')? + 1..line.rfind(')')?];
+        let mark = format!(" addrspace({space})");
+        let bytes: Vec<u64> = top_level_items(arguments)
             .iter()
-            .filter_map(|arg| {
-                let at = arg.find(&mark)?;
-                self.sized(&arg[..at]).map(|s| s.bytes)
-            })
-            .collect()
+            .filter_map(|arg| arg.split_once(&mark))
+            .map(|(ty, _)| self.sized(ty).map(|s| s.bytes))
+            .collect::<Option<_>>()?;
+        (!bytes.is_empty()).then_some(bytes)
     }
 }
 
@@ -318,8 +313,19 @@ define void @layout_main(<3 x i32> noundef %0, %struct.Shared_natural_0 addrspac
         assert_eq!(air.functions.get("layout_main"), Some(&2));
         assert!(air.function_constants);
         assert!(air.tile_read);
-        assert_eq!(air.pointee_bytes("layout_main", 1), vec![28]);
-        assert_eq!(air.pointee_bytes("layout_main", 2), vec![48]);
+        assert_eq!(air.pointee_bytes("layout_main", 1), Some(vec![28]));
+        assert_eq!(air.pointee_bytes("layout_main", 2), Some(vec![48]));
+    }
+
+    /// An argument whose type is not written says nothing of the layout, nor does a function
+    /// without such an argument.
+    #[test]
+    fn a_type_not_read_gives_no_bytes() {
+        let opaque = PRINTED.replace("%struct.Shared_natural_0 addrspace(1)*", "ptr addrspace(1)");
+        let air = read(&opaque);
+        assert_eq!(air.pointee_bytes("layout_main", 1), None);
+        assert_eq!(air.pointee_bytes("layout_main", 2), Some(vec![48]));
+        assert_eq!(air.pointee_bytes("layout_main", 3), None);
     }
 
     /// A function defined in two modules of the library counts the instructions of both.
