@@ -22,6 +22,35 @@ Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/01
 - **Choix du mainteneur (2026-12-21) :** la vitesse sur le GPU se mesure à la ligne 235 ([Shaders : Slang compilés pour Metal](../332-shaders-slang-compiles-pour-metal)), quand le moteur sait créer un pipeline. Ce banc ne la mesure pas.
 - **Choix du mainteneur (2026-12-21) :** ce banc ne choisit pas la chaîne. Les chaînes admises restent jusqu'à la ligne 235, qui mesure leur vitesse sur le GPU, puis choisit. La vitesse réelle prime.
 
+## Où en est ce banc (2026-12-24)
+
+Le banc est écrit et GitHub le contrôle. Les comptes exacts sont faits. Les durées restent à mesurer sur le Mac.
+
+| Point demandé | État |
+|---------------|------|
+| Chaînes (1), (2), (3) sur les mêmes sources | fait |
+| Fonctions refusées, octets, instructions | fait, lu sur GitHub |
+| Disposition scalaire | fait, lu sur GitHub |
+| Shaders de tuile | fait : aucune des trois chaînes n'en écrit |
+| Temps de compilation | écrit, **pas mesuré** : `bench/resultats/P3/prep-shaders-metal.json` n'existe pas |
+| Chaîne (4), par DXIL | non mesurée : attend la question 7 |
+| Couverture de rust-gpu | non mesurée : attend la question 5 |
+
+Comptes exacts, au niveau `speed`, six sondes ensemble. Source : passage GitHub 51479232625, commit `fe3bf64db`, `slangc` 2026.24, `metal` 32023.883, `spirv-cross` au commit `9386697e`. Le Mac de mesure a un autre `metal` : ses comptes peuvent différer.
+
+| Chaîne | Metal | Fonctions refusées | Octets | Instructions | Mêmes octets aux deux tours | Tampon | Bloc de données poussées |
+|--------|-------|:--:|--:|--:|:--:|--:|--:|
+| 1 | 3.1 | 0 | 39424 | 335 | **non** | 28 octets | **48 octets** |
+| 1 | 4.0 | 0 | 40680 | 336 | **non** | 28 octets | **48 octets** |
+| 2 | 3.1 | 0 | 32309 | 335 | oui | 28 octets | **48 octets** |
+| 2 | 4.0 | 0 | 32853 | 336 | oui | 28 octets | **48 octets** |
+| 3 | 3.1 | 0 | 31460 | 280 | oui | 28 octets | 28 octets |
+| 3 | 4.0 | 0 | 31556 | 281 | oui | 28 octets | 28 octets |
+
+- Les chaînes 1 et 2 donnent le même code AIR à `size` et à `speed`, pour chaque sonde. À `none`, il diffère.
+- La chaîne 1 ne donne pas toujours les mêmes octets d'une compilation à l'autre (EX-4). La cause n'est pas cherchée.
+- Moins d'instructions ne prouve pas une vitesse plus grande : la ligne 235 mesure la vitesse.
+
 ## Rapport
 
 (à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
