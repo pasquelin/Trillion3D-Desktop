@@ -47,10 +47,11 @@ mod apple {
     );
 
     /// Fixed (test): how long the menu stays open, how often the thread of the images asks the
-    /// windows meanwhile, and the longest it may take between two times.
+    /// windows meanwhile, and the longest it may take between two times: far above a pause of a machine
+    /// that others share (138 ms seen), far below the time the menu holds the main thread.
     const OPEN_FOR: Duration = Duration::from_secs(1);
     const IMAGE_EVERY: Duration = Duration::from_millis(16);
-    const IMAGE_GAP_MAX: Duration = Duration::from_millis(100);
+    const IMAGE_GAP_MAX: Duration = Duration::from_millis(300);
 
     /// The arguments of the menu asked, after the window.
     const MENU: &str = ",\"left_px\":80,\"top_px\":80,\"rows\":[\
@@ -86,8 +87,7 @@ mod apple {
         })
     }
 
-    /// The longest time between two images while the menu is open, each reading the window as an image
-    /// does.
+    /// The longest time between two images for `OPEN_FOR`, each reading the window as an image does.
     fn longest_gap(client: &WindowClient, window: WindowId) -> Duration {
         let (start, mut last, mut longest) = (Instant::now(), Instant::now(), Duration::ZERO);
         while start.elapsed() < OPEN_FOR {
@@ -102,13 +102,25 @@ mod apple {
     fn drive(client: WindowClient) -> Result<(), String> {
         let mut hosted = Hosted::new(&SYSTEM_UI, client.clone());
         let ui = system_ui(&hosted.world).ok_or("the module runs")?;
-        let window = hosted.window(WindowHeader::System);
+        let led = lead(&mut hosted, &ui, &client);
+        // A menu left open by a failure would hold the main thread, and the test, for ever.
+        if let Some(menu) = ui.waiting_context_menu() {
+            ui.close_context_menu(menu.request)
+                .map_err(|error| format!("{error:?}"))?;
+        }
+        led
+    }
 
-        open(&mut hosted, &ui, window, 1)?;
+    fn lead(hosted: &mut Hosted, ui: &SystemUi, client: &WindowClient) -> Result<(), String> {
+        let window = hosted.window(WindowHeader::System);
+        let shut = longest_gap(client, window);
+        eprintln!("the longest time between two images, the menu shut: {shut:?}");
+
+        open(hosted, ui, window, 1)?;
         // The menu holds the main thread: a bar asked now waits, the images do not.
         ui.set_app_menu(Some(bar()))
             .map_err(|error| format!("{error:?}"))?;
-        let gap = longest_gap(&client, window);
+        let gap = longest_gap(client, window);
         eprintln!("the longest time between two images, the menu open: {gap:?}");
         if ui.context_menu(1) != Some(ContextMenuState::Open) || ui.app_menu_shown() {
             return Err(
@@ -131,7 +143,7 @@ mod apple {
         })?;
         eprintln!("{}", hosted.call("system_ui.status", "{}"));
 
-        open(&mut hosted, &ui, window, 2)?;
+        open(hosted, ui, window, 2)?;
         hosted.call("system_ui.menu.simulate", "{\"request\":\"2\",\"row\":2}");
         let wanted = MenuChoice {
             from: MenuFrom::Context(2),
