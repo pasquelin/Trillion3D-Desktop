@@ -342,15 +342,11 @@ fn a_change_of_the_owner_or_a_box_of_the_system_closes_its_surfaces() {
     let (list, over) = bench.open(owner, |_| {});
     let state = bench.popups.state();
     let (under, at_px) = state.under(over, [6.0, 8.0]);
-    let corner = state.under(over, [0.0, 0.0]).1;
     drop(state);
     assert_eq!(under, owner);
-    assert_ne!(
-        corner,
-        [0.0, 0.0],
-        "the list is not at the corner of its owner"
-    );
-    assert_eq!(at_px, [corner[0] + 6.0, corner[1] + 8.0], "one scale here");
+    // The list hangs under its anchor, 10 pixels from the left of its owner, pushed down to 60 by the
+    // bar of the system.
+    assert_eq!(at_px, [16.0, 68.0]);
     let rows = vec![crate::MenuRow {
         id: 1,
         words: "Copy".into(),
