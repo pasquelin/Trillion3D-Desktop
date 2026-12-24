@@ -140,7 +140,9 @@ impl MenuEvents {
             MenuTold::Chosen(choice) => {
                 let (row, origin) = (u64::from(choice.row), choice.origin.word());
                 match choice.from {
-                    MenuFrom::Bar => self.bar_chosen.emit([row, origin, 0, 0, 0, 0]),
+                    MenuFrom::Bar => {
+                        self.bar_chosen.emit([row, origin, 0, 0, 0, 0]);
+                    }
                     MenuFrom::Context(request) => {
                         self.context_chosen.emit([request, row, origin, 0, 0, 0]);
                     }

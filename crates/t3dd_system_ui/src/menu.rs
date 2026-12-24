@@ -971,6 +971,8 @@ pub(crate) mod tests {
         std::thread::scope(|scope| {
             let waits =
                 scope.spawn(|| menus.waited(request, t3dd_base::test_support::TEST_WAIT_LIMIT));
+            // The wait is under way: it does not find the menu closed already.
+            std::thread::sleep(t3dd_base::test_support::TEST_PAUSE);
             menus.dismiss(request);
             assert_eq!(
                 waits.join().ok().flatten(),

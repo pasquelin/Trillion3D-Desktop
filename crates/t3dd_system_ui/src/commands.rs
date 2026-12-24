@@ -90,8 +90,9 @@ mod set {
         }
     }
 
-    /// The headers drawn by the interface and the menus of the system: served here or not, and what
-    /// did not go.
+    /// The headers of the interface and the menus of the system: served or not.
+    ///
+    /// Then what did not go as asked.
     #[command(name = "system_ui.status", effect = observe, scope = global, idempotent, example(args = "{}"))]
     fn system_ui_status(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Status, CommandError> {
         ctx.with_module_state::<SystemUiState, _>(|state| {
