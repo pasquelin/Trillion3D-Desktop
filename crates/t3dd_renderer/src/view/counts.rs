@@ -24,6 +24,7 @@ use crate::scene::lot::SceneLink;
 use crate::shaders::generated::CullCounts;
 use crate::view::desc::ViewOutputId;
 use crate::view::passes::{fault, names, of_rank};
+use crate::view::sections::ViewShape;
 use crate::view::table::ShownView;
 
 /// Fixed (structure): the cases of a ring for each image in flight: one for the image, one for what
@@ -130,6 +131,7 @@ pub(crate) struct ViewColor<C> {
     /// The generation of the view.
     pub(crate) generation: NonZeroU32,
     pub(crate) shown: Arc<ShownView>,
+    pub(crate) shape: ViewShape,
 }
 
 /// The counts of the views copied for the processor, their images named.
@@ -139,6 +141,21 @@ struct ReadPass {
     counts: UseToken,
     kept: UseToken,
     images: Box<[ViewColor<UseToken>]>,
+}
+
+impl ReadPass {
+    /// Names the image `image` of each view drawn; `over` when the views may rest after it.
+    fn note(&self, ctx: &PassContext<'_>, image: u64, over: bool) {
+        let facts = ctx.facts();
+        for view in self.images.iter().filter(|view| view.shape.is_drawn(facts)) {
+            if let Some(texture) = ctx.texture(view.color) {
+                view.shown.note(view.generation, texture, image);
+            }
+            if over {
+                view.shape.values.switch.note_drawn(facts.form());
+            }
+        }
+    }
 }
 
 impl PassRecord for ReadPass {
@@ -164,11 +181,6 @@ impl PassRecord for ReadPass {
             to: kept,
             to_offset: 0,
         });
-        for view in &self.images {
-            if let Some(texture) = ctx.texture(view.color) {
-                view.shown.note(view.generation, texture, image);
-            }
-        }
         let read = ctx
             .recorder()
             .read_back(&self.reader.ring, ReadSource::Buffer(from));
@@ -176,11 +188,15 @@ impl PassRecord for ReadPass {
             Ok(ticket) => {
                 // Never refused: a case of the ring was free, and the queue has as many places.
                 let _ = self.reader.asked.push(Asked { image, ticket });
+                self.note(ctx, image, true);
                 Ok(())
             }
-            // The point of service is late: the counts of this image are not read, a later one says
-            // the same.
-            Err(GpuError::ReadbackFull { .. }) => Ok(()),
+            // The point of service is late: nothing would say the card is done with this image. Its
+            // views are drawn once more, and a later one says it.
+            Err(GpuError::ReadbackFull { .. }) => {
+                self.note(ctx, image, false);
+                Ok(())
+            }
             Err(error) => Err(fault(error)),
         }
     }
@@ -208,6 +224,7 @@ pub(crate) fn declare_reading(
     );
     set.export_buffer(kept, Use::CopySource)?;
     let mut pass = set.pass(of_rank(names::READ_PASS, world));
+    pass.keeps_output();
     let counts = pass.copy_from(DeclaredResource::Buffer(counts)).token();
     let kept = pass.copy_to(DeclaredResource::Buffer(kept)).token();
     pass.full_write(kept);
@@ -221,6 +238,7 @@ pub(crate) fn declare_reading(
                 .token(),
             generation: view.generation,
             shown: view.shown,
+            shape: view.shape,
         })
         .collect();
     pass.record(Box::new(ReadPass {

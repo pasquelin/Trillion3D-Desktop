@@ -150,6 +150,12 @@ pub struct SceneLink {
     missed: AtomicBool,
     /// The number of the last image of the scene.
     images: AtomicU64,
+    /// Whether an image is still to carry something of the scene to the card.
+    carries: AtomicBool,
+    /// Raised by each image that carries something: what the scene shows is another.
+    version: AtomicU64,
+    /// The images that carried the scene and left: from there another output shows what they brought.
+    landed: AtomicU64,
 }
 
 impl SceneLink {
@@ -167,6 +173,9 @@ impl SceneLink {
             sent_before: AtomicU64::new(0),
             missed: AtomicBool::new(false),
             images: AtomicU64::new(images),
+            carries: AtomicBool::new(false),
+            version: AtomicU64::new(0),
+            landed: AtomicU64::new(0),
         }
     }
 
@@ -199,6 +208,33 @@ impl SceneLink {
     /// Whether an array has bytes to send.
     pub fn uploads(&self) -> bool {
         self.uploads.load(Ordering::Relaxed)
+    }
+
+    /// Says whether the image under way carries something of the scene to the card; the scene
+    /// shows another state then.
+    pub(crate) fn set_carries(&self, carries: bool) {
+        self.carries.store(carries, Ordering::Relaxed);
+        if carries {
+            self.version.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether an image is still to carry something of the scene to the card.
+    pub(crate) fn carries(&self) -> bool {
+        self.carries.load(Ordering::Relaxed)
+    }
+
+    /// An image that carried the scene left with everything.
+    pub(crate) fn note_landed(&self) {
+        self.landed.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The version of what the scene shows an output that carried `own` of the images landed. What
+    /// it carries itself, its own image shows; what another carries, the card has once that image
+    /// left.
+    pub(crate) fn version(&self, own: u64) -> u64 {
+        let of_others = self.landed.load(Ordering::Relaxed).wrapping_sub(own);
+        self.version.load(Ordering::Relaxed).wrapping_add(of_others)
     }
 
     /// The steps of the lot `serial` are recorded, over the arrays of `generation`.

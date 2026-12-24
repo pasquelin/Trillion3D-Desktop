@@ -6,12 +6,14 @@ use std::sync::Arc;
 
 use t3dd_gpu::{LoadAction, PipelineId, StoreAction};
 use t3dd_render_graph::{
-    BufferRead, ImageFacts, OutputExtent, PassContext, PassRecord, PassSetBuilder, ReadStage,
-    RecordFault, Stamp, TextureRead, TextureWrite,
+    BufferRead, CurrentTextures, ImageFacts, OutputExtent, PassContext, PassRecord, PassSetBuilder,
+    ReadStage, RecordFault, Stamp, TextureRead, TextureWrite,
 };
 
 use super::culling::DRAW_BYTES;
-use super::passes::{ViewPipelines, ViewValues, arguments, begin, names, of_rank, upload};
+use super::passes::{
+    ViewPipelines, ViewValues, arguments, begin, names, of_rank, stamp_of, upload,
+};
 use super::resources::ViewResources;
 use crate::shaders::generated::{RasterPush, ShadePush};
 
@@ -32,12 +34,24 @@ pub struct ViewShape {
     /// The size of its image, written in the head of each image, never past that of the output: a
     /// view that changes size keeps its targets.
     pub extent: OutputExtent,
+    /// What its passes read at an image, and whether it has one to draw.
+    pub values: Arc<ViewValues>,
+    /// Whether its passes are off while it has nothing new to show: `false` with a hook that draws
+    /// at each image.
+    pub rests: bool,
+}
+
+impl ViewShape {
+    /// Whether the view is drawn at the image `image`.
+    pub(crate) fn is_drawn(&self, image: &ImageFacts) -> bool {
+        !self.rests || self.values.switch.is_due(image.form())
+    }
 }
 
 /// The visibility buffer, by one indirect draw.
 struct RasterPass {
     pipeline: PipelineId,
-    extent: OutputExtent,
+    shape: ViewShape,
     view: ViewResources,
     scene: BufferRead,
     views: BufferRead,
@@ -48,9 +62,13 @@ struct RasterPass {
 
 impl PassRecord for RasterPass {
     fn stamp(&self, _image: &ImageFacts) -> Stamp {
-        let [width, height] = self.extent.read();
+        let [width, height] = self.shape.extent.read();
         // A side has at most 2^16 texels: never the stamp that always records.
         Stamp((u64::from(height) << SIDE_BITS) | u64::from(width))
+    }
+
+    fn due(&self, image: &ImageFacts, _current: &CurrentTextures<'_>) -> bool {
+        self.shape.is_drawn(image)
     }
 
     fn record(
@@ -60,7 +78,7 @@ impl PassRecord for RasterPass {
     ) -> Result<(), RecordFault> {
         // The draw covers the whole of its targets, larger than the image of the output.
         let target = ctx.facts().capacity();
-        let view = self.extent.read();
+        let view = self.shape.extent.read();
         let push = RasterPush {
             scene: ctx.bind(self.scene.token()).0,
             views: ctx.bind(self.views.token()).0,
@@ -92,13 +110,16 @@ pub fn declare_geometry(
     const VERTEX: ReadStage = ReadStage::Vertex;
     let mut pass = set.pass(of_rank(names::RASTER_PASS, shape.rank));
     pass.pipeline(pipelines.raster_instances);
+    if shape.rests {
+        pass.optional();
+    }
     // An empty pixel is the one whose depth stays zero: the farthest, the depth being reversed.
     let empty = LoadAction::Clear([0.0; t3dd_math::VEC4_AXES]);
     pass.color(view.visibility, empty, StoreAction::Store);
     pass.depth(view.depth, empty, StoreAction::Store, true);
     let record = RasterPass {
         pipeline: pipelines.raster_instances,
-        extent: shape.extent.clone(),
+        shape: shape.clone(),
         view: *view,
         scene: pass.storage_read_buffer(view.scene, VERTEX),
         views: pass.storage_read_buffer(view.views, VERTEX),
@@ -110,11 +131,10 @@ pub fn declare_geometry(
 }
 
 /// The plain light on the visibility buffer. It reads the light the processor writes for the image:
-/// it records at each image.
+/// it records at each image the view is drawn at.
 struct ShadePass {
     pipeline: PipelineId,
-    values: Arc<ViewValues>,
-    extent: OutputExtent,
+    shape: ViewShape,
     view: ViewResources,
     scene: BufferRead,
     views: BufferRead,
@@ -126,13 +146,17 @@ struct ShadePass {
 }
 
 impl PassRecord for ShadePass {
+    fn stamp(&self, image: &ImageFacts) -> Stamp {
+        stamp_of(self.shape.is_drawn(image))
+    }
+
     fn record(
         &self,
         ctx: &mut PassContext<'_>,
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
-        let extent = self.extent.read();
-        let [light, light_at] = upload(ctx, core::iter::once(self.values.light()))?;
+        let extent = self.shape.extent.read();
+        let [light, light_at] = upload(ctx, core::iter::once(self.shape.values.light()))?;
         let push = ShadePush {
             light,
             light_at,
@@ -162,15 +186,13 @@ pub fn declare_lighting(
     shape: &ViewShape,
     view: &ViewResources,
     pipelines: &ViewPipelines,
-    values: &Arc<ViewValues>,
 ) {
     const COMPUTE: ReadStage = ReadStage::Compute;
     let mut pass = set.pass(of_rank(names::SHADE_PASS, shape.rank));
     pass.pipeline(pipelines.shade_plain).keeps_output();
     let record = ShadePass {
         pipeline: pipelines.shade_plain,
-        values: Arc::clone(values),
-        extent: shape.extent.clone(),
+        shape: shape.clone(),
         view: *view,
         scene: pass.storage_read_buffer(view.scene, COMPUTE),
         views: pass.storage_read_buffer(view.views, COMPUTE),

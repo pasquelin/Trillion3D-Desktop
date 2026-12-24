@@ -24,6 +24,8 @@ mod rig;
 mod sealed_tests;
 #[cfg(test)]
 mod step_tests;
+#[cfg(test)]
+mod switch_tests;
 
 use core::num::NonZeroUsize;
 use std::sync::{Arc, Weak};

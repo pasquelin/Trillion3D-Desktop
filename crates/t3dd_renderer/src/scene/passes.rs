@@ -15,9 +15,9 @@ use t3dd_gpu::{
     StageMask, SyncCut,
 };
 use t3dd_render_graph::{
-    BufferRead, BufferReadWrite, DeclaredBuffer, DeclaredBufferDesc, DeclaredResource, ImageFacts,
-    ImportedBuffer, OutputOutcome, PassContext, PassRecord, PassSetBuilder, ReadStage, RecordFault,
-    Stamp, Use, UseToken,
+    BufferRead, BufferReadWrite, CurrentTextures, DeclaredBuffer, DeclaredBufferDesc,
+    DeclaredResource, ImageFacts, ImportedBuffer, OutputOutcome, PassContext, PassRecord,
+    PassSetBuilder, ReadStage, RecordFault, Stamp, Use, UseToken,
 };
 
 use crate::codes::{SCENE_NOT_ARRIVED, SCENE_NOT_THERE, SCENE_REPLACED};
@@ -28,7 +28,7 @@ use crate::scene::intake::ImagesMade;
 use crate::scene::lot::{ImageLot, SceneLink};
 use crate::scene::step_records::StepUnit;
 use crate::shaders::generated::{PlacementMove, SceneApplyPush};
-use crate::view::passes::{SAME_COMMANDS, begin, fault, grid, names, of_rank};
+use crate::view::passes::{begin, fault, grid, names, of_rank, stamp_of};
 
 /// Fixed (format): the records a group of `apply_moves` and `apply_steps` writes.
 const GROUP_RECORDS: u32 = 64;
@@ -231,11 +231,11 @@ impl PassRecord for UploadPass {
     }
 
     fn stamp(&self, _image: &ImageFacts) -> Stamp {
-        if self.link.uploads() || (self.records.is_some() && has_work(&self.link)) {
-            Stamp::ALWAYS
-        } else {
-            SAME_COMMANDS
-        }
+        stamp_of(brings(&self.link, &self.generation))
+    }
+
+    fn due(&self, _image: &ImageFacts, _current: &CurrentTextures<'_>) -> bool {
+        brings(&self.link, &self.generation)
     }
 
     fn record(
@@ -269,10 +269,17 @@ impl PassRecord for UploadPass {
     }
 }
 
-/// Whether the lot of the image has something for `scene_apply`.
-fn has_work(link: &SceneLink) -> bool {
-    // Not there: recorded, which says why.
-    link.lots.read(ImageLot::has_work).unwrap_or(true)
+/// Whether the image has something of the scene to carry to the card, or arrays its passes are not
+/// to read: recorded then, which says why. An image between the two sends nothing and applies
+/// nothing: its section of the scene is off.
+fn brings(link: &SceneLink, generation: &Generation) -> bool {
+    link.carries()
+        || link.uploads()
+        || !generation.is_readable()
+        || link
+            .lots
+            .read(|lot| lot.has_work() || lot.generation > generation.serial)
+            .unwrap_or(true)
 }
 
 /// The placements of the steps written over the last state of the instances.
@@ -364,11 +371,11 @@ impl PassRecord for ApplyPass {
 
     fn stamp(&self, _image: &ImageFacts) -> Stamp {
         // Recorded with the arrays too: it says the image carried them.
-        if self.link.uploads() || has_work(&self.link) {
-            Stamp::ALWAYS
-        } else {
-            SAME_COMMANDS
-        }
+        stamp_of(brings(&self.link, &self.generation))
+    }
+
+    fn due(&self, _image: &ImageFacts, _current: &CurrentTextures<'_>) -> bool {
+        brings(&self.link, &self.generation)
     }
 
     fn record(
@@ -455,7 +462,9 @@ pub fn declare_scene(
         (units, token)
     });
     let count = t3dd_base::saturated_u32(arrays.len());
-    pass.splittable(count + written.map_or(0, |(units, _)| units));
+    pass.splittable(count + written.map_or(0, |(units, _)| units))
+        .optional()
+        .keeps_output();
     pass.record(Box::new(UploadPass {
         link: Arc::clone(link),
         rank: Rank::next(images, outcome),
@@ -468,7 +477,9 @@ pub fn declare_scene(
     let mut pass = set.pass(named(names::SCENE_APPLY_PASS));
     pass.pipeline(pipelines.apply_moves)
         .pipeline(pipelines.apply_steps)
-        .splittable(units);
+        .splittable(units)
+        .optional()
+        .keeps_output();
     let scene = pass.storage_rw_buffer(table, COMPUTE);
     for buffer in imported.iter().skip(1).chain(core::iter::once(&waiting)) {
         pass.storage_rw_buffer(*buffer, COMPUTE);

@@ -11,6 +11,7 @@ use t3dd_gpu::{BufferRange, PipelineId};
 use t3dd_render_graph::{BufferRead, PassContext, RecordFault, RenderGraphError, Stamp};
 
 use crate::shaders::generated::{CameraBlock, PlainLight};
+use crate::view::switches::ViewSwitch;
 
 /// Fixed (standard): the most groups on one axis of a dispatch, on every card.
 pub(crate) const AXIS_GROUPS: u32 = 65_535;
@@ -18,6 +19,12 @@ pub(crate) const AXIS_GROUPS: u32 = 65_535;
 pub(crate) const BLOCK_WORDS: usize = 16;
 /// Fixed (format): the stamp of a pass whose commands follow its declaration alone.
 pub(crate) const SAME_COMMANDS: Stamp = Stamp(0);
+
+/// The stamp of a pass that records what an image brings, `due` or not: none twice alike, or none
+/// new, so that what reads its output stays off with it.
+pub(crate) const fn stamp_of(due: bool) -> Stamp {
+    if due { Stamp::ALWAYS } else { SAME_COMMANDS }
+}
 
 /// The names of the passes and of the resources of the views.
 pub(crate) mod names {
@@ -87,13 +94,16 @@ pub struct ViewPipelines {
 pub struct ViewValues {
     camera: [AtomicU32; BLOCK_WORDS],
     light: [AtomicU32; BLOCK_WORDS],
+    /// Whether the view has an image to draw.
+    pub(crate) switch: ViewSwitch,
 }
 
 impl ViewValues {
-    /// Writes the values of the image to come: the camera and the light.
-    pub fn write(&self, camera: &CameraBlock, light: &PlainLight) {
-        store(&self.camera, bytemuck::cast_ref(camera));
-        store(&self.light, bytemuck::cast_ref(light));
+    /// Writes the values of the image to come: the camera and the light. Whether one changed.
+    pub fn write(&self, camera: &CameraBlock, light: &PlainLight) -> bool {
+        let camera = store(&self.camera, bytemuck::cast_ref(camera));
+        let light = store(&self.light, bytemuck::cast_ref(light));
+        camera || light
     }
 
     /// The camera, in words.
@@ -107,11 +117,12 @@ impl ViewValues {
     }
 }
 
-/// Writes `words` in `held`. Relaxed: the nodes of the image order the writing and the readings.
-fn store(held: &[AtomicU32; BLOCK_WORDS], words: &[u32; BLOCK_WORDS]) {
-    for (held, word) in held.iter().zip(words) {
-        held.store(*word, Ordering::Relaxed);
-    }
+/// Writes `words` in `held`, and says whether one changed. Relaxed: the nodes of the image order the
+/// writing and the readings.
+fn store(held: &[AtomicU32; BLOCK_WORDS], words: &[u32; BLOCK_WORDS]) -> bool {
+    held.iter().zip(words).fold(false, |changed, (held, word)| {
+        (held.swap(*word, Ordering::Relaxed) != *word) | changed
+    })
 }
 
 /// The words of `held`.
@@ -215,8 +226,9 @@ mod tests {
         assert_ne!(of_rank(names::INSTANCES, 255), names::INSTANCES);
     }
 
-    /// The values an image writes are those its passes read. Fault to see failing: the light
-    /// written over the camera.
+    /// The values an image writes are those its passes read, and the same ones written again change
+    /// nothing. Faults to see failing: the light written over the camera; a change of the light
+    /// alone not said.
     #[test]
     fn the_values_of_an_image_are_read_back() {
         let camera = CameraBlock {
@@ -229,8 +241,10 @@ mod tests {
             ..PlainLight::default()
         };
         let values = ViewValues::default();
-        values.write(&camera, &light);
+        assert!(values.write(&camera, &light));
         assert_eq!(bytemuck::cast::<_, CameraBlock>(values.camera()), camera);
         assert_eq!(bytemuck::cast::<_, PlainLight>(values.light()), light);
+        assert!(!values.write(&camera, &light));
+        assert!(values.write(&camera, &PlainLight::default()));
     }
 }

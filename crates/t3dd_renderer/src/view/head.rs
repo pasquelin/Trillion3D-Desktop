@@ -13,11 +13,13 @@ use t3dd_present::OutputShared;
 use t3dd_render_graph::{ImageEnd, OutputExtent};
 
 use crate::helpers::card::HelperCard;
+use crate::scene::intake::left;
 use crate::shaders::generated::PlainLight;
 use crate::view::camera::{Camera, CameraPlace, Projection};
 use crate::view::desc::ViewExtent;
 use crate::view::held::newest;
 use crate::view::passes::ViewValues;
+use crate::view::switches::ViewFactWords;
 
 /// Where the cameras of a world are: found among the placements of each step by the consumer that
 /// takes it, for the views of every output.
@@ -105,19 +107,31 @@ pub(crate) struct HeadView {
 }
 
 impl HeadView {
-    /// Writes its values for an image of an output of `output` pixels.
-    fn write(&self, output: [u32; EXTENT_AXES], light: &PlainLight) {
+    /// Writes its values for an image of an output of `output` pixels, the scene at the version
+    /// `scene`, and what they change of its switch.
+    fn write(&self, output: [u32; EXTENT_AXES], light: &PlainLight, scene: u64) {
         let placed = self.window.as_ref().and_then(|window| window.view_area());
         let placed = placed.filter(|area| !area.is_empty());
         let size = placed.map_or(self.size, |area| ViewExtent::Pixels([area.w, area.h]));
         let extent = size.within(output);
+        let resized = self.extent.read() != extent;
         self.extent.write(extent);
         let camera = Camera {
             place: self.place,
             projection: self.projection,
             layers: self.layers,
         };
-        self.values.write(&camera.block(extent), light);
+        let written = self.values.write(&camera.block(extent), light);
+        let helpers = self.helpers.as_ref();
+        // Records still to send: the image that sends them draws the view.
+        let waits = helpers.is_some_and(|card| card.array().waits());
+        let facts = ViewFactWords {
+            scene,
+            helpers: helpers.map_or(0, |card| card.version()),
+        };
+        self.values
+            .switch
+            .follow(facts, written || resized || waits);
     }
 }
 
@@ -126,18 +140,39 @@ impl HeadView {
 pub(crate) struct HeadViews {
     pub(crate) views: Vec<HeadView>,
     pub(crate) light: PlainLight,
+    /// The images its output had begun before the last one whose head came here.
+    begun: u64,
+}
+
+/// What the head of an image knows of its output and of the scene, for the views.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct HeadImage<'h> {
+    /// The placements presented at the last moment.
+    pub(crate) late: &'h [TransformRecord],
+    /// The size of the output, in pixels.
+    pub(crate) output: [u32; EXTENT_AXES],
+    /// How the image before ended.
+    pub(crate) last: ImageEnd,
+    /// The version of what the scene shows this output.
+    pub(crate) scene: u64,
 }
 
 impl HeadViews {
-    /// Writes every view for an output of `output` pixels, its camera where `cameras` says, or where
-    /// `late`, presented at the last moment, does. In the head of an image: nothing allocated.
-    pub(crate) fn write(
-        &mut self,
-        cameras: Option<&WatchedCameras>,
-        late: &[TransformRecord],
-        output: [u32; EXTENT_AXES],
-    ) {
+    /// The views `views` in the light `light`, from the next image on.
+    pub(crate) fn set(&mut self, views: Vec<HeadView>, light: PlainLight) {
+        self.views = views;
+        self.light = light;
+    }
+
+    /// Writes every view for the image `image`, its camera where `cameras` says, or where a
+    /// placement presented at the last moment does; its aids; and whether it has something new to
+    /// show. In the head of an image: nothing allocated.
+    pub(crate) fn write(&mut self, cameras: Option<&WatchedCameras>, image: &HeadImage<'_>) {
+        // An image whose head did not come here is taken for one lost: drawn twice, never missed.
+        let arrived = left(image.last) == self.begun.wrapping_add(1);
+        self.begun = image.last.begun;
         for view in &mut self.views {
+            view.values.switch.settle(arrived);
             if let Some(place) = view.held.as_ref().and_then(newest) {
                 view.place = place;
             }
@@ -151,20 +186,15 @@ impl HeadViews {
                     held.instance == index && held.flags & flags::VANISHED == 0
                 };
                 if camera.is_none_or(|camera| camera.there)
-                    && let Some(record) = late.iter().rev().find(is_its_own)
+                    && let Some(record) = image.late.iter().rev().find(is_its_own)
                 {
                     view.place = CameraPlace::from(record);
                 }
             }
-            view.write(output, &self.light);
-        }
-    }
-
-    /// Writes the aids of every view, the image before having ended as `last`. In the head of an
-    /// image: nothing allocated.
-    pub(crate) fn write_helpers(&self, last: ImageEnd) {
-        for card in self.views.iter().filter_map(|view| view.helpers.as_ref()) {
-            card.write(last);
+            if let Some(card) = &view.helpers {
+                card.write(image.last);
+            }
+            view.write(image.output, &self.light, image.scene);
         }
     }
 }
@@ -180,6 +210,9 @@ mod tests {
 
     use super::*;
     use crate::shaders::generated::CameraBlock;
+
+    /// Fixed (test): the form of the graph of the images.
+    const FORM: u64 = 1;
 
     fn entity(index: u32) -> EntityHandle {
         EntityHandle::from_raw(RawHandle::new(index, NonZeroU32::MIN))
@@ -208,6 +241,27 @@ mod tests {
         }
     }
 
+    fn head_of(views: Vec<HeadView>) -> HeadViews {
+        HeadViews {
+            views,
+            ..HeadViews::default()
+        }
+    }
+
+    /// The image that follows `begun` images, all left, on an output of 200 pixels by 100.
+    fn image(late: &[TransformRecord], begun: u64) -> HeadImage<'_> {
+        HeadImage {
+            late,
+            output: [200, 100],
+            last: ImageEnd {
+                form: FORM,
+                lost: None,
+                begun,
+            },
+            scene: 0,
+        }
+    }
+
     fn camera(view: &HeadView) -> CameraBlock {
         bytemuck::cast(view.values.camera())
     }
@@ -233,17 +287,14 @@ mod tests {
         cameras.replace([told(7, Some(origin()))].into_iter());
         cameras.follow(&[record(7, 1.0), record(3, 9.0), record(7, 2.0)]);
         cameras.follow(&[record(4, 5.0)]);
-        let mut head = HeadViews {
-            views: vec![view(ViewExtent::Output)],
-            light: PlainLight::default(),
-        };
-        head.write(Some(&cameras), &[], [200, 100]);
+        let mut head = head_of(vec![view(ViewExtent::Output)]);
+        head.write(Some(&cameras), &image(&[], 0));
         assert_eq!(camera(&head.views[0]).position_high, [2.0, 0.0, 0.0]);
         assert_eq!(camera(&head.views[0]).half_width, 2.0);
-        head.write(Some(&cameras), &[record(7, 4.0)], [200, 100]);
+        head.write(Some(&cameras), &image(&[record(7, 4.0)], 1));
         assert_eq!(camera(&head.views[0]).position_high, [4.0, 0.0, 0.0]);
         // The scene held by another at this instant: the camera stays where it was.
-        head.write(None, &[], [200, 100]);
+        head.write(None, &image(&[], 2));
         assert_eq!(camera(&head.views[0]).position_high, [4.0, 0.0, 0.0]);
     }
 
@@ -256,14 +307,11 @@ mod tests {
         let window = Arc::new(OutputShared::new(id));
         let mut under = view(ViewExtent::Pixels([30, 20]));
         under.window = Some(Arc::clone(&window));
-        let mut head = HeadViews {
-            views: vec![under],
-            light: PlainLight::default(),
-        };
-        head.write(None, &[], [200, 100]);
+        let mut head = head_of(vec![under]);
+        head.write(None, &image(&[], 0));
         assert_eq!(head.views[0].extent.read(), [30, 20], "no place yet");
         t3dd_present::test_support::place_view(&window, Area::new(5, 6, 80, 40));
-        head.write(None, &[], [200, 100]);
+        head.write(None, &image(&[], 1));
         assert_eq!(head.views[0].extent.read(), [80, 40]);
         assert_eq!(camera(&head.views[0]).half_width, 2.0);
     }
@@ -276,16 +324,13 @@ mod tests {
         let mut held = view(ViewExtent::Output);
         held.entity = None;
         held.held = Some(hand.reader());
-        let mut head = HeadViews {
-            views: vec![held],
-            light: PlainLight::default(),
-        };
-        head.write(None, &[], [200, 100]);
+        let mut head = head_of(vec![held]);
+        head.write(None, &image(&[], 0));
         assert_eq!(camera(&head.views[0]).position_high, [0.0; 3]);
         for x in [1.0, 2.0, 3.0] {
             let _ = hand.push(CameraPlace::from(&record(0, x)));
         }
-        head.write(None, &[], [200, 100]);
+        head.write(None, &image(&[], 1));
         assert_eq!(camera(&head.views[0]).position_high, [3.0, 0.0, 0.0]);
     }
 
@@ -305,20 +350,17 @@ mod tests {
         );
         cameras.follow(&[record(7, 2.0), gone, record(7, 8.0)]);
         cameras.follow(&[record(7, 9.0)]);
-        let mut head = HeadViews {
-            views: vec![view(ViewExtent::Output)],
-            light: PlainLight::default(),
-        };
-        head.write(Some(&cameras), &[record(7, 5.0)], [200, 100]);
+        let mut head = head_of(vec![view(ViewExtent::Output)]);
+        head.write(Some(&cameras), &image(&[record(7, 5.0)], 0));
         assert_eq!(camera(&head.views[0]).position_high, [2.0, 0.0, 0.0]);
         assert!(!cameras.replace([told(7, None)].into_iter()));
         cameras.follow(&[record(7, 9.0)]);
-        head.write(Some(&cameras), &[], [200, 100]);
+        head.write(Some(&cameras), &image(&[], 1));
         assert_eq!(camera(&head.views[0]).position_high, [2.0, 0.0, 0.0]);
         let back = CameraPlace::from(&record(7, 3.0));
         assert!(cameras.replace([told(7, Some(back))].into_iter()));
         cameras.follow(&[record(7, 4.0)]);
-        head.write(Some(&cameras), &[], [200, 100]);
+        head.write(Some(&cameras), &image(&[], 2));
         assert_eq!(camera(&head.views[0]).position_high, [4.0, 0.0, 0.0]);
     }
 
@@ -340,7 +382,7 @@ mod tests {
     #[test]
     fn a_view_stays_within_its_output() {
         let view = view(ViewExtent::Pixels([50, 400]));
-        view.write([200, 100], &PlainLight::default());
+        view.write([200, 100], &PlainLight::default(), 0);
         assert_eq!(view.extent.read(), [50, 100]);
         assert_eq!(camera(&view).half_width, 0.5);
     }
@@ -362,5 +404,54 @@ mod tests {
         assert_eq!(place(7), Some([3.0, 0.0, 0.0]));
         assert_eq!(place(8), Some([0.0; 3]));
         assert_eq!(place(9), None);
+    }
+
+    /// A view whose facts did not change is off once its image left, and stays so for a hundred
+    /// images; each fact alone switches it on for one image: its camera, its light, its size, the
+    /// scene. An image lost, or another form of the graph, draws it again. Faults to see failing:
+    /// the light left out of the facts; an image lost taken for shown; the form not compared.
+    #[test]
+    fn a_still_view_is_off_until_a_fact_changes() {
+        /// Fixed (test): the images of a view at rest.
+        const STILL: u64 = 100;
+        const OUTPUT: [u32; EXTENT_AXES] = [200, 100];
+        let mut head = head_of(vec![view(ViewExtent::Output)]);
+        let mut begun = 0;
+        // One image: its head, whether the view is due, its passes, its end.
+        let mut draw = |head: &mut HeadViews, scene: u64, output, form: u64| {
+            let mut image = image(&[], begun);
+            (image.scene, image.output) = (scene, output);
+            head.write(None, &image);
+            begun += 1;
+            let switch = &head.views[0].values.switch;
+            let due = switch.is_due(form);
+            if due {
+                switch.note_drawn(form);
+            }
+            due
+        };
+        assert!(draw(&mut head, 1, OUTPUT, FORM), "a first image");
+        for _ in 0..STILL {
+            assert!(!draw(&mut head, 1, OUTPUT, FORM));
+        }
+        assert!(draw(&mut head, 2, OUTPUT, FORM), "the scene");
+        assert!(!draw(&mut head, 2, OUTPUT, FORM));
+        assert!(draw(&mut head, 2, [100, 100], FORM), "the size");
+        assert!(!draw(&mut head, 2, [100, 100], FORM));
+        head.light.exposure = 2.0;
+        assert!(draw(&mut head, 2, [100, 100], FORM), "the light");
+        assert!(!draw(&mut head, 2, [100, 100], FORM));
+        head.views[0].place = CameraPlace::from(&record(7, 1.0));
+        assert!(draw(&mut head, 2, [100, 100], FORM), "the camera");
+        assert!(draw(&mut head, 2, [100, 100], FORM + 1), "another form");
+        assert!(!draw(&mut head, 2, [100, 100], FORM + 1));
+        // The camera moves, and that image is lost: the next one draws it.
+        head.views[0].place = CameraPlace::from(&record(7, 2.0));
+        assert!(draw(&mut head, 2, [100, 100], FORM + 1));
+        let mut lost = image(&[], begun);
+        (lost.scene, lost.output) = (2, [100, 100]);
+        lost.last.lost = Some(t3dd_render_graph::ImageLoss::PassFault);
+        head.write(None, &lost);
+        assert!(head.views[0].values.switch.is_due(FORM + 1));
     }
 }

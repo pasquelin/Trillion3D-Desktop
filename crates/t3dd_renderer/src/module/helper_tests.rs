@@ -3,7 +3,7 @@
 
 use t3dd_base::test_support::{allocations_of, within_limit};
 use t3dd_math::{Vec3, WorldPosition};
-use t3dd_render_graph::PassDecision;
+use t3dd_render_graph::{PassDecision, SkipReason};
 
 use super::rig::{Rig, Rules};
 use crate::error::RenderError;
@@ -18,6 +18,8 @@ const SEND: &str = "render_helpers_send";
 const DRAW: &str = "render_helpers_draw";
 /// Fixed (test): the images that give every list its room.
 const WARM: u32 = 4;
+/// Fixed (test): what a pass that has nothing to do does.
+const OFF: Option<PassDecision> = Some(PassDecision::Skip(SkipReason::NotDue));
 
 /// A grid, a line, and the shaft of a handle over everything.
 fn batches() -> [HelperBatch; 3] {
@@ -91,9 +93,16 @@ fn a_view_without_an_aid_has_no_pass_for_them() {
     });
 }
 
+/// Another light, as the settings give it: the view is drawn again, its aids the same.
+fn relight(rig: &mut Rig) {
+    rig.light.exposure += 1.0;
+    rig.serve();
+}
+
 /// Batches that do not change, given again before each image or not, keep the tape of their draws and
-/// send nothing; one that changes is drawn at the next image, by the same form. Fault to see failing:
-/// the stamp of the draws that always records.
+/// send nothing while the view is drawn, and switch nothing on in a still view; one that changes is
+/// drawn at the next image, by the same form. Faults to see failing: the stamp of the draws that
+/// always records; the version of the aids left out of the facts of the view.
 #[test]
 fn unchanged_helper_batch_keeps_its_tape() {
     within_limit(|| {
@@ -102,11 +111,19 @@ fn unchanged_helper_batch_keeps_its_tape() {
         give(&rig, view, &held);
         rig.settle();
         let compiled = rig.compiled(0);
+        for turn in 0..WARM * 2 {
+            relight(&mut rig);
+            give(&rig, view, &held);
+            assert!(rig.image(0, &[]).is_some_and(ran));
+            assert_eq!(decision(&rig, SEND), OFF);
+            if turn >= WARM {
+                assert_eq!(decision(&rig, DRAW), Some(PassDecision::Reuse));
+            }
+        }
         for _ in 0..WARM {
             give(&rig, view, &held);
             assert!(rig.image(0, &[]).is_some_and(ran));
-            assert_eq!(decision(&rig, SEND), Some(PassDecision::Reuse));
-            assert_eq!(decision(&rig, DRAW), Some(PassDecision::Reuse));
+            assert_eq!([SEND, DRAW].map(|pass| decision(&rig, pass)), [OFF; 2]);
         }
         held[1].items[0].to = Vec3::Y;
         give(&rig, view, &held);
@@ -114,7 +131,7 @@ fn unchanged_helper_batch_keeps_its_tape() {
         assert_eq!(decision(&rig, SEND), Some(PassDecision::Record));
         assert_eq!(decision(&rig, DRAW), Some(PassDecision::Record));
         rig.settle();
-        assert_eq!(decision(&rig, DRAW), Some(PassDecision::Reuse));
+        assert_eq!(decision(&rig, DRAW), OFF);
         assert_eq!(rig.compiled(0), compiled, "nothing compiled");
     });
 }
@@ -135,6 +152,7 @@ fn aids_at_rest_allocate_nothing() {
                 given = views.set_helpers(view, &held);
             });
             assert_eq!((given, made), (Ok(()), 0), "turn {turn}");
+            relight(&mut rig);
             let (left, made) = rig.image_by_hand(0, &[]);
             assert!(left, "turn {turn}: recorded whole");
             if turn >= WARM {
@@ -163,7 +181,7 @@ fn aids_lost_twice_are_sent_when_they_come_back() {
         }
         rig.settle();
         assert!(rig.image(0, &[]).is_some_and(ran));
-        assert_eq!(decision(&rig, SEND), Some(PassDecision::Reuse));
+        assert_eq!(decision(&rig, SEND), OFF);
         give(&rig, view, &all);
         assert!(rig.image(0, &[]).is_some_and(ran));
         assert_eq!(decision(&rig, SEND), Some(PassDecision::Record));

@@ -34,7 +34,7 @@ use crate::scene::retry::{Retry, RetryWaits};
 use crate::scene::step_records::StepRoom;
 use crate::settings::RenderSceneSettings;
 use crate::shaders::generated::DrawDelta;
-use crate::view::head::{HeadViews, WatchedCameras};
+use crate::view::head::{HeadImage, HeadViews, WatchedCameras};
 
 /// Fixed (structure): the images whose packages the intake holds: the one being made, and the one
 /// before, whose copy is over at the next call (R2.13).
@@ -289,6 +289,11 @@ impl DeviceScene {
         self.model.sent();
         lot.clear();
         self.carried_from = None;
+        link.set_carries(false);
+        if let Some(maker) = &self.maker {
+            link.note_landed();
+            maker.images.note_landed();
+        }
     }
 
     /// Applies the steps of `feed` not applied yet, in their order, and fills the lot of the image.
@@ -402,6 +407,7 @@ impl DeviceScene {
         if (uploads || changed || lot.has_work()) && self.carried_from.is_none() {
             self.carried_from = Some(lot.serial);
         }
+        link.set_carries(self.carried_from.is_some());
     }
 
     /// The build of the mesh `work` ended. Off the image.
@@ -561,7 +567,13 @@ pub struct ImagesMade {
     /// Whether passes of the output read the scene.
     read: AtomicBool,
     begun: AtomicU64,
+    /// The last image whose passes read the scene, the one under way until it is known not to; and
+    /// the one before it.
+    reads: AtomicU64,
+    read_before: AtomicU64,
     done: AtomicU64,
+    /// The images of the output that carried the scene and left.
+    landed: AtomicU64,
     /// Whether the head of the last image reached the scene. Not before the first head: the passes of
     /// an image without one, or whose head missed it, send none of the arrays.
     followed: AtomicBool,
@@ -590,7 +602,26 @@ impl ImagesMade {
 
     /// The image `image` begins. In its head, before it reads anything of the scene.
     fn begin(&self, image: u64) {
+        let before = self.reads.swap(image, Ordering::Relaxed);
+        self.read_before.store(before, Ordering::Relaxed);
         self.begun.store(image, Ordering::Release);
+    }
+
+    /// No view of the output has an image to draw: the passes of the one under way read nothing of
+    /// the scene, and nobody will say the card is done with it. In the plan of the image.
+    pub(crate) fn note_idle(&self) {
+        let before = self.read_before.load(Ordering::Relaxed);
+        self.reads.store(before, Ordering::Relaxed);
+    }
+
+    /// An image of the output carried the scene and left.
+    fn note_landed(&self) {
+        self.landed.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The images of the output that carried the scene and left.
+    pub(crate) fn landed(&self) -> u64 {
+        self.landed.load(Ordering::Relaxed)
     }
 
     /// The last image begun.
@@ -620,10 +651,11 @@ impl ImagesMade {
         self.given.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// The last image the card is done with, when one after it is not.
+    /// The last image the card is done with, when one after it that reads the scene is not.
     fn behind(&self) -> Option<u64> {
         let done = self.done.load(Ordering::Relaxed);
-        (self.read.load(Ordering::Acquire) && done < self.begun()).then_some(done)
+        let reads = self.reads.load(Ordering::Relaxed);
+        (self.read.load(Ordering::Acquire) && done < reads).then_some(done)
     }
 
     /// Whether the card is not known to be done with an image begun.
@@ -690,11 +722,14 @@ impl IntakeOutput {
     ) {
         let link = &*shared.link;
         let write = |cameras: Option<&WatchedCameras>| {
+            let image = HeadImage {
+                late,
+                output: self.extent.read(),
+                last: self.outcome.last(),
+                scene: link.version(self.images.landed()),
+            };
             // Changed at this instant by the point of service: the values of the image before stay.
-            self.views.with(|views| {
-                views.write(cameras, late, self.extent.read());
-                views.write_helpers(self.outcome.last());
-            });
+            self.views.with(|views| views.write(cameras, &image));
         };
         // Begun whether it reaches the scene or not: its passes read it.
         let image = link.next_image();
@@ -819,5 +854,36 @@ mod tests {
         assert_eq!(done(), 3);
         moving.begin(4);
         assert_eq!(done(), 3);
+        // Its views are off: the image reads nothing.
+        moving.note_idle();
+        assert_eq!(done(), 4);
+        moving.begin(5);
+        assert_eq!(done(), 3);
+        moving.begin(6);
+        moving.note_idle();
+        assert_eq!(done(), 3, "the fifth one is not over");
+        moving.note_done(5);
+        assert_eq!(done(), 6);
+    }
+
+    /// The scene is another for every output at each image that carries something, and once more for
+    /// those that did not carry it, when that image left. Fault to see failing: the images landed
+    /// not counted, a second window left with the scene of before.
+    #[test]
+    fn an_output_sees_what_another_one_brought() {
+        let link = SceneLink::new(core::num::NonZeroUsize::MIN, 0);
+        let [carrier, other] = [ImagesMade::default(), ImagesMade::default()];
+        let seen = || [&carrier, &other].map(|output| link.version(output.landed()));
+        let before = seen();
+        link.set_carries(true);
+        let carried = seen();
+        assert!(before[0] != carried[0] && before[1] != carried[1]);
+        link.set_carries(false);
+        link.note_landed();
+        carrier.note_landed();
+        let landed = seen();
+        assert_eq!(landed[0], carried[0], "its own image showed it");
+        assert_ne!(landed[1], carried[1]);
+        assert!(!link.carries());
     }
 }

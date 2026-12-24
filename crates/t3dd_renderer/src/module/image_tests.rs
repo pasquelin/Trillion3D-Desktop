@@ -32,7 +32,7 @@ use crate::view::pane::{Pane, PaneView};
 use crate::view::resources::ViewResources;
 
 /// Fixed (test): the pass of the plain light of the first view.
-const PLAIN_LIGHT: &str = "render_shade_plain";
+pub(super) const PLAIN_LIGHT: &str = "render_shade_plain";
 /// Fixed (test): the pass that copies the records of the steps.
 const UPLOAD: &str = "render_scene_upload";
 
@@ -42,19 +42,19 @@ fn object(index: u32) -> Object {
 }
 
 /// Fills the world with `count` objects.
-fn fill(rig: &mut Rig, count: u32) {
+pub(super) fn fill(rig: &mut Rig, count: u32) {
     for index in 0..count {
         let _ = rig.add(index, object(index));
     }
 }
 
 /// Opens a view of `kind` on the output `rank`, at the origin.
-fn open(rig: &mut Rig, rank: usize, kind: ViewKind) -> ViewOutputId {
+pub(super) fn open(rig: &mut Rig, rank: usize, kind: ViewKind) -> ViewOutputId {
     rig.open_view(rank, kind, Projection::default(), CameraPlace::default())
 }
 
 /// The passes of the output `rank` whose name begins by `name`.
-fn passes(rig: &Rig, rank: usize, name: &str) -> Vec<Option<PassDecision>> {
+pub(super) fn passes(rig: &Rig, rank: usize, name: &str) -> Vec<Option<PassDecision>> {
     rig.decisions(rank)
         .into_iter()
         .filter(|(pass, _)| pass.starts_with(name))
@@ -661,8 +661,10 @@ fn the_counts_are_read_in_the_order_of_the_images() {
         let main = device.queues().native(QueueRole::Main);
         reference(&device).hold_queue(main, true);
         rig.card_held = true;
-        for _ in 0..2 {
-            assert!(rig.image(0, &[]).is_some_and(ran));
+        for turn in 1..=2 {
+            // Each of them has something to draw: a still view would count nothing.
+            let moved = rig.move_to(0, [0.0, f64::from(turn), -8.0]);
+            assert!(rig.image(0, &[moved]).is_some_and(ran));
         }
         rig.serve();
         reference(&device).hold_queue(main, false);
@@ -809,7 +811,7 @@ fn render_creates_no_pipeline_after_load() {
 }
 
 /// The realization of the reference device `device`.
-fn reference(device: &GpuDevice) -> &ReferenceDevice {
+pub(super) fn reference(device: &GpuDevice) -> &ReferenceDevice {
     device
         .realization()
         .downcast_ref::<ReferenceDevice>()
@@ -887,8 +889,10 @@ fn view_image_change_requests_a_redraw_without_dirtying_the_ui() {
         let Some(first) = rig.board.image(view) else {
             panic!("the view has an image");
         };
-        for _ in 0..3 {
-            assert!(rig.image(0, &[]).is_some_and(ran));
+        for turn in 1..=3 {
+            // A view that has nothing new to show keeps the image it has.
+            let moved = rig.move_to(0, [0.0, f64::from(turn), -8.0]);
+            assert!(rig.image(0, &[moved]).is_some_and(ran));
             rig.serve();
             assert!(!bound.serve(&rig.device, &rig.board));
         }

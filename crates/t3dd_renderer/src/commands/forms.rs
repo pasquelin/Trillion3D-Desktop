@@ -99,11 +99,15 @@ impl PathEntry {
     }
 }
 
-/// The passes recorded at each image, whatever changed.
-pub(crate) fn always_recorded() -> Vec<String> {
+/// The passes recorded at each image, whatever changed: those of the views that one of `hooks`
+/// keeps on; none without one.
+pub(crate) fn always_recorded(hooks: &SectionHooks) -> Vec<String> {
+    let kept_on = hooks.iter().any(|(_, hook)| !hook.rests());
     [names::SETUP_PASS, names::SHADE_PASS, names::READ_PASS]
+        .into_iter()
+        .filter(|_| kept_on)
         .map(|name| name.as_str().to_owned())
-        .into()
+        .collect()
 }
 
 /// An output of a window.
@@ -150,7 +154,8 @@ pub(crate) struct StatusResult {
     pub paths: Vec<PathEntry>,
     /// The outputs.
     pub outputs: Vec<DrawnOutputEntry>,
-    /// The passes recorded at each image, whatever changed.
+    /// The passes recorded at each image, whatever changed: none, unless another module draws at
+    /// each image in a view. A view that has nothing new to show records none of its passes.
     pub always_recorded: Vec<String>,
     /// The instances of the scenes.
     pub instances: u64,

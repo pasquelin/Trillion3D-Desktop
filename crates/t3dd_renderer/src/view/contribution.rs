@@ -182,12 +182,20 @@ impl Contribution<'_> {
                 .iter()
                 .map(|part| Arc::clone(&part.values))
                 .collect();
+            // A hook that draws at each image keeps its view on, and the elimination with it.
+            let rests = |part: &ShownPart| {
+                !self
+                    .hooks
+                    .iter()
+                    .any(|(id, hook)| !hook.rests() && active.contains(&(part.view, id)))
+            };
+            let all_rest = world.views.iter().all(rests);
             let culled = declare_culling(
                 &mut set,
                 table,
                 &world.cull,
                 &values,
-                &world.link.reach,
+                (&world.link.reach, all_rest.then_some(&world.images)),
                 &self.pipelines.views,
             );
             let mut images = Vec::with_capacity(world.views.len());
@@ -196,6 +204,8 @@ impl Contribution<'_> {
                     rank,
                     part: part_rank,
                     extent: part.extent.clone(),
+                    values: Arc::clone(&part.values),
+                    rests: rests(part),
                 };
                 rank += 1;
                 let resources = declare_resources(&mut set, &culled, &shape).map_err(refused)?;
@@ -208,6 +218,7 @@ impl Contribution<'_> {
                     color: resources.color,
                     generation,
                     shown: Arc::clone(&part.shown),
+                    shape,
                 });
             }
             declare_reading(
@@ -268,7 +279,7 @@ impl Contribution<'_> {
                 // Another module lights the view: nothing of the plain light is declared.
                 ViewSection::Lighting if hooks(section).next().is_none() => {
                     let views = &self.pipelines.views;
-                    declare_lighting(set, shape, resources, views, &part.values);
+                    declare_lighting(set, shape, resources, views);
                 }
                 ViewSection::Helpers => {
                     if let (Some(card), Some(pipelines)) = (&part.helpers, &self.pipelines.helpers)

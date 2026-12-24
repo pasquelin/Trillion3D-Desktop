@@ -15,4 +15,5 @@ pub mod pane;
 pub mod passes;
 pub mod resources;
 pub mod sections;
+pub(crate) mod switches;
 pub mod table;

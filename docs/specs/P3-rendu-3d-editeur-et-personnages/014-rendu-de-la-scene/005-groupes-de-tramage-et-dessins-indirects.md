@@ -254,13 +254,36 @@ mouvement avec un τ d'avant au-delà de lui.
 change pour une vue montrée. Sinon `frame.md` ne demande rien, et le rendu ne contredit jamais son
 redessin à la demande.
 
-#### Précision de réalisation des empreintes (`rendu-L1`)
+#### Précision de réalisation des empreintes et des interrupteurs (`rendu-L1`, puis `rendu-L2`)
 
-Trois passes s'enregistrent à chaque image : `render_view_setup`, `render_shade_plain` et
-`render_read_counts`. Les deux premières lisent la caméra ou la lumière ; la troisième copie les comptes.
-`render.status` les nomme (`always_recorded`). Chaque autre passe donne une empreinte de ce qu'elle
-enregistre. Quand seule la caméra bouge, ces empreintes ne changent pas. Les interrupteurs de cette
-section viennent avec `rendu-L2`.
+**Une vue qui a une image à montrer.** Trois de ses passes s'enregistrent alors toujours :
+`render_view_setup`, `render_shade_plain` et `render_read_counts`. Les deux premières lisent la caméra ou
+la lumière ; la troisième copie les comptes. Chaque autre passe donne une empreinte de ce qu'elle
+enregistre. Quand seule la caméra bouge, ces empreintes ne changent pas.
+
+**Une vue immobile.** Chaque vue a un interrupteur (`view/switches.rs`). La tête de chaque image compare
+les faits de la vue à ceux de l'image d'avant. Ces faits sont des mots du processeur :
+
+| Fait de cette section | Ce que la tête compare |
+|---|---|
+| `camera_version`, `late_version` | les 16 mots du bloc de caméra, l'entrée tardive comprise |
+| `settings_version` | les 16 mots de la lumière ; la taille de la vue ; tout autre réglage donne une nouvelle forme du graphe |
+| `scene_version`, `last_render_move_step`, `mesh_arrivals` | un compteur de la scène, levé par chaque image qui porte un pas, un placement ou un maillage |
+| les aides de la vue | la version de leurs lots, et les octets qui restent à envoyer |
+
+- Une vue est éteinte quand la dernière image partie montre déjà ces faits, dans la même forme du graphe.
+- Une image perdue ne compte pas : l'image suivante dessine à nouveau.
+- Aucun compte de la carte n'entre dans cette décision.
+- Les instances sont dessinées à la place du dernier pas. Il n'y a donc encore aucun τ à attendre.
+- La gigue n'existe pas encore. Son fait viendra avec la passe qui la lit.
+- Une scène montrée par deux sorties : la sortie qui n'a pas porté le changement dessine aussi une image
+  quand l'image de l'autre est partie.
+- La section de la scène a son interrupteur : sans rien à porter, ni envoi ni application.
+- Un crochet d'un autre module peut lire ce que le rendu ignore. Il garde donc sa vue allumée, sauf s'il
+  dit le contraire (`SectionHook::rests`).
+
+`render.status` nomme les passes qu'un tel crochet enregistre à chaque image (`always_recorded`). La liste
+est vide sans lui. Le cas de bord `render.view_latched_after_off` attend l'ensemble de verrou (`P-R2`).
 
 ### 3.18 Les dessins d'aide, hors de la scène, et l'interface (brief de P3)
 

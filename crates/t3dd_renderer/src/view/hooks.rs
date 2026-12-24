@@ -89,6 +89,14 @@ pub trait SectionHook: Send + Sync + 'static {
     /// The section.
     fn section(&self) -> ViewSection;
 
+    /// Whether what its passes write for a view stays right while the view has nothing new to show:
+    /// they read the resources of the view and the scene, nothing else that changes, and each one
+    /// that writes what leaves the graph keeps its output. The passes of the view are off then, those
+    /// of the hook with them. Not written by its author: a view with the hook is drawn at each image.
+    fn rests(&self) -> bool {
+        false
+    }
+
     /// Declares the passes of the hook for one view, in the contribution of its output. Off the
     /// image.
     ///

@@ -158,8 +158,12 @@ render.cull.read {"view": "0v1", "images": 8}
 
 A view that never drew gives the error `render.unknown_view`.
 
+A view that has nothing new to show costs nothing: while its camera, its light, its size, its aids
+and the scene stay the same, none of its passes is recorded, and its last image stays.
+
 `render.status` says the state of each pipeline, what each output draws or why it does not, and the
-passes recorded at every image. Each path says how it was decided (`policy`): `unmeasured` for now.
+passes recorded at every image (`always_recorded`, empty unless a module that adds passes to a view
+asks it). Each path says how it was decided (`policy`): `unmeasured` for now.
 `render.mesh.list` gives the meshes by pages, each with its state and,
 for one that failed, the cause.
 

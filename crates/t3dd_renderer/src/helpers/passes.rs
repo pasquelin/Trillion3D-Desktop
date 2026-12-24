@@ -7,15 +7,15 @@ use std::sync::Arc;
 use t3dd_base::ErrorCode;
 use t3dd_gpu::{DrawArgs, LoadAction, PipelineId, StoreAction};
 use t3dd_render_graph::{
-    BufferRead, DeclaredResource, ImageFacts, ImportedBuffer, OutputExtent, PassContext,
-    PassRecord, PassSetBuilder, ReadStage, RecordFault, Stamp, TextureRead, Use,
+    BufferRead, CurrentTextures, DeclaredResource, ImageFacts, ImportedBuffer, OutputExtent,
+    PassContext, PassRecord, PassSetBuilder, ReadStage, RecordFault, Stamp, TextureRead, Use,
 };
 
 use super::batch::{HelperDraw, HelperKind};
 use super::card::HelperCard;
 use crate::codes::HELPERS_NOT_ARRIVED;
 use crate::shaders::generated::HelperPush;
-use crate::view::passes::{SAME_COMMANDS, begin, fault, names, of_rank};
+use crate::view::passes::{begin, fault, names, of_rank, stamp_of};
 use crate::view::resources::ViewResources;
 use crate::view::sections::ViewShape;
 
@@ -45,11 +45,11 @@ impl PassRecord for SendPass {
     }
 
     fn stamp(&self, _image: &ImageFacts) -> Stamp {
-        if self.card.array().waits() {
-            Stamp::ALWAYS
-        } else {
-            SAME_COMMANDS
-        }
+        stamp_of(self.card.array().waits())
+    }
+
+    fn due(&self, _image: &ImageFacts, _current: &CurrentTextures<'_>) -> bool {
+        self.card.array().waits()
     }
 
     fn record(
@@ -159,13 +159,16 @@ pub(crate) fn declare_helpers(
     let items = set.import_buffer(of_rank(names::HELPER_ITEMS, shape.rank), from, read, read);
 
     let mut pass = set.pass(of_rank(names::HELPERS_SEND_PASS, shape.rank));
+    pass.optional().keeps_output();
     pass.copy_to(DeclaredResource::Buffer(items));
     pass.record(Box::new(SendPass {
         card: Arc::clone(card),
     }));
 
     let mut pass = set.pass(of_rank(names::HELPERS_PASS, shape.rank));
-    pass.pipeline(pipelines.items).pipeline(pipelines.grid);
+    pass.pipeline(pipelines.items)
+        .pipeline(pipelines.grid)
+        .keeps_output();
     pass.color(view.color, LoadAction::Load, StoreAction::Store);
     let record = DrawPass {
         card: Arc::clone(card),

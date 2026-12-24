@@ -7,8 +7,9 @@
 //! The section of the scene comes before, in the same contribution, and gives `scene`: the table of
 //! the scene stands for all the buffers it names, so that its writing and its readings are ordered.
 //!
-//! Only `view_setup` reads a camera (§3.17): it records at each image. The other passes say the
-//! stamp of what they depend on, so that the graph sends their kept tape again.
+//! Only `view_setup` reads a camera (§3.17): it records at each image that a view has to draw, and
+//! is off with everything that follows it when none has. The other passes say the stamp of what
+//! they depend on, so that the graph sends their kept tape again.
 
 use core::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
@@ -16,13 +17,15 @@ use std::sync::Arc;
 use t3dd_base::{NameKey, saturated_u32, saturated_u64};
 use t3dd_gpu::PipelineId;
 use t3dd_render_graph::{
-    BufferRead, BufferReadWrite, BufferWrite, DeclaredBuffer, DeclaredBufferDesc, ImageFacts,
-    PassContext, PassRecord, PassSetBuilder, ReadStage, RecordFault, Stamp,
+    BufferRead, BufferReadWrite, BufferWrite, CurrentTextures, DeclaredBuffer, DeclaredBufferDesc,
+    ImageFacts, PassContext, PassRecord, PassSetBuilder, ReadStage, RecordFault, Stamp,
 };
 
 use super::passes::{
-    SAME_COMMANDS, ViewPipelines, ViewValues, arguments, begin, grid, names, of_rank, upload,
+    SAME_COMMANDS, ViewPipelines, ViewValues, arguments, begin, grid, names, of_rank, stamp_of,
+    upload,
 };
+use crate::scene::intake::ImagesMade;
 use crate::shaders::generated::{CullCounts, CullInstancesPush, CullMeshletsPush, ViewSetupPush};
 
 /// Fixed (format): the slots a group of `cull_instances` tests.
@@ -108,11 +111,36 @@ pub struct CulledViews {
 struct SetupPass {
     pipeline: PipelineId,
     values: Box<[Arc<ViewValues>]>,
+    /// Told that an image draws no view; `None` when a view is drawn whatever changed.
+    rests: Option<Arc<ImagesMade>>,
     views: BufferWrite,
     counts: BufferWrite,
 }
 
+impl SetupPass {
+    /// Whether a view has an image to draw.
+    fn is_due(&self, image: &ImageFacts) -> bool {
+        self.rests.is_none()
+            || self
+                .values
+                .iter()
+                .any(|values| values.switch.is_due(image.form()))
+    }
+}
+
 impl PassRecord for SetupPass {
+    fn stamp(&self, image: &ImageFacts) -> Stamp {
+        stamp_of(self.is_due(image))
+    }
+
+    fn due(&self, image: &ImageFacts, _current: &CurrentTextures<'_>) -> bool {
+        let due = self.is_due(image);
+        if let Some(images) = self.rests.as_ref().filter(|_| !due) {
+            images.note_idle();
+        }
+        due
+    }
+
     fn record(
         &self,
         ctx: &mut PassContext<'_>,
@@ -278,14 +306,14 @@ impl PassRecord for DrawsPass {
 }
 
 /// Declares the elimination of the views of one world, after the section of the scene whose table
-/// is `scene`: `values` gives a camera per view, in the order of the parts of the buffers. Off the
-/// image.
+/// is `scene`: `values` gives a camera per view, in the order of the parts of the buffers. With
+/// `rests`, an image where no view has anything new is off, and says so there. Off the image.
 pub fn declare_culling(
     set: &mut PassSetBuilder,
     scene: DeclaredBuffer,
     shape: &CullShape,
     values: &[Arc<ViewValues>],
-    reach: &Arc<SceneReach>,
+    (reach, rests): (&Arc<SceneReach>, Option<&Arc<ImagesMade>>),
     pipelines: &ViewPipelines,
 ) -> CulledViews {
     const COMPUTE: ReadStage = ReadStage::Compute;
@@ -325,9 +353,13 @@ pub fn declare_culling(
 
     let mut pass = set.pass(named(names::SETUP_PASS));
     pass.pipeline(pipelines.view_setup);
+    if rests.is_some() {
+        pass.optional();
+    }
     let record = SetupPass {
         pipeline: pipelines.view_setup,
         values: values.into(),
+        rests: rests.cloned(),
         views: pass.storage_write_buffer(views, COMPUTE),
         counts: pass.storage_write_buffer(counts, COMPUTE),
     };

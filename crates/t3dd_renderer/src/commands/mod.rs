@@ -17,6 +17,8 @@ use crate::error::RenderError;
 use crate::state::RenderModule;
 use crate::view::desc::ViewOutputId;
 
+pub(crate) use forms::always_recorded;
+
 /// The refusal `error` of the render as a command gives it: its code, and what it says.
 fn refusal(error: RenderError) -> CommandError {
     CommandError::new(
@@ -365,7 +367,7 @@ mod set {
                     .collect(),
                 paths: PathEntry::all(),
                 outputs: report.outputs.iter().map(DrawnOutputEntry::of).collect(),
-                always_recorded: super::forms::always_recorded(),
+                always_recorded: super::always_recorded(render.hooks()),
                 instances: sum(|scene| scene.instances.into()),
                 waiting: sum(|scene| scene.waiting.into()),
                 mesh_pending: sum(|scene| scene.mesh_pending.into()),
