@@ -163,6 +163,7 @@ pub enum NotificationAuthorization {
 }
 
 impl NotificationAuthorization {
+    /// Fixed (structure): every value, in the order of its word.
     const EVERY: [Self; 4] = [Self::Unknown, Self::NotAsked, Self::Granted, Self::Denied];
 
     /// Fixed (format): its name in a command.

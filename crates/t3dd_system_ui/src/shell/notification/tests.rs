@@ -135,7 +135,7 @@ fn a_notification_waits_for_the_person_to_allow_it() {
     let other = ask(&tried.notifications, None, KEPT);
     assert_eq!(tried.turn(), ["ask 2"], "asked once, not shown yet");
     assert!(tried.notifications.asked.close(other));
-    assert_eq!(tried.turn(), ["withdraw 2"; 0]);
+    assert_eq!(tried.turn(), [""; 0]);
     tried.notifications.say_allowed(request, true);
     assert_eq!(tried.turn(), ["post 1"]);
     assert_eq!(

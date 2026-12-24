@@ -17,7 +17,8 @@ of the workspace in one go.
 | `dev.target.check` | compile crates for the phone and web targets |
 | `dev.math_api.check` | check that no public signature of the maths crate names a library it wraps |
 | `dev.math_usage.measure` | read which public elements of the maths crate each crate of the engine names |
-| `dev.notification_bundle.create`, `dev.notification_bundle.clear` | macOS: put the editor in a small application bundle signed on this machine, so that the system shows its notifications; remove it |
+| `dev.notification_bundle.create` | macOS: put the editor in a small application bundle signed on this machine, so that the system shows its notifications |
+| `dev.notification_bundle.clear` | macOS: remove that bundle |
 | `dev.hardcoded.check` | check that the code of the engine, of the tooling, of the examples and of the benches holds no value of behaviour written as a literal |
 | `dev.settings_coverage.check` | check the coverage of the settings, and write its dated report |
 | `dev.build_settings.check` | run the tests of each crate that reads a numeric build setting with its build settings at their least value, then at their most |

@@ -23,17 +23,19 @@ const FOLDER: &str = "notification-bundle";
 const STAMP: &str = "program";
 /// Fixed (format): the end of the name of an application bundle.
 const BUNDLE_EXTENSION: &str = "app";
-/// Fixed (structure): the crate of the program, and the names of its program as Cargo builds it and of
-/// the folders of the two profiles.
+/// Fixed (structure): the crate of the program.
 const PACKAGE: &str = "t3dd_editor";
+/// Fixed (structure): the name of the program, as Cargo builds it.
 const PROGRAM: &str = "t3dd-editor";
+/// Fixed (format): the folder of the programs built for delivery, as Cargo names it.
 const RELEASE: &str = "release";
+/// Fixed (format): the folder of the programs built for development, as Cargo names it.
 const DEBUG: &str = "debug";
 /// Fixed (format): the option by which the editor writes its bundle.
 const BUNDLE_OPTION: &str = "--app-bundle";
-/// Fixed (format): the program of macOS that signs, and the identity of a signature made on this machine
-/// alone, without a certificate.
+/// Fixed (structure): the program of macOS that signs.
 const SIGN_PROGRAM: &str = "/usr/bin/codesign";
+/// Fixed (format): the identity of a signature made on this machine alone, without a certificate.
 const NO_IDENTITY: &str = "-";
 
 /// The bundle, once `create` ran.
