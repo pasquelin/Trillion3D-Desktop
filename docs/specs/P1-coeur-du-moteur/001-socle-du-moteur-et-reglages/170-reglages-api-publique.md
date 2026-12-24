@@ -121,7 +121,10 @@ de la règle du réglage (`PublishedCopies::by_rule`, `sets_with_origin`).
   ancienne ni nouvelle valeur. Il suit tout changement de `Position`, la valeur restée, pour la valeur
   commune et pour chaque monde, sortie ou profil. Il prend le numéro de la passe, réservé pour lui
   quand aucune version ne part : un client le range après ce qu'il a lu avant. Le service dit au
-  registre, à chaque lot, si le sujet a un abonné (`SettingsRegistry::follow_origins`) ; sans abonné,
+  registre, à chaque lot et à chaque appel, si le sujet a un abonné
+  (`SettingsRegistry::follow_origins`, et `follow_changes` pour `setting.changed`) : un client qui
+  s'abonne pendant un lot, puis écrit, reçoit l'événement de son écriture, même appliquée dans ce lot
+  (issue #307 ; essai `a_subscriber_come_during_the_lot_hears_the_call_made_after`). Sans abonné,
   rien n'est fait (`VersionOut::origin_events` reste vide). `setting.changed` garde sa promesse : il
   part seulement quand la valeur effective change. La fenêtre des réglages de l'éditeur le suit
   (issue #22) ; essais `an_origin_moved_alone_tells_its_followers_only`,

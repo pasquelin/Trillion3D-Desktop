@@ -78,13 +78,14 @@ pub(crate) fn user_set(
     ctx: &mut ControlCtx<'_>,
 ) -> Result<Prepared, CommandError> {
     let call = ctx.site().invocation();
+    let commands = ctx.site().registry();
     let dry_run = ctx.site().dry_run();
     let outcome = ctx
         .with_module_state::<SettingsService, _>(|service| {
             let outcome = if dry_run {
                 try_write(service.registry(), args, Source::User)?
             } else {
-                write(service, call, args, Source::User)?
+                write(service, call, commands, args, Source::User)?
             };
             *result = written(service.registry(), &args.name, &outcome);
             Ok::<_, CommandError>(outcome)
@@ -106,6 +107,7 @@ pub(crate) fn user_clear(
     ctx: &mut ControlCtx<'_>,
 ) -> Result<Prepared, CommandError> {
     let call = ctx.site().invocation();
+    let commands = ctx.site().registry();
     let dry_run = ctx.site().dry_run();
     let said;
     (*result, said) = ctx
@@ -122,7 +124,7 @@ pub(crate) fn user_clear(
                 };
                 return Ok((cleared, Said::default()));
             }
-            clear(service, call, args, Source::User)
+            clear(service, call, commands, args, Source::User)
         })
         .map_err(|_| no_service())??;
     for code in said.codes() {
@@ -143,6 +145,7 @@ pub(crate) fn user_create(
     ctx: &mut ControlCtx<'_>,
 ) -> Result<Prepared, CommandError> {
     let call = ctx.site().invocation();
+    let commands = ctx.site().registry();
     let dry_run = ctx.site().dry_run();
     let id = UserProfileId(name_key(&args.profile)?);
     *result = ctx
@@ -162,15 +165,19 @@ pub(crate) fn user_create(
                 });
             }
             let posed = service
-                .create_user(call, id)
+                .create_user(call, commands, id)
                 .map_err(|error| failure(codes::USER_PROFILE_EXISTS, error.to_string()))?;
             if args.from_platform == Some(false) {
                 for (key, _) in &posed {
                     let target = format!("{}{}", service.registry().name(*key), Address::User(id));
                     // Its answer keeps no place for a refusal: a note of the lot.
-                    if let Some(cleared) =
-                        clear_one(service, call, target.into_boxed_str(), Source::User)
-                    {
+                    if let Some(cleared) = clear_one(
+                        service,
+                        call,
+                        commands,
+                        target.into_boxed_str(),
+                        Source::User,
+                    ) {
                         service.note_refused(&cleared.refused);
                     }
                 }
@@ -205,6 +212,7 @@ pub(crate) fn save_to_user(
     ctx: &mut ControlCtx<'_>,
 ) -> Result<Prepared, CommandError> {
     let call = ctx.site().invocation();
+    let commands = ctx.site().registry();
     let dry_run = ctx.site().dry_run();
     let saved = ctx
         .with_module_state::<SettingsService, _>(|service| {
@@ -245,7 +253,7 @@ pub(crate) fn save_to_user(
             let mut refused_keys: std::collections::HashSet<crate::index::SettingKey> =
                 std::collections::HashSet::new();
             for (name, request) in requests {
-                match service.apply_call(call, SettingsEntry::Write(request)) {
+                match service.apply_call(call, commands, SettingsEntry::Write(request)) {
                     ReplyOutcome::Written(Ok(outcome)) => {
                         if outcome.status == WriteStatus::Done {
                             saved += 1;
@@ -261,7 +269,7 @@ pub(crate) fn save_to_user(
                     _ => return Err(internal()),
                 }
                 if !args.keep_in_session
-                    && let Some(cleared) = clear_one(service, call, name, Source::Session)
+                    && let Some(cleared) = clear_one(service, call, commands, name, Source::Session)
                 {
                     refused_keys
                         .extend(cleared.refused.iter().filter_map(|(_, _, error)| error.key));
@@ -695,9 +703,10 @@ pub(crate) fn user_remove_apply(
         return Ok(JobStep::Done);
     }
     let removed = ctx.job_outcome() == JobState::Finished;
+    let commands = ctx.site().registry();
     ctx.with_module_state::<SettingsService, _>(|service| {
         if removed {
-            service.remove_user(removal.profile);
+            service.remove_user(commands, removal.profile);
         } else {
             service.release_user_file(Some(removal.profile));
         }
