@@ -13182,11 +13182,10 @@ impl App {
         if let Some(running) = self.running.as_mut()
             && !running.woken
             && running.host.calls_waiting()
+            && running.boundary(turn) > 0
         {
-            if running.boundary(turn) > 0 {
-                closing::settle(&mut running.closing_turn(turn));
-                running.woken = true;
-            }
+            closing::settle(&mut running.closing_turn(turn));
+            running.woken = true;
         }
 
         // The windows asked at an event, where none is made.
