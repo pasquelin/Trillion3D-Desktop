@@ -48,9 +48,14 @@ Comptes exacts, au niveau `speed`, six sondes ensemble. Source : passage GitHub 
 | 3 | 4.0 | 0 | 31556 | 281 | oui | 28 octets | 28 octets |
 
 - Les chaînes 1 et 2 donnent le même code AIR à `size` et à `speed`, pour chaque sonde. À `none`, il diffère.
-- La chaîne 1 ne donne pas toujours les mêmes octets d'une compilation à l'autre (EX-4). La cause n'est pas cherchée.
+- La chaîne 1 ne donne pas toujours les mêmes octets d'une compilation à l'autre (EX-4). La cause n'est pas cherchée : issue #324.
 - Moins d'instructions ne prouve pas une vitesse plus grande : la ligne 235 mesure la vitesse.
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+Lot `bench-prep-shaders-metal`, fusionné le 2026-12-24. La spec n'est pas finie : la mesure des durées sur le Mac manque, et la ligne 234 reste au plan.
+
+- **Relecture complète** : faite par un agent neuf, trois tours, le dernier sans défaut réel.
+- **Conformité** : faite par un autre agent neuf. Le code tient la spec.
+- **Contrôles** : GitHub vert sur macOS et Linux (passage 51525037628), et `shader chains` vert (passage 51525037617), tête `a3f1cb68e`.
+- **Reste** : la mesure sur le Mac, d'environ 15 minutes ; la cause des octets qui changent sous la chaîne 1 (issue #324) ; la chaîne 4 et rust-gpu, après les questions 7 et 5.

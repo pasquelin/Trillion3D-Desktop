@@ -19,6 +19,8 @@ Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/01
 
 - Le banc de la ligne 234 (spec 324) compare les chaînes admises sans GPU : temps de compilation, AIR, instructions, disposition des données, shaders de tuile.
 - **Choix du mainteneur (2026-12-21) :** ce lot mesure la vitesse sur le GPU de chaque chaîne admise, sur les mêmes shaders, puis choisit la chaîne. Les perdantes sont retirées après ce choix. La vitesse réelle prime.
+- **Deux faits du banc à peser :** la chaîne 1 ne redonne pas toujours les mêmes octets (EX-4, issue #324) ; les chaînes 1 et 2 donnent 48 octets au bloc de données poussées, et la chaîne 3 en donne 28.
+- La chaîne 4 n'est pas mesurée. Elle attend la question 7.
 
 ## Rapport
 

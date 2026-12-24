@@ -32,8 +32,8 @@ Index : [Sommaire et validation](001-shaders-et-pipelines-sommaire-et-validation
 
 ### 13.3 Ce qui n'a pas pu être vérifié
 
-- Que les constantes de spécialisation de Slang deviennent des constantes de fonction de Metal, la
-  disposition scalaire et les shaders de tuile sous chaque chaîne de Metal : B-GPU-8.
+- Sous la chaîne 4 de Metal seulement (question 7) : les constantes de fonction, la disposition
+  scalaire et les shaders de tuile. B-GPU-8 les a lus pour les chaînes 1, 2 et 3 (spec 324).
 - Le billet de l'app de référence du 2025-02-04, lu par extraits.
 - La sortie exacte de la réflexion JSON de Slang sur l'usage des champs par étage. **Vérifié en
   partie** le 2026-12-14 (`slangc` 2026.24, essai local) : elle donne décalages, tailles, liaisons et
