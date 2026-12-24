@@ -52,15 +52,15 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 2. **La table est plate.** Chaque ligne nomme le menu qui la porte (`under`). Elle sert la barre et le clic droit. Ses sortes : action, coche, trait, titre de groupe, menu, menu « Fenêtre », menu « Aide ».
 3. **La table est donnée entière à chaque changement.** Les mêmes lignes dans le même ordre s'écrivent sur place : un menu ouvert ne se ferme pas. Une autre forme, ou un autre raccourci, refait la barre : `muda` ne retire jamais un raccourci d'une ligne déjà faite.
 4. **La coche montrée est celle de la table.** Le système coche une ligne de lui-même au clic : le service remet la coche de la table.
-5. **La barre d'avant revient** quand la table est retirée ou le module éteint. Si un autre propriétaire a mis la sienne entre-temps, elle reste.
+5. **La barre d'avant revient** quand la table est retirée ou le module éteint. Si un autre propriétaire a mis la sienne entre-temps, elle reste. Une nouvelle table remontre alors la nôtre, et rend plus tard celle de ce propriétaire.
 6. **Un seul menu du clic droit à la fois.** Un nouveau ferme celui d'avant, dit « fermé sans choix ».
 7. **Le choix arrive par deux voies** : une file bornée que lit l'interface (`next_menu_choice`), et un événement. L'anneau d'entrée du fil principal (`entrees-porte`) n'existe pas encore : le choix y passera quand il existera.
 8. **L'origine** dit une personne ou une commande. Une commande choisit une ligne par `system_ui.menu.simulate`. Une ligne grisée est refusée, comme à une personne.
-9. **Les images des lignes** se donnent en Rust seulement. Une commande ne les porte pas.
+9. **Les images des lignes** se donnent en Rust seulement. Une commande ne les porte pas. Une image dont les pixels ne remplissent pas le carré est refusée.
 10. **Le temps du fil principal** est dit par `system_ui.status` (`context_menu_held_ms`), et non par `window.main_busy_ms` (14.7) : cette mesure n'existe pas, et le module `window` appartient à un autre lot.
 11. **Le réglage `system_ui.app_menu.layout`** (14.8) n'est pas déclaré : il ne sert que Windows et Linux, et attend la question 13.
 12. **Aucun `unsafe` neuf.** `muda` ouvre un menu en un point par un appel `unsafe`. Le service reprend donc le menu à AppKit : il le pose comme barre, le relit, puis remet la barre d'avant, dans le même tour. AppKit l'ouvre ensuite par un appel sûr.
-13. **Le menu reste sur l'écran** : son coin est ramené dans la partie visible.
+13. **Le menu reste sur l'écran** qui contient le point demandé : son coin est ramené dans la partie visible.
 14. **Ouvre le menu au relâcher du bouton.** Le menu du système prend tous les gestes de la souris. Ouvert à l'appui, il garde le relâcher, et l'interface croit le bouton tenu.
 15. **Après un menu, la boucle fait un tour de plus.** La bibliothèque des fenêtres perd les réveils envoyés pendant que le menu est ouvert.
 16. **Limite : un seul lecteur des clics par processus.** `muda` donne tous les clics à un seul endroit. L'éditeur pose le sien : dans l'éditeur, les clics de ces menus vont chez lui jusqu'à la spec 358.
@@ -92,11 +92,21 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 | 5. Windows et Linux | tenu : tout compile, essai `menus_answer_on_every_system` |
 | 6. Passe en fenêtre vraie | non faite : elle attend l'accord du mainteneur |
 
-**Contrôle par GitHub** (2026-12-24, tête `53cdc0eef`, `develop` compris) : Linux et macOS verts (passage 51547008726) ; Linux, macOS et Windows verts (passage 51547015447).
+**Contrôle par GitHub avant la relecture** (2026-12-24, tête `53cdc0eef`, `develop` compris) : Linux et macOS verts (passage 51547008726) ; Linux, macOS et Windows verts (passage 51547015447).
 
-**Fautes vues rouges** (passages 51531873573 et 51547023893, branche jamais fusionnée) : les dix-huit essais neufs qui tournent sans fenêtre, et `system_ui_off_costs_nothing`, étendu aux menus. Deux essais d'attente (`a_wait_ends_with_the_menu_and_says_pending_at_its_end` et `a_menu_of_the_right_click_is_awaited_by_a_command`) dépendent du rythme des fils : leur faute est restée verte dans une partie des passages.
+**Fautes vues rouges** (passages 51531873573 et 51547023893, branche jamais fusionnée) : les dix-huit essais neufs qui tournent sans fenêtre, et `system_ui_off_costs_nothing`, étendu aux menus. Les fautes des corrections de la relecture aussi, dans `tests/system_menus.rs` et les essais de la crate (passages 51568406029 et 51577724672). L'attente se prouve maintenant sans dépendre du rythme des fils, par `a_wait_ends_with_the_menu_and_says_pending_at_its_end` et `a_command_waits_until_the_menu_closes`. Le second est neuf et tourne sur tous les systèmes. `a_menu_of_the_right_click_is_awaited_by_a_command` garde le chemin complet, de la demande à la réponse.
 
 **Ce que les essais ont fait corriger** : `muda` ne retire jamais un raccourci d'une ligne déjà faite. Un raccourci changé refait donc la barre.
+
+**Ce que la relecture a fait corriger** :
+
+- Un raccourci sans signe dans le système (`Meta+CapsLock`) refusait toute la barre. La ligne se montre maintenant sans raccourci.
+- `app_menu_shown` restait vrai après l'arrêt, et pour une table demandée mais pas encore montrée.
+- Avec `answers_kept` à 1, la réponse du menu d'avant se perdait.
+- Un menu près du bord entre deux écrans changeait d'écran.
+- Une image vide ou incomplète n'était pas refusée.
+- La barre d'un autre propriétaire cachait nos tables suivantes. L'ancien menu « Fenêtre » ou « Aide » restait inscrit dans AppKit.
+- Les essais d'attente ferment maintenant le menu seulement quand l'attente dort.
 
 ### L'essai à faire dans une vraie fenêtre
 
@@ -107,5 +117,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 5. Choisis une ligne à la souris, puis une autre au clavier. Vérifie que `system_ui.context_menu.wait` rend la bonne ligne.
 6. Ouvre un menu près du bord bas et du bord droit. Vérifie qu'il reste entier à l'écran.
 7. Montre une barre par `system_ui.app_menu.set`. Vérifie « Fenêtre », « Aide », un raccourci et une coche, puis rends la barre.
+8. Grise un menu dont une ligne active a un raccourci. Vérifie que ce raccourci ne choisit rien.
+9. Avec deux écrans, pose la fenêtre à cheval. Vérifie que le menu s'ouvre sous le pointeur, de chaque côté.
 
-**Reste** : la passe en fenêtre vraie ; les parts Windows et Linux (question 13) ; l'emploi par l'éditeur (spec 358) ; la relecture complète avant la fusion.
+**Reste** : la passe en fenêtre vraie ; les parts Windows et Linux (question 13) ; l'emploi par l'éditeur (spec 358).
