@@ -56,51 +56,51 @@ En bref :
 
 ## Rapport
 
-**Auteur, 2026-12-24. À relire par un relecteur neuf.** Le code de la spec était déjà dans `develop`. Il manquait des preuves, pas du comportement.
+**Auteur, 2026-12-24. Relu par un relecteur neuf le même jour.** Le code de la spec était déjà dans `develop`. Il manquait des preuves, pas du comportement.
 
 ### Ce que ce passage ajoute
 
-- Trois essais, pour trois cas de la spec qu’aucun essai ne montrait : l’appareil parti puis revenu, la période de l’écran donnée au graphe, la copie éteinte par commande.
+- Quatre essais, pour quatre cas de la spec qu’aucun essai ne montrait : l’appareil parti puis revenu, l’appareil remplacé par un autre, la période de l’écran donnée au graphe, la copie éteinte par commande.
 - La preuve que chaque faute de P1.18 rend son essai rouge, pour les essais de la fenêtre. Leur commentaire dit maintenant « seen failing ».
 - La mesure du poids du module (R1.43).
-- Le comportement livré ne change pas. `OutputImage::timing_images` devient publique, pour l’essai de la période.
+- Le comportement livré ne change pas, ni l’interface publique. `t3dd_render_graph::test_support::timing_images` sert l’essai de la période : elle n’existe que sous l’option des essais.
 
 ### Les points
 
 | Point | État | Ce qu’il demande | Code | Essai qui le prouve |
 |---|---|---|---|---|
-| P1.1 | tenu | une sortie du graphe par fenêtre ; l’ancienne chaîne a disparu | `graph.rs:410` `graph.rs:543` | `the_window_draws_through_the_render_graph` (stage_tests.rs:3084) : octets de l’image, nom de la sortie, une seule passe |
+| P1.1 | tenu | une sortie du graphe par fenêtre ; l’ancienne chaîne a disparu | `graph.rs:410` `graph.rs:543` | `the_window_draws_through_the_render_graph` (stage_tests.rs:3182) : octets de l’image, nom de la sortie, une seule passe |
 | P1.2 | tenu | types publics de la sortie et de la texture courante | `output.rs:237` `current.rs:84` | le même, et `a_new_texture_shown_is_read_at_the_next_image` (graphs_tests.rs:3167) |
-| P1.3 | tenu | partage des rôles : `present` dépose, le conducteur échange | `graph.rs:631` `module.rs:1247` | `a_form_that_loses_its_images_gives_way_to_the_one_before` (stage_tests.rs:3383) |
-| P1.4 | tenu | ordre des nœuds d’une image | `nodes.rs:1775` `graph.rs:104` | `image_nodes_in_gpu_order` (stage_tests.rs:3140) |
-| P1.5 | tenu | la copie est une passe facultative | `graph.rs:350` | `a_redraw_asked_by_the_system_copies_nothing` (stage_tests.rs:3210) |
-| P1.6 | tenu | deux textures courantes, contrôle du format | `stage.rs:323` `nodes.rs:752` | `an_image_of_another_format_is_not_copied` (stage_tests.rs:3286), `a_current_texture_that_changes_allocates_nothing` (nodes_tests.rs:1613) |
-| P1.7 | tenu ; deux cas n’avaient aucun essai | taille, format, écran, appareil, fenêtre cachée, module rechargé | `module.rs:923` `module.rs:1275` | `a_window_resized_compiles_nothing` (stage_tests.rs:3185), `a_hidden_window_takes_its_form_and_proves_it_on_return` (stage_tests.rs:3814), `module_reload_recompiles_in_place` (stage_tests.rs:3863) ; **ajoutés** : `a_device_gone_closes_the_outputs_and_the_next_opens_them` (stage_tests.rs:1653), `the_period_of_the_display_sizes_the_ring_of_the_times` (stage_tests.rs:2038) |
+| P1.3 | tenu | partage des rôles : `present` dépose, le conducteur échange | `graph.rs:631` `module.rs:1272` | `a_form_that_loses_its_images_gives_way_to_the_one_before` (stage_tests.rs:3487) |
+| P1.4 | tenu | ordre des nœuds d’une image | `nodes.rs:1774` `graph.rs:104` | `image_nodes_in_gpu_order` (stage_tests.rs:3238) |
+| P1.5 | tenu | la copie est une passe facultative | `graph.rs:350` | `a_redraw_asked_by_the_system_copies_nothing` (stage_tests.rs:3308) |
+| P1.6 | tenu | deux textures courantes, contrôle du format | `stage.rs:323` `nodes.rs:751` | `an_image_of_another_format_is_not_copied` (stage_tests.rs:3390), `a_current_texture_that_changes_allocates_nothing` (nodes_tests.rs:1613) |
+| P1.7 | tenu ; trois cas n’avaient aucun essai | taille, format, écran, appareil, fenêtre cachée, module rechargé | `module.rs:948` `module.rs:1300` | `a_window_resized_compiles_nothing` (stage_tests.rs:3283), `a_hidden_window_takes_its_form_and_proves_it_on_return` (stage_tests.rs:3918), `module_reload_recompiles_in_place` (stage_tests.rs:3967) ; **ajoutés** : `a_device_gone_closes_the_outputs_and_the_next_opens_them` (stage_tests.rs:1702), `a_device_replaced_takes_the_outputs_to_the_next` (stage_tests.rs:1736), `the_period_of_the_display_sizes_the_ring_of_the_times` (stage_tests.rs:2136) |
 | P1.8 | tenu | perte d’une image, essai d’une forme, retour à celle d’avant | `stage.rs:1249` `graph.rs:719` `graphs.rs:1588` | les essais de P1.18 sur les pertes, tous vus rouges |
 | P1.9 | tenu | les objets restent jusqu’à la première image de la forme neuve | `graphs.rs:1512` | `the_objects_of_a_form_stay_until_the_new_one_draws` (graphs_tests.rs:1022), `four_forms_at_most_for_one_window` (graphs_tests.rs:3323) |
-| P1.10 | tenu | aucune allocation, aucune attente par image | `stage.rs:1106` `current.rs:113` | `the_image_path_of_the_conductor_allocates_nothing` (tests.rs:1289), `resize_never_waits_for_gpu_idle` (stage_tests.rs:2417) |
-| P1.11 | tenu ; la copie éteinte n’avait aucun essai sur une fenêtre | état et événements dans les commandes | `graph.rs:778` | `the_window_draws_through_the_render_graph` (stage_tests.rs:3084), `the_example_takes_the_render_graph` (tests.rs:580) ; **ajouté** : `a_copy_switched_off_keeps_the_image_of_the_window` (stage_tests.rs:3242) |
+| P1.10 | tenu | aucune allocation, aucune attente par image | `stage.rs:1106` `current.rs:113` | `the_image_path_of_the_conductor_allocates_nothing` (tests.rs:1289), `resize_never_waits_for_gpu_idle` (stage_tests.rs:2515) |
+| P1.11 | tenu ; la copie éteinte n’avait aucun essai sur une fenêtre | état et événements dans les commandes | `graph.rs:778` | `the_window_draws_through_the_render_graph` (stage_tests.rs:3182), `the_example_takes_the_render_graph` (tests.rs:580) ; **ajouté** : `a_copy_switched_off_keeps_the_image_of_the_window` (stage_tests.rs:3340) |
 | P1.12 | tenu | un seul réglage neuf ; l’éditeur le montre par le module | `settings.rs`, ensemble `render_graph.trial` ; `engine_host.rs` de l’éditeur, lu seulement | liste `declared-names.txt` de l’éditeur, ligne `render_graph.trial.lost_images` |
 | P1.13 | sans code | état de l’art | — | relu, non revérifié sur internet |
 | P1.14 | en partie | C-10 et C-11 prouvés ; le coût de la première compilation n’est pas mesuré | `graphs.rs:2098` | mêmes essais que P1.7 et P1.8 ; le seuil du graphe immobile revient au lot `graphe-banc` |
-| P1.15 | tenu | D1 à D16 | voir les lignes ci-dessus | `a_fault_on_one_window_leaves_the_other_running` (stage_tests.rs:3901), `present_off_costs_nothing` (stage_tests.rs:1688) ; les lignes « revue » restent au relecteur |
+| P1.15 | tenu | D1 à D16 | voir les lignes ci-dessus | `a_fault_on_one_window_leaves_the_other_running` (stage_tests.rs:4005), `present_off_costs_nothing` (stage_tests.rs:1786) ; les lignes « revue » (D1, D5, D6, D7, D13) : relues dans `graph.rs`, `stage.rs` et `module.rs`, tenues |
 | P1.16 | sans code | solutions écartées | — | aucune n’est dans le code |
 | P1.17 | tenu | les fichiers des deux temps ; `requires = ["gpu", "render_graph"]` | `crates/t3dd_present/Cargo.toml` | `the_example_takes_the_render_graph` (tests.rs:580) : sans le module, le moteur refuse de partir |
-| P1.18 | tenu | tous les essais nommés existent, et chaque faute est vue rouge | voir plus bas | voir « Les fautes » |
-| P1.19 | en partie | critère de fin | voir « Le critère de fin » | il manque l’écran réel, la relecture et la conformité |
+| P1.18 | tenu | tous les essais nommés existent, et chaque faute de la fenêtre est vue rouge | voir plus bas | voir « Les fautes » |
+| P1.19 | en partie | critère de fin | voir « Le critère de fin » | il manque l’écran réel, le contrôle complet et la conformité |
 | P1.20 | ouvert, comme la spec le dit | marge de bord, verrou, machines Vulkan et Direct3D 12 | `graph.rs:85` | attend `presentation-L4` et ces machines |
 | R5.1 | tenu | importation courante | `current.rs:84` | `a_new_texture_shown_is_read_at_the_next_image` (graphs_tests.rs:3167), `the_output_enters_its_first_image_without_content` (nodes_tests.rs:1685), `a_shader_read_of_a_current_texture_is_refused` (tests.rs:1667) |
 | R5.2 | tenu | une passe dit si elle est due | `record.rs:104` | `a_pass_not_due_is_skipped` (image_tests.rs:517) |
-| R5.3 | tenu | les crochets reçoivent l’image de la forme | `output.rs:469` | `image_nodes_in_gpu_order` (stage_tests.rs:3140), `an_import_holds_its_content_once_written_or_unchanged` (nodes_tests.rs:1982) |
+| R5.3 | tenu | les crochets reçoivent l’image de la forme | `output.rs:469` | `image_nodes_in_gpu_order` (stage_tests.rs:3238), `an_import_holds_its_content_once_written_or_unchanged` (nodes_tests.rs:1982) |
 | R5.4 | tenu | résultat d’une image, par sortie | `output.rs:101` | `a_passing_loss_never_rejects_a_form` (graphs_tests.rs:3285), `an_image_lost_is_recorded_again` (nodes_tests.rs:1959) |
 | R5.5 | tenu | le propriétaire est réveillé | `graphs.rs:2278` | `the_owner_is_asked_when_there_is_something_for_it` (graphs_tests.rs:3453), `a_compilation_without_a_form_is_said_to_the_owner` (graphs_tests.rs:3485) |
 | R5.6 | tenu | formes tenues, essai, rejet | `graphs.rs:1444` `graphs.rs:1588` | `a_rejected_form_is_not_compiled_again_by_itself` (graphs_tests.rs:3204), `a_form_not_on_trial_is_never_rejected` (graphs_tests.rs:3602) |
-| R5.7 | tenu | capacité sans borne d’une forme sans ressource relative | `graphs.rs:2098` | `a_window_resized_compiles_nothing` (stage_tests.rs:3185) |
-| R5.8 | tenu ; rien ne prouvait que `present` donne la période | anneau des temps | `graphs.rs:1667` `graphs.rs:1682` | `the_ring_of_the_times_follows_the_fastest_output` (graphs_tests.rs:3417) ; **ajouté** : `the_period_of_the_display_sizes_the_ring_of_the_times` (stage_tests.rs:2038) |
+| R5.7 | tenu | capacité sans borne d’une forme sans ressource relative | `graphs.rs:2098` | `a_window_resized_compiles_nothing` (stage_tests.rs:3283) |
+| R5.8 | tenu ; rien ne prouvait que `present` donne la période | anneau des temps | `graphs.rs:1667` `graphs.rs:1682` | `the_ring_of_the_times_follows_the_fastest_output` (graphs_tests.rs:3417) ; **ajouté** : `the_period_of_the_display_sizes_the_ring_of_the_times` (stage_tests.rs:2136) |
 | R5.9 | tenu | un réservoir appartient à une porte | `graphs.rs:2868` | `an_arena_of_a_dead_device_is_never_used_again` (graphs_tests.rs:3368), `two_outputs_ask_their_own_device` (graphs_tests.rs:4263) |
-| R5.10 | tenu | commandes, événement, codes | `commands.rs` du graphe | `a_form_that_loses_its_images_gives_way_to_the_one_before` (stage_tests.rs:3383) : `render_graph.form_rejected` entendu |
+| R5.10 | tenu | commandes, événement, codes | `commands.rs` du graphe | `a_form_that_loses_its_images_gives_way_to_the_one_before` (stage_tests.rs:3487) : `render_graph.form_rejected` entendu |
 | R5.11 | tenu | G6 ne retient pas ce lot | — | aucun code à écrire |
-| R5.12 | tenu | précisions du temps 1 | `nodes.rs:1397` | `a_texture_replaced_during_the_image_blames_no_form` (nodes_tests.rs:1932) |
+| R5.12 | tenu | précisions du temps 1 | `nodes.rs:1396` | `a_texture_replaced_during_the_image_blames_no_form` (nodes_tests.rs:1932) |
 
 `stage_tests.rs`, `tests.rs`, `stage.rs`, `module.rs` et `graph.rs` sont dans `crates/t3dd_present/src`. `graphs.rs`, `nodes.rs`, `output.rs`, `current.rs`, `record.rs` et leurs essais sont dans `crates/t3dd_render_graph/src`.
 
@@ -123,7 +123,8 @@ Une branche à part, supprimée depuis, a posé 35 fautes une par une, sous Linu
 | la mire à l’écran aux mêmes pixels | **à faire sur la carte** |
 | poids du module | mesuré, ci-dessous |
 | deux manuels écrits | tenu : `docs/help/en/gpu-and-display/present.md`, `docs/help/en/rendering/render-graph.md` |
-| contrôle complet, relecture complète, conformité | **à faire**, à la fusion |
+| relecture complète | faite le 2026-12-24 |
+| contrôle complet, conformité | **à faire**, à la fusion |
 
 ### Le poids du module
 
@@ -150,6 +151,6 @@ Une branche à part, supprimée depuis, a posé 35 fautes une par une, sous Linu
 ### Ce qui n’est pas vérifié
 
 - Aucun essai de ce passage n’a tourné sur une vraie carte ni dans une vraie fenêtre.
-- L’essai de l’appareil retire puis rend le même appareil. Il ne met pas un second appareil à sa place.
+- Le module `gpu` ouvre un seul appareil pour toute sa vie. Les deux essais de l’appareil disent donc à `present` quel appareil il trouve, par un interrupteur absent d’un programme livré.
 - Le coût du graphe immobile attend `bench/graphe-rendu`, du lot `graphe-banc`.
 - La table des dépendances plus haut date du 2026-12-21 : `frame-graphe-remplace` est fusionné depuis.

@@ -20,6 +20,7 @@ mod painted;
 use crate::settings::PresentBaseSettings;
 
 use t3dd_base::NO_MODULES;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, name_key, until_within};
 use t3dd_base::{
     HostKind, HostProfile, HostSet, MonotonicClock, NanoDuration, Nanos, Rate, TrackId,
@@ -33,6 +34,7 @@ use t3dd_frame::conductor::{
     ParkWaiter, RunOwner, ServiceBundle, ServiceDemand, ServiceSource,
 };
 use t3dd_frame::settings::OutputBoardSettings;
+use t3dd_gpu::conformance::{open_reference, service_point};
 use t3dd_gpu::{
     BackendChoice, BackgroundSubmit, CardStep, GpuBackend, GpuDevice, GpuModule, GpuSettings,
     HandleKind, HandleWord, PassHeader, QueueRole, Resolved, TextureCopy, TextureRegion,
@@ -48,6 +50,7 @@ use t3dd_platform::conformance::{
 };
 use t3dd_platform::{NativeWindowId, WindowClient, WindowId};
 use t3dd_render_graph::graphs::{OutputFacts, TrialState};
+use t3dd_render_graph::test_support::timing_images;
 use t3dd_render_graph::{
     ContributionId, CurrentTexture, DeclaredResource, FirstEntry, ImageFacts, ImportedTexture,
     OutputImage, PassContext, PassRecord, PassSet, PassSetBuilder, RecordFault, RenderGraphState,
@@ -62,6 +65,7 @@ use t3dd_topology::test_support::one_level_machine;
 use crate::commands::PresentState;
 use crate::commands::{PresentOutputRereadCommand, PresentOutputRunCommand};
 use crate::counters::{LostReason, OutputCounters};
+use crate::module::DeviceFound;
 use crate::stage::{OutputShared, OutputState};
 use crate::tests::{
     HZ, SIZE, period, period_at, presented_and_lost, reference_loop, test_texture_desc_in,
@@ -606,7 +610,7 @@ impl Bench {
         if let Some((_, shown)) = self.shown.iter().find(|(made, _)| *made == format) {
             return Some(*shown);
         }
-        let device = module_device(&self.world).and_then(|weak| weak.upgrade())?;
+        let device = self.device_found().and_then(|weak| weak.upgrade())?;
         let made = device
             .create_texture(&test_texture_desc_in(SIZE, format), None)
             .unwrap_or_else(|error| panic!("the image shown: {error}"));
@@ -712,6 +716,13 @@ impl Bench {
     fn presents_more(&mut self, window: WindowId, shared: &OutputShared, images: u64) -> bool {
         let presented = OutputCounters::read(&shared.counters.presented);
         self.presented(window, presented + images)
+    }
+
+    /// Waits until `IMAGES` images more of the output of the shared state `shared` say nothing
+    /// shown.
+    fn shows_nothing_more(&mut self, shared: &OutputShared) -> bool {
+        let empty = OutputCounters::read(&shared.counters.empty);
+        self.until(|_| OutputCounters::read(&shared.counters.empty) >= empty + IMAGES)
     }
 
     /// Fails unless the output of `window`, of the shared state `shared`, presents on, no image
@@ -856,9 +867,47 @@ impl Bench {
         heard.since(&self.commands, EVENTS_READ)
     }
 
-    /// The device of the module `gpu`.
+    /// The device `present` finds: that of the module `gpu`, unless the test said another.
+    fn device_found(&self) -> Option<Weak<GpuDevice>> {
+        let device = module_device(&self.world);
+        let Some(module) = crate::module::present_outputs(&self.world) else {
+            return device;
+        };
+        module.device_found.locked().over(device)
+    }
+
+    /// Makes `present` find `found` at its next point of service; the producer makes its images
+    /// again, on that device.
+    fn find_device(&mut self, found: DeviceFound) {
+        self.shown.clear();
+        let module = self.present_shared();
+        *module.device_found.locked() = found;
+        module.ask_service_for_tests();
+    }
+
+    /// Whether the output of `window` presents on `device`, by an output of the graph other than
+    /// `before`, whose form drew.
+    fn drawn_on(
+        &self,
+        window: WindowId,
+        device: &Weak<GpuDevice>,
+        before: Option<RenderOutputId>,
+    ) -> bool {
+        let graph = self.graph_of(window);
+        graph.is_some()
+            && graph != before
+            && self.listed(window).graph_state.as_deref() == Some("in_force")
+            && self
+                .entry_of(window)
+                .access()
+                .is_some_and(|access| access.same_device(device))
+            && OutputCounters::read(&self.shared_of(window).counters.presented) > 0
+    }
+
+    /// The device `present` finds, which there is.
     fn device(&self) -> Weak<GpuDevice> {
-        module_device(&self.world).unwrap_or_else(|| panic!("the module gpu opened its device"))
+        self.device_found()
+            .unwrap_or_else(|| panic!("the module gpu opened its device"))
     }
 
     /// The device of the module `gpu`, held.
@@ -1658,9 +1707,7 @@ fn a_device_gone_closes_the_outputs_and_the_next_opens_them() {
     let first = bench
         .graph_of(window)
         .unwrap_or_else(|| panic!("an output of the graph"));
-    let module = bench.present_shared();
-    module.device_gone.store(true, Ordering::Relaxed);
-    module.ask_service_for_tests();
+    bench.find_device(DeviceFound::Gone);
     assert!(
         bench.until(|bench| !bench.has_stage(window) && bench.graph_of(window).is_none()),
         "the stage and the output of the graph let go: {}",
@@ -1672,13 +1719,64 @@ fn a_device_gone_closes_the_outputs_and_the_next_opens_them() {
         bench.client.window(window).is_ok_and(|view| view.created),
         "the window kept"
     );
-    module.device_gone.store(false, Ordering::Relaxed);
-    module.ask_service_for_tests();
+    bench.find_device(DeviceFound::OfTheModule);
     assert!(bench.proved(window), "drawn again: {}", bench.status());
     let again = bench.graph_of(window);
     assert!(again.is_some() && again != Some(first), "opened again");
     let shared = bench.shared_of(window);
     assert!(bench.presents_more(window, &shared, 1), "presented again");
+}
+
+/// `a_device_replaced_takes_the_outputs_to_the_next` (P1.7): another device in place of the one of
+/// the module `gpu`, none missing between them: the output of the graph on the first is closed,
+/// another is opened on the second, whose images are presented; then back on the first, nothing of
+/// `present` nor of its graph keeps the second. Fault seen failing: a device taken for the one
+/// before as long as there is one (the window stays on the first).
+#[test]
+fn a_device_replaced_takes_the_outputs_to_the_next() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    let first = bench.device();
+    assert!(
+        bench.until(|bench| bench.drawn_on(window, &first, None)),
+        "drawn on the first: {}",
+        bench.status()
+    );
+    let on_first = bench.graph_of(window);
+    let other = open_reference().unwrap_or_else(|error| panic!("another device: {error}"));
+    let other = Arc::new(other);
+    other
+        .start_watch_on(&bench.scheduler)
+        .unwrap_or_else(|error| panic!("its watcher: {error}"));
+    let second = Arc::downgrade(&other);
+    bench.find_device(DeviceFound::Replaced(Weak::clone(&second)));
+    assert!(
+        bench.until(|bench| {
+            // No module serves this device: its owner does.
+            let _ = service_point(&other).unwrap_or_else(|error| panic!("its service: {error}"));
+            bench.drawn_on(window, &second, on_first)
+        }),
+        "drawn on the second: {}",
+        bench.status()
+    );
+    let closed = on_first.is_some_and(|id| {
+        bench
+            .with_graphs(|graphs| graphs.output_facts(id))
+            .is_none()
+    });
+    assert!(closed, "the output of the graph on the first closed");
+    let on_second = bench.graph_of(window);
+    bench.find_device(DeviceFound::OfTheModule);
+    assert!(
+        bench.until(|bench| bench.drawn_on(window, &first, on_second)),
+        "drawn on the first again: {}",
+        bench.status()
+    );
+    drop(other);
+    assert!(
+        bench.until(|_| second.strong_count() == 0),
+        "the second let go"
+    );
 }
 
 /// `present` switched off costs nothing: no output, no thread of presentation, no surface; the
@@ -2044,7 +2142,7 @@ fn the_period_of_the_display_sizes_the_ring_of_the_times() {
     let stage = bench.stage_added(window);
     let posted = bench.graph_facts(window).compilations_posted;
     assert_eq!(
-        bench.form_of(window).timing_images(),
+        timing_images(&bench.form_of(window)),
         stats.history_images,
         "the least, at the cadence of the tests"
     );
@@ -2060,9 +2158,9 @@ fn the_period_of_the_display_sizes_the_ring_of_the_times() {
     let images = u32::try_from(history.div_ceil(period_at(RING_HZ).0)).unwrap_or(u32::MAX);
     assert!(images > stats.history_images, "past the least");
     assert!(
-        bench.until(|bench| bench.form_of(window).timing_images() == images),
+        bench.until(|bench| timing_images(&bench.form_of(window)) == images),
         "a ring of {images} images: {}",
-        bench.form_of(window).timing_images()
+        timing_images(&bench.form_of(window))
     );
     assert_eq!(
         bench.graph_facts(window).compilations_posted,
@@ -3234,8 +3332,8 @@ fn a_redraw_asked_by_the_system_copies_nothing() {
 }
 
 /// `a_copy_switched_off_keeps_the_image_of_the_window` (P1.11): `render_graph.pass.disable` on the
-/// copy: the images asked say nothing shown, the output keeps its image, no form is blamed; the pass
-/// switched on again, the window presents again. Faults seen failing: a pass switched off taken for
+/// copy: the images asked say nothing shown, the output keeps its image while the producer writes
+/// another, no form is blamed; the pass switched on again, the window presents that other. Faults seen failing: a pass switched off taken for
 /// one that drew (its output presented as new); the copy not declared optional (the command
 /// refused).
 #[test]
@@ -3251,6 +3349,13 @@ fn a_copy_switched_off_keeps_the_image_of_the_window() {
         .graph_of(window)
         .unwrap_or_else(|| panic!("an output of the graph"));
     let args = format!(r#"{{"output":"{}","pass":"present_copy"}}"#, id.to_text());
+    let format = shared
+        .output_format()
+        .unwrap_or_else(|| panic!("the format of the output"));
+    let shown = bench
+        .shown_in(format)
+        .unwrap_or_else(|| panic!("the image shown"));
+    let other: Vec<u8> = pattern.iter().map(|byte| !byte).collect();
     for (name, off) in [
         ("render_graph.pass.disable", true),
         ("render_graph.pass.enable", false),
@@ -3259,12 +3364,10 @@ fn a_copy_switched_off_keeps_the_image_of_the_window() {
         let json = t3dd_command::test_support::envelope_json(&bench.commands, &envelope);
         assert_eq!(json["result"]["off"], off, "{json}");
         if off {
-            let empty = OutputCounters::read(&shared.counters.empty);
-            assert!(
-                bench.until(|_| OutputCounters::read(&shared.counters.empty) >= empty + IMAGES),
-                "nothing shown: {}",
-                bench.status()
-            );
+            // The images launched before the command are behind the first of these.
+            assert!(bench.shows_nothing_more(&shared), "{}", bench.status());
+            bench.send_texels(shown, format, &other);
+            assert!(bench.shows_nothing_more(&shared), "{}", bench.status());
             bench.assert_output_holds(&shared, &pattern);
         }
     }
@@ -3273,6 +3376,7 @@ fn a_copy_switched_off_keeps_the_image_of_the_window() {
         "presented again: {}",
         bench.status()
     );
+    bench.assert_output_holds(&shared, &other);
     assert_eq!(bench.graph_facts(window).forms_rejected, 0);
     assert_eq!(shared.counters.lost(LostReason::ImageAborted), 0);
 }
