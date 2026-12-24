@@ -1,26 +1,28 @@
 //! Two guards of the settings of the engine, tests of the tooling, which the full check runs.
 //!
-//! **A setting changes something.** Every field of a set of settings is named somewhere in the
-//! sources of the engine besides its declaration, by its own name or by the constants of its
-//! declaration (`FIELD`, `FIELD_NAME`); one that waits for its lot says « Not read yet » in its
-//! documentation, which the editor shows. A field that says it and is read fails too.
+//! **A setting changes something.** Every field of a set of settings is taken from a value
+//! (`set.field`, `Set { field, .. }`) or named by the constants of its declaration (`FIELD`,
+//! `FIELD_NAME`), in the crate that declares it or in one that names its set; one that waits for its
+//! lot says « Not read yet » in its documentation, which the editor shows. A field that says it and
+//! is read fails too.
 //!
 //! **A time is not called structure.** The check `dev.hardcoded.check` admits a constant by the
 //! kind its documentation gives, and does not judge it. A constant of time (a type `…Duration`, or
 //! a name that ends with a unit of time) of the kind `structure` is a choice a person may want to
 //! make: it is a setting, or its documentation says « Not a setting » and why.
 //!
-//! Their limits: they read words, not meaning. A field whose name another item bears counts as
-//! read, and a count, a size or a colour called structure is not seen.
+//! Their limits: they read words, not meaning. A field counts as read when the same crate takes a
+//! field of the same name from another value, and a count, a size or a colour called structure is
+//! not seen.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use proc_macro2::{Span, TokenTree};
+use proc_macro2::{Span, TokenStream, TokenTree};
 use syn::spanned::Spanned as _;
 use syn::visit::{self, Visit};
-use syn::{Attribute, Ident, Type};
-use t3dd_base::test_support::{TEST_MODULE_START, without_items, without_line_comment};
+use syn::{Attribute, Ident, Member, Type};
+use t3dd_base::test_support::{TEST_MODULE_START, without_items};
 
 use crate::crate_graph::read::ENGINE_DIRECTORY;
 use crate::engine_sets::engine_sources;
@@ -42,7 +44,7 @@ const STRUCTURE_OPENING: &str = "Fixed (structure)";
 const TIME_TYPE: &str = "Duration";
 
 /// Fixed (structure): the ends of the name of a number of a unit of time.
-const TIME_UNITS: [&str; 3] = ["_NS", "_US", "_MS"];
+const TIME_UNITS: [&str; 4] = ["_NS", "_US", "_MS", "_S"];
 
 /// Fixed (structure): the end of the constant of a declaration that holds the name of a setting.
 const NAME_CONSTANT: &str = "_NAME";
@@ -66,8 +68,8 @@ const KNOWN_TIMES: [(&str, &str); 9] = [
 
 /// A field of a set of settings.
 struct Field {
-    /// Its set and its name, for the message of the guard.
-    shown: String,
+    /// Its set.
+    set: String,
     /// Its name.
     name: String,
     /// Whether its documentation says that nothing reads it yet.
@@ -83,6 +85,9 @@ struct Source {
     declarations: Vec<(usize, usize)>,
     /// The constants of time called structure, without a reason to stay constants.
     times: Vec<String>,
+    /// The words of its code, besides the declarations of its sets and its modules of tests; one
+    /// taken from a value is there with its dot too (`.width`).
+    words: BTreeSet<String>,
 }
 
 /// The documentation of `attrs`, each run of spaces and of ends of lines one space: a phrase cut
@@ -104,12 +109,30 @@ fn marked(attrs: &[Attribute], path: &str, word: &str) -> bool {
         .any(|token| matches!(token, TokenTree::Ident(one) if one == word))
 }
 
-/// The words of `text`: its runs of letters, digits and underscores.
-fn words_of(text: &str) -> BTreeSet<String> {
-    text.split(|one: char| !(one.is_alphanumeric() || one == '_'))
-        .filter(|word| !word.is_empty())
-        .map(str::to_owned)
-        .collect()
+/// How `words` hold the field `name` taken from a value.
+fn taken(name: &str) -> String {
+    format!(".{name}")
+}
+
+/// Adds the words of `code` to `words`, its texts not counted.
+fn add_words(code: TokenStream, words: &mut BTreeSet<String>) {
+    // One dot takes a field; two make a range.
+    let mut dots = 0_u32;
+    for token in code {
+        let before = core::mem::take(&mut dots);
+        match token {
+            TokenTree::Group(group) => add_words(group.stream(), words),
+            TokenTree::Punct(sign) if sign.as_char() == '.' => dots = before + 1,
+            TokenTree::Ident(word) => {
+                let word = word.to_string();
+                if before == 1 {
+                    words.insert(taken(&word));
+                }
+                words.insert(word);
+            }
+            TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+        }
+    }
 }
 
 impl Source {
@@ -168,18 +191,24 @@ impl<'ast> Visit<'ast> for Source {
                 && !built
             {
                 self.fields.push(Field {
-                    shown: format!("{}.{name}", item.ident),
+                    set: item.ident.to_string(),
                     name: name.to_string(),
                     waits: said(&field.attrs).contains(NOT_READ_YET),
                 });
             }
         }
     }
+
+    fn visit_field_pat(&mut self, field: &'ast syn::FieldPat) {
+        if let Member::Named(name) = &field.member {
+            self.words.insert(taken(&name.to_string()));
+        }
+        visit::visit_field_pat(self, field);
+    }
 }
 
-/// What the guards read in the source `text`, and the words of its code besides the declarations of
-/// its sets, its comments and its modules of tests.
-fn read(text: &str) -> syn::Result<(Source, BTreeSet<String>)> {
+/// What the guards read in the source `text`.
+fn read(text: &str) -> syn::Result<Source> {
     let mut source = Source::default();
     source.visit_file(&syn::parse_file(text)?);
     let mut code = String::with_capacity(text.len());
@@ -195,33 +224,44 @@ fn read(text: &str) -> syn::Result<(Source, BTreeSet<String>)> {
         code.push('\n');
     }
     let code = without_items(&code, &[TEST_MODULE_START]);
-    let words = code
-        .lines()
-        .flat_map(|line| words_of(without_line_comment(line)))
-        .collect();
-    Ok((source, words))
+    add_words(syn::parse_str(&code)?, &mut source.words);
+    Ok(source)
 }
 
-/// What is wrong with `fields`, given the words of the code of the engine: a setting nothing reads
-/// that does not say it, and one that says it and is read.
-fn misread(fields: &[Field], words: &BTreeSet<String>) -> Vec<String> {
+/// The crate of the source `file` ([`engine_sources`]).
+fn crate_of(file: &str) -> &str {
+    file.split_once('/').map_or(file, |(name, _)| name)
+}
+
+/// What is wrong with the settings of `sources`: one nothing reads that does not say it, and one
+/// that says it and is read.
+fn misread(sources: &[(String, Source)]) -> Vec<String> {
+    let mut words: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (file, source) in sources {
+        let of_crate = words.entry(crate_of(file)).or_default();
+        of_crate.extend(source.words.iter().map(String::as_str));
+    }
     let mut wrong = Vec::new();
-    for field in fields {
-        let constant = field.name.to_uppercase();
-        let read = words.contains(&field.name)
-            || words.contains(&constant)
-            || words.contains(&format!("{constant}{NAME_CONSTANT}"));
-        match (read, field.waits) {
-            (false, false) => wrong.push(format!("{}: nothing reads it", field.shown)),
-            (true, true) => wrong.push(format!("{}: it is read, and says not", field.shown)),
-            _ => {}
+    for (file, source) in sources {
+        for Field { set, name, waits } in &source.fields {
+            let constant = name.to_uppercase();
+            let ways = [taken(name), format!("{constant}{NAME_CONSTANT}"), constant];
+            let read = words
+                .iter()
+                .filter(|(of, words)| **of == crate_of(file) || words.contains(set.as_str()))
+                .any(|(_, words)| ways.iter().any(|way| words.contains(way.as_str())));
+            match (read, *waits) {
+                (false, false) => wrong.push(format!("{set}.{name}: nothing reads it")),
+                (true, true) => wrong.push(format!("{set}.{name}: it is read, and says not")),
+                _ => {}
+            }
         }
     }
     wrong
 }
 
 /// Every source of the crates under `crates`, but the aids of their tests, each with its name.
-fn sources(crates: &Path) -> Result<Vec<(String, Source, BTreeSet<String>)>> {
+fn sources(crates: &Path) -> Result<Vec<(String, Source)>> {
     let mut found = Vec::new();
     for (file, path) in engine_sources(crates)? {
         if file
@@ -231,52 +271,50 @@ fn sources(crates: &Path) -> Result<Vec<(String, Source, BTreeSet<String>)>> {
             continue;
         }
         let text = std::fs::read_to_string(&path).map_err(Error::io(action::READ, &path))?;
-        let (source, words) =
-            read(&text).map_err(|error| Error::Usage(format!("{file}: {error}")))?;
-        found.push((file, source, words));
+        let source = read(&text).map_err(|error| Error::Usage(format!("{file}: {error}")))?;
+        found.push((file, source));
     }
     Ok(found)
 }
 
+/// Both guards on the engine, its sources read once.
 #[test]
-fn every_setting_of_the_engine_is_read_or_says_it_waits() -> Result<()> {
+fn every_setting_of_the_engine_is_read_and_no_new_time_is_structure() -> Result<()> {
     let root = bench_runner::test_support::repository_root();
-    let mut fields = Vec::new();
-    let mut words = BTreeSet::new();
-    for (_, source, of_file) in sources(&root.join(ENGINE_DIRECTORY))? {
-        fields.extend(source.fields);
-        words.extend(of_file);
-    }
-    assert!(!fields.is_empty(), "the settings of the engine are read");
-    let wrong = misread(&fields, &words);
+    let sources = sources(&root.join(ENGINE_DIRECTORY))?;
+    assert!(
+        sources.iter().any(|(_, source)| !source.fields.is_empty()),
+        "the settings of the engine are read"
+    );
+    let wrong = misread(&sources);
     assert!(
         wrong.is_empty(),
         "give an effect to the setting, or write « Not read yet: … » in its documentation; take \
          the phrase away once it is read: {wrong:#?}"
     );
-    Ok(())
-}
-
-#[test]
-fn no_new_time_is_a_constant_of_structure() -> Result<()> {
-    let root = bench_runner::test_support::repository_root();
-    let mut found = Vec::new();
-    for (file, source, _) in sources(&root.join(ENGINE_DIRECTORY))? {
-        found.extend(source.times.into_iter().map(|name| (file.clone(), name)));
-    }
-    found.sort();
-    let known = KNOWN_TIMES.map(|(file, name)| (file.to_owned(), name.to_owned()));
+    let mut times: Vec<(&str, &str)> = sources
+        .iter()
+        .flat_map(|(file, source)| {
+            source
+                .times
+                .iter()
+                .map(|name| (file.as_str(), name.as_str()))
+        })
+        .collect();
+    times.sort_unstable();
     assert_eq!(
-        found, known,
+        times, KNOWN_TIMES,
         "declare a setting for a new time, or write « Not a setting: … » in its documentation; \
          take a time that left the code out of `KNOWN_TIMES`"
     );
     Ok(())
 }
 
+/// Faults: a word that is no reading (a parameter, a text, the end of a range, the field of a crate
+/// that does not know the set) counted as one; a reading by a pattern or by another crate not seen.
 #[test]
 fn a_setting_nothing_reads_is_told_and_one_that_waits_is_not() -> syn::Result<()> {
-    let text = "/// The set.\n\
+    let declaring = "/// The set.\n\
         #[derive(Settings)]\n\
         #[settings(domain = \"d\")]\n\
         struct S {\n\
@@ -284,6 +322,10 @@ fn a_setting_nothing_reads_is_told_and_one_that_waits_is_not() -> syn::Result<()
         named: u32,\n\
         /// Read by its constant.\n\
         listed: u32,\n\
+        /// Read by a pattern.\n\
+        parted: u32,\n\
+        /// Read by another crate.\n\
+        lent: u32,\n\
         /// Nothing reads it.\n\
         #[setting(origin = \"the build of a day\")]\n\
         forgotten: u32,\n\
@@ -296,12 +338,24 @@ fn a_setting_nothing_reads_is_told_and_one_that_waits_is_not() -> syn::Result<()
         built: bool,\n\
         }\n\
         struct Other { free: u32 }\n\
-        fn f(s: &S) -> u32 { s.named + s.stale } // forgotten\n\
+        fn f(s: &S, forgotten: u32) -> u32 { s.named + s.stale } // s.forgotten\n\
+        fn h(S { parted, .. }: &S) -> bool { (0..forgotten).contains(parted) }\n\
+        const TOLD: &str = \"see s.forgotten and s.waiting\";\n\
         const KEY: &str = S::LISTED_NAME;\n\
         #[cfg(test)]\nmod checks {\n    fn g(s: &S) -> u32 { s.forgotten }\n}\n";
-    let (source, words) = read(text)?;
+    let sources = [
+        ("one/lib.rs".to_owned(), read(declaring)?),
+        (
+            "two/lib.rs".to_owned(),
+            read("fn f(s: &one::S) -> u32 { s.lent }")?,
+        ),
+        (
+            "three/lib.rs".to_owned(),
+            read("fn f(s: &Else) -> u32 { s.forgotten }")?,
+        ),
+    ];
     assert_eq!(
-        misread(&source.fields, &words),
+        misread(&sources),
         [
             "S.forgotten: nothing reads it",
             "S.stale: it is read, and says not"
@@ -316,6 +370,8 @@ fn a_time_called_structure_is_told_unless_it_says_why() -> syn::Result<()> {
         const WAIT: core::time::Duration = D;\n\
         /// Fixed (structure): a pause.\n\
         static PAUSE_MS: u32 = 5;\n\
+        /// Fixed (structure): a rest.\n\
+        const REST_S: u32 = 5;\n\
         /// Fixed (structure): a wait. Not a\n\
         /// setting: the system asks it.\n\
         const ASKED: Duration = D;\n\
@@ -331,7 +387,7 @@ fn a_time_called_structure_is_told_unless_it_says_why() -> syn::Result<()> {
         /// Fixed (structure): the wait of a test.\n\
         const TEST_WAIT: Duration = D;\n\
         }\n";
-    let (source, _) = read(text)?;
-    assert_eq!(source.times, ["WAIT", "PAUSE_MS", "DELAY"]);
+    let source = read(text)?;
+    assert_eq!(source.times, ["WAIT", "PAUSE_MS", "REST_S", "DELAY"]);
     Ok(())
 }

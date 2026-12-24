@@ -58,7 +58,7 @@ fn request(place: &Place, case: &str, route: MetalRoute) -> BuildRequest {
                 programs_per_source: settings.budget.programs_per_source,
                 pipelines_per_recipe: settings.budget.pipelines_per_recipe,
             },
-            optimization: Some(Optimization::Speed),
+            optimization: Optimization::Speed,
             debug_info: Some(false),
             metal_route: route,
             cache_dir: place.work.join("cache"),

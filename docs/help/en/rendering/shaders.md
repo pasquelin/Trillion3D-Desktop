@@ -128,7 +128,7 @@ The seal is never skipped, in development either.
 
 | Setting | Default | What it does |
 |---------|---------|--------------|
-| `shader.after_load.creations` | `none` | what may be created after the loading |
+| `shader.after_load.creations` | `none` | what may be created after the loading (not read yet: `none` is its one value) |
 | `shader.after_load.policy` | `never` | what a creation asked after the loading does; `wait_offline` is refused under a clock of real time |
 | `shader.unforeseen.fallback` | `branching` | what an unforeseen case is drawn with: `branching`, `neutral`, `skip` |
 | `shader.unforeseen.queue_slots` | 256 | the places of the queue of the unforeseen cases of one image |
@@ -235,8 +235,8 @@ computation) and `texture_size`; each takes the index of its resource.
 
 | Command | What it does |
 |---------|--------------|
-| `shader_build.run` | writes the packages, `target/t3dd-shaders/<profile>/<api>.t3dshaders`; `sources` are compiled first, `apis` empty takes each API of the setting `shader_build.apis` whose compilers are here and answer, and says why the others are left (`blocked`); an API asked by name whose compiler does not answer refuses the build; `profile` is `dev` or `release` |
-| `shader_build.check` | compiles and validates everything as for a delivery, compares the generated texts, and writes no package |
+| `shader_build.run` | writes the packages, `target/t3dd-shaders/<profile>/<api>.t3dshaders`; `sources` are compiled first, `apis` empty takes each API of the setting `shader_build.apis` whose compilers are here and answer, and says the APIs whose compilers are missing or silent, and why (`blocked`); an API asked by name whose compiler does not answer refuses the build; `profile` is `dev` or `release` |
+| `shader_build.check` | compiles and validates everything as for a delivery, for the APIs of the setting `shader_build.apis`, compares the generated texts, and writes no package |
 | `shader_build.cancel` | stops the build and every compiler it launched |
 | `shader_build.status` | the compilers found, their versions and what is wrong with them, the APIs blocked, the cache, the build that runs |
 | `shader_build.source.list`, `shader_build.variants.list` | the sources; the recipes, their variants and what each axis costs |

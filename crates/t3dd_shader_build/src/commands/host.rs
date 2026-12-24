@@ -239,8 +239,15 @@ impl Serving {
             .collect()
     }
 
+    /// The APIs whose chain does not run here, those `shader_build.apis` leaves out with them.
+    pub(super) fn blocked(options: &BuildOptions) -> Vec<BlockedApi> {
+        APIS.into_iter()
+            .filter_map(|api| blocked_by(api, options).map(|why| BlockedApi { api, why }))
+            .collect()
+    }
+
     /// The APIs of `asked`, or, when none is asked, those of `shader_build.apis` whose programs are
-    /// all here; and those whose chain does not run here.
+    /// all here; and those of them whose chain does not run here.
     pub(super) fn apis(
         &self,
         asked: &[String],

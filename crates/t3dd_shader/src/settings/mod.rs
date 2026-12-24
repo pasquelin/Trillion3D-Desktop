@@ -117,7 +117,7 @@ choice! {
 #[reflect(name = "shader.after_load_settings", version = 1, default)]
 #[settings(domain = "shader.after_load", group = none)]
 pub(crate) struct ShaderAfterLoadSettings {
-    /// What may be created after the loading.
+    /// What may be created after the loading. Not read yet: `none` is its one value.
     #[setting(default = CreationsChoice::None, machine = none,
               origin = "reasoning: (§3.8): C-3 as it is promised; nothing else is declared while question 1 is open",
               sources = "project, platform", writer = author,
@@ -269,7 +269,7 @@ pub(crate) struct ShaderPackageSettings {
 #[reflect(name = "shader.pieces_settings", version = 1, default)]
 #[settings(domain = "shader.pieces", group = none)]
 pub(crate) struct ShaderPiecesSettings {
-    /// Whole pipelines or linked pieces.
+    /// Whole pipelines or linked pieces. Not read yet: every pipeline is whole until the pieces come.
     #[setting(default = PiecesChoice::Auto, machine = none,
               origin = "to_measure: B-GPU-7 says whether the pieces win past the noise (DEC-130)",
               sources = "platform", writer = author,
