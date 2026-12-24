@@ -11,13 +11,13 @@
 
 | Promesse (spec du rendu, partie 011) | Avant le lot | Maintenant |
 |---|---|---|
-| une vue immobile n'enregistre aucune passe (§3.17) | en partie : empreintes et passes gardées | fait : chaque vue a son interrupteur |
-| le groupe opaque à deux faces (§3.13) | absent : une face perdue, comptée | fait |
-| le tri par comptage, l'encodage des dessins par le noyau commun (§3.13) | absent | fait |
-| la répartition des paquets par somme préfixe (§3.10) | absente : un groupe de fils par instance | fait |
-| le cône de faces arrière, la taille des paquets (§3.10) | absents | fait, un réglage chacun |
+| une vue immobile n'enregistre aucune passe (§3.17) | en partie : empreintes et passes gardées | fait : chaque vue a son interrupteur ; essayé sans carte |
+| le groupe opaque à deux faces (§3.13) | absent : une face perdue, comptée | écrit, à essayer sur la carte |
+| le tri par comptage, l'encodage des dessins par le noyau commun (§3.13) | absent | écrit, à essayer sur la carte |
+| la répartition des paquets par somme préfixe (§3.10) | absente : un groupe de fils par instance | écrit, à essayer sur la carte |
+| le cône de faces arrière, la taille des paquets (§3.10) | absents | écrit, à essayer sur la carte ; un réglage chacun |
 | la table `RenderPolicy` | en partie : le mot `unmeasured` dans `render.status` | fait : quatre lignes, `unmeasured` |
-| neuf commandes (§9) | absentes | fait ; deux ont changé de nom |
+| neuf commandes (§9) | absentes | fait ; deux ont changé de nom, et deux réponses sont incomplètes (partie 008) |
 | le banc `bench/rendu-1m-instances` | absent | écrit, jamais lancé |
 
 - Les deux noms : `render.mesh.create` et `render.mesh.destroy`. La partie 008 dit pourquoi.
@@ -29,8 +29,20 @@
 - Sans carte : `src/module/switch_tests.rs`, `src/module/command_tests.rs` et les essais de chaque fichier.
 - Sur la carte : `src/module/sealed_tests/`, étape `sealed-draw`. Une personne la lance sur un Mac.
 - La partie 009 (§12) nomme les essais du lot.
-- GitHub a compilé et essayé la tête du code, `1a8ca4a0c`, sur macOS et sur Linux : tout passe.
-- Les vingt-trois essais du lot qui tournent sans carte ont été vus rouges, chacun avec sa faute.
+- GitHub a essayé la dernière tête de code, `081345ec2`, sur macOS et sur Linux : tout passe
+  (passage 51525924308). Windows a passé sur `b8031413b` (passage 51514747277), avant les dernières corrections.
+- Le lot ajoute trente et un essais sans carte aux crates du moteur. Chacun a été vu rouge avec sa faute, sur
+  GitHub. Les passages sont dans le tableau ci-dessous.
+- Le lot ajoute sept essais sur la carte : six au rendu et un aux noyaux. Aucun n'a tourné, aucun n'a été vu rouge.
+- Le banc a dix essais à lui. La relecture ne les a pas vus rouges.
+
+| Essais sans carte vus rouges | Nombre | Passage |
+|---|---:|---|
+| interrupteurs des vues (5), chemins forcés, envoi demandé, noms suivis, maillage en échec, vue immobile | 10 | 51514747232 |
+| pages d'instances, dernière forme d'un nom | 2 | 51516738597 |
+| encodage des dessins, maillage généré (2), instance d'une entité, politique (2), groupes, sorties, places à rendre, noms (2), bits des shaders, comptes des images | 13 | 51524339793 |
+| les six commandes jouées par le registre | 6 | 51525938659 |
+
 - `slangc` compile tous les shaders, et les fichiers générés sont ceux de l'outil. La carte louée par GitHub est
   trop ancienne pour `sealed-draw` : les essais sur la carte n'ont donc pas encore tourné.
 - Le banc compile, ses propres essais passent. Il n'a pas été lancé.
@@ -50,16 +62,29 @@
 
 ### Ce qui reste
 
+La ligne 240 du plan garde les deux premiers points : elle reste tant qu'ils ne sont pas faits.
+
 - L'étape `sealed-draw` sur la vraie carte, avec les fautes des essais qui y tournent.
 - Une passe du banc et sa ligne de base. Le critère de fin de la partie 011 les demande.
-- L'événement `render.view_latched_after_off` : il attend l'ensemble de verrou de `present` (P-R2).
-- Les historiques qui n'avancent pas (R-R1) : le graphe les avance encore à chaque image. Rien ne les lit encore.
-- Les temps de la carte de `render.stats.read` et de `render.view.get` (#179).
+
+La ligne 368 du plan (rendu de la scène) porte ceux-ci, par ses lots :
+
+- L'événement `render.view_latched_after_off` : il attend l'ensemble de verrou de `present` (P-R2), que le lot
+  `rendu-tardif` demande.
+- Les historiques qui n'avancent pas (R-R1) : le graphe les avance encore à chaque image. Rien ne les lit
+  encore. Le lot `rendu-occlusion`, qui les lira le premier, les demande.
 - La visibilité de chaque instance par vue : elle vient avec les bits de `rendu-occlusion`.
-- `render.policy.measure`, avec les bancs de chemins.
-- `render.mesh.create` accepte une forme impossible, un rayon nul par exemple. L'échec vient après, par
+- `render.policy.measure`, et la date de mesure de `render.policy.list` : lot `rendu-occlusion`.
+
+Les autres ont une issue :
+
+- Les temps de la carte ne sont pas reliés à `render.stats.read`, à `render.view.get` ni au banc (#319). Sous
+  Metal 4, `gpu.timing.get` les donne déjà par passe (#183).
+- `render.mesh.create` accepte une forme impossible, un rayon nul par exemple (#320). L'échec vient après, par
   `render.mesh_failed` et par l'état du maillage.
-- L'élimination commune à deux vues traite aussi celle qui est immobile, quand l'autre dessine.
+- `render.meshlet.max_triangles` baissé en marche peut faire perdre des triangles aux maillages déjà bâtis (#321).
+- L'élimination commune à deux vues traite aussi celle qui est immobile, quand l'autre dessine (#322).
+- `render.mesh.create` ne rend pas la clé du maillage (#323).
 - Sous une API qui garde la disposition des images (Vulkan, Direct3D 12) : une passe qui lit l'image d'une vue
-  éteinte part d'une disposition fausse (`t3dd_render_graph`, `compile/cuts.rs`). Metal n'est pas touché. Le rendu
-  l'évite dans ses passes ; la passe finale de `present` le demandera au graphe.
+  éteinte part d'une disposition fausse (`t3dd_render_graph`, `compile/cuts.rs`, #153). Metal n'est pas touché. Le
+  rendu l'évite dans ses passes ; la passe finale de `present` le demandera au graphe.
