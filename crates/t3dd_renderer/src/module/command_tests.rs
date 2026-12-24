@@ -10,6 +10,7 @@ use t3dd_gpu::DeviceId;
 use super::image_tests::{fill, open};
 use super::rig::{Rig, Rules};
 use crate::commands::instances::{InstanceGetArgs, InstanceListArgs, get, list};
+use crate::component::FIRST_LAYER;
 use crate::state::{HeldScene, RenderModule};
 use crate::view::desc::{ViewChange, ViewKind};
 
@@ -47,7 +48,7 @@ fn pages(render: &RenderModule, args: &InstanceListArgs) -> Vec<String> {
 
 /// The pages give each instance once, whatever their size; a layer nothing is in gives none, a view
 /// what it may show. Faults to see failing: the last instance of a page given again by the next one;
-/// the layers of the view left out.
+/// the layers asked, or those of the view, left out.
 #[test]
 fn the_pages_of_the_instances_give_each_one_once() {
     within_limit(|| {
@@ -67,6 +68,13 @@ fn the_pages_of_the_instances_give_each_one_once() {
             ..InstanceListArgs::default()
         };
         assert!(pages(&render, &elsewhere).is_empty());
+        for (layers, expected) in [(FIRST_LAYER, every.len()), (!FIRST_LAYER, 0)] {
+            let args = InstanceListArgs {
+                layers: Some(layers),
+                ..InstanceListArgs::default()
+            };
+            assert_eq!(pages(&render, &args).len(), expected, "layers {layers:#x}");
+        }
         let views = rig.views();
         let view = views
             .board()

@@ -44,7 +44,8 @@
 | un envoi demandé pendant une image pouvait faire rejouer les copies d'une image d'avant | la tête de l'image décide seule de ce qu'elle envoie |
 | `render.instance.get` répondait pour une entité détruite dont une autre a pris l'indice en attente | la génération est comparée |
 | `render.instance.list` gardait la scène longtemps : une image pouvait la manquer | des prêts courts ; l'écriture vient après |
-| `render.mesh.create` ne relançait pas un maillage en échec | la même forme demandée à nouveau se construit à nouveau |
+| `render.mesh.create` ne relançait pas un maillage en échec | la même forme demandée à nouveau, ou détruite puis créée, se construit à nouveau ; `register_mesh` de la même forme ne change rien |
+| l'essai des pages d'instances ne vérifiait pas le filtre par calques | il demande un calque plein et un calque vide |
 | le banc pouvait compter des images de chauffe | un seul fil écrit le compte des images |
 
 ### Ce qui reste

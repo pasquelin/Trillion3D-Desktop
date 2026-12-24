@@ -457,13 +457,29 @@ impl RenderModule {
     }
 
     /// Registers `shape` under `name`, in place of the one it had: built in the background, then
-    /// drawn by the entities whose mesh is `MeshSource::Named(name)`, in every world.
+    /// drawn by the entities whose mesh is `MeshSource::Named(name)`, in every world. The same shape
+    /// again changes nothing: [`Self::ask_mesh`] tries once more one whose build failed.
     ///
     /// # Errors
     ///
     /// The other name registered whose fingerprint is the same: choose another one.
     pub fn register_mesh(&mut self, name: NameKey, shape: MeshShape) -> Result<(), NameKey> {
+        let before = self.names.revision();
         self.names.set(name, shape)?;
+        if self.names.revision() != before {
+            self.views.ask();
+        }
+        Ok(())
+    }
+
+    /// The same, but the shape the name had already is asked again: it is built once more where its
+    /// build failed.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::register_mesh`].
+    pub fn ask_mesh(&mut self, name: NameKey, shape: MeshShape) -> Result<(), NameKey> {
+        self.names.ask(name, shape)?;
         self.views.ask();
         Ok(())
     }

@@ -62,7 +62,7 @@ pub struct MeshEntry {
     pub bytes: u64,
     /// The instances that name it, one more for a name registered.
     pub users: u32,
-    /// The name it is registered under, the shape registered, and how many times it was asked.
+    /// The name it is registered under, the shape registered, and the revision of the names that asked it.
     registered: Option<(NameKey, MeshShape, u64)>,
     /// Whether it is listed among those nobody uses.
     idle: bool,
@@ -273,8 +273,8 @@ impl MeshTable {
     }
 
     /// Registers `shape` under `name`, or gives the name another shape. The same shape whose build
-    /// failed is built again when `asked`, the times it was asked, is another one. Its place. Off the
-    /// image.
+    /// failed is built again when `asked`, the revision of the names that asked it, is another one. Its
+    /// place. Off the image.
     ///
     /// # Errors
     ///
@@ -637,8 +637,9 @@ mod tests {
     }
 
     /// A shape whose build failed is built again when it is asked again, and then alone: another name
-    /// that comes tries nothing. Faults to see failing: the state left failed; the build tried again at
-    /// each change of the names.
+    /// that comes tries nothing. So is one whose name is taken away then given again before the scene
+    /// looks. Faults to see failing: the state left failed; the build tried again at each change of the
+    /// names; the number that asks counted by name, which starts again with it.
     #[test]
     fn a_failed_mesh_is_built_again_once_asked_again() {
         let (Ok(rock), Ok(tree)) = (NameKey::new("rock"), NameKey::new("tree")) else {
@@ -659,7 +660,12 @@ mod tests {
         assert_eq!(names.set(tree, MeshShape::sphere(2.0)), Ok(()));
         assert!(meshes.follow_names(&names, |_| ()));
         assert!(!works(&mut meshes).contains(&mesh));
+        assert!(names.remove(rock).is_some());
         assert_eq!(names.set(rock, MeshShape::sphere(1.0)), Ok(()));
+        assert!(meshes.follow_names(&names, |_| ()));
+        assert_eq!(works(&mut meshes), [mesh]);
+        assert!(meshes.built(mesh, Err(crate::codes::MESH_INVALID)));
+        assert_eq!(names.ask(rock, MeshShape::sphere(1.0)), Ok(()));
         assert!(meshes.follow_names(&names, |_| ()));
         assert_eq!(works(&mut meshes), [mesh]);
     }

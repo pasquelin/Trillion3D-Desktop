@@ -232,7 +232,7 @@ pub struct DistanceRange {
 }
 
 /// Fixed (structure): the layer of an entity made without saying one: the first.
-const FIRST_LAYER: u32 = 1;
+pub(crate) const FIRST_LAYER: u32 = 1;
 
 /// An entity drawn by the render: its mesh, and how it is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Reflect, Component)]

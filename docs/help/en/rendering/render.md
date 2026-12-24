@@ -197,7 +197,7 @@ entity: until it is there, the entity draws nothing.
 
 | Command | What it does |
 |---------|--------------|
-| `render.mesh.create` | registers `name`: a basic `shape`, or a `generator` (`recipe`, `seed`, `size`); a name registered again takes its new shape |
+| `render.mesh.create` | registers `name`: a basic `shape`, or a `generator` (`recipe`, `seed`, `size`); a name registered again takes its new shape, and the same shape is tried again if its build failed |
 | `render.mesh.destroy` | forgets `name`; what names it draws nothing any more; gives what it was |
 | `render.mesh.list` | the meshes by pages, each with its state and, for one that failed, the cause |
 | `render.mesh.get` | one mesh, by `mesh` or by `name`: its levels, how full its meshlets are, its bytes on the card |
@@ -212,6 +212,7 @@ render.mesh.destroy {"name": "rock"}
 ```
 
 A module does the same with `RenderModule::register_mesh` and `RenderModule::unregister_mesh`.
+To register the same shape again changes nothing there; `RenderModule::ask_mesh` tries a failed one again.
 
 ## What depends on the graphics card
 

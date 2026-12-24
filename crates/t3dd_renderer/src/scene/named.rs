@@ -10,7 +10,8 @@ use crate::component::MeshShape;
 /// The shapes registered, by name.
 #[derive(Clone, Debug, Default)]
 pub struct NamedMeshes {
-    /// Each with how many times its shape was asked: one that could not be built is tried again.
+    /// Each with the revision that last asked its shape: one that could not be built is tried again
+    /// when it is another one. Never a count of the name: it would start again with the name.
     names: Vec<(NameKey, MeshShape, u64)>,
     /// The rank in the list of the name of each fingerprint.
     ranks: FastMap<MeshKey, usize>,
@@ -19,31 +20,45 @@ pub struct NamedMeshes {
 }
 
 impl NamedMeshes {
-    /// Registers `shape` under `name`, in place of the one it had. The same again asks that a scene
-    /// where its build failed tries once more.
+    /// Registers `shape` under `name`, in place of the one it had. The same again changes nothing.
     ///
     /// # Errors
     ///
     /// The other name whose fingerprint is the same: the instances of both would show one mesh.
     pub fn set(&mut self, name: NameKey, shape: MeshShape) -> Result<(), NameKey> {
-        self.set_at(MeshKey::of_name(name), name, shape)
+        self.set_at(MeshKey::of_name(name), name, shape, false)
     }
 
-    /// The same, `key` being the fingerprint of `name`.
-    fn set_at(&mut self, key: MeshKey, name: NameKey, shape: MeshShape) -> Result<(), NameKey> {
+    /// The same, but the shape it had already is asked again: a scene where its build failed tries
+    /// once more.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::set`].
+    pub fn ask(&mut self, name: NameKey, shape: MeshShape) -> Result<(), NameKey> {
+        self.set_at(MeshKey::of_name(name), name, shape, true)
+    }
+
+    /// The same, `key` being the fingerprint of `name`; the shape it had is asked again if `again`.
+    fn set_at(
+        &mut self,
+        key: MeshKey,
+        name: NameKey,
+        shape: MeshShape,
+        again: bool,
+    ) -> Result<(), NameKey> {
+        let raised = self.revision.wrapping_add(1);
         let rank = self.ranks.get(&key).copied();
         match rank.and_then(|rank| self.names.get_mut(rank)) {
             Some((held, ..)) if *held != name => return Err(*held),
-            Some((_, held, asked)) => {
-                *held = shape;
-                *asked = asked.wrapping_add(1);
-            }
+            Some((_, held, _)) if !again && held.same_bits(&shape) => return Ok(()),
+            Some((_, held, asked)) => (*held, *asked) = (shape, raised),
             None => {
                 self.ranks.insert(key, self.names.len());
-                self.names.push((name, shape, 0));
+                self.names.push((name, shape, raised));
             }
         }
-        self.revision = self.revision.wrapping_add(1);
+        self.revision = raised;
         Ok(())
     }
 
@@ -83,7 +98,7 @@ impl NamedMeshes {
         Some(self.names.get(self.rank(name)?)?.1)
     }
 
-    /// The names, their shapes, and how many times each shape was asked.
+    /// The names, their shapes, and the revision that last asked each shape.
     pub fn iter(&self) -> impl Iterator<Item = (NameKey, MeshShape, u64)> + '_ {
         self.names.iter().copied()
     }
@@ -102,15 +117,17 @@ mod tests {
         NameKey::new(text).unwrap_or_else(|error| panic!("{text}: {error}"))
     }
 
-    /// A name keeps the last shape given, asked again or changed: the scenes are told of both; a name
-    /// taken away is not found. Fault to see failing: the number not raised by the same shape, whose
-    /// build that failed is never tried again.
+    /// A name keeps the last shape given; the scenes are told of a shape changed or asked again, and of
+    /// nothing when the same one is set; a name taken away is not found. Faults to see failing: the
+    /// number raised by the same shape set; the number not raised by the same shape asked.
     #[test]
     fn a_name_keeps_its_last_shape() {
         let mut names = NamedMeshes::default();
         assert_eq!(names.set(name("rock"), MeshShape::sphere(1.0)), Ok(()));
         let before = names.revision();
         assert_eq!(names.set(name("rock"), MeshShape::sphere(1.0)), Ok(()));
+        assert_eq!(names.revision(), before);
+        assert_eq!(names.ask(name("rock"), MeshShape::sphere(1.0)), Ok(()));
         assert_ne!(names.revision(), before);
         assert_eq!(names.set(name("rock"), MeshShape::sphere(2.0)), Ok(()));
         assert_eq!(names.get(name("rock")), Some(MeshShape::sphere(2.0)));
@@ -140,10 +157,10 @@ mod tests {
         let mut names = NamedMeshes::default();
         let same = MeshKey::of_name(name("rock"));
         assert_eq!(
-            names.set_at(same, name("rock"), MeshShape::sphere(1.0)),
+            names.set_at(same, name("rock"), MeshShape::sphere(1.0), false),
             Ok(())
         );
-        let second = names.set_at(same, name("tree"), MeshShape::sphere(2.0));
+        let second = names.set_at(same, name("tree"), MeshShape::sphere(2.0), false);
         assert_eq!(second, Err(name("rock")));
         assert_eq!(names.get(name("rock")), Some(MeshShape::sphere(1.0)));
     }

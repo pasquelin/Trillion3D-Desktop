@@ -263,9 +263,7 @@ pub(crate) fn create(
     args: &MeshCreateArgs,
 ) -> Result<NamedMesh, CommandError> {
     let (name, shape) = asked(args)?;
-    render
-        .register_mesh(name, shape)
-        .map_err(same_fingerprint)?;
+    render.ask_mesh(name, shape).map_err(same_fingerprint)?;
     Ok(NamedMesh {
         name: args.name.clone(),
         shape,
