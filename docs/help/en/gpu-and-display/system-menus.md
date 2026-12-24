@@ -118,7 +118,8 @@ none: `ui.context_menu(request)` says `Dismissed`.
 
 - **One reader of the clicks a process.** The library of the menus tells every click to one place. In a
   program that sets its own (`muda::MenuEvent::set_event_handler`), as the editor does, the clicks of
-  these menus go there, not here.
+  these menus go there, not here: no event comes, and the menu where a person chose a row stays
+  `pending` until the next one. `system_ui.menu.simulate` works all the same.
 - A shortcut is one the system can show. A key it has no sign for shows none; the row is chosen all the
   same.
 

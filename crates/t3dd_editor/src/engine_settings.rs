@@ -634,8 +634,8 @@ macro_rules! followed {
 const FOLLOWED_SETS: usize = 32;
 
 /// Fixed (structure): every set the editor follows, the editor's own, the controls' and those of the
-/// header of its window and of the menus of the system, in the order of [`FollowedSets`]: what it passes to the host and what the
-/// host follows for it.
+/// header of its window and of the menus of the system, in the order of [`FollowedSets`]: what it
+/// passes to the host and what the host follows for it.
 pub(crate) static FOLLOWED: [(&SettingSetDecl, &TypeDesc, Copier); FOLLOWED_SETS] = {
     use crate::settings as own;
     [

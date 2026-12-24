@@ -24,5 +24,11 @@ windows = { max-threads = 1 }
 
 [[profile.default.overrides]]
 # Named with their crate: `t3dd_mcp` has a program `surface` of its own, without a window.
-filter = 'binary_id(/^(t3dd_gpu_metal::(surface_on_main|presents_alone)|t3dd_metal_bridge::(surface|window_buttons)|t3dd_platform::winit_wait|t3dd_present::(winit_child_view|stale_layer_image))$/)'
+filter = 'binary_id(/^(t3dd_gpu_metal::(surface_on_main|presents_alone)|t3dd_metal_bridge::(surface|window_buttons)|t3dd_platform::winit_wait|t3dd_present::(winit_child_view|stale_layer_image)|t3dd_system_ui::(window_header|context_menu))$/)'
 test-group = "windows"
+
+[[profile.default.overrides]]
+# The tests of a window that run only when `T3DD_WINDOW_LOOP_TESTS` asks them: the runner counts one
+# that is not asked as passed. What it wrote, « ignored » and the reason, is shown at the end.
+filter = 'binary_id(/^(t3dd_platform::winit_wait|t3dd_system_ui::(window_header|context_menu))$/)'
+success-output = "final"
