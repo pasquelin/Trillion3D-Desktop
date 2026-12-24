@@ -107,20 +107,44 @@ Ce lot n'écrit aucun code pour Windows ni pour Linux. Sa ligne du plan reste ou
 
 ## Rapport
 
-**La part macOS est codée. Aucun menu ne s'est encore ouvert dans une vraie fenêtre.** Les parts Windows et Linux ne sont pas faites : le mainteneur a choisi leur forme le 2026-12-24 (« Choix du mainteneur »). Là, le service répond « non disponible » par son nom.
+**La part macOS est codée. Des menus se sont ouverts et fermés dans une vraie fenêtre, sur une machine macOS de GitHub.** Aucune image n'est encore allée à l'écran par Metal pendant qu'un menu était ouvert. Les parts Windows et Linux ne sont pas faites : le mainteneur a choisi leur forme le 2026-12-24 (« Choix du mainteneur »). Là, le service répond « non disponible » par son nom.
 
 | Critère de fin | Résultat |
 |----------------|----------|
-| 1. Le menu du clic droit et la barre, d'une seule table | en partie : la barre et le menu sont faits et relus dans AppKit (`tests/system_menus.rs`) ; l'ouverture à l'écran n'est pas essayée |
-| 2. Essais nommés, faute vue rouge | en partie : trois sur quatre ; `context_menu_keeps_presenting` est écrit, jamais lancé |
-| 3. Rien au repos | tenu : `a_menu_at_rest_calls_nothing_and_allocates_nothing` |
+| 1. Le menu du clic droit et la barre, d'une seule table | tenu : la barre et le menu sont relus dans AppKit (`tests/system_menus.rs`) ; le menu s'ouvre au-dessus d'une vraie fenêtre (`tests/context_menu.rs`, passage 51663375140) |
+| 2. Essais nommés, faute vue rouge | les quatre essais sont verts, `context_menu_keeps_presenting` compris (passage 51663375140). **La promesse des images présentées à l'écran (14.7) est non tenue** : aucun essai n'a présenté par Metal pendant un menu. Les machines de GitHub n'ont pas de carte au niveau minimal du moteur. Le même jeu y est vert sur la réalisation de référence (`an_open_menu_keeps_the_images_presented`), sans image à l'écran |
+| 3. Rien au repos | tenu : `a_menu_at_rest_calls_nothing_and_allocates_nothing` ; le coût exact est en précision 22 |
 | 4. Aucun `unsafe` neuf | tenu |
 | 5. Windows et Linux | tenu : tout compile, essai `menus_answer_on_every_system` |
-| 6. Passe en fenêtre vraie | non faite : elle attend l'accord du mainteneur |
+| 6. Passe en fenêtre vraie | en partie : faite sur GitHub macOS, où un menu s'ouvre, se ferme, et rend un choix fait par une commande ; la passe à la main attend l'accord du mainteneur |
 
 **Contrôle par GitHub avant la relecture** (2026-12-24, tête `53cdc0eef`, `develop` compris) : Linux et macOS verts (passage 51547008726) ; Linux, macOS et Windows verts (passage 51547015447).
 
-**Fautes vues rouges** (passages 51531873573 et 51547023893, branche jamais fusionnée) : les dix-huit essais neufs qui tournent sans fenêtre, et `system_ui_off_costs_nothing`, étendu aux menus. Les fautes des corrections de la relecture aussi, dans `tests/system_menus.rs` et les essais de la crate (passages 51568406029 et 51577724672). L'attente se prouve maintenant sans dépendre du rythme des fils, par `a_wait_ends_with_the_menu_and_says_pending_at_its_end` et `a_command_waits_until_the_menu_closes`. Le second est neuf et tourne sur tous les systèmes. `a_menu_of_the_right_click_is_awaited_by_a_command` garde le chemin complet, de la demande à la réponse.
+**Contrôle après la réunion avec les specs 405, 406 et 407** (2026-12-24) : macOS et Linux verts à la tête `bf6fceeee`, avant la réunion avec la spec 407 (passage 51657422671). Après elle, Linux vert à la tête `28ac51f1f` (passage 51663368540). Le contrôle de la tête finale est celui de la branche.
+
+**Vraies fenêtres, GitHub macOS** (passage 51663375140, branche de mesure jamais fusionnée) : `context_menu`, `window_alert`, `window_file_dialog`, `window_header`, `window_popup` et `menu_keeps_presenting` verts. Dans le dernier, sur la réalisation de référence :
+
+| Pendant 2 s | Images présentées | Plus long temps sans image |
+|-------------|-------------------|----------------------------|
+| menu fermé | 33 | 134 ms |
+| menu ouvert | 38 | 110 ms |
+
+Ces nombres montrent que le menu ne retient pas les images. Ils ne mesurent pas la vitesse du moteur : la machine est virtuelle et partagée.
+
+**Fautes des corrections, vues rouges** :
+
+| Faute posée | Essai | Passage |
+|-------------|-------|---------|
+| le fil qui présente attend le menu (0 image en 2 s) | `an_open_menu_keeps_the_images_presented` | 51663375140 |
+| le refus d'un choix nomme la table de la barre | `the_menu_that_waits_is_listed_with_its_rows` | 51663375140 |
+| le menu qui attend n'est pas dans la liste | `the_menu_that_waits_is_listed_with_its_rows` | 51663375140 |
+| une fenêtre pas encore faite ferme le menu ; elle n'est pas regardée de nouveau | `a_menu_waits_for_a_window_that_is_not_made_yet` | 51663375140 |
+| l'attente tient son fil jusqu'au bout | `a_wait_for_a_menu_is_cut_in_steps` | 51663375140 |
+| un choix perdu n'est pas compté | `menu_choice_arrives_as_a_record` | 51663375140 |
+| un menu laisse les surfaces ouvertes ; il va à la fenêtre de la surface ; il change de place | `a_change_of_the_owner_or_a_box_of_the_system_closes_its_surfaces` | 51665687096 |
+| un menu s'ouvre avant que les surfaces soient cachées | `a_menu_opens_once_the_surfaces_it_closes_are_hidden` | 51665687096 |
+
+**Fautes vues rouges avant ces corrections** (passages 51531873573 et 51547023893, branche jamais fusionnée) : les dix-huit essais neufs qui tournent sans fenêtre, et `system_ui_off_costs_nothing`, étendu aux menus. Les fautes des corrections de la relecture aussi, dans `tests/system_menus.rs` et les essais de la crate (passages 51568406029 et 51577724672). L'attente se prouve maintenant sans dépendre du rythme des fils, par `a_wait_ends_with_the_menu_and_says_pending_at_its_end` et `a_command_waits_until_the_menu_closes`. Le second est neuf et tourne sur tous les systèmes. `a_menu_of_the_right_click_is_awaited_by_a_command` garde le chemin complet, de la demande à la réponse.
 
 **Ce que les essais ont fait corriger** : `muda` ne retire jamais un raccourci d'une ligne déjà faite. Un raccourci changé refait donc la barre.
 
@@ -136,7 +160,7 @@ Ce lot n'écrit aucun code pour Windows ni pour Linux. Sa ligne du plan reste ou
 
 ### L'essai à faire dans une vraie fenêtre
 
-1. Sur un Mac avec un écran, lance `T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test context_menu`.
+1. Sur un Mac avec un écran et une carte au niveau minimal du moteur, lance `T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test context_menu`. Lance ensuite `T3DD_WINDOW_LOOP_TESTS=1 cargo test -p p2-fenetre --test menu_keeps_presenting`. Vérifie qu'il écrit « the images go to the screen, by Metal ».
 2. Ne touche ni la souris ni le clavier. Un menu s'ouvre une seconde, se ferme, puis un second s'ouvre et se ferme.
 3. Lance ensuite un jeu qui prend `system_ui` et dont l'image bouge. Demande un menu par `system_ui.context_menu.create`.
 4. Vérifie à l'œil que l'image bouge encore pendant que le menu est ouvert.
@@ -146,4 +170,4 @@ Ce lot n'écrit aucun code pour Windows ni pour Linux. Sa ligne du plan reste ou
 8. Grise un menu dont une ligne active a un raccourci. Vérifie que ce raccourci ne choisit rien.
 9. Avec deux écrans, pose la fenêtre à cheval. Vérifie que le menu s'ouvre sous le pointeur, de chaque côté.
 
-**Reste** : la passe en fenêtre vraie ; les parts Windows et Linux, à écrire selon « Choix du mainteneur » ; l'emploi par l'éditeur (spec 358).
+**Reste** : la passe à la main, dont les images à l'écran par Metal ; les parts Windows et Linux, à écrire selon « Choix du mainteneur » ; l'emploi par l'éditeur (spec 358).
