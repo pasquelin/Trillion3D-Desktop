@@ -19,7 +19,7 @@ use t3dd_gpu::{
     DeviceOptions, GpuDevice, PieceUse, PipelineDesc, PipelineFallbacks, PipelineId, PipelineKind,
     PipelineReads, PipelineState, SIGNATURE_BYTES, SealedArtifact, StageEntry,
 };
-use t3dd_gpu_kernels::format::GROUP_SIZE;
+use t3dd_gpu_kernels::format::GROUP_THREADS;
 use t3dd_gpu_kernels::shaders::generated::KernelPush;
 use t3dd_gpu_words::SealTable;
 use t3dd_math::{AXES, Quat, Vec3, WorldPosition};
@@ -60,7 +60,7 @@ const COPY_DEPTH: RecipeDecl = RecipeDecl {
 fn source_of(recipe: &RecipeDecl) -> (&'static str, [u32; 3], usize) {
     const ONE: [u32; 3] = [1, 1, 1];
     const SLOTS: [u32; 3] = [64, 1, 1];
-    const KERNELS: [u32; 3] = [GROUP_SIZE, 1, 1];
+    const KERNELS: [u32; 3] = [GROUP_THREADS, 1, 1];
     match recipe.name {
         "render.apply_moves" | "render.apply_steps" => {
             ("render_scene_apply", SLOTS, size_of::<SceneApplyPush>())
