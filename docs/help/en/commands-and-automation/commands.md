@@ -237,8 +237,8 @@ for good (`editor.project.open`, `editor.scene.save_as`, `history.clear`, `engin
 `editor.log.clear`; and, since they empty the steps of undo, `editor.scene.open`,
 `editor.app.close`, `editor.rescue.restore`, `editor.swarm.*`), and a command added since that
 nobody has listed. So do a call that names a setting of the history or of the copies kept
-(`editor.history.depth`,
-`history.max_*`, `history.total_*`, `persist.backup*`), one that forgets changes not saved
+(`editor.history.depth`, `history.max_*`, `history.total_*`, `persist.backup*`) or takes them by
+`prefix` or `all`, one that forgets changes not saved
 (`discard`), `script.run`, and a step of a batch that cites the result of another (`$step`)
 elsewhere than in its argument `entity`. The approval also covers how the editor is laid out
 (`editor.panel.*`, `editor.layout.*`, `editor.debug.set`), kept with the files of the person. The

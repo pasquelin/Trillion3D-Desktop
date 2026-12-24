@@ -4,8 +4,8 @@
 //!
 //! It never covers a class `destroy` or `external`, what asks the scope `admin` (a write of a
 //! setting marked `admin` included), a tool newer than what the client saw, a command that is not
-//! one of [`COVERED_COMMANDS`], a call that names a place out of the project, nor one that forgets
-//! work not saved. Only a source that holds the scope `approve` gives it or takes it back.
+//! one of [`COVERED_COMMANDS`], a call that names a place out of the project or a setting that
+//! bounds what can be undone, nor one that forgets work not saved. Only a source that holds the scope `approve` gives it or takes it back.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -326,6 +326,20 @@ fn bounds_what_is_kept(text: &str) -> bool {
         .any(|start| text.starts_with(start))
 }
 
+/// Fixed (format): the arguments by which a command takes every setting, or those of a prefix.
+const EVERY_SETTING: &str = "all";
+const SETTINGS_OF: &str = "prefix";
+
+/// Whether the settings of the prefix `held` have one that bounds what can be undone or given back.
+fn covers_a_bound(held: &Value) -> bool {
+    held.as_str().is_some_and(|prefix| {
+        bounds_what_is_kept(prefix)
+            || BOUNDS_WHAT_IS_KEPT
+                .iter()
+                .any(|start| start.starts_with(prefix))
+    })
+}
+
 /// Fixed (format): the argument that names an object of the scene by its handle, the one a step of
 /// a batch may cite under an accord: a handle names no place, and forgets nothing.
 const OBJECT_ARG: &str = "entity";
@@ -342,6 +356,8 @@ fn asks_each_time(value: &Value) -> bool {
             is_cited(value)
                 || fields.iter().any(|(name, held)| match name.as_str() {
                     FORGETS_WORK => *held != Value::Bool(false),
+                    EVERY_SETTING if *held == Value::Bool(true) => true,
+                    SETTINGS_OF if covers_a_bound(held) => true,
                     OBJECT_ARG if is_cited(held) => false,
                     _ => bounds_what_is_kept(name) || asks_each_time(held),
                 })
@@ -452,6 +468,9 @@ mod tests {
             r#"{"value": "\"/tmp/a\""}"#,
             r#"{"name": "editor.history.depth", "value": "1"}"#,
             r#"{"values": {"history.max_steps": 1}}"#,
+            r#"{"prefix": "history."}"#,
+            r#"{"prefix": "editor"}"#,
+            r#"{"all": true}"#,
         ] {
             let args = serde_json::from_str::<Value>(out).unwrap_or_default();
             assert!(asks_each_time(&args), "{out}");
@@ -461,6 +480,8 @@ mod tests {
         assert!(args.is_object() && !asks_each_time(&args));
         let undone = serde_json::json!({"steps": [{"name": "history.undo", "args": {}}]});
         assert!(!asks_each_time(&undone), "a command, no setting");
+        let some = serde_json::json!({"prefix": "render.", "all": false});
+        assert!(!asks_each_time(&some), "settings that bound nothing kept");
         let cited = serde_json::json!({"$step": 0, "pointer": "/entity"});
         let object = serde_json::json!({"steps": [{"args": {"entity": cited}}]});
         assert!(!asks_each_time(&object), "the object a step before made");
