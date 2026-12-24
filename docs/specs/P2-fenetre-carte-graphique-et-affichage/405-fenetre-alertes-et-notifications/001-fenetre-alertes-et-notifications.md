@@ -1,7 +1,7 @@
 # 405 — `fenetre-alertes-notifications`
 
 - **Famille** : P2
-- **État** : PAS FAIT
+- **État** : PAS FAIT ; la part macOS des alertes est faite (fusionnée le 2026-12-24)
 - **Ce que c'est** : le temps de la fenêtre pour le service « alertes et notifications (les notifications du système, jamais dessinées) » de `system_ui` (contenu non décrit dans le découpage)
 
 ## La ligne du plan, telle qu'écrite
@@ -109,4 +109,8 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+**Les alertes sont faites sous macOS. L'envoi des notifications et les parts Windows et Linux ne sont pas faits** : la ligne du plan reste ouverte pour eux.
+
+- **Relecture complète** : faite par un agent neuf. Ses défauts sont corrigés : une attente recréée sans fin, un arrêt du moteur retardé, une boîte posée sur la mauvaise fenêtre.
+- **Conformité** : aucun écart bloquant. Les écarts relevés sont corrigés, ou écrits dans les précisions.
+- **Contrôles sur GitHub** : 51602292248 (macOS et Linux) ; 51584922165 (macOS, Linux et Windows) ; 51580516317 (essais en vraie fenêtre sous macOS, et six fautes vues rouges).
