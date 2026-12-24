@@ -206,9 +206,7 @@ fn run_request(args: &RunArgs, serving: &Serving) -> Result<BuildRequest, Comman
 /// `left`, whose programs are there and do not answer.
 fn blocked_rows(serving: &Serving, left: &[BlockedApi]) -> Result<Vec<BlockedRow>, CommandError> {
     let options = serving.options().map_err(|error| refusal(&error))?;
-    let (_, blocked) = serving
-        .apis(&[], &options)
-        .map_err(|error| refusal(&error))?;
+    let blocked = Serving::blocked(&options);
     let mut rows: Vec<BlockedRow> = Vec::with_capacity(blocked.len() + left.len());
     for held in blocked.iter().chain(left) {
         let api = held.api.as_str();
@@ -332,7 +330,8 @@ pub(crate) fn findings(report: &BuildReport) -> Vec<String> {
 /// Keeps the cache under its bound, once a build ended.
 fn trim(serving: &Serving) -> Result<u64, CommandError> {
     let cache: JobCache = serving.cache().map_err(|error| refusal(&error))?;
-    Ok(cache.trim(serving.cache_bytes_most()))
+    let work_keep = serving.settings().job_cache.work_keep();
+    Ok(cache.trim(serving.cache_bytes_most(), work_keep))
 }
 
 /// The commands of the build.
@@ -360,9 +359,10 @@ pub mod shader_build {
     /// Each entry point is compiled by a process of its own, validated, then sealed by the key of
     /// the profile: the key of development of the machine, or the key of delivery
     /// (`shader_build.key.release_seed`). A result already in the cache of the jobs is taken from
-    /// it. Without `apis`, a package is written for each API whose compilers are here and answer,
-    /// and `blocked` says the others. `sources` are compiled first; a package is always whole. When
-    /// a job fails, no package is written, and the refusal says each failure with its file and line.
+    /// it. Without `apis`, a package is written for each API of the setting `shader_build.apis` whose
+    /// compilers are here and answer, and `blocked` says the APIs whose compilers are missing or
+    /// silent. `sources` are compiled first; a package is always whole. When a job fails, no package
+    /// is written, and the refusal says each failure with its file and line.
     #[command(
         name = "shader_build.run",
         effect = persist,
@@ -527,8 +527,9 @@ pub mod shader_build {
     ///
     /// Every program is compiled again and compared with the cache of the jobs, the budgets are
     /// reckoned, and each generated Rust text is compared with what its sources give today. The
-    /// programs are those of a delivery. The refusal says every finding, one per line. Only the
-    /// cache of the jobs is written, which can be made again.
+    /// programs are those of a delivery, for the APIs of the setting `shader_build.apis`. The refusal
+    /// says every finding, one per line. Only the cache of the jobs is written, which can be made
+    /// again.
     #[command(
         name = "shader_build.check",
         effect = observe,
@@ -965,7 +966,7 @@ pub mod shader_build {
         }
         if !ctx.dry_run() {
             let cache = serving.cache().map_err(|error| refusal(&error))?;
-            out.freed_bytes = cache.trim(0);
+            out.freed_bytes = cache.trim(0, serving.settings().job_cache.work_keep());
         }
         Ok(JobStep::Done)
     }

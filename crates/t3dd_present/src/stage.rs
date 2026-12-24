@@ -1222,9 +1222,9 @@ impl OutputStage for PresentStage {
     fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
         if self.idle() {
             // A window hidden rests: the image after it is no late image, whatever its painter said
-            // of the one it handed before.
+            // of the one it handed before; of no figure unless its painter says so then.
             self.offered = true;
-            self.lead = crate::Lead::Rest;
+            self.lead = crate::Lead::Aside;
             return None;
         }
         // The refresh first: a request of the system waits for its refresh, never more. One that
@@ -1256,15 +1256,12 @@ impl OutputStage for PresentStage {
         // Said before the image is given, or before what it shows is changed under its painter (the
         // camera of a view), which asks it as the system does: read with it.
         if redraw {
-            let said = self.shared.take_lead();
-            if self.lead == crate::Lead::Unsaid {
-                self.lead = said;
-            }
+            self.lead = self.lead.then(self.shared.take_lead());
         }
         let lead = self.lead;
         let refused = core::mem::replace(&mut self.offered, true);
         // A rest its painter says is one, even when no refresh came between the two images.
-        let said = lead == crate::Lead::Rest;
+        let said = lead.is_rest();
         self.after_rest = said || (refused && lead != crate::Lead::Work);
         if refused || said {
             self.shared.events.note_lead(lead);
@@ -1278,6 +1275,10 @@ impl OutputStage for PresentStage {
 
     fn after_rest(&self) -> bool {
         self.after_rest
+    }
+
+    fn aside(&self) -> bool {
+        self.lead == crate::Lead::Aside
     }
 
     fn next_due(&self) -> Option<Nanos> {
@@ -1297,7 +1298,7 @@ impl OutputStage for PresentStage {
         self.offered = false;
         self.lead = crate::Lead::Unsaid;
         self.shared.events.note_worked(
-            report.returned,
+            (report.image, report.returned),
             report.returned.0.saturating_sub(report.launched.0),
             report.gpu_ns,
         );

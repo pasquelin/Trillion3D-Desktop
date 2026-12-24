@@ -817,7 +817,11 @@ pub struct DebugState {
     /// measured) or `unknown` (not enough measures to say).
     #[reflect(trusted)]
     pub limited_by: String,
-    /// The same in a sentence, with its value.
+    /// What limited the last movement, by the same words: while the view is `still`, what to correct.
+    /// Empty: none was measured.
+    #[reflect(trusted)]
+    pub last_limited_by: String,
+    /// What limits the image in a sentence, with its value.
     pub sentence: String,
     pub only_problems: bool,
     /// The line pointed out; empty: none.
@@ -4717,7 +4721,7 @@ pub mod commands {
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<DebugState, CommandError> {
-        use crate::debug::{Focus, rows};
+        use crate::debug::{Cause, Focus, rows};
         use t3dd_controls::widgets::MeasureState;
         let session = observed(ctx).ok_or_else(session_missing)?;
         let debug = &session.debug;
@@ -4730,6 +4734,7 @@ pub mod commands {
         Ok(DebugState {
             size: session.debug_shown().key().to_owned(),
             limited_by: debug.cause.key().to_owned(),
+            last_limited_by: debug.last_cause().map_or("", Cause::key).to_owned(),
             sentence: debug.sentence().to_owned(),
             only_problems: debug.only_problems,
             line: line.to_owned(),

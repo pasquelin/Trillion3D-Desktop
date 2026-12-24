@@ -109,7 +109,7 @@ impl EngineWindow {
         self.spec == HEADER_OWN
     }
 
-    /// The module let go of the window (a program destroyed it, the module started again): to ask
+    /// The module let go of the window (it stopped, or started again): to ask
     /// again at the next look; refused then by a module switched off, once a module starts.
     pub(crate) fn let_go(&mut self) {
         self.asking = Asking::Due;

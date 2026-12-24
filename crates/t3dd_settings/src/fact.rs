@@ -455,6 +455,9 @@ pub mod fact_names {
     pub const DISPLAY_ANY_VARIABLE_REFRESH: &str = "display.any_variable_refresh";
     /// `render.working_color_space`: the space of the colour of the views, by its name.
     pub const RENDER_WORKING_COLOR_SPACE: &str = "render.working_color_space";
+    /// `platform.appearance.scrollbars`: when the system shows its bars of scrolling, `always` or
+    /// `while_scrolling`, as the person chose; absent where it is not read.
+    pub const PLATFORM_APPEARANCE_SCROLLBARS: &str = "platform.appearance.scrollbars";
 }
 
 /// The modules that give facts, as the table of the known facts names them
@@ -469,6 +472,9 @@ pub mod fact_providers {
     /// The module `render`, which gives the space of the colour of its views; checked by
     /// `t3dd_renderer`.
     pub const RENDER: &str = "render";
+    /// The module `system_ui`, which gives how the system shows its bars of scrolling; checked by
+    /// `t3dd_system_ui`.
+    pub const SYSTEM_UI: &str = "system_ui";
 }
 
 // The name `t3dd_alloc`, below the settings, gives a fact it names in a refusal, beside the name
@@ -703,6 +709,12 @@ pub const KNOWN_FACTS: &[KnownFact] = &[
     known(
         fact_names::RENDER_WORKING_COLOR_SPACE,
         fact_providers::RENDER,
+        true,
+        Means::Neutral,
+    ),
+    known(
+        fact_names::PLATFORM_APPEARANCE_SCROLLBARS,
+        fact_providers::SYSTEM_UI,
         true,
         Means::Neutral,
     ),

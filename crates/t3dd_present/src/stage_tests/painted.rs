@@ -653,7 +653,7 @@ fn a_painted_window_at_rest_asks_no_image() {
     let told = bench.until(|_| {
         while let Some(event) = shared.events.next() {
             match event {
-                ImageEvent::AfterRest { image, said } => {
+                ImageEvent::AfterRest { image, said, .. } => {
                     assert!(said, "as its painter says");
                     rested = rested.or(Some(image));
                 }

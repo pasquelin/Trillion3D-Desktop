@@ -46,6 +46,8 @@ pub(crate) struct ImageRecord {
     pub(crate) starved: bool,
     /// Whether it ended a rest, as its stage said it.
     pub(crate) after_rest: bool,
+    /// Whether it shows nothing new of what is measured, as its stage said it.
+    pub(crate) aside: bool,
     /// The slots it took.
     pub(crate) slots: u16,
     /// The steps the stage skipped at it, to show newer ones.
@@ -73,6 +75,8 @@ const SKIPPED_SHIFT: u32 = 25;
 /// Fixed (format): the bit of the packed word that says an image ended a rest, past the 32 of the
 /// steps skipped.
 const AFTER_REST_SHIFT: u32 = 57;
+/// Fixed (format): the bit of the packed word that says an image is of no figure.
+const ASIDE_SHIFT: u32 = 58;
 
 /// Fixed (format): the rank of the word of the number of the image in a record of
 /// `t3dd.frame.image.v1`.
@@ -83,7 +87,7 @@ const IMAGE_WORD_AT: usize = 1;
 const IMAGE_WORD_DELAY: usize = 2;
 /// Fixed (format): the rank of the word of the place of the instant in its step, likewise.
 const IMAGE_WORD_FRACTION: usize = 3;
-/// Fixed (format): the rank of the packed word (case, starved, slots, skipped, rest), likewise.
+/// Fixed (format): the rank of the packed word (case, starved, slots, skipped, rest, aside), likewise.
 const IMAGE_WORD_PACKED: usize = 4;
 /// Fixed (format): the rank of the word of the first step taken, likewise.
 const IMAGE_WORD_FIRST: usize = 5;
@@ -107,7 +111,8 @@ impl FixedRecord for ImageRecord {
             | (u64::from(self.starved) << STARVED_SHIFT)
             | (u64::from(self.slots) << SLOTS_SHIFT)
             | (u64::from(self.skipped) << SKIPPED_SHIFT)
-            | (u64::from(self.after_rest) << AFTER_REST_SHIFT);
+            | (u64::from(self.after_rest) << AFTER_REST_SHIFT)
+            | (u64::from(self.aside) << ASIDE_SHIFT);
         let mut words = Self::EMPTY_WORDS;
         words[IMAGE_WORD_NUMBER] = self.image;
         words[IMAGE_WORD_AT] = self.at.0;
@@ -136,6 +141,7 @@ impl FixedRecord for ImageRecord {
             case: (case != NO_CASE).then_some(case as u8),
             starved: (packed >> STARVED_SHIFT) & 1 == 1,
             after_rest: (packed >> AFTER_REST_SHIFT) & 1 == 1,
+            aside: (packed >> ASIDE_SHIFT) & 1 == 1,
             slots: ((packed >> SLOTS_SHIFT) & 0xFFFF) as u16,
             skipped: (packed >> SKIPPED_SHIFT) as u32,
             first: value_of(word(IMAGE_WORD_FIRST)),
@@ -202,6 +208,7 @@ mod tests {
             case: Some(3),
             starved: true,
             after_rest: true,
+            aside: true,
             slots: u16::MAX,
             skipped: u32::MAX,
             first: Some(10),
@@ -218,6 +225,7 @@ mod tests {
                 case: None,
                 starved: false,
                 after_rest: false,
+                aside: false,
                 first: None,
                 last: None,
                 gpu_ns: None,

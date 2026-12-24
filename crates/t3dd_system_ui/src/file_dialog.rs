@@ -256,6 +256,7 @@ impl SystemUi {
         let request =
             self.file_dialogs
                 .ask(parent, dialog, state, &self.shared.values.load().os_dialog)?;
+        self.box_opened(true);
         self.windows.wake_loop();
         Ok(request)
     }

@@ -938,6 +938,31 @@ fn the_card_is_read_until_the_last_image() {
     assert_eq!(debug.text(Row::Card), "20,00\u{a0}ms");
     assert!(debug.text(Row::SlowestStep).ends_with("10,00\u{a0}ms"));
     assert!(!debug.awaits_card(), "read");
+    // An image the editor drew for itself, told by the history: of the interface, never of the view.
+    let own = json!({"images": [{"image": 93, "period_ns": 24 * MILLI, "after_rest": true, "aside": true}],
+            "last": 93});
+    for still in [false, true] {
+        debug.begin(still);
+        debug.take(rows::HISTORY, &own);
+        debug.take(
+            rows::TIMING,
+            &json!({"images": [timed(92, 20), timed(93, 1)]}),
+        );
+        debug.end();
+        assert_eq!(debug.text(Row::Card), "20,00\u{a0}ms", "still: {still}");
+        assert!(!debug.awaits_card());
+    }
+    // The view drawn once after a rest, by a command: the card is that of its image.
+    debug.begin(true);
+    let once = json!({"images": [{"image": 94, "period_ns": 900 * MILLI, "after_rest": true}],
+        "last": 94});
+    debug.take(rows::HISTORY, &once);
+    debug.end();
+    assert!(debug.awaits_card(), "a view drawn again");
+    debug.begin(true);
+    debug.take(rows::TIMING, &json!({"images": [timed(94, 30)]}));
+    debug.end();
+    assert_eq!(debug.text(Row::Card), "30,00\u{a0}ms");
     // In a movement, the card is the mean of its images.
     debug.begin(false);
     read(&mut debug, (24, 5, 22));
@@ -973,8 +998,9 @@ fn a_card_that_says_nothing_leaves_the_view_at_rest() {
                 reader.settled()
             }));
             alone += usize::from(reader.ended() == Some(Ended::Card));
-            // This host draws nothing: its images and what its card says are given here.
-            if debug.image_numbers.is_empty() {
+            // This host draws nothing and refuses its history at each whole reading: its images and
+            // what its card says are given here.
+            if debug.last_moved.is_none() {
                 debug.take(
                     rows::HISTORY,
                     &json!({"images": [{"image": 92, "period_ns": 24 * MILLI}], "last": 92}),
@@ -1036,6 +1062,11 @@ fn the_sentence_of_a_view_at_rest_is_that_of_its_lines() {
         said.contains("elle suit le rythme de l’écran, 60\u{a0}Hz"),
         "{said}"
     );
+    // The panel closed, then opened again: the engine measures nothing yet, the cause stays.
+    debug.begin(true);
+    debug.take(rows::MEASURES, &json!({"visible": false, "windows": []}));
+    debug.end();
+    assert_eq!(debug.last_cause(), Some(Cause::Nothing));
     late(&mut debug, 30);
     let said = debug.sentence();
     assert!(
@@ -1076,6 +1107,7 @@ fn a_window_hidden_is_said_paused() {
     }
     let state = bench.state();
     assert_eq!(state.limited_by, "hidden");
+    assert_eq!(state.last_limited_by, "gpu");
     assert!(state.sentence.starts_with("En pause, fenêtre cachée"));
     assert_eq!(state.lines[Row::Rate.rank()].value, None);
     let debug = &mut bench.session.debug;
@@ -1095,7 +1127,7 @@ fn rest_of(debug: &mut Debug) {
     let images: Vec<_> = [8_u64, 208, 8, 276]
         .iter()
         .zip(91..)
-        .map(|(period, image)| json!({"image": image, "period_ns": period * MILLI, "after_rest": true}))
+        .map(|(period, image)| json!({"image": image, "period_ns": period * MILLI, "after_rest": true, "aside": true}))
         .collect();
     debug.begin(false);
     take(debug, rows::HISTORY, &json!({"images": images, "last": 94}));
@@ -1304,7 +1336,7 @@ const ASKED: [(&str, &str); 10] = [
 fn window_answers() -> [serde_json::Value; 10] {
     let image = |number: u64, period: u64, after_rest: bool| {
         json!({"image": number, "period_ns": period, "delay_ns": null, "starved": true,
-            "cpu_ns": 2_100_000, "gpu_ns": 1_300_000, "after_rest": after_rest})
+            "cpu_ns": 2_100_000, "gpu_ns": 1_300_000, "after_rest": after_rest, "aside": false})
     };
     let range = |label: &str, begin: u64, end: u64| json!({"label": label, "depth": 1, "begin_ns": begin, "end_ns": end, "gpu_ns": end - begin});
     [

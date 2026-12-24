@@ -108,6 +108,8 @@ pub(crate) struct Meter {
     /// The images handed over since the system last told an instant.
     untold: u32,
     works: VecDeque<Work>,
+    /// The images whose painter said they are of no figure, not back yet.
+    idle: Vec<u64>,
 }
 
 /// The mean of `values`, `None` of none.
@@ -122,12 +124,25 @@ impl Meter {
     /// Takes one note. Whether an image was presented or showed.
     pub(crate) fn take(&mut self, event: ImageEvent, rules: MeterRules) -> bool {
         match event {
-            ImageEvent::AfterRest { image, said } => {
+            ImageEvent::AfterRest { image, said, aside } => {
                 self.shown.rested.push((image, said));
                 self.presented.rested.push((image, said));
+                if aside {
+                    self.idle.push(image);
+                }
                 false
             }
-            ImageEvent::Worked { at, cpu_ns, gpu_ns } => {
+            ImageEvent::Worked {
+                image,
+                at,
+                cpu_ns,
+                gpu_ns,
+            } => {
+                let idle = self.idle.contains(&image);
+                self.idle.retain(|said| *said > image);
+                if idle {
+                    return false;
+                }
                 self.works.push_back(Work { at, cpu_ns, gpu_ns });
                 while self
                     .works
@@ -161,6 +176,7 @@ impl Meter {
     pub(crate) fn broken(&mut self) {
         self.shown.broken();
         self.presented.broken();
+        self.idle.clear();
     }
 
     /// The rates of the window: by the instants the images showed when the system tells them, by
@@ -204,7 +220,11 @@ mod tests {
 
     /// The image `image` leaves after a refresh without news.
     fn rest(image: u64) -> ImageEvent {
-        ImageEvent::AfterRest { image, said: false }
+        ImageEvent::AfterRest {
+            image,
+            said: false,
+            aside: false,
+        }
     }
 
     /// A window painted again every 125 ms, at rest between two: said by who paints it, none of them is
@@ -217,6 +237,7 @@ mod tests {
             let said = ImageEvent::AfterRest {
                 image: u64::try_from(image).unwrap_or(0),
                 said: true,
+                aside: true,
             };
             meter.take(said, RULES);
             show(&mut meter, image, at);
@@ -226,6 +247,39 @@ mod tests {
             (rates.mean_ns, rates.worst_ns),
             (Some(10 * MS), Some(10 * MS))
         );
+    }
+
+    /// The work of an image its painter said of no figure, seconds after a slow movement, is not taken
+    /// for that of the movement, and nothing of it is kept; that of a view drawn once after a rest is. Fault to see failing: a processor of 40 ms
+    /// said at 1 ms once a line of the interface was drawn again at rest; a setting changed by a
+    /// command that changes no figure.
+    #[test]
+    fn the_work_of_an_image_aside_counts_in_no_figure() {
+        let mut meter = Meter::default();
+        let worked = |image: u64, at: u64, millis: u64| ImageEvent::Worked {
+            image,
+            at: Nanos(at * MS),
+            cpu_ns: millis * MS,
+            gpu_ns: Some(millis * MS),
+        };
+        meter.take(worked(1, 40, 40), RULES);
+        meter.take(worked(2, 80, 40), RULES);
+        let after = |image, aside| ImageEvent::AfterRest {
+            image,
+            said: true,
+            aside,
+        };
+        meter.take(after(3, true), RULES);
+        meter.take(worked(3, 5_000, 1), RULES);
+        let rates = meter.rates();
+        assert_eq!((rates.cpu_ns, rates.gpu_ns), (Some(40 * MS), Some(40 * MS)));
+        assert!(meter.idle.is_empty());
+        // The movement that follows is counted.
+        meter.take(worked(4, 5_010, 9), RULES);
+        assert_eq!(meter.rates().cpu_ns, Some(9 * MS));
+        meter.take(after(5, false), RULES);
+        meter.take(worked(5, 9_000, 7), RULES);
+        assert_eq!(meter.rates().cpu_ns, Some(7 * MS));
     }
 
     /// A meter given images at `at`, in milliseconds of a clock of the test.
@@ -326,6 +380,7 @@ mod tests {
         assert_eq!(meter(&[5]).rates(), Rates::default(), "one image, no time");
         let mut meter = Meter::default();
         let worked = |at, cpu_ns, gpu_ns| ImageEvent::Worked {
+            image: at,
             at: Nanos(at),
             cpu_ns,
             gpu_ns,

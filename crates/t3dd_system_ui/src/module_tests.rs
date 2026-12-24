@@ -164,6 +164,7 @@ fn system_ui_off_costs_nothing() {
         std::sync::Arc::strong_count(&kept.shared) == 1
             && std::sync::Arc::strong_count(&kept.alerts) == 1
             && std::sync::Arc::strong_count(&kept.file_dialogs) == 1
+            && std::sync::Arc::strong_count(&kept.popups) == 1
     };
     assert!(!line_gone());
     let _ = hosted
@@ -189,6 +190,10 @@ fn system_ui_off_costs_nothing() {
     assert_eq!(refused, Err(crate::codes::UNAVAILABLE));
     let files = kept.open_file_dialog(crate::FileDialogRequest::default());
     let refused = files.map_err(|error| error.code);
+    assert_eq!(refused, Err(crate::codes::UNAVAILABLE));
+    let anchor = t3dd_math::Rect::of([0.0; 4]);
+    let list = crate::RaisedWindowRequest::new(own, anchor, [10, 10]);
+    let refused = kept.open_popup(list).map_err(|error| error.code);
     assert_eq!(refused, Err(crate::codes::UNAVAILABLE));
     assert_own_refused(&hosted, t3dd_platform::codes::HEADER_NEEDS_SYSTEM_UI);
 }
@@ -453,4 +458,71 @@ fn a_box_of_files_answers_on_every_system() {
         let refused = hosted.call("system_ui.file_dialog.create", wrong);
         assert!(refused.contains(code.as_str()), "{refused}");
     }
+}
+
+/// Where the system is served, a surface is raised, listed, placed again and closed by commands, over the
+/// loop of the windows. Elsewhere it is blocked, by its name.
+#[test]
+fn a_surface_answers_on_every_system() {
+    let mut hosted = Hosted::new();
+    let owner = hosted.window(WindowHeader::System);
+    let list = |rest: &str| {
+        let raw = owner.raw();
+        let (slot, generation) = (raw.index(), raw.generation());
+        format!("{{\"owner\":\"{slot}v{generation}\",\"anchor_px\":[10.0,20.0,80.0,20.0]{rest}}}")
+    };
+    let sized = list(",\"size_px\":[100,200]");
+    let served = cfg!(target_os = "macos");
+    let path = if served { "system" } else { "blocked" };
+    let status = hosted.call("system_ui.status", "{}");
+    assert!(
+        status.contains(&format!("\"popup\":\"{path}\"")),
+        "{status}"
+    );
+    for wrong in [
+        list(",\"size_px\":[100,200],\"side\":\"under\""),
+        list(",\"size_px\":[100]"),
+    ] {
+        let refused = hosted.call("system_ui.popup.create", &wrong);
+        let code = t3dd_command::codes::INVALID_ARGUMENTS;
+        assert!(refused.contains(code.as_str()), "{refused}");
+    }
+    let flat = hosted.call("system_ui.popup.create", &list(",\"size_px\":[0,200]"));
+    assert!(
+        flat.contains(crate::codes::POPUP_INVALID.as_str()),
+        "{flat}"
+    );
+    if !served {
+        let refused = hosted.call("system_ui.popup.create", &sized);
+        assert!(
+            refused.contains(crate::codes::UNAVAILABLE.as_str()),
+            "{refused}"
+        );
+        return;
+    }
+    let mut raised = String::new();
+    hosted.serves_until("the surface is raised", |hosted| {
+        raised = hosted.call("system_ui.popup.create", &sized);
+        raised.contains("\"id\":\"1\"")
+    });
+    assert!(raised.contains("\"side\":\"below\""), "{raised}");
+    let said = hosted.call("system_ui.popup.list", "{}");
+    assert!(said.contains("\"id\":\"1\""), "{said}");
+    let placed = hosted.call(
+        "system_ui.popup.set",
+        "{\"id\":\"1\",\"anchor_px\":[10.0,40.0,80.0,20.0]}",
+    );
+    assert!(!placed.contains("\"failed\""), "{placed}");
+    let closed = hosted.call("system_ui.popup.destroy", "{\"id\":\"1\"}");
+    assert!(!closed.contains("\"failed\""), "{closed}");
+    let unknown = hosted.call("system_ui.popup.destroy", "{\"id\":\"1\"}");
+    assert!(
+        unknown.contains(crate::codes::POPUP_UNKNOWN.as_str()),
+        "{unknown}"
+    );
+    let ui = crate::system_ui(&hosted.world).unwrap_or_else(|| panic!("the module runs"));
+    let kept = crate::PopupSettings::default().pool as usize;
+    hosted.serves_until("the pool is whole", |_| {
+        ui.popups.state().pool.len() == kept
+    });
 }

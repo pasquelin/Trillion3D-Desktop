@@ -95,8 +95,8 @@ pub(crate) const OUTPUT_NAME_TRIES: u32 = 64;
 /// stream is awaited at least, whatever the deadline: after the last signal to the job, the pipe
 /// ends in a few milliseconds, the stop of a job being asynchronous; five seconds leave room to a
 /// loaded machine, and bound the wait of a call whose stream a holder outside the job keeps
-/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 8). It plays only after a call stopped or ended,
-/// nothing a person tunes.
+/// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`, point 8). Not a setting: it
+/// plays only after a call stopped or ended.
 #[cfg(all(windows, feature = "provider"))]
 pub(crate) const STREAM_END_WAIT: Duration = Duration::from_secs(5);
 

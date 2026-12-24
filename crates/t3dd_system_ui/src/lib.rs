@@ -4,7 +4,9 @@
 //! the alerts of the system, and its notifications
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md`);
 //! its boxes of files
-//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers/001-fenetre-boites-de-fichiers.md`).
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers/001-fenetre-boites-de-fichiers.md`);
+//! the windows its lists and its bubbles open in
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/407-fenetre-surfaces/001-fenetre-surfaces.md`).
 //!
 //! The interface draws its header in a window created with `header: own`. It says here where the row
 //! of the buttons is ([`SystemUi::set_row`]) and by which parts the window is dragged
@@ -20,15 +22,20 @@
 //! A box of files ([`SystemUi::open_file_dialog`]) lets a person choose files, a file to save to, or a
 //! folder. Its answer is read the same way ([`SystemUi::file_dialog`]); no command chooses in it.
 //!
+//! A surface ([`SystemUi::open_popup`]) is a window of ours raised over another: a list, a chooser of
+//! colours, a bubble. It is taken from one pool, placed by the work area of its screen, and closed by
+//! what closes a list.
+//!
 //! Served under macOS. On another system the module runs and says it is not available
 //! ([`SystemUi::available`]); a window that asks `header: own` is refused there by its name,
-//! an alert is left to the dialog of the interface, and a box of files is refused.
+//! an alert is left to the dialog of the interface; a box of files and a surface are refused.
 //!
 //! The module serves the windows of the module `window`. A program whose interface draws outside of
 //! the world takes the service by `SystemUiModule::new`.
 //!
 //! At rest it costs nothing: no thread, no timer, no point of service; the loop of the windows
-//! wakes for it only while a change of the full screen settles, or while a box cannot show yet.
+//! wakes for it only while a change of the full screen settles, while a box cannot show yet, or once to
+//! take back what draws a window hidden for long.
 
 pub mod alert;
 pub(crate) mod alert_commands;
@@ -41,6 +48,8 @@ pub mod module;
 mod module_tests;
 pub mod notification;
 pub(crate) mod notification_commands;
+pub mod popup;
+pub(crate) mod popup_commands;
 pub mod settings;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod shell;
@@ -62,9 +71,10 @@ pub use file_dialog::{
 };
 pub use module::{MODULE, MODULE_NAME, SystemUiModule, system_ui};
 pub use notification::{NotificationAnswer, NotificationRefusal, NotificationRequest};
+pub use popup::{CloseCause, RaisedWindowPlaced, RaisedWindowRequest};
 pub use settings::{
     BandFill, ButtonsSettings, FullScreenSettings, HeaderDoubleClick, HeaderSettings,
-    NotificationSettings, OsDialogSettings,
+    NotificationSettings, OsDialogSettings, PopupSettings,
 };
 pub use state::{ButtonsPlace, FullScreenBar, SystemButtonsState, SystemUi};
 
@@ -103,5 +113,11 @@ pub mod codes {
         pub NOTIFICATION_DISABLED = "system_ui.notification.disabled";
         /// The program does not run from a bundle, which the system asks for to show a notification.
         pub NOTIFICATION_NO_BUNDLE = "system_ui.notification.no_bundle";
+        /// The request does not make a surface: its anchor or its size is not one.
+        pub POPUP_INVALID = "system_ui.popup.invalid";
+        /// No surface of this number is raised: it closed already.
+        pub POPUP_UNKNOWN = "system_ui.popup.unknown";
+        /// The window the surface is asked over is hidden, minimised, or not on the screen yet.
+        pub POPUP_OWNER_NOT_SHOWN = "system_ui.popup.owner_not_shown";
     }
 }

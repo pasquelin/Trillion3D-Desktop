@@ -8975,6 +8975,7 @@ impl FrameConductor {
                     image: image.0,
                     at: request.at,
                     after_rest: stage.stage.after_rest(),
+                    aside: stage.stage.aside(),
                     skipped: t3dd_base::saturated_u32_of(
                         stage.skipped.saturating_sub(stage.skipped_noted),
                     ),

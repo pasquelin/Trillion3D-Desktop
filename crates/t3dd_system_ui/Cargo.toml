@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_system_ui"
-description = "The module system_ui: the header of a window drawn by the interface, with the buttons of the system on it; the alerts of the system, its boxes of files, and its notifications."
+description = "The module system_ui: the header of a window drawn by the interface, with the buttons of the system on it; the alerts, the notifications and the boxes of files of the system; the windows of the lists and bubbles raised over a window."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -49,11 +49,12 @@ t3dd_settings = { path = "../t3dd_settings" }
 
 # The buttons of the system, moved by the boundary crate; the press being received and the choice of
 # the person for a double click, read by the safe methods of AppKit and Foundation. The alerts of the
-# system and its boxes of files, made by the same safe methods; the bundle the notifications ask for.
+# system and its boxes of files, made by the same safe methods; the bundle the notifications ask for;
+# the work area of the screens and the bars of scrolling the person chose.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { workspace = true }
-objc2-app-kit = { workspace = true, features = ["NSAlert", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSView", "NSWindow", "objc2-uniform-type-identifiers"] }
-objc2-foundation = { workspace = true, features = ["NSArray", "NSBundle", "NSString", "NSURL", "NSUserDefaults"] }
+objc2-app-kit = { workspace = true, features = ["NSAlert", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSScreen", "NSScroller", "NSView", "NSWindow", "objc2-uniform-type-identifiers"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSBundle", "NSGeometry", "NSString", "NSURL", "NSUserDefaults"] }
 # The types of the files a box of files lets choose.
 objc2-uniform-type-identifiers = { workspace = true }
 t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }
@@ -114,6 +115,12 @@ harness = false
 [[test]]
 name = "window_file_dialog"
 path = "tests/window_file_dialog.rs"
+harness = false
+
+# The surfaces raised over a real window; run only when asked.
+[[test]]
+name = "window_popup"
+path = "tests/window_popup.rs"
 harness = false
 
 [lints]

@@ -201,6 +201,7 @@ impl Known {
                 .unwrap_or_default(),
             scale: self.scale.get(),
             minimized: Some(self.minimized.get()),
+            own_close: false,
         }
     }
 

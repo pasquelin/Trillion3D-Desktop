@@ -21,6 +21,8 @@ pub(crate) struct Movement {
     acted: Option<Instant>,
     /// Whether the next image is of a movement.
     moves: bool,
+    /// Whether the next image draws the view.
+    draws: bool,
     /// When the last image of a movement was handed over.
     last: Option<Instant>,
 }
@@ -52,11 +54,13 @@ impl Movement {
     pub(crate) fn compose(&mut self, draws_view: bool) -> bool {
         // Kept until it is handed: refused, it is composed again with its view already drawn.
         self.moves |= draws_view || self.acted.is_some();
+        self.draws |= draws_view;
         self.moves
     }
 
     /// What came before the image composed at `now`: work when it follows the last one of the
-    /// movement, wanted within `gap` of it; else a rest.
+    /// movement, wanted within `gap` of it; else a rest, the image of no figure when it draws the
+    /// interface alone.
     pub(crate) fn lead(&self, now: Instant, gap: Duration) -> Lead {
         let wanted = self.acted.into_iter().chain(self.wanted).min();
         let wanted = wanted.unwrap_or(now);
@@ -65,13 +69,16 @@ impl Movement {
             .is_some_and(|last| wanted.saturating_duration_since(last) <= gap);
         if self.moves && follows {
             Lead::Work
-        } else {
+        } else if self.draws {
             Lead::Rest
+        } else {
+            Lead::Aside
         }
     }
 
     /// The image composed was handed over at `now`.
     pub(crate) fn hand(&mut self, now: Instant) {
+        self.draws = false;
         if std::mem::take(&mut self.moves) {
             self.last = Some(now);
         }
@@ -114,8 +121,14 @@ mod tests {
         assert_eq!(image(&mut movement, start, (12, 1012), true), Lead::Work);
         assert_eq!(image(&mut movement, start, (1020, 1021), true), Lead::Work);
         // The readout and the debugging write their figures: however soon, no image of a movement.
-        assert_eq!(image(&mut movement, start, (1025, 1026), false), Lead::Rest);
-        assert_eq!(image(&mut movement, start, (1226, 1227), false), Lead::Rest);
+        assert_eq!(
+            image(&mut movement, start, (1025, 1026), false),
+            Lead::Aside
+        );
+        assert_eq!(
+            image(&mut movement, start, (1226, 1227), false),
+            Lead::Aside
+        );
         // The view moves again, well after.
         assert_eq!(image(&mut movement, start, (1500, 1501), true), Lead::Rest);
         assert_eq!(image(&mut movement, start, (1509, 1510), true), Lead::Work);
@@ -137,9 +150,9 @@ mod tests {
             movement.hand(at(wanted + 3));
             lead
         };
-        assert_eq!(act(0, 0), Lead::Rest);
-        assert_eq!(act(200, 200), Lead::Rest);
-        assert_eq!(act(400, 400), Lead::Rest);
+        assert_eq!(act(0, 0), Lead::Aside);
+        assert_eq!(act(200, 200), Lead::Aside);
+        assert_eq!(act(400, 400), Lead::Aside);
         assert_eq!(
             act(416, 416),
             Lead::Work,

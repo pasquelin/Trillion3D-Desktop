@@ -36,6 +36,7 @@ pub mod line;
 pub mod menu_band;
 pub mod module;
 pub mod pump;
+pub mod raised;
 pub mod settings;
 // The harness of a test of a window on the main thread, for the programs of tests of other crates,
 // under the two barriers of the rule of the test aids, where winit has a path.
@@ -56,7 +57,7 @@ pub use backend::{
 pub use button_plan::{ButtonsOnRow, HeadOnRow, PlaceBack, SystemButtonsRow, button_group};
 pub use client::{
     AttentionKind, ChildRole, ChildWindow, WindowChange, WindowClient, WindowId, WindowMode,
-    WindowPlace, WindowPlacement, WindowSpec, WindowView,
+    WindowPlace, WindowPlacement, WindowRaise, WindowSpec, WindowView,
 };
 pub use cursor::{CursorIcon, CursorMode};
 pub use display::{
@@ -75,6 +76,7 @@ pub use line::{LineWindows, NoticeRing, ReleaseWait, SurfaceLine, SurfaceState, 
 pub use menu_band::{BandSource, MenuBandReading, ReservedBand, reserved_menu_band};
 pub use module::{BackendMaker, MODULE, MODULE_NAME, ServedPump, WindowModule, window_client};
 pub use pump::{LoopTraits, PumpOutlets, PumpProducers, WindowPump, WindowSettings};
+pub use raised::{RaisedAlign, RaisedRules, RaisedSide, place_raised};
 
 /// The error codes of the domain `window`.
 pub mod codes {
