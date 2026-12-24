@@ -31,7 +31,7 @@ person).
 | `message` | the rest |
 | `level` | `info` (the default), `warning`, `error` |
 | `buttons` | three at most; each has `words`, a `role` and `enter` |
-| `parent` | the window the alert is attached to; absent, the window in use, else that of the last box that waits, else the first one a person sees |
+| `parent` | the window the alert is attached to; absent, the window in use, else that of the last alert that waits, else of the last box of files, else the first one a person sees |
 | `person_only` | a person alone may answer |
 
 | Role | Meaning |

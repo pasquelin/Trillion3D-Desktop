@@ -297,7 +297,11 @@ fn simulated_input_never_answers_a_person_only_alert() {
         simulated.map_err(|error| error.code),
         Err(crate::codes::ALERT_PERSON_ONLY)
     );
-    let waited = hosted.call("system_ui.alert.wait", "{\"request\":\"1\"}");
+    // Longer than one step of the wait: its job is taken again until the delay passes.
+    let waited = hosted.call(
+        "system_ui.alert.wait",
+        "{\"request\":\"1\",\"timeout_ms\":150}",
+    );
     assert!(waited.contains("\"state\":\"pending\""), "{waited}");
     hosted.call("system_ui.alert.destroy", "{\"request\":\"1\"}");
     let answer = crate::AlertAnswer {

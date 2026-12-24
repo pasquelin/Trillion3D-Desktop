@@ -61,7 +61,8 @@ pub struct FileFilter {
 /// A box of files to show.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct FileDialogRequest {
-    /// The window it is attached to; none for the window in use, else the first one open.
+    /// The window it is attached to; none for the window in use, else that of the last alert
+    /// that waits, else of the last box of files, else the first one a person sees.
     pub parent: Option<WindowId>,
     /// What is chosen.
     pub kind: FileDialogKind,

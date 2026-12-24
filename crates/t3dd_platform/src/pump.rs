@@ -1578,17 +1578,16 @@ impl PumpCore {
     /// freed under a new generation; said.
     fn destroy_window(&mut self, id: WindowId, out: &mut dyn NativeWindows) {
         let was_focused = self.table.is_focused(id);
-        // Every window, its header ours or not: the line may have attached something else to it.
-        if let Some((_, native)) = self.table.native_of(id)
-            && let Some(line) = self.header.as_deref_mut()
-            && let Some(window) = out.header_window(native)
-        {
-            line.moment(id, HeaderMoment::Closing, window, self.clock.now());
-        }
-        if let Some((slot, _)) = self.table.native_of(id)
-            && let Some(parent) = self.parents.get_mut(slot)
-        {
-            *parent = None;
+        if let Some((slot, native)) = self.table.native_of(id) {
+            // Every window, its header ours or not: the line may have attached something else to it.
+            if let Some(line) = self.header.as_deref_mut()
+                && let Some(window) = out.header_window(native)
+            {
+                line.moment(id, HeaderMoment::Closing, window, self.clock.now());
+            }
+            if let Some(parent) = self.parents.get_mut(slot) {
+                *parent = None;
+            }
         }
         if let Some(native) = self.table.close(id) {
             out.destroy(native);

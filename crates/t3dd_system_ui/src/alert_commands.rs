@@ -81,7 +81,9 @@ mod set {
     #[reflect(name = "system_ui.alert_create_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct AlertCreateArgs {
-        /// The window it is attached to, as `window.list` writes it; absent, the window in use.
+        /// The window it is attached to, as `window.list` writes it; absent, the window in use,
+        /// else that of the last alert that waits, else of the last box of files, else the first one a
+        /// person sees.
         #[reflect(length(1..=WINDOW_MAX_BYTES))]
         pub parent: Option<String>,
         /// `info` (the default), `warning` or `error`.

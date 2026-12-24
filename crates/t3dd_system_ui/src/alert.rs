@@ -95,8 +95,8 @@ pub struct AlertButton {
 /// An alert to show.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct AlertRequest {
-    /// The window it is attached to; none for the window in use, else that of the last box
-    /// that waits, else the first one a person sees.
+    /// The window it is attached to; none for the window in use, else that of the last alert
+    /// that waits, else of the last box of files, else the first one a person sees.
     pub parent: Option<WindowId>,
     /// How grave it is.
     pub level: AlertLevel,

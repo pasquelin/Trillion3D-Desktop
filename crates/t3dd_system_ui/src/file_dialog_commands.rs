@@ -53,7 +53,9 @@ mod set {
         pub kind: Option<String>,
         /// Whether several files may be chosen; with `open` alone.
         pub many: bool,
-        /// The window it is attached to, as `window.list` writes it; absent, the window in use.
+        /// The window it is attached to, as `window.list` writes it; absent, the window in use,
+        /// else that of the last alert that waits, else of the last box of files, else the first one a
+        /// person sees.
         #[reflect(length(1..=WINDOW_MAX_BYTES))]
         pub parent: Option<String>,
         /// What the choice is for, in a few words; empty, the words of the system alone.

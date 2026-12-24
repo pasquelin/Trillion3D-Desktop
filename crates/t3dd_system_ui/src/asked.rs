@@ -383,8 +383,8 @@ fn busy() -> EngineError {
 
 impl SystemUi {
     /// The window a box is attached to: `asked` when it is known, else the window in use, else that of
-    /// the last box that waits, which took the keyboard from its window, else the first one a person
-    /// sees, else the first one open. None when none is open.
+    /// the last alert that waits, else of the last box of files, which took the keyboard from it, else
+    /// the first one a person sees, else the first one open. None when none is open.
     ///
     /// # Errors
     ///
@@ -400,11 +400,12 @@ impl SystemUi {
         let mut windows = Vec::new();
         let _being_written = self.windows.windows(&mut windows);
         let open = || windows.iter().filter(|window| window.created);
-        let last = self.alerts.last_parent();
-        let last = last.or_else(|| self.file_dialogs.last_parent());
         Ok(open()
             .find(|window| window.focused)
-            .or_else(|| open().find(|window| Some(window.id) == last))
+            .or_else(|| {
+                let of = |last: Option<WindowId>| open().find(|window| Some(window.id) == last);
+                of(self.alerts.last_parent()).or_else(|| of(self.file_dialogs.last_parent()))
+            })
             .or_else(|| open().find(|window| window.visible && !window.minimized))
             .or_else(|| open().next())
             .map(|window| window.id))
