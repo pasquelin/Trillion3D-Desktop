@@ -152,7 +152,7 @@ impl PopupsLine {
             };
             let mut state = self.popups.state();
             // Where a surface is comes from what was asked for it.
-            if state.raised(window) || state.pool.iter().any(|kept| kept.window == window) {
+            if state.raised(window) || state.pooled(window) {
                 continue;
             }
             let at = state.owners.iter().position(|owner| owner.window == window);

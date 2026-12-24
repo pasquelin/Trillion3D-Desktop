@@ -4,22 +4,20 @@ pub(crate) use set::{ANSWERED, MESSAGE_MAX_BYTES, NAME_MAX_BYTES, SET, TITLE_MAX
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
-    use core::time::Duration;
-    use std::sync::Arc;
-
     use t3dd_command::{
         Applied, CommandError, ControlCtx, HandlerResult, JobCtx, JobStep, NoResult, ObserveCtx,
         Plan, Prepared,
     };
 
     use crate::alert::{
-        AlertButton, AlertLevel, AlertRequest, AlertRole, AlertShared, AlertState, AlertView,
-        BUTTONS_MOST, unknown_alert,
+        AlertButton, AlertLevel, AlertRequest, AlertRole, AlertState, AlertView, BUTTONS_MOST,
+        unknown_alert,
     };
+    use crate::asked::{PENDING, WaitJob, WaitStep};
     use crate::codes::{
         ALERT_DESTRUCTIVE_DEFAULT, ALERT_INVALID, ALERT_UNKNOWN, BUSY, UNAVAILABLE,
     };
-    use crate::commands::{WINDOW_MAX_BYTES, path_name, window_of};
+    use crate::commands::{WINDOW_MAX_BYTES, path_name, planned, window_of};
     use crate::module::SystemUiState;
 
     /// Fixed (structure): the longest name of a level or of a role, in bytes, with room.
@@ -83,7 +81,9 @@ mod set {
     #[reflect(name = "system_ui.alert_create_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct AlertCreateArgs {
-        /// The window it is attached to, as `window.list` writes it; absent, the window in use.
+        /// The window it is attached to, as `window.list` writes it; absent, the window in use,
+        /// else that of the last alert that waits, else of the last box of files, else the first one a
+        /// person sees.
         #[reflect(length(1..=WINDOW_MAX_BYTES))]
         pub parent: Option<String>,
         /// `info` (the default), `warning` or `error`.
@@ -165,13 +165,6 @@ mod set {
                 .map_err(CommandError)
         })??;
         Ok(Applied::Done)
-    }
-
-    fn planned(summary: &str) -> Plan {
-        Plan {
-            summary: summary.to_owned(),
-            ..Plan::default()
-        }
     }
 
     /// What `system_ui.alert.create` would show: the alert and its window checked.
@@ -319,18 +312,10 @@ mod set {
         /// The number of the button in the request, from zero.
         pub button: Option<u32>,
         /// Who answered: `person`, `command` when the alert was closed by one, or `system` when its
-        /// window closed.
+        /// window closed, the module stopped, or the system took it away. An `absent` alert outlives its
+        /// window: the interface answers it.
         #[reflect(trusted)]
         pub origin: Option<String>,
-    }
-
-    /// Fixed (format): the state of an alert not answered yet.
-    const PENDING: &str = "pending";
-
-    /// What the preparation hands the job: the alerts, and the longest wait.
-    struct AlertsOfJob {
-        alerts: Arc<AlertShared>,
-        wait_max: Duration,
     }
 
     /// Wait until an alert is answered, at most a delay; answers the button and who pressed it.
@@ -352,14 +337,11 @@ mod set {
         result: &mut AlertWaitResult,
         ctx: &mut JobCtx<'_>,
     ) -> Result<JobStep, CommandError> {
-        let handed = ctx
-            .handed()
-            .and_then(|handed| handed.downcast_ref::<AlertsOfJob>());
-        let state = handed.and_then(|AlertsOfJob { alerts, wait_max }| {
-            let timeout = Duration::from_millis(u64::from(args.timeout_ms)).min(*wait_max);
-            alerts.waited(args.request, timeout)
-        });
-        let state = state.ok_or_else(|| CommandError(unknown_alert()))?;
+        let state = match WaitJob::<AlertRequest>::step(ctx, args.request, args.timeout_ms) {
+            WaitStep::Again => return Ok(JobStep::Continue),
+            WaitStep::Over(state) => state,
+            WaitStep::Unknown => return Err(CommandError(unknown_alert())),
+        };
         let name = if let AlertState::Answered(answer) = state {
             result.button = Some(answer.button);
             result.origin = Some(answer.origin.name().to_owned());
@@ -377,11 +359,7 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<Prepared, CommandError> {
         ctx.with_module_state::<SystemUiState, _>(|state| {
-            let wait_max = state.ui.shared.values.load().os_dialog.wait_max_ms;
-            Prepared::Job(Box::new(AlertsOfJob {
-                alerts: Arc::clone(&state.ui.alerts),
-                wait_max: Duration::from_millis(u64::from(wait_max)),
-            }))
+            Prepared::Job(Box::new(WaitJob::new(&state.ui.alerts, &state.ui.shared)))
         })
     }
 
@@ -431,7 +409,7 @@ mod set {
     /// An alert was answered; it is closed.
     ///
     /// Its words: the request, the number of the button from zero, then who answered: 0 a person, 1 a
-    /// command, 2 the system, whose window closed.
+    /// command, 2 the system.
     #[event_topic(name = "system_ui.alert.answered")]
     pub(crate) type Answered;
 }

@@ -147,7 +147,7 @@ pub use surface::{
     media_time,
 };
 #[cfg(target_os = "macos")]
-pub use system_sheet::{Sheet, SheetEnded, SheetOpening, SystemBox, open_sheet};
+pub use system_sheet::{BoxMaker, Sheet, SheetEnded, SheetOpening, SystemBox, open_sheet};
 #[cfg(feature = "table-measure")]
 pub use table::take_table_time;
 pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};

@@ -35,10 +35,10 @@ No field is needed: the first line asks for one file to open. The usual cases:
 | `kind` | `open` (the default), `save`, or `folder` |
 | `many` | several files may be chosen; with `open` alone |
 | `title` | what the choice is for, in a few words |
-| `filters` | the files that may be chosen: each has a `name` and its `extensions`, without the point; none for every file. macOS greys the other files and shows no name |
+| `filters` | the files that may be chosen: each has a `name` and its `extensions`, without the point; none for every file. macOS greys the other files and shows no name. It reads an extension as a kind of file: `jpg` lets `jpeg` through too |
 | `start_dir` | the folder shown first, by its whole path; absent, the last one the person used |
 | `name` | the name written first; with `save` alone |
-| `parent` | the window the box is attached to; absent, the window in use, else the first one open |
+| `parent` | the window the box is attached to; absent, the window in use, else that of the last alert that waits, else of the last box of files, else the first one a person sees |
 
 `create` answers at once: the number of the request, and `path`.
 

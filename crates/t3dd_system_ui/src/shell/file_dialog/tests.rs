@@ -8,13 +8,14 @@ use std::sync::{Arc, Mutex};
 use t3dd_base::Nanos;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::allocations_of;
-use t3dd_platform::{DisplayKey, HeaderWindow, HeaderWindows, WindowId};
+use t3dd_platform::{HeaderWindow, HeaderWindows, WindowId};
 
 use crate::alert::tests::rooms;
 use crate::asked::AnswerOrigin;
 use crate::file_dialog::{FileDialogAnswer, FileDialogRequest, FileDialogShared, FileDialogState};
 use crate::settings::Values;
 use crate::shell::SystemPart;
+use crate::shell::alert::tests::StillWindow;
 use crate::shell::sheet::{Chosen, Opening, SheetsBridge, SheetsLine};
 use crate::state::Shared;
 
@@ -48,27 +49,12 @@ impl SheetsBridge<FileDialogRequest> for Double {
     }
 }
 
-impl HeaderWindow for Double {
-    fn handle(&self) -> Option<raw_window_handle::WindowHandle<'_>> {
-        None
-    }
-    fn scale(&self) -> f64 {
-        2.0
-    }
-    fn full_screen(&self) -> bool {
-        false
-    }
-    fn maximized(&self) -> bool {
-        false
-    }
-    fn display(&self) -> Option<DisplayKey> {
-        None
-    }
-}
-
 impl HeaderWindows for Double {
     fn window(&mut self, _: WindowId) -> Option<&dyn HeaderWindow> {
-        Some(self)
+        Some(&StillWindow)
+    }
+    fn asked(&self, _: WindowId) -> bool {
+        false
     }
 }
 

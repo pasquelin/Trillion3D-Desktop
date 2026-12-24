@@ -251,6 +251,22 @@ impl Popups {
             })
     }
 
+    /// The window of the interface under every surface `window` is raised over; itself for any other.
+    pub(crate) fn root(&self, mut window: WindowId) -> WindowId {
+        // Each step goes to an older surface: the walk ends.
+        for open in self.open.iter().rev() {
+            if open.is(window) {
+                window = open.request.owner;
+            }
+        }
+        window
+    }
+
+    /// Whether `window` is a hidden window of the pool.
+    pub(crate) fn pooled(&self, window: WindowId) -> bool {
+        self.pool.iter().any(|kept| kept.window == window)
+    }
+
     /// Where `request` goes: its rectangle in points, its side, its screen. None before the main
     /// thread read its owner and the screens.
     fn place(&self, request: &RaisedWindowRequest) -> Option<(Rect, RaisedSide, Screen)> {
@@ -645,17 +661,6 @@ impl Popups {
 /// What the main thread asks of the pool and of the surfaces.
 #[cfg(any(target_os = "macos", test))]
 impl Popups {
-    /// The window of the interface under every surface `window` is raised over; itself for any other.
-    pub(crate) fn root(&self, mut window: WindowId) -> WindowId {
-        // Each step goes to an older surface: the walk ends.
-        for open in self.open.iter().rev() {
-            if open.is(window) {
-                window = open.request.owner;
-            }
-        }
-        window
-    }
-
     /// Whether `window` is a raised surface.
     pub(crate) fn raised(&self, window: WindowId) -> bool {
         self.open.iter().any(|open| open.is(window))

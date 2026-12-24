@@ -28,6 +28,8 @@ struct System {
     mouse_held: bool,
     /// The slots of the windows that closed.
     gone: Vec<u32>,
+    /// The windows that are not there are asked, and not made yet.
+    unmade: bool,
 }
 
 #[derive(Clone, Default)]
@@ -58,7 +60,10 @@ impl SheetsBridge<AlertRequest> for Double {
     }
 }
 
-impl HeaderWindow for Double {
+/// A window of the tests, which no box of the system reads.
+pub(crate) struct StillWindow;
+
+impl HeaderWindow for StillWindow {
     fn handle(&self) -> Option<raw_window_handle::WindowHandle<'_>> {
         None
     }
@@ -81,7 +86,10 @@ impl HeaderWindows for Double {
         if self.0.borrow().gone.contains(&id.raw().index()) {
             return None;
         }
-        Some(self)
+        Some(&StillWindow)
+    }
+    fn asked(&self, _: WindowId) -> bool {
+        self.0.borrow().unmade
     }
 }
 
@@ -224,6 +232,24 @@ fn an_alert_never_outlives_its_window() {
         .closing(window.unwrap_or_else(|| panic!("a window")));
     assert_eq!(tried.state(other), answered(1, AlertOrigin::System));
     assert!(tried.shown().is_empty());
+}
+
+/// An alert asked over a window the loop has not made yet waits for it, instead of being answered by
+/// the system.
+#[test]
+fn an_alert_waits_for_a_window_that_is_not_made_yet() {
+    let mut tried = Tried::new();
+    let request = ask(&tried.alerts, 0, delete(true));
+    tried.system(|system| {
+        system.gone.push(0);
+        system.unmade = true;
+    });
+    tried.serve_at(5);
+    assert_eq!(tried.state(request), Some(AlertState::Asked));
+    let due = tried.line.due().unwrap_or_else(|| panic!("another turn"));
+    tried.system(|system| system.gone.clear());
+    tried.serve_at(due.0);
+    assert_eq!(tried.shown(), [request]);
 }
 
 /// The part of `macos_sheet_ignores_a_press_begun_before_it` that is ours: an alert for a person only

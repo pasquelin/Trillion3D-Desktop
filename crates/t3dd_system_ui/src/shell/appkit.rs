@@ -34,8 +34,8 @@ impl<R: AppKitBox> SheetsBridge<R> for AppKitSheets {
         let (Ok(main), Some(handle)) = (main_thread(), window.handle()) else {
             return Opening::Absent;
         };
-        let (shown, ended) = asked.made_for(main, chosen);
-        match open_sheet(&handle, main, shown, ended) {
+        let make = Box::new(move || asked.made_for(main, chosen));
+        match open_sheet(&handle, main, make) {
             Ok(SheetOpening::Open(sheet)) => {
                 self.open.push((request, sheet));
                 Opening::Open

@@ -42,7 +42,7 @@ use crate::keepalive::WindowKeepAlive;
 use crate::line::{LineWindows, ReleaseWait, SurfaceLine, SurfaceState, WindowNotice};
 use crate::settings::{ClosePolicy, WindowModeKind};
 use crate::translate::Translator;
-use crate::window::{Described, SlotState, WindowTable, compact, flag, index_of};
+use crate::window::{Described, SlotState, WindowBoard, WindowTable, compact, flag, index_of};
 
 /// The values of the settings the loop is made with (§9).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -724,6 +724,7 @@ impl PumpCore {
         line.serve(
             &mut HeaderView {
                 table: &self.table,
+                board: &self.shared.board,
                 out,
             },
             now,
@@ -1631,13 +1632,16 @@ impl PumpCore {
     /// freed under a new generation; said.
     fn destroy_window(&mut self, id: WindowId, out: &mut dyn NativeWindows) {
         let was_focused = self.table.is_focused(id);
-        if let Some((_, native)) = self.table.native_of(id) {
-            self.header_moment(out, native, HeaderMoment::Closing);
-        }
-        if let Some((slot, _)) = self.table.native_of(id)
-            && let Some(parent) = self.parents.get_mut(slot)
-        {
-            *parent = None;
+        if let Some((slot, native)) = self.table.native_of(id) {
+            // Every window, its header ours or not: the line may have attached something else to it.
+            if let Some(line) = self.header.as_deref_mut()
+                && let Some(window) = out.header_window(native)
+            {
+                line.moment(id, HeaderMoment::Closing, window, self.clock.now());
+            }
+            if let Some(parent) = self.parents.get_mut(slot) {
+                *parent = None;
+            }
         }
         if let Some(native) = self.table.close(id) {
             out.destroy(native);
@@ -1720,6 +1724,7 @@ struct LineView<'a, 'w> {
 /// The windows whose header is the interface's, lent to the line of the headers.
 struct HeaderView<'a, 'w> {
     table: &'a WindowTable,
+    board: &'a WindowBoard,
     out: &'a mut (dyn NativeWindows + 'w),
 }
 
@@ -1732,6 +1737,10 @@ impl HeaderWindows for HeaderView<'_, '_> {
     fn frame_of(&mut self, id: WindowId) -> Option<WindowFrame> {
         let (_, native) = self.table.native_of(id)?;
         self.out.frame_of(native)
+    }
+
+    fn asked(&self, id: WindowId) -> bool {
+        self.board.state_of(id) == Some(SlotState::Asked)
     }
 }
 

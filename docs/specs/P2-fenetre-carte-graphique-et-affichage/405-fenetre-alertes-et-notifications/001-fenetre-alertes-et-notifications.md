@@ -18,6 +18,13 @@ Source :
 - **Critère de fin** : non dit dans le découpage
 - **Débloque** : la spec 244 du plan (`editeur-services-systeme`, un temps par service)
 
+## Choix du mainteneur
+
+Choisis par questionnaire, le 2026-12-24.
+
+1. **Question 15, les notifications pendant le développement : « Petit paquet local ».** À la première notification, l'éditeur crée une petite application locale. macOS demande l'accord une fois. Une commande retire le paquet (`system_ui.notification.clear`, 14.8). Un refus se dit dans la ligne d'état et dans le journal, jamais par un dessin.
+2. **La bibliothèque `objc2-user-notifications` 0.3.2 : « Oui ».** Source : crates.io, 12 257 octets. Licence : Zlib, Apache-2.0 ou MIT.
+
 ## Contenu, tiré de la présentation validée
 
 Les renvois 14.x nomment des parties validées de la présentation (`011-affichage-a-l-ecran-et-latence`). Leur texte complet a été retiré par le commit `6e98e0341`. Lis-le par `git show 6e98e0341^:<dossier de la spec 011>/amendements/014-…`.
@@ -30,7 +37,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 | 14.7 | Une alerte ouverte ne tient pas le fil principal. Une seule par fenêtre, les autres en file bornée. |
 | 14.8 | Commandes `system_ui.alert.create`, `.list`, `.wait`, `.destroy` ; `system_ui.notification.create` et `.status` ; leurs événements et leurs réglages. |
 
-**Fichiers** : `crates/t3dd_system_ui/` (`src/alert.rs`, `src/alert_commands.rs`, `src/test_support.rs`, `src/notification.rs`, `src/notification_commands.rs`, `src/shell/alert/`, `src/shell/bundle.rs`, `src/shell/line.rs`, `tests/system_alerts.rs`, `tests/window_alert.rs`) ; `crates/t3dd_metal_bridge/src/system_alert.rs` ; `docs/help/en/gpu-and-display/system-alerts.md` ; `tools/crates.tsv` et la carte des crates ; les deux listes de réglages tenues par les essais de l'éditeur.
+**Fichiers** : `crates/t3dd_system_ui/` (`src/alert.rs`, `src/alert_commands.rs`, `src/asked.rs`, `src/test_support.rs`, `src/notification.rs`, `src/notification_commands.rs`, `src/shell/alert/`, `src/shell/appkit.rs`, `src/shell/sheet.rs`, `src/shell/bundle.rs`, `src/shell/line.rs`, `tests/system_alerts.rs`, `tests/window_alert.rs`) ; `crates/t3dd_metal_bridge/src/system_sheet.rs` ; `docs/help/en/gpu-and-display/system-alerts.md` ; `tools/crates.tsv` et la carte des crates ; les deux listes de réglages tenues par les essais de l'éditeur.
 
 **Dépend de** : `fenetre-en-tete` (spec 403), fusionné : le module, sa ligne sur le fil principal.
 
@@ -43,12 +50,12 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 5. **Sans marque `enter`**, Entrée prend `cancel` si un bouton fait perdre le travail, ou si l'alerte est `person_only`. Sinon, elle prend le premier bouton.
    Échap prend `cancel`, sauf quand Entrée le prend déjà : un bouton d'AppKit n'a qu'une touche. Mesuré sur la machine macOS de GitHub, le 2026-12-24. Cinq autres voies sûres échouent ou dessinent un bouton de trop. Une écoute locale du clavier donnerait les deux touches ; elle demande un `unsafe`, donc son dossier et l'accord de l'agent qui conduit.
 6. **Sans bouton**, le système met le sien (OK, dans la langue de la personne). C'est la forme la plus simple.
-7. **Sans fenêtre nommée**, l'alerte s'attache à la fenêtre qui a le focus, sinon à la première ouverte. Le rôle de fenêtre principale (14.2) n'existe pas encore.
+7. **Sans fenêtre nommée**, l'alerte s'attache à la fenêtre qui a le focus, sinon à celle de la dernière alerte en attente, puis de la dernière boîte de fichiers, sinon à la première visible. Une boîte ouverte prend le clavier à sa fenêtre : la suivante la rejoint. Le rôle de fenêtre principale (14.2) n'existe pas encore.
 8. **La réponse porte son origine** : une personne, une commande, ou le système (la fenêtre s'est fermée, le module s'est éteint). Un accord qui exige une personne n'accepte que la première.
 9. **La réponse se lit par le numéro de la demande** (`SystemUi::alert`), et un événement la dit. L'anneau d'entrée du fil principal (`entrees-porte`) n'existe pas encore : la réponse y passera quand il existera.
 10. **`create` rend un numéro sur chaque chemin**, `absent` compris. L'interface répond par `SystemUi::answer_absent_alert`, un appel en Rust, avec l'origine de l'événement. Une alerte `person_only` y refuse tout choix qui ne vient pas d'une personne.
 11. **Une alerte que le système ne peut pas montrer** (aucune fenêtre du système) devient `absent` : elle ne se perd pas.
-12. **Les réglages communs aux boîtes du système** sont `system_ui.os_dialog.queue`, `.answers_kept`, `.wait_max_ms` et `.look_every_ms`. Le lot des boîtes de fichiers les reprendra. L'éditeur les suit, page « Général ». `system_ui.os_dialog_class` et `system_ui.alert.linux` arrivent avec Windows et Linux.
+12. **Les réglages communs aux boîtes du système** sont `system_ui.os_dialog.queue`, `.answers_kept`, `.wait_max_ms` et `.look_every_ms`. Les boîtes de fichiers les suivent aussi (spec 406). `.look_every_ms` borne aussi chaque pas d'une commande `wait` : le fil se libère entre deux pas, et l'arrêt du moteur n'attend personne. L'éditeur les suit, page « Général ». `system_ui.os_dialog_class` et `system_ui.alert.linux` arrivent avec Windows et Linux.
 13. **Windows répond `absent` pour toute alerte.** Des boutons à nos mots exigent un manifeste de l'exécutable (14.13, livraison). La ligne du fil principal n'y est pas servie non plus (question 12).
 14. **Une notification est toujours refusée aujourd'hui**, sous macOS aussi. Les raisons, dans l'ordre : réglage éteint, programme hors d'un paquet, système non servi. Aucun appel au centre de notifications n'est écrit.
 15. **Pas encore écrits, promesses gardées** : `system_ui.notification.list`, `.wait`, `.destroy` et `.clear` ; les champs `replaces` et `action` ; l'autorisation dans `.status` ; les réglages `system_ui.app_id` et `system_ui.notification.dev_bundle` ; les essais `notification_delivered_while_editor_is_behind`, `dev_bundle_removed_by_clear` et `person_only_alert_never_uses_zenity`.
@@ -64,8 +71,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 
 ## Attend
 
-- Question 15 (ouverte) : les notifications du système (par exemple « l'import est fini » quand vous êtes dans un autre programme) : que faire pendant le développement, et quand le système les refuse ? Reportée (DEC-276) : posée au mainteneur au départ de ce lot. Rien du paquet ni de l'inscription de développement ne se code avant sa réponse ; le reste du lot n'en dépend pas.
-- L'accord de téléchargement d'`objc2-user-notifications` 0.3.2 (crates.io, 12 257 octets ; Zlib, Apache-2.0 ou MIT), critère de départ du lot (14.12, DEC-276 (4)). L'envoi d'une notification sous macOS en dépend.
+- L'envoi des notifications sous macOS, à écrire après la fusion de ce lot : le paquet local, la commande qui le retire, et la bibliothèque. Les deux choix du mainteneur (ci-dessus) le permettent. La ligne du plan reste ouverte pour lui.
 - La crate de frontière du délégué des notifications (`apple-pont-L2`, FA8) : elle reçoit le clic, et montre la notification quand le programme est devant.
 - Question 19 (ouverte, Linux seulement) : les alertes du système sous Linux.
 

@@ -9,8 +9,8 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::allocations_of;
 use t3dd_math::Rect;
 use t3dd_platform::{
-    DisplayKey, HeaderWindow, HeaderWindows, LogicalKey, NamedKey, NativeWindowId, PlatformEvent,
-    WheelUnit, WindowClient, WindowFrame, WindowId,
+    HeaderWindow, HeaderWindows, LogicalKey, NamedKey, NativeWindowId, PlatformEvent, WheelUnit,
+    WindowClient, WindowFrame, WindowId,
 };
 
 use super::{Desk, PopupsLine};
@@ -18,6 +18,7 @@ use crate::popup::tests::{screens, windows};
 use crate::popup::{CloseCause, PopupShared, PopupTold, RaisedWindowRequest, Screen};
 use crate::settings::{PopupSettings, Values};
 use crate::shell::SystemPart;
+use crate::shell::alert::tests::StillWindow;
 use crate::state::Shared;
 
 /// The desktop of the tests: every window at one place, on two screens.
@@ -27,27 +28,12 @@ struct Double {
     active: Rc<Cell<bool>>,
 }
 
-impl HeaderWindow for Double {
-    fn handle(&self) -> Option<raw_window_handle::WindowHandle<'_>> {
-        None
-    }
-    fn scale(&self) -> f64 {
-        2.0
-    }
-    fn full_screen(&self) -> bool {
-        false
-    }
-    fn maximized(&self) -> bool {
-        false
-    }
-    fn display(&self) -> Option<DisplayKey> {
-        None
-    }
-}
-
 impl HeaderWindows for Double {
     fn window(&mut self, _: WindowId) -> Option<&dyn HeaderWindow> {
-        Some(self)
+        Some(&StillWindow)
+    }
+    fn asked(&self, _: WindowId) -> bool {
+        false
     }
     fn frame_of(&mut self, _: WindowId) -> Option<WindowFrame> {
         Some(WindowFrame {

@@ -6,7 +6,7 @@ use crate::alert::{AlertRequest, AlertState};
 #[cfg(target_os = "macos")]
 pub(crate) mod appkit;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 impl Shown for AlertRequest {
     const ASKED: AlertState = AlertState::Asked;

@@ -61,7 +61,8 @@ pub struct FileFilter {
 /// A box of files to show.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct FileDialogRequest {
-    /// The window it is attached to; none for the window in use, else the first one open.
+    /// The window it is attached to; none for the window in use, else that of the last alert
+    /// that waits, else of the last box of files, else the first one a person sees.
     pub parent: Option<WindowId>,
     /// What is chosen.
     pub kind: FileDialogKind,
@@ -304,12 +305,11 @@ impl SystemUi {
     ///
     /// `system_ui.file_dialog.unknown`.
     pub fn close_file_dialog(&self, request: u64) -> Result<(), EngineError> {
-        if self.file_dialogs.view(request).is_none() {
-            return Err(unknown_file_dialog());
+        if self.file_dialogs.close(request) {
+            Ok(())
+        } else {
+            Err(unknown_file_dialog())
         }
-        self.file_dialogs
-            .answer(request, None, AnswerOrigin::Command);
-        Ok(())
     }
 }
 

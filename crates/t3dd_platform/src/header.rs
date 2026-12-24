@@ -211,12 +211,14 @@ pub trait HeaderWindow {
 
 /// The windows whose header is ours, lent to a line at a batch of requests.
 pub trait HeaderWindows {
-    /// The window `id`; `None` once it is gone.
+    /// The window `id`; `None` before it is made (`asked`), and once it is gone.
     fn window(&mut self, id: WindowId) -> Option<&dyn HeaderWindow>;
     /// Where any window of the table is, whatever its header; `None` once it is gone.
     fn frame_of(&mut self, _id: WindowId) -> Option<WindowFrame> {
         None
     }
+    /// Whether the window `id` was asked, and is not made yet: it is not lent, and is not gone.
+    fn asked(&self, id: WindowId) -> bool;
 }
 
 /// A moment the buttons of the system may no longer be where the header wants them.
@@ -234,7 +236,8 @@ pub enum HeaderMoment {
     /// Its exit from the full screen was asked of the system layer, which says the window left as
     /// soon as its animation starts.
     FullScreenLeft,
-    /// It closes: nothing is lent of it any more after this call.
+    /// It closes: nothing is lent of it any more after this call. Told of every window, its header
+    /// ours or not.
     Closing,
 }
 
@@ -254,8 +257,9 @@ pub enum HeaderPress {
 }
 
 /// What serves the headers of the interface, called on the main thread; every call returns without
-/// waiting. The windows whose header is ours alone are told by `moment`, `pointer` and `pressed`;
-/// every window, by `opened`, `event` and `closed`, for what the line raises over them.
+/// waiting. The windows whose header is ours alone are told by `moment` (but for `Closing`, told of
+/// all), `pointer` and `pressed`; every window, by `opened`, `event` and `closed`, for what the line
+/// raises over them.
 pub trait HeaderLine {
     /// The window `id` opened, or was open as the line took its place.
     fn opened(&mut self, _id: WindowId) {}

@@ -98,18 +98,21 @@ impl<R: Shown> SheetsLine<R> {
             if kept.state != R::ASKED {
                 continue;
             }
-            let Some(window) = windows.window(id) else {
-                self.asked.answer(kept.request, None, AnswerOrigin::System);
-                continue;
-            };
-            let opening = if kept.asked.after_release() && self.bridge.mouse_held() {
-                Opening::Busy
-            } else {
-                let (asked, request) = (Arc::clone(&self.asked), kept.request);
-                let chosen = Box::new(move |choice, origin| {
-                    asked.answer(request, choice, origin);
-                });
-                self.bridge.open(request, window, &kept.asked, chosen)
+            let unmade = windows.asked(id);
+            let opening = match windows.window(id) {
+                None if !unmade => {
+                    self.asked.answer(kept.request, None, AnswerOrigin::System);
+                    continue;
+                }
+                Some(window) if !(kept.asked.after_release() && self.bridge.mouse_held()) => {
+                    let (asked, request) = (Arc::clone(&self.asked), kept.request);
+                    let chosen = Box::new(move |choice, origin| {
+                        asked.answer(request, choice, origin);
+                    });
+                    self.bridge.open(request, window, &kept.asked, chosen)
+                }
+                // Not made yet, or a button of the mouse is held: tried again.
+                _ => Opening::Busy,
             };
             match opening {
                 Opening::Open => {
