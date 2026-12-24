@@ -233,6 +233,26 @@ fn menus_answer_on_every_system() {
     );
 }
 
+/// The command answers when the menu closes: it sleeps already as the menu does.
+#[test]
+fn a_command_waits_until_the_menu_closes() {
+    let mut hosted = Hosted::new();
+    let ui = crate::system_ui(&hosted.world).unwrap_or_else(|| panic!("the module runs"));
+    let menus = &*ui.menus;
+    let request = menus.unheard();
+    let waited = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            menus.until_awaited();
+            menus.dismiss(request);
+        });
+        hosted.call(
+            "system_ui.context_menu.wait",
+            &format!("{{\"request\":\"{request}\",\"timeout_ms\":60000}}"),
+        )
+    });
+    assert!(waited.contains("\"state\":\"dismissed\""), "{waited}");
+}
+
 #[cfg(target_os = "macos")]
 #[test]
 fn a_bar_is_asked_read_back_driven_and_undone_by_commands() {

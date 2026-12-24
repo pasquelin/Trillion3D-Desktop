@@ -231,11 +231,22 @@ struct Kept {
 struct Requests {
     last: u64,
     kept: VecDeque<Kept>,
+    /// Whether a call sleeps in [`MenuShared::waited`]: a test closes its menu only then.
+    #[cfg(test)]
+    awaited: bool,
 }
 
 impl Requests {
     fn of(&mut self, request: u64) -> Option<&mut Kept> {
         self.kept.iter_mut().find(|kept| kept.request == request)
+    }
+
+    /// The request that waits for its answer: one at most, a new one closes the one before.
+    fn waiting(&self) -> Option<u64> {
+        self.kept
+            .iter()
+            .find(|kept| kept.state.pending())
+            .map(|kept| kept.request)
     }
 
     /// Puts `state` in place of that of `request` when it is pending: the one before.
@@ -315,11 +326,7 @@ impl MenuShared {
         answers_kept: u32,
     ) -> u64 {
         let mut requests = self.requests.locked();
-        let before = requests
-            .kept
-            .iter()
-            .find(|kept| kept.state.pending())
-            .map(|kept| kept.request);
+        let before = requests.waiting();
         let was = before.and_then(|before| requests.ends(before, ContextMenuState::Dismissed));
         requests.last += 1;
         let request = requests.last;
@@ -377,9 +384,14 @@ impl MenuShared {
         let (mut requests, _) =
             self.changed
                 .wait_timeout_while_locked(requests, timeout, |requests| {
-                    requests
+                    let pending = requests
                         .of(request)
-                        .is_some_and(|kept| kept.state.pending())
+                        .is_some_and(|kept| kept.state.pending());
+                    #[cfg(test)]
+                    {
+                        requests.awaited = pending;
+                    }
+                    pending
                 });
         requests.of(request).map(|kept| kept.state)
     }
@@ -418,15 +430,8 @@ impl MenuShared {
         self.ended.store(true, Ordering::Release);
         self.bar.store(None);
         self.asked.store(None);
-        let pending: Vec<u64> = self
-            .requests
-            .locked()
-            .kept
-            .iter()
-            .filter(|kept| kept.state.pending())
-            .map(|kept| kept.request)
-            .collect();
-        for request in pending {
+        let waiting = self.requests.locked().waiting();
+        if let Some(request) = waiting {
             self.dismiss(request);
         }
     }
@@ -751,6 +756,10 @@ pub(crate) fn unknown_request() -> EngineError {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::time::Instant;
+
+    use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+
     use super::*;
 
     /// A row of `kind` under `under`, its words from its number.
@@ -787,6 +796,29 @@ pub(crate) mod tests {
         let rows = Arc::new(vec![row(7, None, MenuRowKind::Action)]);
         let window = WindowId::from_raw(t3dd_base::test_support::handle_at(0));
         menus.ask(window, [20.0, 40.0], rows, 2)
+    }
+
+    impl MenuShared {
+        /// Returns once a call sleeps in [`MenuShared::waited`], its lock let go.
+        pub(crate) fn until_awaited(&self) {
+            let came = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                self.requests.locked().awaited
+            });
+            assert!(came, "a call waits");
+        }
+
+        /// A request the main thread never hears of: it is pending until the test closes it.
+        pub(crate) fn unheard(&self) -> u64 {
+            let mut requests = self.requests.locked();
+            requests.last += 1;
+            let request = requests.last;
+            requests.kept.push_back(Kept {
+                request,
+                state: ContextMenuState::Asked,
+                rows: MenuRows::default(),
+            });
+            request
+        }
     }
 
     #[test]
@@ -969,14 +1001,17 @@ pub(crate) mod tests {
         );
         assert_eq!(menus.waited(request + 1, Duration::ZERO), None);
         std::thread::scope(|scope| {
-            let waits =
-                scope.spawn(|| menus.waited(request, t3dd_base::test_support::TEST_WAIT_LIMIT));
-            // The wait is under way: it does not find the menu closed already.
-            std::thread::sleep(t3dd_base::test_support::TEST_PAUSE);
+            let started = Instant::now();
+            let waits = scope.spawn(|| menus.waited(request, TEST_WAIT_LIMIT));
+            menus.until_awaited();
             menus.dismiss(request);
             assert_eq!(
                 waits.join().ok().flatten(),
                 Some(ContextMenuState::Dismissed)
+            );
+            assert!(
+                started.elapsed() < TEST_WAIT_LIMIT,
+                "told of the end, not found once its time passed"
             );
         });
     }
