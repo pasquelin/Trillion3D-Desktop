@@ -137,6 +137,7 @@ impl<R: Shown> SheetsLine<R> {
 }
 
 impl<R: Shown> SystemPart for SheetsLine<R> {
+    /// Allocates nothing while nothing changed.
     fn serve(&mut self, windows: &mut dyn HeaderWindows, now: Nanos) {
         if self.asked.ended() {
             for (request, _) in self.open.drain(..) {
@@ -168,7 +169,6 @@ impl<R: Shown> SystemPart for SheetsLine<R> {
         }
     }
 
-    /// The window `window` is about to close: its box goes before it.
     fn closing(&mut self, window: WindowId) {
         let (asked, bridge) = (&self.asked, &mut self.bridge);
         self.open.retain(|&(request, of)| {

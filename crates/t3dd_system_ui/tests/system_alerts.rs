@@ -14,7 +14,7 @@ const NAME: &str = "system_alerts";
 mod apple {
     use objc2_app_kit::{NSAlert, NSAlertStyle};
     use t3dd_platform::test_support::outcome::Ran;
-    use t3dd_system_ui::alert_test_support::unshown_alert;
+    use t3dd_system_ui::test_support::unshown_alert;
     use t3dd_system_ui::{AlertButton, AlertLevel, AlertRequest, AlertRole};
 
     /// A button as AppKit has it: its words, its key, the code of its press, whether it loses work.

@@ -311,7 +311,7 @@ mod set {
         priority = interactive,
         prepared_at_boundary = file_dialog_wait_prepare,
         errors(FILE_DIALOG_UNKNOWN),
-        example(args = "{\"request\":1,\"timeout_ms\":1000}"),
+        example(args = "{\"request\":\"1\",\"timeout_ms\":1000}"),
     )]
     fn system_ui_file_dialog_wait(
         args: &FileDialogWaitArgs,
@@ -375,7 +375,7 @@ mod set {
         scope = global,
         idempotent,
         errors(FILE_DIALOG_UNKNOWN),
-        example(args = "{\"request\":1}"),
+        example(args = "{\"request\":\"1\"}"),
     )]
     fn system_ui_file_dialog_destroy(
         args: &FileDialogDestroyArgs,

@@ -14,7 +14,7 @@ const NAME: &str = "system_file_dialogs";
 mod apple {
     use objc2_app_kit::NSOpenPanel;
     use t3dd_platform::test_support::outcome::Ran;
-    use t3dd_system_ui::file_dialog_test_support::unshown_file_dialog;
+    use t3dd_system_ui::test_support::unshown_file_dialog;
     use t3dd_system_ui::{FileDialogKind, FileDialogRequest, FileFilter};
 
     /// What an open box lets choose: files, folders, several.

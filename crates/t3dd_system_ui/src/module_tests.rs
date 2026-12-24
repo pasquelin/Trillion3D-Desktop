@@ -244,7 +244,7 @@ fn alerts_answer_on_every_system() {
         .unwrap_or_else(|error| panic!("the answer: {error}"));
     let waited = hosted.call(
         "system_ui.alert.wait",
-        "{\"request\":1,\"timeout_ms\":60000}",
+        "{\"request\":\"1\",\"timeout_ms\":60000}",
     );
     for said in [
         "\"state\":\"answered\"",
@@ -256,7 +256,7 @@ fn alerts_answer_on_every_system() {
     let list = hosted.call("system_ui.alert.list", "{}");
     assert!(!list.contains("Delete the level?"), "{list}");
     for command in ["system_ui.alert.wait", "system_ui.alert.destroy"] {
-        let unknown = hosted.call(command, "{\"request\":9}");
+        let unknown = hosted.call(command, "{\"request\":\"9\"}");
         assert!(
             unknown.contains(crate::codes::ALERT_UNKNOWN.as_str()),
             "{unknown}"
@@ -277,9 +277,9 @@ fn simulated_input_never_answers_a_person_only_alert() {
         simulated.map_err(|error| error.code),
         Err(crate::codes::ALERT_PERSON_ONLY)
     );
-    let waited = hosted.call("system_ui.alert.wait", "{\"request\":1}");
+    let waited = hosted.call("system_ui.alert.wait", "{\"request\":\"1\"}");
     assert!(waited.contains("\"state\":\"pending\""), "{waited}");
-    hosted.call("system_ui.alert.destroy", "{\"request\":1}");
+    hosted.call("system_ui.alert.destroy", "{\"request\":\"1\"}");
     let answer = crate::AlertAnswer {
         button: 1,
         origin: crate::AlertOrigin::Command,
@@ -366,7 +366,7 @@ fn a_box_of_files_answers_on_every_system() {
         });
         let waited = hosted.call(
             "system_ui.file_dialog.wait",
-            "{\"request\":1,\"timeout_ms\":60000}",
+            "{\"request\":\"1\",\"timeout_ms\":60000}",
         );
         for said in ["\"state\":\"cancelled\"", "\"origin\":\"system\""] {
             assert!(waited.contains(said), "{said}: {waited}");
@@ -381,7 +381,7 @@ fn a_box_of_files_answers_on_every_system() {
         "system_ui.file_dialog.wait",
         "system_ui.file_dialog.destroy",
     ] {
-        let unknown = hosted.call(command, "{\"request\":9}");
+        let unknown = hosted.call(command, "{\"request\":\"9\"}");
         assert!(
             unknown.contains(crate::codes::FILE_DIALOG_UNKNOWN.as_str()),
             "{unknown}"

@@ -193,7 +193,7 @@ mod apple {
         let request = shown(&ui, delete(window))?;
         hosted.call(
             "system_ui.alert.destroy",
-            &format!("{{\"request\":{request}}}"),
+            &format!("{{\"request\":\"{request}\"}}"),
         );
         check(
             &ui,

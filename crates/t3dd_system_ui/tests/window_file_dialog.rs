@@ -104,7 +104,7 @@ mod apple {
                 .map_err(|error| format!("{error:?}"))?;
             hosted.call(
                 "system_ui.file_dialog.destroy",
-                &format!("{{\"request\":{request}}}"),
+                &format!("{{\"request\":\"{request}\"}}"),
             );
             cancelled(&ui, request, AnswerOrigin::Command)?;
             eprintln!("{}: shown, then closed by a command", kind.name());

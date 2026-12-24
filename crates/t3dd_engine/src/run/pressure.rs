@@ -18,7 +18,7 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use t3dd_alloc::{MemorySettingsValues, pressure};
+use t3dd_alloc::{MemorySettingsValues, pressure, pressure_parts};
 use t3dd_base::NanoDuration;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_collections::BoundedQueue;
@@ -286,10 +286,9 @@ impl PressureOut {
             return;
         }
         if self.level_changed.swap(false, Ordering::AcqRel) {
-            facts.set(
-                MEMORY_PRESSURE,
-                FactValue::Text(Box::from(pressure().as_str())),
-            );
+            // The level read: the settings service keeps a simulated one in its place itself.
+            let (read, _simulated) = pressure_parts();
+            facts.set(MEMORY_PRESSURE, FactValue::Text(Box::from(read.as_str())));
         }
         if self.allowed_changed.swap(false, Ordering::AcqRel) {
             facts.set(

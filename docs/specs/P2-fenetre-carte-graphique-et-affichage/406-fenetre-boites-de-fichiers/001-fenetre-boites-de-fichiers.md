@@ -30,7 +30,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 | 14.8 | Commandes `system_ui.file_dialog.create`, `.wait` et `.destroy` ; leurs deux événements ; `system_ui.status` dit le chemin pris. |
 | 14.16 | Chaque réponse porte son origine. |
 
-**Fichiers** : `crates/t3dd_system_ui/` (`src/file_dialog.rs`, `src/file_dialog_commands.rs`, `src/file_dialog_test_support.rs`, `src/asked.rs`, `src/shell/sheet.rs`, `src/shell/appkit.rs`, `src/shell/file_dialog/`, `tests/system_file_dialogs.rs`, `tests/window_file_dialog.rs`) ; `crates/t3dd_metal_bridge/src/system_sheet.rs` ; `docs/help/en/gpu-and-display/system-file-dialogs.md` ; `tools/crates.tsv` et la carte des crates.
+**Fichiers** : `crates/t3dd_system_ui/` (`src/file_dialog.rs`, `src/file_dialog_commands.rs`, `src/test_support.rs`, `src/asked.rs`, `src/shell/sheet.rs`, `src/shell/appkit.rs`, `src/shell/file_dialog/`, `tests/system_file_dialogs.rs`, `tests/window_file_dialog.rs`) ; `crates/t3dd_metal_bridge/src/system_sheet.rs` ; `docs/help/en/gpu-and-display/system-file-dialogs.md` ; `tools/crates.tsv` et la carte des crates.
 
 **Dépend de** : `fenetre-alertes-notifications` (spec 405) : les réglages communs, la ligne du fil principal, la file des demandes.
 

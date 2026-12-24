@@ -291,7 +291,9 @@ impl SystemUi {
         } else {
             AlertState::Absent
         };
-        let request = self.alerts.ask(parent, alert, state, self.asked_rooms())?;
+        let request =
+            self.alerts
+                .ask(parent, alert, state, &self.shared.values.load().os_dialog)?;
         self.windows.wake_loop();
         Ok(request)
     }
@@ -303,7 +305,8 @@ impl SystemUi {
     ) -> Result<Option<WindowId>, EngineError> {
         self.running()?;
         alert.checked()?;
-        self.alerts.has_room(self.asked_rooms()[0])?;
+        let queue = self.shared.values.load().os_dialog.queue;
+        self.alerts.has_room(queue)?;
         let parent = self.parent_of(alert.parent)?;
         if parent.is_none() && self.available {
             return Err(EngineError::new(
@@ -388,6 +391,7 @@ pub(crate) mod tests {
     use t3dd_base::sync::MutexThroughPoison;
 
     use super::*;
+    use crate::settings::OsDialogSettings;
 
     pub(crate) fn button(words: &str, role: AlertRole) -> AlertButton {
         AlertButton {
@@ -422,11 +426,20 @@ pub(crate) mod tests {
         (Arc::new(alerts), heard)
     }
 
+    /// Four boxes may wait, two answers are kept.
+    pub(crate) fn rooms() -> OsDialogSettings {
+        OsDialogSettings {
+            queue: 4,
+            answers_kept: 2,
+            ..OsDialogSettings::default()
+        }
+    }
+
     /// Asks `alert` over the window of the slot `window`; four wait at most, two answers kept.
     pub(crate) fn ask(alerts: &AlertShared, window: u32, alert: AlertRequest) -> u64 {
         let window = WindowId::from_raw(t3dd_base::test_support::handle_at(window));
         alerts
-            .ask(Some(window), alert, AlertState::Asked, [4, 2])
+            .ask(Some(window), alert, AlertState::Asked, &rooms())
             .unwrap_or_else(|error| panic!("the alert: {error}"))
     }
 
@@ -540,7 +553,7 @@ pub(crate) mod tests {
         for _ in 0..3 {
             ask(&alerts, 0, delete(false));
         }
-        let refused = alerts.ask(None, delete(false), AlertState::Asked, [4, 2]);
+        let refused = alerts.ask(None, delete(false), AlertState::Asked, &rooms());
         assert_eq!(refused.map_err(|error| error.code), Err(codes::BUSY));
         assert_eq!(alerts.pending().len(), 4);
     }

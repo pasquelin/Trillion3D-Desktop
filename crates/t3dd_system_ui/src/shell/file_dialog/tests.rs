@@ -10,6 +10,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::allocations_of;
 use t3dd_platform::{DisplayKey, HeaderWindow, HeaderWindows, WindowId};
 
+use crate::alert::tests::rooms;
 use crate::asked::AnswerOrigin;
 use crate::file_dialog::{FileDialogAnswer, FileDialogRequest, FileDialogShared, FileDialogState};
 use crate::settings::Values;
@@ -84,7 +85,7 @@ fn asked(system: &Double) -> (SheetsLine<FileDialogRequest>, Arc<FileDialogShare
     })));
     let window = WindowId::from_raw(t3dd_base::test_support::handle_at(0));
     let dialog = FileDialogRequest::default();
-    let request = shared.ask(Some(window), dialog, FileDialogState::Asked, [4, 2]);
+    let request = shared.ask(Some(window), dialog, FileDialogState::Asked, &rooms());
     assert_eq!(request.map_err(|error| error.code), Ok(1));
     let mut line = SheetsLine::new(
         Arc::clone(&shared),

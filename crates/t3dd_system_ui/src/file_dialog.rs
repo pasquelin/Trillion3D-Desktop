@@ -251,9 +251,10 @@ impl SystemUi {
                     hint = "give the path to the command that opens or saves"),
             ));
         }
-        let rooms = self.asked_rooms();
         let state = FileDialogState::Asked;
-        let request = self.file_dialogs.ask(parent, dialog, state, rooms)?;
+        let request =
+            self.file_dialogs
+                .ask(parent, dialog, state, &self.shared.values.load().os_dialog)?;
         self.windows.wake_loop();
         Ok(request)
     }
@@ -266,7 +267,8 @@ impl SystemUi {
     ) -> Result<Option<WindowId>, EngineError> {
         self.running()?;
         dialog.checked()?;
-        self.file_dialogs.has_room(self.asked_rooms()[0])?;
+        let queue = self.shared.values.load().os_dialog.queue;
+        self.file_dialogs.has_room(queue)?;
         let parent = self.parent_of(dialog.parent)?;
         if parent.is_none() && self.available {
             return Err(EngineError::new(

@@ -19,7 +19,7 @@ only a person can make.
 
 ```text
 t3dd call system_ui.file_dialog.create --args '{}'
-t3dd call system_ui.file_dialog.wait --args '{"request":1,"timeout_ms":5000}'
+t3dd call system_ui.file_dialog.wait --args '{"request":"1","timeout_ms":5000}'
 ```
 
 No field is needed: the first line asks for one file to open. The usual cases:

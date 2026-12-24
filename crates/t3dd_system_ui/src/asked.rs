@@ -14,7 +14,12 @@ use t3dd_base::sync::{CondvarThroughPoison, MutexThroughPoison};
 use t3dd_platform::WindowId;
 
 use crate::codes;
+use crate::settings::OsDialogSettings;
 use crate::state::SystemUi;
+
+/// Fixed (format): the word of an answer the system gave, in an event; before it, 0 for a person and 1
+/// for a command.
+const SYSTEM_WORD: u64 = 2;
 
 /// Who answered a box of the system.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -37,12 +42,12 @@ impl AnswerOrigin {
         }
     }
 
-    /// Fixed (format): its word in an event.
+    /// Its word in an event.
     pub const fn word(self) -> u64 {
         match self {
             Self::Person => 0,
             Self::Command => 1,
-            Self::System => 2,
+            Self::System => SYSTEM_WORD,
         }
     }
 }
@@ -139,22 +144,22 @@ impl<R: Asked> AskedShared<R> {
         }
     }
 
-    /// Asks `asked` over `parent`, in `state`: the number of the request. At most `queue` of them wait
+    /// Asks `asked` over `parent`, in `state`: the number of the request. At most `queue` of `rooms` wait
     /// for an answer; the oldest answers past `answers_kept` are forgotten.
     pub(crate) fn ask(
         &self,
         parent: Option<WindowId>,
         asked: R,
         state: R::State,
-        [queue, answers_kept]: [u32; 2],
+        rooms: &OsDialogSettings,
     ) -> Result<u64, EngineError> {
         let mut requests = self.requests.locked();
         let pending = requests.pending().count();
-        if t3dd_base::saturated_u32(pending) >= queue {
+        if t3dd_base::saturated_u32(pending) >= rooms.queue {
             return Err(busy());
         }
         let mut answers = requests.kept.len() - pending;
-        while t3dd_base::saturated_u32(answers) >= answers_kept.max(1) {
+        while t3dd_base::saturated_u32(answers) >= rooms.answers_kept.max(1) {
             let oldest = requests.kept.iter().position(|kept| !R::waits(&kept.state));
             if let Some(oldest) = oldest {
                 requests.kept.remove(oldest);
@@ -300,11 +305,5 @@ impl SystemUi {
             .find(|window| window.focused)
             .or_else(|| open().next())
             .map(|window| window.id))
-    }
-
-    /// `system_ui.os_dialog.queue` and `system_ui.os_dialog.answers_kept`.
-    pub(crate) fn asked_rooms(&self) -> [u32; 2] {
-        let values = self.shared.values.load();
-        [values.os_dialog.queue, values.os_dialog.answers_kept]
     }
 }
