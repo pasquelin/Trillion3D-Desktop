@@ -87,12 +87,16 @@ mod apple {
     /// Presses a key in the alert on the screen, which hands it to its buttons: the application of the
     /// test is not in front, and only the window in front takes what the keyboard types.
     fn press((typed, place): (&'static str, u16)) -> Result<(), String> {
-        let taken = on_main(move |main| {
-            let Some(sheet) = sheet(main) else {
-                return false;
-            };
-            let typed = NSString::from_str(typed);
-            let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        // An alert that just opened takes no key while it unrolls.
+        until(
+            &format!("a button of the alert takes the key {place}"),
+            || {
+                on_main(move |main| {
+                    let Some(sheet) = sheet(main) else {
+                        return false;
+                    };
+                    let typed = NSString::from_str(typed);
+                    let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
                 NSEventType::KeyDown,
                 NSPoint::new(0.0, 0.0),
                 NSEventModifierFlags::empty(),
@@ -104,11 +108,10 @@ mod apple {
                 false,
                 place,
             );
-            event.is_some_and(|event| sheet.performKeyEquivalent(&event))
-        })?;
-        taken
-            .then_some(())
-            .ok_or_else(|| format!("no button of the alert takes the key {place}"))
+                    event.is_some_and(|event| sheet.performKeyEquivalent(&event))
+                }) == Ok(true)
+            },
+        )
     }
 
     fn button(words: &str, role: AlertRole) -> AlertButton {
@@ -182,7 +185,11 @@ mod apple {
         press(ENTER)?;
         check(&ui, "Enter", request, (1, AlertOrigin::Person))?;
 
-        let request = shown(&ui, delete(window))?;
+        // Escape gives up where Enter does something else: a button of AppKit has one key.
+        let mut save = delete(window);
+        save.buttons[0].role = AlertRole::Action;
+        save.buttons[0].enter = true;
+        let request = shown(&ui, save)?;
         press(ESCAPE)?;
         check(&ui, "Escape", request, (1, AlertOrigin::Person))?;
 

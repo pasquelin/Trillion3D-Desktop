@@ -41,6 +41,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 3. **Un bouton a un rôle et une marque.** Le rôle : `action`, `cancel` ou `destructive`. La marque `enter` dit le bouton que prend Entrée.
 4. **Dès deux boutons, un seul est `cancel`.** Un bouton `destructive` en demande un aussi. Fermer une alerte a donc toujours une réponse qui ne perd rien.
 5. **Sans marque `enter`**, Entrée prend `cancel` si un bouton fait perdre le travail, ou si l'alerte est `person_only`. Sinon, elle prend le premier bouton.
+   Échap prend `cancel`, sauf quand Entrée le prend déjà : un bouton d'AppKit n'a qu'une touche. Mesuré sur la machine macOS de GitHub, le 2026-12-24. Cinq autres voies sûres échouent ou dessinent un bouton de trop. Une écoute locale du clavier donnerait les deux touches ; elle demande un `unsafe`, donc son dossier et l'accord de l'agent qui conduit.
 6. **Sans bouton**, le système met le sien (OK, dans la langue de la personne). C'est la forme la plus simple.
 7. **Sans fenêtre nommée**, l'alerte s'attache à la fenêtre qui a le focus, sinon à la première ouverte. Le rôle de fenêtre principale (14.2) n'existe pas encore.
 8. **La réponse porte son origine** : une personne, une commande, ou le système (la fenêtre s'est fermée, le module s'est éteint). Un accord qui exige une personne n'accepte que la première.

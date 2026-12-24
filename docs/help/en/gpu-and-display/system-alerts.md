@@ -37,12 +37,13 @@ person).
 | Role | Meaning |
 |------|---------|
 | `action` | the default: it acts, and loses nothing |
-| `cancel` | it gives up, and loses nothing. From two buttons on, one is `cancel`. Escape presses it |
+| `cancel` | it gives up, and loses nothing. From two buttons on, one is `cancel`. Escape presses it, unless Enter does |
 | `destructive` | it loses work |
 
 **Enter never loses work.** Mark with `enter` the button Enter presses. A `destructive` one is refused.
 With none marked, Enter presses `cancel` when a button loses work or when the alert is `person_only`,
-else the first button.
+else the first button. A button of macOS has one key: when Enter presses `cancel`, or the one button of
+the system, Escape does nothing.
 
 `create` answers at once: the number of the request, and `path`.
 
