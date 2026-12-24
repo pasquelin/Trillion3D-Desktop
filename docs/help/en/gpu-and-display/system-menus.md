@@ -26,8 +26,8 @@ A table lists a menu before the rows that hang from it, and the rows in the orde
 | `greyed` | shown, never chosen, with what hangs from it |
 | `keys` | its shortcut: `Shift+Meta+KeyS` names the place of the key, `Meta+s` the sign it types |
 
-From Rust, an action also takes a picture (`MenuPicture`). A command cannot give one: `system_ui.app_menu.get`
-does not say it.
+From Rust, an action also takes a picture (`MenuPicture`): a square of pixels, four bytes each. A picture that is
+not full is refused. A command cannot give one: `system_ui.app_menu.get` does not say it.
 
 ## The bar of the application
 
@@ -120,6 +120,9 @@ none: `ui.context_menu(request)` says `Dismissed`.
   program that sets its own (`muda::MenuEvent::set_event_handler`), as the editor does, the clicks of
   these menus go there, not here: no event comes, and the menu where a person chose a row stays
   `pending` until the next one. `system_ui.menu.simulate` works all the same.
+- On macOS `Meta+KeyA` is the shortcut of the letter `a`, wherever the keyboard has it: the system knows
+  no place of a key.
+- `app_menu_shown` does not see a bar that another owner puts over yours. Give a table again to show it.
 - A shortcut is one the system can show. A key it has no sign for shows none; the row is chosen all the
   same.
 

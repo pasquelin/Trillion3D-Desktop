@@ -270,7 +270,7 @@ mod apple {
         ui.set_app_menu(rows)
             .map_err(|error| format!("{error:?}"))?;
         until("the bar follows", || ui.app_menu_shown() == shows)?;
-        // A table of the same shape says nothing of its turn: this one passes after it.
+        // None is said at once: these turns pass after it.
         desk.on_main(|_| ())?;
         desk.on_main(|_| ())
     }
@@ -303,12 +303,7 @@ mod apple {
         let ui = system_ui(&hosted.world).ok_or("the module runs")?;
         let desk = Desk::new(client)?;
         // The bar another owner had: what must come back.
-        desk.on_main(|main| {
-            let theirs = NSMenu::new(main);
-            theirs.addItem(&NSMenuItem::separatorItem(main));
-            NSApplication::sharedApplication(main).setMainMenu(Some(&theirs));
-        })?;
-        let theirs = desk.on_main(bar)?;
+        let theirs = put_theirs(&desk)?;
 
         ask(&desk, &ui, Some(table()))?;
         let (shown, named) = desk.on_main(bar)?;
@@ -320,6 +315,7 @@ mod apple {
 
         chosen(&desk, &ui)?;
         written(&desk, &ui)?;
+        taken_back(&desk, &ui, &theirs)?;
         beside(&desk)?;
         over_nothing(&mut hosted)?;
 
@@ -329,6 +325,70 @@ mod apple {
             return Err(format!("the bar of before does not come back: {back:?}"));
         }
         Ok(())
+    }
+
+    /// Puts the bar of another owner: what it shows.
+    fn put_theirs(desk: &Desk) -> Result<(Vec<Seen>, [bool; 2]), String> {
+        desk.on_main(|main| {
+            let theirs = NSMenu::new(main);
+            theirs.addItem(&NSMenuItem::separatorItem(main));
+            NSApplication::sharedApplication(main).setMainMenu(Some(&theirs));
+        })?;
+        desk.on_main(bar)
+    }
+
+    /// Whether AppKit holds a menu of the windows and one of the help.
+    fn places(desk: &Desk) -> Result<[bool; 2], String> {
+        desk.on_main(|main| {
+            let application = NSApplication::sharedApplication(main);
+            [
+                application.windowsMenu().is_some(),
+                application.helpMenu().is_some(),
+            ]
+        })
+    }
+
+    /// Another owner puts its bar over ours: a table of the same shape shows ours again, without the
+    /// menus of the windows and of the help it does not have, and none gives back that bar.
+    fn taken_back(
+        desk: &Desk,
+        ui: &SystemUi,
+        theirs: &(Vec<Seen>, [bool; 2]),
+    ) -> Result<(), String> {
+        // The menus of the windows and of the help of ours are still in their places here.
+        ask(desk, ui, Some(table()))?;
+        if put_theirs(desk)? != *theirs {
+            return Err("the bar of the other owner is not put".to_owned());
+        }
+        ask(desk, ui, Some(table()))?;
+        ask(desk, ui, None)?;
+        if desk.on_main(bar)? != *theirs || places(desk)? != [false, false] {
+            return Err("the menus of our bar stay in the bar given back".to_owned());
+        }
+
+        ask(desk, ui, Some(table()))?;
+        let rows = vec![row(1, None, MenuRowKind::Menu, "App")];
+        ask(desk, ui, Some(rows.clone()))?;
+        let places = places(desk)?;
+        if places != [false, false] {
+            return Err(format!(
+                "the menus taken away keep their places: {places:?}"
+            ));
+        }
+        if put_theirs(desk)? != *theirs {
+            return Err("the bar of the other owner is not put".to_owned());
+        }
+        ask(desk, ui, Some(rows))?;
+        let (shown, _) = desk.on_main(bar)?;
+        if shown.first().is_none_or(|row| row.words != "App") {
+            return Err(format!("our bar does not come back: {shown:?}"));
+        }
+        ask(desk, ui, None)?;
+        let back = desk.on_main(bar)?;
+        if back != *theirs {
+            return Err(format!("the bar of the other owner is lost: {back:?}"));
+        }
+        ask(desk, ui, Some(table()))
     }
 
     /// The rows chosen in the bar come once each, in order, by a person; the tick stays the table's.

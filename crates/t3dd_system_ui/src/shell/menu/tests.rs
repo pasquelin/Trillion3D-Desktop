@@ -128,10 +128,16 @@ fn a_bar_is_written_once_for_a_table_and_given_back() {
     tried.serve();
     tried.serve();
     assert!(tried.menus.bar_shown());
+    tried
+        .menus
+        .ask_bar(Some(Arc::new(vec![row(2, None, MenuRowKind::Menu)])));
+    assert!(!tried.menus.bar_shown(), "another table, not shown yet");
+    tried.serve();
+    assert!(tried.menus.bar_shown());
     tried.menus.ask_bar(None);
     tried.serve();
     assert!(!tried.menus.bar_shown());
-    assert_eq!(tried.system.0.borrow().bars, [Some(1), None]);
+    assert_eq!(tried.system.0.borrow().bars, [Some(1), Some(1), None]);
 }
 
 #[test]
@@ -218,11 +224,13 @@ fn the_end_gives_the_bar_back_and_closes_the_menu() {
         .ask_bar(Some(Arc::new(vec![row(1, None, MenuRowKind::Menu)])));
     tried.serve();
     let request = ask(&tried.menus);
+    tried.system(|system| system.clicks.push((MenuFrom::Bar, 1)));
     tried.menus.end();
     tried.serve();
     assert!(tried.line.ended());
     assert!(!tried.menus.bar_shown(), "a service kept says it too");
     assert_eq!(tried.system.0.borrow().bars, [Some(1), None]);
     assert!(tried.system.0.borrow().opened.is_empty());
+    assert!(tried.system.0.borrow().clicks.is_empty(), "no click stays");
     assert_eq!(*tried.told.locked(), [MenuTold::Dismissed(request)]);
 }

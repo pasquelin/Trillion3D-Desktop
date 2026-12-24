@@ -303,20 +303,49 @@ impl AppKitMenus {
         native
     }
 
+    /// Whether the bar of `application` is ours: another owner may put its own at any time.
+    fn holds(&self, application: &NSApplication) -> bool {
+        let ours = self.bar.as_ref().and_then(|bar| bar.native.as_ref());
+        ours.is_some_and(|ours| {
+            let shown = application.mainMenu();
+            shown.is_some_and(|shown| Retained::as_ptr(&shown) == Retained::as_ptr(ours))
+        })
+    }
+
+    /// The menus of `application`, the bar of another owner in it. That owner may have put its bar
+    /// alone: a menu of ours still in its place is not one to give back, the one before it is.
+    fn before_of(&self, application: &NSApplication) -> Before {
+        let ours = self.bar.as_ref().and_then(|bar| bar.native.as_ref());
+        let theirs = |now: Option<Retained<NSMenu>>, was: Option<&Retained<NSMenu>>| {
+            let is_ours = now.as_ref().zip(ours).is_some_and(|(now, ours)| {
+                // Not found, its place is below zero.
+                ours.indexOfItemWithSubmenu(Some(now)) >= 0
+            });
+            if is_ours { was.cloned() } else { now }
+        };
+        let was = self.before.as_ref();
+        Before {
+            main: application.mainMenu(),
+            windows: theirs(
+                application.windowsMenu(),
+                was.and_then(|was| was.windows.as_ref()),
+            ),
+            help: theirs(
+                application.helpMenu(),
+                was.and_then(|was| was.help.as_ref()),
+            ),
+        }
+    }
+
     /// Gives back the bar the system had, unless another owner put its own since.
     fn give_back(&mut self, main: MainThreadMarker) {
-        let Some(bar) = self.bar.take() else {
-            return;
-        };
         let application = NSApplication::sharedApplication(main);
-        let address = |menu: &Option<Retained<NSMenu>>| menu.as_ref().map(Retained::as_ptr);
-        let still_ours = address(&application.mainMenu()) == address(&bar.native);
+        let holds = self.holds(&application);
+        self.bar = None;
         if let Some(before) = self.before.take()
-            && still_ours
+            && holds
         {
             application.setMainMenu(before.main.as_deref());
-            // The menus of our bar leave their places as they go.
-            drop(bar);
             application.setWindowsMenu(before.windows.as_deref());
             application.setHelpMenu(before.help.as_deref());
         }
@@ -332,7 +361,13 @@ impl MenusBridge for AppKitMenus {
             self.give_back(main);
             return false;
         };
-        if let Some(bar) = self.bar.as_mut().filter(|bar| same_shape(&bar.rows, rows)) {
+        let application = NSApplication::sharedApplication(main);
+        let holds = self.holds(&application);
+        if let Some(bar) = self
+            .bar
+            .as_mut()
+            .filter(|bar| holds && same_shape(&bar.rows, rows))
+        {
             for (item, (before, row)) in bar.built.items.iter().zip(bar.rows.iter().zip(&**rows)) {
                 item.write(before, row);
             }
@@ -340,17 +375,15 @@ impl MenusBridge for AppKitMenus {
             return true;
         }
         let Ok(built) = Built::new(MenuFrom::Bar, rows) else {
-            return self.bar.is_some();
+            return false;
         };
-        let application = NSApplication::sharedApplication(main);
-        if self.before.is_none() {
-            self.before = Some(Before {
-                main: application.mainMenu(),
-                windows: application.windowsMenu(),
-                help: application.helpMenu(),
-            });
+        if !holds {
+            self.before = Some(self.before_of(&application));
         }
         built.menu.init_for_nsapp();
+        // A table may have neither: the menus of the bar before do not keep these places.
+        application.setWindowsMenu(None);
+        application.setHelpMenu(None);
         for (item, row) in built.items.iter().zip(&**rows) {
             if let Item::Menu(menu) = item {
                 match row.kind {

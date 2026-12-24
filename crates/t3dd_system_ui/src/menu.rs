@@ -89,13 +89,25 @@ impl MenuRowKind {
     }
 }
 
+/// Fixed (format): the parts of a pixel of a picture, a byte each: red, green, blue, alpha.
+const PIXEL_PARTS: u64 = 4;
+
 /// The picture of a row: a square of pixels.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct MenuPicture {
-    /// Its side, in pixels.
+    /// Its side, in pixels; one at least.
     pub side_px: u32,
-    /// Its pixels, line by line: red, green, blue, alpha.
+    /// Its pixels, line by line: red, green, blue, alpha, a byte each.
     pub rgba: Arc<[u8]>,
+}
+
+impl MenuPicture {
+    /// Whether its pixels fill its square.
+    fn is_full(&self) -> bool {
+        let side = u64::from(self.side_px);
+        let bytes = (side * side).checked_mul(PIXEL_PARTS);
+        side > 0 && bytes == u64::try_from(self.rgba.len()).ok()
+    }
 }
 
 /// A row of a menu. A table lists a menu before the rows that hang from it, and the rows of one menu
@@ -113,7 +125,8 @@ pub struct MenuRow {
     /// Whether it shows greyed, never chosen, with what hangs from it.
     pub greyed: bool,
     /// Its shortcut: the keys held then the key, joined by `+` (`Shift+Meta+KeyS`). One sign alone at
-    /// the end (`Meta+s`) is the sign the key types; a name (`KeyS`) is its place on the keyboard.
+    /// the end (`Meta+s`) is the sign the key types; a name (`KeyS`) is its place on the
+    /// keyboard. macOS shows and hears the letter of that name, wherever the keyboard has it.
     pub keys: Option<String>,
     /// Its picture; shown by an action alone.
     pub picture: Option<MenuPicture>,
@@ -260,8 +273,8 @@ impl Requests {
 pub(crate) struct MenuShared {
     /// The rows asked for the bar; none, and the bar is the system's.
     bar: ArcSwapOption<Vec<MenuRow>>,
-    /// Whether the main thread shows them.
-    bar_shown: AtomicBool,
+    /// The rows the bar of the system shows.
+    shown: ArcSwapOption<Vec<MenuRow>>,
     asked: ArcSwapOption<ContextAsked>,
     requests: Mutex<Requests>,
     /// Told at each change of a request.
@@ -284,7 +297,7 @@ impl MenuShared {
     pub(crate) fn new(choices_max: u32, tell: MenuTell, close: MenuCloser) -> Self {
         Self {
             bar: ArcSwapOption::empty(),
-            bar_shown: AtomicBool::new(false),
+            shown: ArcSwapOption::empty(),
             asked: ArcSwapOption::empty(),
             requests: Mutex::default(),
             changed: Condvar::new(),
@@ -308,7 +321,13 @@ impl MenuShared {
 
     /// Whether the bar of the system shows the rows asked.
     pub(crate) fn bar_shown(&self) -> bool {
-        self.bar_shown.load(Ordering::Acquire)
+        let shown = self.shown.load_full();
+        shown.is_some() && self.bar_is(shown.as_ref())
+    }
+
+    /// Whether the rows asked for the bar are `shown`. Allocates nothing.
+    pub(crate) fn bar_is(&self, shown: Option<&MenuRows>) -> bool {
+        self.bar.load().as_ref().map(Arc::as_ptr) == shown.map(Arc::as_ptr)
     }
 
     /// How long menus of the right click held the main thread, in milliseconds.
@@ -330,8 +349,9 @@ impl MenuShared {
         let was = before.and_then(|before| requests.ends(before, ContextMenuState::Dismissed));
         requests.last += 1;
         let request = requests.last;
-        // The pending one closed just above: every one kept is an answer.
-        while requests.kept.len() >= sized(answers_kept).get() {
+        // The pending one closed just above: every one kept is an answer, and the new one comes
+        // beside them.
+        while requests.kept.len() > sized(answers_kept).get() {
             requests.kept.pop_front();
         }
         requests.kept.push_back(Kept {
@@ -445,14 +465,9 @@ impl MenuShared {
         self.ended.load(Ordering::Acquire)
     }
 
-    /// Whether the rows asked for the bar are `shown`. Allocates nothing.
-    pub(crate) fn bar_is(&self, shown: Option<&MenuRows>) -> bool {
-        self.bar.load().as_ref().map(Arc::as_ptr) == shown.map(Arc::as_ptr)
-    }
-
-    /// Writes whether the bar of the system shows the rows asked.
-    pub(crate) fn say_bar_shown(&self, shown: bool) {
-        self.bar_shown.store(shown, Ordering::Release);
+    /// Writes the rows the bar of the system shows.
+    pub(crate) fn say_bar_shown(&self, shown: Option<MenuRows>) {
+        self.shown.store(shown);
     }
 
     /// The menu to open, once, its request open from now on; none when nothing is asked, or when it
@@ -561,6 +576,16 @@ fn checked(rows: &[MenuRow], rows_max: u32, bar: bool) -> Result<(), EngineError
                 place = place
             )));
         }
+        if row
+            .picture
+            .as_ref()
+            .is_some_and(|picture| !picture.is_full())
+        {
+            return Err(rows_refused(t3dd_base::message!(
+                "the row at place {place} has a picture whose pixels do not fill its square",
+                place = place
+            )));
+        }
         if (row.kind.is_chosen() || row.kind.holds_rows())
             && met.insert(row.id, row.kind.holds_rows()).is_some()
         {
@@ -626,7 +651,7 @@ impl SystemUi {
     }
 
     /// Whether the bar of the system shows the rows asked: not before the turn of the main thread that
-    /// follows them.
+    /// follows them. Another owner that puts its bar over it since is not seen.
     pub fn app_menu_shown(&self) -> bool {
         self.menus.bar_shown()
     }
@@ -795,7 +820,7 @@ pub(crate) mod tests {
     pub(crate) fn ask(menus: &MenuShared) -> u64 {
         let rows = Arc::new(vec![row(7, None, MenuRowKind::Action)]);
         let window = WindowId::from_raw(t3dd_base::test_support::handle_at(0));
-        menus.ask(window, [20.0, 40.0], rows, 2)
+        menus.ask(window, [20.0, 40.0], rows, 1)
     }
 
     impl MenuShared {
@@ -830,7 +855,17 @@ pub(crate) mod tests {
         assert!(checked(&rows, 4, true).is_ok());
         assert!(checked(&rows, 4, false).is_ok());
         assert!(checked(&rows, 3, true).is_err(), "too many");
-        let wrong: [(&str, Vec<MenuRow>, bool); 8] = [
+        let pictured = |side_px: u32, bytes: usize| MenuRow {
+            picture: Some(MenuPicture {
+                side_px,
+                rgba: vec![0; bytes].into(),
+            }),
+            ..row(2, None, MenuRowKind::Action)
+        };
+        assert!(checked(&[pictured(2, 16)], 4, false).is_ok());
+        let wrong: [(&str, Vec<MenuRow>, bool); 10] = [
+            ("a picture of no side", vec![pictured(0, 0)], false),
+            ("a picture not full", vec![pictured(2, 15)], false),
             ("empty", Vec::new(), false),
             (
                 "an action at the top of a bar",
@@ -921,7 +956,7 @@ pub(crate) mod tests {
         // Never opened: nothing to close on the screen.
         let third = ask(&menus);
         assert_eq!(*closed.locked(), [first]);
-        assert_eq!(menus.state(first), None, "two answers kept");
+        assert_eq!(menus.state(first), None, "one answer kept");
         assert_eq!(menus.state(second), Some(ContextMenuState::Dismissed));
         assert_eq!(menus.state(third), Some(ContextMenuState::Asked));
     }

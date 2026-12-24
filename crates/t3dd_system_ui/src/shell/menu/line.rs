@@ -60,9 +60,11 @@ impl MenusLine {
     pub(crate) fn serve(&mut self, windows: &mut dyn HeaderWindows, now: Nanos) {
         self.again = None;
         if self.shared.ended() {
+            // The clicks nobody reads any more: the module started again would take them for its own.
+            while self.bridge.clicked().is_some() {}
             if self.shown.take().is_some() {
-                let shows = self.bridge.show_bar(None);
-                self.shared.say_bar_shown(shows);
+                self.bridge.show_bar(None);
+                self.shared.say_bar_shown(None);
             }
             self.bridge.let_go();
             self.ended = true;
@@ -72,7 +74,8 @@ impl MenusLine {
         if !self.shared.bar_is(self.shown.as_ref()) {
             self.shown = self.shared.bar();
             let shows = self.bridge.show_bar(self.shown.as_ref());
-            self.shared.say_bar_shown(shows);
+            self.shared
+                .say_bar_shown(self.shown.clone().filter(|_| shows));
         }
         if let Some(asked) = self.shared.take_asked() {
             let _zone = t3dd_profiling::cpu_zone!("system_ui.menu.open");

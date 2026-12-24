@@ -62,6 +62,16 @@ mod apple {
             .ok_or_else(|| what.to_owned())
     }
 
+    /// A bar of one menu.
+    fn bar() -> Vec<MenuRow> {
+        vec![MenuRow {
+            id: 9,
+            kind: MenuRowKind::Menu,
+            words: "App".into(),
+            ..MenuRow::default()
+        }]
+    }
+
     /// Opens the menu by its command, `request` the number it is to have.
     fn open(
         hosted: &mut Hosted,
@@ -96,13 +106,8 @@ mod apple {
 
         open(&mut hosted, &ui, window, 1)?;
         // The menu holds the main thread: a bar asked now waits, the images do not.
-        ui.set_app_menu(Some(vec![MenuRow {
-            id: 9,
-            kind: MenuRowKind::Menu,
-            words: "App".into(),
-            ..MenuRow::default()
-        }]))
-        .map_err(|error| format!("{error:?}"))?;
+        ui.set_app_menu(Some(bar()))
+            .map_err(|error| format!("{error:?}"))?;
         let gap = longest_gap(&client, window);
         eprintln!("the longest time between two images, the menu open: {gap:?}");
         if ui.context_menu(1) != Some(ContextMenuState::Open) || ui.app_menu_shown() {
@@ -137,10 +142,11 @@ mod apple {
         if came != Some(wanted) {
             return Err(format!("{came:?} instead of {wanted:?}"));
         }
-        ui.set_app_menu(None)
+        // Another table shows only once the main thread turns again.
+        ui.set_app_menu(Some(bar()))
             .map_err(|error| format!("{error:?}"))?;
         until("the menu closed lets the main thread go", || {
-            !ui.app_menu_shown()
+            ui.app_menu_shown()
         })?;
         client
             .request_destroy(window)
