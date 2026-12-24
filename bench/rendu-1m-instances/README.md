@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Critères couverts** | C-S1 ; R2.1 et R2.9 de la spec du rendu |
+| **Critères couverts** | C-S1 |
 | **Chantier d'introduction** | P3, lot `rendu-L2` (spec 346) |
 | **Commande** | voir « Lancer » |
 | **Sortie** | `bench/resultats/P3/rendu-1m-instances.json` |
@@ -127,8 +127,8 @@ médiane et leur pire valeur. Le champ `verdict` applique les seuils.
 | Métrique | Seuil | Source |
 |----------|-------|--------|
 | `fps_mean` de `largest`, à chaque lancement | 60 au moins, cible 120 | C-S1 |
-| `cpu_ns` médian de `largest` et de `thousandth`, à chaque lancement | 55 µs au plus : 50 par image et 5 par vue | R2.9 |
-| `cpu_ns` médian à 8 vues, à chaque lancement | 90 µs au plus | R2.9 |
+| `cpu_ns` médian de `largest` et de `thousandth`, à chaque lancement | 55 µs au plus : 50 par image et 5 par vue | C-S1 |
+| `cpu_ns` médian à 8 vues, à chaque lancement | 90 µs au plus | C-S1 |
 | `largest` contre le même cas sans un test | la règle du bruit (DEC-103, DEC-130) dit si le test reste par défaut | spec du rendu, §3.10 |
 
 ## Pièges connus

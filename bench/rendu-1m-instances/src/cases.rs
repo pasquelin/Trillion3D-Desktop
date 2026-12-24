@@ -5,7 +5,7 @@ use crate::{fields, settings};
 use bench_runner::{Gap, MEDIAN, median_iqr, noise_gap, quantile};
 use serde_json::{Map, Value, json};
 
-/// The case the promises R2.1 and R2.9 are read on.
+/// The case the criterion C-S1 is read on.
 pub const LARGEST: &str = "largest";
 /// The case of several views.
 const SEVERAL_VIEWS: &str = "thousandth_several_views";

@@ -14,7 +14,7 @@ pub const TRUST_KEY: &str = "T3DD_GPU_SHADER_TRUST_KEY";
 const PACKAGES: &str = "target/t3dd-shaders/release";
 
 /// Setting default (bench.rendu_1m_instances.objects): the instances of the largest scene, 10^6, the
-/// number of the promise R2.1.
+/// number of the criterion C-S1.
 pub const DEFAULT_OBJECTS: u64 = 1_000_000;
 /// Setting default (bench.rendu_1m_instances.objects): 10^4 in a trial.
 pub const TRIAL_OBJECTS: u64 = 10_000;
