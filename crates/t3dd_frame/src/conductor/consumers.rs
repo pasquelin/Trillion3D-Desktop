@@ -412,6 +412,9 @@ pub(crate) struct ConsumerEntry {
     pub(crate) generation: u32,
     tracks: ConsumerTracks,
     taking: Taking,
+    /// The tracks that published before it was inscribed, whose complete publication asked for it
+    /// has not come yet: it is given nothing of them before.
+    awaited: Vec<TrackId>,
     images: u64,
     steps: u64,
     /// Whether its last image lent it a slot, its reserve short: said once, when the image is
@@ -443,22 +446,26 @@ impl ConsumerEntry {
             if !self.tracks.follows(slot.track()) {
                 continue;
             }
+            let Some(opening) = opening_step(&mut self.awaited, &self.taking, slot) else {
+                continue;
+            };
             let Ok(at) = u16::try_from(at) else {
                 break;
             };
-            steps = steps.saturating_add(slot.ticks());
+            let passed = t3dd_base::saturated_u32(opening);
+            steps = steps.saturating_add(slot.ticks().saturating_sub(passed));
             // The runs of the steps its key had already and of those it had not, read before the
             // taking marks them all: where they are read is said once it is known.
             let first = scratch.entries.len();
-            if !scratch.push_runs(slot, &self.taking) {
+            if !scratch.push_runs(slot, &self.taking, opening) {
                 // Every step had already: their numbers only.
-                let from = scratch.lend_steps(slot);
+                let from = scratch.lend_steps(slot, opening);
                 scratch.place_runs(first, FeedSource::Had(slot.track()), from);
                 continue;
             }
             match reserve.take_for(slot, &self.taking) {
                 Ok(mut package) => {
-                    package.take(slot, image, &self.taking);
+                    package.take(slot, image, &self.taking, opening);
                     let place = t3dd_base::saturated_u16(scratch.packages.len());
                     scratch.packages.push(package);
                     scratch.place_runs(first, FeedSource::Held(place), 0);
@@ -468,7 +475,7 @@ impl ConsumerEntry {
                     // Lent, it is had all the same: a consumer of the same key on a stage after
                     // never takes it again. A mark of its own, which the trim never reads.
                     slot.mark_lent(&self.taking);
-                    let from = scratch.lend_steps(slot);
+                    let from = scratch.lend_steps(slot, opening);
                     scratch.place_runs(first, FeedSource::Lent(at), from);
                     match why {
                         NotTaken::Packages => short = true,
@@ -506,6 +513,14 @@ impl ConsumerEntry {
         report.steps_given = report.steps_given.saturating_add(steps);
     }
 
+    /// The complete publication of `track` was asked for it: until it comes, a step that says only
+    /// what moved is not given to it. Off the image: it allocates.
+    pub(crate) fn await_complete(&mut self, track: TrackId) {
+        if self.tracks.follows(track) && !self.awaited.contains(&track) {
+            self.awaited.push(track);
+        }
+    }
+
     /// Whether it takes channels, and not the placements: its key marks a slot that holds no lane
     /// of them apart (`FrameSlot::mark_had`).
     #[inline]
@@ -536,6 +551,7 @@ impl ConsumerEntry {
     /// Forgets what the tracks `lives` says gone asked of its packages
     /// (`ConsumerReserve::keep_tracks`). Off the image.
     pub(crate) fn keep_tracks(&mut self, lives: &dyn Fn(TrackId) -> bool) {
+        self.awaited.retain(|track| lives(*track));
         self.consumer.reserve().keep_tracks(lives);
     }
 
@@ -543,6 +559,29 @@ impl ConsumerEntry {
     pub(crate) fn take_gone(&mut self, gone: &mut GoneLanes) {
         self.consumer.reserve().take_gone(gone);
     }
+}
+
+/// The rank of the first step of `slot` given to a consumer that takes `taking`, `awaited` the
+/// tracks whose complete publication it still awaits: the first step, once nothing is awaited of
+/// the track. Until then, none for a slot published by a lot already on its way, or waiting for the
+/// stage, as the consumer was inscribed: it says what moved in a scene the consumer never received,
+/// and is left to the others. The slot that holds the complete publication ends the wait: it is
+/// given from that step on, so that a run always opens with a complete publication
+/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md` A21.1). A slot its key had whole already is given as ever, by the
+/// numbers of its steps. On the path of an image: one read once nothing is awaited, no allocation.
+#[inline]
+fn opening_step(awaited: &mut Vec<TrackId>, taking: &Taking, slot: &FrameSlot) -> Option<usize> {
+    let Some(at) = awaited.iter().position(|track| *track == slot.track()) else {
+        return Some(0);
+    };
+    let steps = slot.step_index();
+    if let Some(complete) = steps.iter().position(|step| step.complete) {
+        awaited.swap_remove(at);
+        return Some(complete);
+    }
+    (0..steps.len())
+        .all(|step| slot.had_at(step, taking))
+        .then_some(0)
 }
 
 /// The entries `slots` slots taken of `steps` steps each give a consumer at most: a run per step at
@@ -644,11 +683,11 @@ impl FeedScratch {
     }
 
     /// Pushes the runs of the steps of `slot` the key of `taking` had already and of those it had
-    /// not, in their order (`FrameSlot::had_at`), their steps counted from the first of the slot;
-    /// where they are read is said after (`place_runs`). Whether the key lacks a step. Within the
+    /// not, from its step of rank `opening` on, in their order (`FrameSlot::had_at`), their steps
+    /// counted from that one; where they are read is said after (`place_runs`). Whether the key lacks a step. Within the
     /// entries reserved: a run per step at most, no allocation.
     #[inline]
-    fn push_runs(&mut self, slot: &FrameSlot, taking: &Taking) -> bool {
+    fn push_runs(&mut self, slot: &FrameSlot, taking: &Taking, opening: usize) -> bool {
         let count = slot.step_index().len();
         let mut lacks = false;
         let mut run: Option<(usize, bool)> = None;
@@ -656,13 +695,13 @@ impl FeedScratch {
             entries.push(FeedEntry {
                 from: FeedSource::Had(slot.track()),
                 steps: (
-                    t3dd_base::saturated_u32(start),
-                    t3dd_base::saturated_u32(end),
+                    t3dd_base::saturated_u32(start - opening),
+                    t3dd_base::saturated_u32(end - opening),
                 ),
                 already,
             });
         };
-        for step in 0..count {
+        for step in opening..count {
             let had = slot.had_at(step, taking);
             lacks |= !had;
             match run {
@@ -692,11 +731,12 @@ impl FeedScratch {
         }
     }
 
-    /// Copies the index of `slot` into the steps lent: where its steps start.
+    /// Copies the index of `slot`, from its step of rank `opening` on, into the steps lent: where
+    /// its steps start.
     #[inline]
-    fn lend_steps(&mut self, slot: &FrameSlot) -> u32 {
+    fn lend_steps(&mut self, slot: &FrameSlot, opening: usize) -> u32 {
         let from = self.lent_end();
-        TakenStep::copy_index(slot, &mut self.lent_steps);
+        TakenStep::copy_index(slot, opening, &mut self.lent_steps);
         from
     }
 
@@ -963,6 +1003,7 @@ impl ConsumerHall {
             generation,
             tracks: wants.tracks,
             taking,
+            awaited: Vec::new(),
             images: 0,
             steps: 0,
             short_image: false,
@@ -1299,6 +1340,7 @@ mod tests {
                 placements: true,
                 channels: ChannelRanks::new(),
             },
+            awaited: Vec::new(),
             images: 0,
             steps: 0,
             short_image: false,
@@ -1358,6 +1400,7 @@ mod tests {
                 placements: true,
                 channels: ChannelRanks::new(),
             },
+            awaited: Vec::new(),
             images: 0,
             steps: 0,
             short_image: false,
@@ -1491,6 +1534,7 @@ mod tests {
             generation: 0,
             tracks: ConsumerTracks::All,
             taking: JOINED_TAKING,
+            awaited: Vec::new(),
             images: 0,
             steps: 0,
             short_image: false,
@@ -1747,7 +1791,7 @@ mod tests {
         let allocated = t3dd_base::test_support::allocations_of!(|| {
             for slot in &taken {
                 let first = scratch.entries.len();
-                let _ = scratch.push_runs(slot, &taking);
+                let _ = scratch.push_runs(slot, &taking, 0);
                 scratch.place_runs(first, FeedSource::Had(slot.track()), 0);
             }
             had = scratch.entries.iter().filter(|entry| entry.already).count();
@@ -1842,6 +1886,7 @@ mod tests {
                 placements,
                 channels,
             },
+            awaited: Vec::new(),
             images: 0,
             steps: 0,
             short_image: false,
@@ -1868,6 +1913,16 @@ mod tests {
         let Some(mut slot) = ring.take_for_steps(t3dd_base::TickIndex(tick)) else {
             panic!("a slot for steps");
         };
+        write_step(&mut slot, tick, channel);
+        ring.publish(slot, &[]);
+    }
+
+    /// Closes the step `tick` in `slot`: one record and the value `tick` of `channel`, if any.
+    fn write_step(
+        slot: &mut FrameSlot,
+        tick: u64,
+        channel: Option<crate::publish::PublishChannel<u32>>,
+    ) {
         let mut case = FrameBuffer::new(account(), 1);
         case.push(TransformRecord::default());
         slot.publication_mut().transforms_mut().exchange(&mut case);
@@ -1881,7 +1936,58 @@ mod tests {
             ..SimClock::default()
         };
         assert!(slot.close_tick(clock).is_ok());
-        ring.publish(slot, &[]);
+    }
+
+    /// No empty package left to the first consumer of `input`: its reserve is short.
+    fn empty_reserve(input: &mut ImageInput) {
+        if let Some(entry) = input.consumers.first_mut() {
+            while entry
+                .consumer
+                .reserve()
+                .take_empty(TrackId::MAIN, 4, None)
+                .is_some()
+            {}
+        }
+    }
+
+    /// A consumer that awaits its complete publication is given nothing of a slot without it, then,
+    /// of the slot that holds it, that step first and those after it, its package taken or the slot
+    /// lent (issue #309). Fault: the steps before it given.
+    #[test]
+    fn the_first_step_given_is_the_complete_publication() {
+        let channel = crate::test_support::test_channel("test.frame.consumers_opening");
+        for lent in [false, true] {
+            let (mut input, given) = noting_input(channel, true);
+            if let Some(entry) = input.consumers.first_mut() {
+                entry.await_complete(TrackId::MAIN);
+            }
+            if lent {
+                empty_reserve(&mut input);
+            }
+            let mut feed = |steps: &[(u64, bool)]| {
+                let mut slot = FrameSlot::new(TrackId::MAIN, 4);
+                for &(tick, complete) in steps {
+                    if complete {
+                        slot.publication_mut().mark_complete();
+                    }
+                    write_step(&mut slot, tick, Some(channel));
+                }
+                input.taken.clear();
+                input.taken.push(slot);
+                input.ready_feed();
+                input.feed_consumers(SHOWN);
+                given_by(&given)
+            };
+            assert!(
+                feed(&[(0, false)]).is_empty(),
+                "nothing before it, lent: {lent}"
+            );
+            assert_eq!(
+                feed(&[(1, false), (2, true), (3, false)]),
+                [(2, false, vec![2]), (3, false, vec![3])],
+                "it comes first, lent: {lent}"
+            );
+        }
     }
 
     /// An image of `stage`: its slots fed to the consumers of `input`, then read.
@@ -1935,14 +2041,8 @@ mod tests {
             let mut ring = two_views();
             let (mut before, first) = noting_input(channel, false);
             let (mut behind, second) = noting_input(channel, false);
-            if lent && let Some(entry) = before.consumers.first_mut() {
-                // No empty package left: the reserve is short.
-                while entry
-                    .consumer
-                    .reserve()
-                    .take_empty(TrackId::MAIN, 4, None)
-                    .is_some()
-                {}
+            if lent {
+                empty_reserve(&mut before);
             }
             publish_step(&mut ring, 0, None);
             show(&mut ring, 0, &mut before);
@@ -2024,6 +2124,7 @@ mod tests {
                     placements,
                     channels: ChannelRanks::new(),
                 },
+                awaited: Vec::new(),
                 images: 0,
                 steps: 0,
                 short_image: false,
