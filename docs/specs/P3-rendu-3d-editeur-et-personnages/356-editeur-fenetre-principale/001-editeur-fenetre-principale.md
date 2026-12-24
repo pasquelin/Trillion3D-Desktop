@@ -149,7 +149,7 @@ Fautes posées sur une branche supprimée depuis, vues rouges :
 
 - **GitHub**, tête 70215fb22 : macOS et Linux verts (passage 51611434228) ; Windows et Linux verts (passage
   51611434617). Le passage macOS de ce second contrôle a un essai rouge, `lockstep_output_is_a_function_of_image_number`,
-  vert dans le premier sur le même code. Sa cause n'est pas établie.
+  vert dans le premier sur le même code : c'est le défaut connu de l'issue #187.
 - **Auto-essai** (`--self-test`) sur la machine de travail : 322 étapes sur 322, trois lancements sur trois.
 - **Pas essayé** : les gestes de la liste ci-dessous, à la main.
 
