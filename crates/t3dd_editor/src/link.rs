@@ -11,11 +11,140 @@
 
 use std::sync::Arc;
 
+use t3dd_base::TrackId;
+use t3dd_command::Registry;
 use t3dd_engine::ServedBy;
 use t3dd_link::{Endpoint, EndpointHandle, HostDescription, LinkDoorbell, LinkSettings};
 use t3dd_reflect::value_as;
 
-use crate::engine_host::HostWake;
+use crate::engine_host::{HostWake, WindowWaker};
+
+/// What the entry point of a host opens with, kept for the one the editor opens itself once no
+/// engine serves it ([`OwnEntry`]).
+#[derive(Clone)]
+pub(crate) struct EntryValues(LinkSettings);
+
+impl EntryValues {
+    /// Those the start of the host `served` resolved; none when its module `link` is off.
+    pub(crate) fn of(served: &ServedBy) -> Option<Self> {
+        if !served.module_initially_on(t3dd_link::MODULE_NAME) {
+            return None;
+        }
+        served
+            .resolved(LinkSettings::DECL)
+            .and_then(value_as::<LinkSettings>)
+            .cloned()
+            .map(Self)
+    }
+}
+
+/// The doorbell of the entry point of `registry`, installed in it: one for its whole life.
+fn doorbell_of(registry: &Arc<Registry>) -> Result<Arc<LinkDoorbell>, String> {
+    let doorbell = LinkDoorbell::new().map_err(|error| format!("its doorbell: {error}"))?;
+    doorbell
+        .install_in(registry)
+        .map_err(|error| format!("its doorbell in the registry: {error}"))?;
+    Ok(Arc::new(doorbell))
+}
+
+/// The entry point of `registry` open, not served yet; its `doorbell` outlives it.
+fn endpoint_of(
+    registry: &Arc<Registry>,
+    settings: &LinkSettings,
+    doorbell: &LinkDoorbell,
+) -> Result<Endpoint, String> {
+    let host = HostDescription::of(registry);
+    Endpoint::open(Arc::clone(registry), settings, &host, doorbell)
+        .map_err(|error| format!("its socket: {error}"))
+}
+
+/// What the thread of the entry point runs: `endpoint` served until it is stopped, `doorbell` kept
+/// until then, its end told to the window by `told`.
+fn served_to_its_end(
+    endpoint: Endpoint,
+    doorbell: Arc<LinkDoorbell>,
+    told: Arc<HostWake>,
+) -> impl FnOnce() + Send + 'static {
+    move || {
+        // The doorbell lives as long as the thread that serves: the loop it lent goes back to it.
+        let _doorbell = doorbell;
+        if let Err(error) = endpoint.serve() {
+            t3dd_base::say_error!("t3dd-editor: the entry point of the host stopped: {error}");
+        }
+        told.set_link_open(false);
+    }
+}
+
+/// The entry point of the registry the editor made itself, on a thread of its own, while no engine
+/// serves it: a program reads there why its project did not open, and asks another. Gone, its files
+/// are removed and its thread ended: the one of the next engine takes the same names.
+pub(crate) struct OwnEntry {
+    registry: Arc<Registry>,
+    /// Installed in the registry for its whole life, which takes one: kept from a time to the next.
+    doorbell: Arc<LinkDoorbell>,
+    /// What serves it now, if it is open.
+    serving: Option<(EndpointHandle, std::thread::JoinHandle<()>)>,
+}
+
+impl OwnEntry {
+    /// Opens the entry point of `registry`, whose track the calling thread plays, on `values`; a
+    /// call wakes the loop by `state`, told whether it serves. `before`, the one closed last, whose
+    /// doorbell serves again when it is of the same registry. Off the images: it touches files and
+    /// starts a thread.
+    pub(crate) fn open(
+        before: Option<Self>,
+        registry: &Arc<Registry>,
+        EntryValues(settings): &EntryValues,
+        state: &Arc<HostWake>,
+    ) -> Result<Self, String> {
+        let before = before.filter(|before| Arc::ptr_eq(&before.registry, registry));
+        let mut entry = match before {
+            Some(before) => before,
+            None => {
+                let _first = registry
+                    .set_track_waker(TrackId::MAIN, Box::new(WindowWaker(Arc::clone(state))));
+                Self {
+                    registry: Arc::clone(registry),
+                    doorbell: doorbell_of(registry)?,
+                    serving: None,
+                }
+            }
+        };
+        entry.close();
+        let endpoint = endpoint_of(registry, settings, &entry.doorbell)?;
+        let handle = endpoint.handle();
+        state.set_link_open(true);
+        let serve = served_to_its_end(endpoint, Arc::clone(&entry.doorbell), Arc::clone(state));
+        let thread = std::thread::Builder::new()
+            .name(t3dd_link::THREAD_NAME.to_owned())
+            .spawn(serve)
+            .map_err(|error| {
+                state.set_link_open(false);
+                format!("its thread: {error}")
+            })?;
+        entry.serving = Some((handle, thread));
+        Ok(entry)
+    }
+
+    /// Whether it is open.
+    pub(crate) fn serves(&self) -> bool {
+        self.serving.is_some()
+    }
+
+    /// Closes it: its connections cut, its files gone, its thread joined.
+    pub(crate) fn close(&mut self) {
+        if let Some((handle, thread)) = self.serving.take() {
+            handle.stop();
+            let _ended = thread.join();
+        }
+    }
+}
+
+impl Drop for OwnEntry {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
 
 /// The entry point open and served on its thread: stopped when it goes, the thread then ends and
 /// the host joins it with its other dedicated threads.
@@ -35,20 +164,11 @@ impl LinkServing {
         if !served.module_initially_on(t3dd_link::MODULE_NAME) {
             return Ok(None);
         }
+        let EntryValues(settings) =
+            EntryValues::of(served).ok_or("the host holds no values of the settings link.*")?;
         let registry = served.commands();
-        let settings = served
-            .resolved(LinkSettings::DECL)
-            .and_then(value_as::<LinkSettings>)
-            .cloned()
-            .ok_or("the host holds no values of the settings link.*")?;
-        let doorbell =
-            Arc::new(LinkDoorbell::new().map_err(|error| format!("its doorbell: {error}"))?);
-        doorbell
-            .install_in(&registry)
-            .map_err(|error| format!("its doorbell in the registry: {error}"))?;
-        let host = HostDescription::of(&registry);
-        let endpoint = Endpoint::open(Arc::clone(&registry), &settings, &host, &doorbell)
-            .map_err(|error| format!("its socket: {error}"))?;
+        let doorbell = doorbell_of(&registry)?;
+        let endpoint = endpoint_of(&registry, &settings, &doorbell)?;
         let handle = endpoint.handle();
         // The values that take effect without a restart reach the loop of the entry point as the
         // host changes them; the others wait for the next opening, as the declaration says.
@@ -67,24 +187,13 @@ impl LinkServing {
                  for its next opening"
             );
         }
-        // The doorbell lives as long as the thread that serves: the loop it lent goes back to it.
-        let kept = Arc::clone(&doorbell);
         // Said open before its thread starts, said cut when its loop ends: a loop that ends at once
         // never leaves the window saying it serves.
         state.set_link_open(true);
-        let told = Arc::clone(state);
         served
             .spawn_dedicated(
                 t3dd_link::THREAD_NAME,
-                Box::new(move || {
-                    let _doorbell = kept;
-                    if let Err(error) = endpoint.serve() {
-                        t3dd_base::say_error!(
-                            "t3dd-editor: the entry point of the host stopped: {error}"
-                        );
-                    }
-                    told.set_link_open(false);
-                }),
+                Box::new(served_to_its_end(endpoint, doorbell, Arc::clone(state))),
             )
             .map_err(|error| {
                 state.set_link_open(false);
@@ -102,7 +211,7 @@ impl Drop for LinkServing {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
@@ -118,7 +227,7 @@ mod tests {
     const RATE_HZ: u32 = 120;
 
     /// The announcement of the host of this process under `runtime`, once its entry point wrote it.
-    fn announcement_under(runtime: &Path) -> Option<PathBuf> {
+    pub(crate) fn announcement_under(runtime: &Path) -> Option<PathBuf> {
         let name = t3dd_link::announcement_file_name(std::process::id());
         let mut folders = vec![runtime.to_path_buf()];
         while let Some(folder) = folders.pop() {
@@ -139,6 +248,25 @@ mod tests {
         match serde_json::from_slice(bytes) {
             Ok(value) => value,
             Err(error) => panic!("an envelope of the link is JSON: {error}"),
+        }
+    }
+
+    /// What the host of `announcement` answers a terminal that calls `name` with `args`.
+    pub(crate) fn answered_by(announcement: &Path, name: &str, args: &str) -> Value {
+        let answered = HostAnnouncement::read(announcement).and_then(|announcement| {
+            let token = announcement.read_token()?;
+            let identity = ClientIdentity {
+                client: String::from("terminal of the test"),
+                terminal: true,
+                ..ClientIdentity::default()
+            };
+            let mut client = LinkClient::attach_as(&announcement, &token, &identity)?;
+            client.set_read_timeout(Some(TEST_WAIT_LIMIT))?;
+            client.call(&ClientCall::new(name, args))
+        });
+        match answered {
+            Ok(envelope) => said(&envelope),
+            Err(error) => panic!("{name}: {error}"),
         }
     }
 

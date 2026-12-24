@@ -139,6 +139,8 @@ mod picker;
 mod pointer;
 #[cfg(target_os = "macos")]
 mod presenter;
+#[cfg(target_os = "macos")]
+mod project_change;
 // The readout of the engine: the power left, in the header and the status bar.
 #[cfg(target_os = "macos")]
 mod readout;

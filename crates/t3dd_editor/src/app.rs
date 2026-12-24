@@ -449,20 +449,16 @@ pub(crate) fn run(arguments: Vec<std::ffi::OsString>) -> ExitCode {
         app.person = person;
     }
     let engine = app.open_host();
-    let (app, ran) = hosted::run((backend, wakes), app, engine);
+    let (mut app, ran) = hosted::run((backend, wakes), app, engine);
     if let Err(why) = &ran {
         t3dd_base::say_error!("t3dd-editor: {why}");
     }
-    match app {
-        Some(app) if ran.is_ok() => app.exit_code(),
-        app => {
-            if let Some(mut app) = app {
-                // Nothing when the end was written before.
-                app.errors.close(declared_end());
-            }
-            ExitCode::FAILURE
-        }
+    if ran.is_ok() {
+        return app.exit_code();
     }
+    // Nothing when the end was written before.
+    app.errors.close(declared_end());
+    ExitCode::FAILURE
 }
 
 /// Until when the last lines are waited for without a session, whose settings say it: the declared
@@ -519,6 +515,8 @@ struct JoinedHost {
     /// The engine that runs the loop of the editor, stopped after it: none when a host serves the
     /// settings alone.
     engine: Option<t3dd_engine::MainThreadEngine>,
+    /// What its entry point opens with ([`crate::engine_host::Served`]).
+    entry: Option<crate::link::EntryValues>,
 }
 
 impl JoinedHost {
@@ -537,6 +535,7 @@ impl JoinedHost {
             end: None,
             track: None,
             engine: None,
+            entry: None,
         }
     }
 }
@@ -560,6 +559,7 @@ fn join_host(start: crate::engine_host::HostStart, options: &Options) -> JoinedH
                 end: None,
                 track,
                 engine,
+                entry: served.entry,
             }
         }
         Err(absent) => JoinedHost {
@@ -639,6 +639,7 @@ pub(crate) fn open_settings(
         end: _end,
         track: _track,
         engine: _,
+        entry: _,
     } = join_host(start, options);
     // The schema the thread of the host reads, taken before the test looks at the lines.
     if let Some(link) = link.as_mut() {
@@ -1322,6 +1323,17 @@ struct Running {
     /// What an AI asks the person, once the host is there ([`Self::follow_consent`]); none when
     /// the host gave no source for it.
     consent: std::cell::OnceCell<Option<consent::Consent>>,
+    /// What wakes the loop from the threads of every host it serves with, and from the registry the
+    /// editor makes itself.
+    wake: std::sync::Arc<crate::engine_host::HostWake>,
+    /// The entry point of the editor while no engine serves it.
+    own_link: engine_change::OwnLink,
+    /// The project read whose engine is to take the place of the one that serves.
+    change_asked: Option<std::path::PathBuf>,
+    /// Whether the person is to be asked what follows a project that did not open, and that
+    /// question, while it shows.
+    change_ask_due: bool,
+    change_ask: Option<Pending<asks::Keep>>,
     /// The box of the system that names the file a scene is saved to asked, until it is shown
     /// (with what closes the scene once written, if anything); then the box shown.
     save_box_due: Option<Option<Leaving>>,
@@ -1626,8 +1638,9 @@ struct Running {
     /// stops the host first, before the window and its surface go, waiting within the budget of
     /// its stop; last among the fields, for a close that skips `finish`.
     host_link: Option<crate::engine_host::EngineHostLink>,
-    /// A host that was still starting when the editor stopped waiting for it: joined at the close.
-    host_end: Option<crate::engine_host::HostEnd>,
+    /// The hosts still starting, or stopping, when the editor stopped waiting for them: joined at the
+    /// close, or before another project opens.
+    host_ends: Vec<crate::engine_host::HostEnd>,
 }
 
 /// Lends to [`PanelSources`] what the panels of the running editor `$running` read and keep, beside
@@ -2869,19 +2882,25 @@ impl Running {
     /// editor goes on with its own, as without a host, and says it in its log; what is not saved can
     /// be, and the window closes. A window that still waits for its buttons shows at once.
     fn go_on_alone(&mut self) -> Result<(), String> {
-        self.shown_by = self.shown_by.map(|_| Instant::now());
-        self.woken = true;
         self.log.noted(
             [Label::EngineStopped.text(self.language), "", ""],
             (LogLevel::Error, LogTopic::Shell),
         );
+        self.session.editor.change.engine_stopped();
+        self.let_go_of_engine()
+    }
+
+    /// Lets go of an engine that stopped or is about to: its registry left for the editor's own,
+    /// the session as it is.
+    fn let_go_of_engine(&mut self) -> Result<(), String> {
+        self.shown_by = self.shown_by.map(|_| Instant::now());
+        self.woken = true;
         let Some(link) = self.host_link.as_mut() else {
             return Ok(());
         };
         link.leave_engine();
-        let wake = std::sync::Arc::clone(link.wake());
         self.debug_stopped();
-        if let Some(alone) = self.host.leave_engine(&wake)? {
+        if let Some(alone) = self.host.leave_engine(&self.wake)? {
             self.read_answers();
             self.host.go_on_alone(&mut self.session, alone);
         }
@@ -3908,7 +3927,21 @@ impl Running {
         });
         match read {
             Ok(answered) => self.project_reading = Some((answered, launch)),
-            Err(error) => self.log_project_refused(&error.to_string()),
+            Err(error) => {
+                self.log_project_refused(&error.to_string());
+                if !launch {
+                    self.change_not_read(error.to_string());
+                }
+            }
+        }
+    }
+
+    /// The folder of the project asked could not be read, for `why`: a change to it ends there, the
+    /// engine still serving the project before.
+    fn change_not_read(&mut self, why: String) {
+        let change = &mut self.session.editor.change;
+        if change.step().under_way() {
+            change.fail(why);
         }
     }
 
@@ -3925,6 +3958,9 @@ impl Running {
         let Ok((folder, found, gone)) = answer else {
             t3dd_base::say_error!("t3dd-editor: the reader of the project stopped");
             self.log_project_refused("");
+            if !launch {
+                self.change_not_read(Label::ProjectUnread.text(self.language).to_owned());
+            }
             self.woken = true;
             self.follow_project();
             return;
@@ -3935,28 +3971,30 @@ impl Running {
                 self.project = project;
                 self.stale_panel(PanelId::Files);
             }
+            Ok(_) if !self.scene_may_leave(&folder) => {}
             Ok(project) => {
+                let changes = self.session.editor.change.step().under_way();
                 self.session.editor.scene.in_project(project.root.clone());
+                if changes {
+                    // The scene of the project before closes with it; its engine is left at the end
+                    // of the turn, the project said open once another serves it.
+                    self.session.editor.scene.open_asked = Some(None);
+                    self.session.editor.scene.forgetting = true;
+                    self.change_asked = Some(project.root.clone());
+                }
                 self.session.editor.rescue.search = true;
                 self.project = project;
                 self.texts.scene_tip.clear();
                 self.stale_panel(PanelId::Files);
-                self.call_setting(PROJECT_SETTING.to_owned(), Some(folder.clone()));
-                // Read: it comes first among the projects opened, by its command, which admits
-                // only the folders the window read.
-                self.session.editor.note_project_read(folder.clone());
-                let args = command::ProjectArgs {
-                    folder,
-                    opened: true,
-                };
-                self.send(
-                    command::commands::ProjectOpenCommand::REF.name,
-                    &args,
-                    Source::Window,
-                );
+                if !changes {
+                    self.say_project_open(folder);
+                }
             }
             Err(why) => {
                 self.log_project_refused(&why);
+                if !launch {
+                    self.change_not_read(why);
+                }
                 let recent = &self.session.editor.kept().recent_projects;
                 if !launch && gone && recent.contains(&folder) {
                     self.send(
@@ -3970,6 +4008,39 @@ impl Running {
         self.woken = true;
         // An ask that came while it read.
         self.follow_project();
+    }
+
+    /// Whether the scene shown may close for the project of `folder`, read for a change: not when
+    /// changes were made since it was asked. The change ends then, and the person is asked what
+    /// becomes of them.
+    fn scene_may_leave(&mut self, folder: &str) -> bool {
+        let editor = &mut self.session.editor;
+        let (unsaved, point) = (editor.history.unsaved(), editor.history.point());
+        if !editor.change.step().under_way() || editor.change.admits(unsaved, point) {
+            return true;
+        }
+        let why = Label::RefusedUnsaved.text(self.language);
+        editor.change.fail(why.to_owned());
+        self.open_project(folder.to_owned(), Source::Window);
+        false
+    }
+
+    /// Says the project of `folder` open: the setting of the project of the host written, and it
+    /// comes first among the projects opened, by its command, which admits only the folders the
+    /// window read.
+    fn say_project_open(&mut self, folder: String) {
+        self.call_setting(PROJECT_SETTING.to_owned(), Some(folder.clone()));
+        self.session.editor.note_project_read(folder.clone());
+        let args = command::ProjectArgs {
+            folder,
+            opened: true,
+            discard: false,
+        };
+        self.send(
+            command::commands::ProjectOpenCommand::REF.name,
+            &args,
+            Source::Window,
+        );
     }
 
     /// Shows the system's box of the folder of a project asked, if one was and no box nor question
@@ -3998,6 +4069,7 @@ impl Running {
             || self.save_box.is_some()
             || self.scene_ask.is_some()
             || self.rescue_ask.is_some()
+            || self.change_ask.is_some()
             || self.consent_shown()
     }
 
@@ -4021,17 +4093,20 @@ impl Running {
         }
     }
 
-    /// Opens the project in `folder`, asked by `source`, by its command.
+    /// Opens the project in `folder`, asked by `source`, by its command: another project closes the
+    /// scene, asked first when it has changes not saved ([`Self::ask_before_closing`]).
     fn open_project(&mut self, folder: String, source: Source) {
-        let args = command::ProjectArgs {
-            folder,
-            opened: false,
+        let leaving = Leaving::Project(folder);
+        let changes = matches!(&leaving, Leaving::Project(folder)
+            if command::commands::changes_project(&self.session.editor, folder));
+        let leaving = if changes {
+            self.ask_before_closing(leaving)
+        } else {
+            Some(leaving)
         };
-        self.send(
-            command::commands::ProjectOpenCommand::REF.name,
-            &args,
-            source,
-        );
+        if let Some(leaving) = leaving {
+            self.leave_now(leaving, false, source);
+        }
     }
 
     /// The log says the folder of a project could not be opened, and why.
@@ -4191,6 +4266,18 @@ impl Running {
                 self.send_leave(
                     calls::SceneOpenCommand::REF.name,
                     &command::SceneOpenArgs { path, discard },
+                    source,
+                )
+            }
+            Leaving::Project(folder) => {
+                let folder = folder.clone();
+                self.send_leave(
+                    calls::ProjectOpenCommand::REF.name,
+                    &command::ProjectArgs {
+                        folder,
+                        opened: false,
+                        discard,
+                    },
                     source,
                 )
             }
@@ -7578,10 +7665,7 @@ impl Running {
     /// Follows whether the entry point of the host serves: the status bar painted again when it
     /// opens or is cut; nothing otherwise. Without a host, it never serves.
     fn follow_link(&mut self) {
-        let open = self
-            .host_link
-            .as_ref()
-            .is_some_and(|link| link.wake().link_open());
+        let open = self.wake.link_open();
         if open == self.link_open {
             return;
         }
@@ -7601,6 +7685,8 @@ impl Running {
     /// the log. Nothing without a host.
     fn serve_settings(&mut self) -> bool {
         let Some(link) = self.host_link.as_mut() else {
+            // What wakes the loop next calls it again.
+            self.wake.lower();
             return false;
         };
         let moved = self.session.serve_settings(link);
@@ -9755,6 +9841,8 @@ struct App {
     self_test_passed: bool,
     /// The journal of the events, until the window opens: then the window's.
     events: EventsLog,
+    /// The change of project under way, once the engine of the one before is asked to stop.
+    change: Option<engine_change::EngineChange>,
     /// The stream of errors, held from the launch to the close.
     errors: crate::errors_out::ErrorsOut,
 }
@@ -9770,6 +9858,7 @@ impl App {
             events,
             errors,
             options,
+            change: None,
             host: Some(host),
             joined: None,
             opening: None,
@@ -9811,9 +9900,16 @@ impl App {
     /// ([`Running::go_on_alone`]).
     fn go_on_alone(&mut self) {
         t3dd_base::say_error!("t3dd-editor: the engine stopped: the editor goes on without it");
-        if let Some(running) = self.running.as_mut()
-            && let Err(why) = running.go_on_alone()
-        {
+        let Some(running) = self.running.as_mut() else {
+            // Before the window opened: its registry and its track ended with it. It opens as
+            // without a host.
+            let language = self.options.language.unwrap_or_else(Language::of_system);
+            let why = Label::EngineStopped.text(language).to_owned();
+            self.joined = Some(JoinedHost::without_host(why, &self.options));
+            self.lends_its_window = false;
+            return;
+        };
+        if let Err(why) = running.go_on_alone() {
             t3dd_base::say_error!("t3dd-editor: the editor has no commands any more: {why}");
         }
     }
@@ -9869,19 +9965,8 @@ impl App {
                 ));
             }
             let project = self.options.project.clone();
-            let wake = crate::engine_host::HostWake::new();
-            let proxy = self.proxy.clone();
-            wake.aim(Box::new(move || {
-                proxy.send(Wake::EngineHost);
-            }));
-            #[cfg(feature = "self-test")]
-            let more = self
-                .person
-                .as_ref()
-                .map(self_test_loop::SelfTestFolders::facts)
-                .unwrap_or_default();
-            #[cfg(not(feature = "self-test"))]
-            let more: Vec<String> = Vec::new();
+            let wake = Self::host_wake(&self.proxy);
+            let more = self.host_facts();
             joined = if ended {
                 let start = begin_host(
                     &self.options,
@@ -9949,6 +10034,7 @@ impl App {
             end: host_end,
             track,
             engine: _,
+            entry,
         } = self
             .joined
             .take()
@@ -10049,11 +10135,10 @@ impl App {
         // One registry in the process: the host's, its main track opened here by the session, on
         // the thread that plays it, the entry point of the host opened then; without a host, the
         // editor's own (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 3).
-        let wake = host_link
-            .as_ref()
-            .map_or_else(crate::engine_host::HostWake::new, |link| {
-                std::sync::Arc::clone(link.wake())
-            });
+        let wake = host_link.as_ref().map_or_else(
+            || Self::host_wake(&self.proxy),
+            |link| std::sync::Arc::clone(link.wake()),
+        );
         let (mut host, mut session) = Host::open(swarm, (rate, settings), track, &wake)?;
         // What came before the loop, read once the session holds the main track of the host: the
         // first page of the window asked then crosses it.
@@ -10065,20 +10150,13 @@ impl App {
         let project = std::path::absolute(&self.options.project)
             .unwrap_or_else(|_| self.options.project.clone());
         session.editor.scene.in_project(project.clone());
+        let hosted = session.settings.absent().is_none();
+        let served = project.display().to_string();
+        session.editor.change.serves(served, !hosted);
         // The rescue copies of the person; a measure is never stopped by their question.
         session.editor.rescue.folder = self.preferences_file(crate::rescue::FOLDER);
         session.editor.rescue.search = self.options.spin.is_none() && self.options.sweep.is_none();
-        let start = &session.settings.followed().scene_file.now().open_at_start;
-        if !start.is_empty() {
-            let args = command::SceneOpenArgs {
-                path: start.clone(),
-                discard: false,
-            };
-            if let Some(refused) = host.lend(command::commands::SceneOpenCommand::REF.name, &args) {
-                t3dd_base::say_error!("t3dd-editor: the scene {start} is not opened at the launch");
-                host.give_back(refused);
-            }
-        }
+        engine_change::open_first_scene(&mut host, &session);
         let followed = session.settings.followed();
         // The camera at the speed of its setting, and the list of the speeds of the bar.
         let navigation = followed.navigation.now();
@@ -10188,12 +10266,7 @@ impl App {
         let engine_window = host_link
             .as_ref()
             .filter(|_| self.lends_its_window)
-            .and_then(|link| {
-                link.source_beside()
-                    .map(|source| EngineWindow::new(source, system_ui_on))
-                    .map_err(|why| t3dd_base::say_error!("t3dd-editor: {why}"))
-                    .ok()
-            });
+            .and_then(|link| engine_change::engine_window_of(link, system_ui_on));
         Ok(Running {
             presenter,
             window,
@@ -10232,6 +10305,14 @@ impl App {
             scene_ask: None,
             rescue_ask: None,
             consent: std::cell::OnceCell::new(),
+            wake,
+            own_link: engine_change::OwnLink {
+                entry: None,
+                values: entry,
+            },
+            change_asked: None,
+            change_ask_due: false,
+            change_ask: None,
             save_box_due: None,
             save_box: None,
             launch_project: Some(project.display().to_string()),
@@ -10344,7 +10425,7 @@ impl App {
             windows_due: false,
             occluded: false,
             host_link,
-            host_end,
+            host_ends: host_end.into_iter().collect(),
             config: None,
             settings_pane: None,
             settings_seen: 0,
@@ -11980,9 +12061,15 @@ impl App {
             .host_link
             .take()
             .is_none_or(|link| link.stop_within(bound));
-        // A host that was still starting when the editor stopped waiting for it ends too, within
-        // the same bound.
-        if let Some(end) = running.host_end.take() {
+        // The hosts that were still starting, or stopping, when the editor stopped waiting for them,
+        // and those of a change of project, end too, within the same bound.
+        running.own_link.close();
+        let changing = self
+            .change
+            .take()
+            .map(engine_change::EngineChange::into_ends);
+        let ends = std::mem::take(&mut running.host_ends);
+        for end in ends.into_iter().chain(changing.into_iter().flatten()) {
             ended &= end.bounded(bound.min(left())).finish();
         }
         if !ended {
@@ -13316,6 +13403,7 @@ impl App {
             running.read_files();
             running.follow_project_box();
             running.read_project_box();
+            running.follow_change_ask();
             running.follow_save_box();
             running.read_save_box();
             running.follow_rescue_ask();
@@ -14357,6 +14445,7 @@ mod closing_turn;
 mod consent;
 /// The debugging of the engine in the window.
 mod debugging;
+mod engine_change;
 mod engine_window;
 pub(crate) mod hosted;
 mod lent_windows;

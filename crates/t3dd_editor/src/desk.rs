@@ -685,6 +685,17 @@ pub(crate) enum Pace {
     Again,
 }
 
+impl Pace {
+    /// This pace, the loop waiting no longer than `at` when there is one.
+    pub(crate) fn no_later(self, at: Option<Instant>) -> Self {
+        match (self, at) {
+            (Self::Rest, Some(at)) => Self::Until(at),
+            (Self::Until(until), Some(at)) => Self::Until(until.min(at)),
+            (pace, _) => pace,
+        }
+    }
+}
+
 /// What a turn of the loop lends the editor, and what the editor asks of the loop in it.
 pub(crate) struct LoopTurn<'a> {
     desk: &'a Desk,

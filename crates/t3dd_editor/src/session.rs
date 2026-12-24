@@ -341,6 +341,8 @@ pub(crate) struct Editor {
     /// The document of the scene the view shows: its file, what its commands asked of the window
     /// (`009-editeur`).
     pub(crate) scene: SceneDocument,
+    /// The change of project asked last, where the window is in it.
+    pub(crate) change: crate::project_change::ProjectChange,
     /// The rescue copies of the scenes (`009-editeur`).
     pub(crate) rescue: crate::rescue::Rescue,
     /// How many times what is kept was written (a command, a world carried over): none, nothing
@@ -770,6 +772,7 @@ impl Editor {
             project_read: Vec::new(),
             calibrator_states: Vec::new(),
             scene: SceneDocument::example(),
+            change: crate::project_change::ProjectChange::default(),
             rescue: crate::rescue::Rescue::default(),
             version: 0,
         }
@@ -1656,6 +1659,38 @@ impl Host {
         let _closed = source.close(&left);
         session.reads = Some(alone.reads);
         self.reads_left = false;
+    }
+
+    /// Goes on with the registry of another engine, whose track `opener` opens, in place of the
+    /// editor's own ([`Self::go_on_alone`]): the session stays as it is, its answers read before.
+    /// The entry point of that host opens then. Off the image: it allocates.
+    pub(crate) fn join_engine(
+        &mut self,
+        session: &mut Session,
+        opener: crate::engine_host::TrackOpener,
+        wake: &Arc<crate::engine_host::HostWake>,
+    ) -> Result<(), String> {
+        let (registry, mut held) = opener.open(&track_limits(self.rate)?, wake)?;
+        let source = match window_source(&registry, wake) {
+            Ok(source) => source,
+            Err(why) => {
+                held.close();
+                return Err(why);
+            }
+        };
+        let left = std::mem::replace(&mut self.registry, registry);
+        let before = std::mem::replace(&mut self.source, source);
+        let _closed = before.close(&left);
+        held.open_link();
+        self.track = MainTrack::Held(Box::new(held));
+        session.reads = None;
+        self.reads_left = false;
+        Ok(())
+    }
+
+    /// The registry the window calls, shared.
+    pub(crate) fn shared_registry(&self) -> &Arc<Registry> {
+        &self.registry
     }
 
     /// Whether a read was left by the deadline of the last boundary, to be played at the next.

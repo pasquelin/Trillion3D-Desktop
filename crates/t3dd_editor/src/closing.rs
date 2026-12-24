@@ -20,6 +20,8 @@ pub(crate) enum Leaving {
     Quit,
     CloseScene,
     Open(String),
+    /// The project of this folder opens in place of the one shown.
+    Project(String),
     /// The editor quits without waiting for the saving under way.
     QuitUnwaited,
 }

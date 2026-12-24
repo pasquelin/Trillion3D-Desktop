@@ -20,7 +20,7 @@ use super::{Part, Running};
 use crate::asks::{self, Answer, AnswerQuestion, Pending};
 use crate::command::commands;
 use crate::command::{EntityArgs, LogLevel, LogTopic, ObjectArgs, ObjectMakeArgs};
-use crate::engine_host::EngineHostLink;
+use crate::engine_host::{HostWake, source_of_the_person};
 use crate::labels::{Label, Language, filled};
 use crate::session::Session;
 use crate::swarm::EntityKind;
@@ -103,11 +103,13 @@ pub(super) struct Consent {
 }
 
 impl Consent {
-    /// The requests of the host of `link`, shown to a person from now on.
-    pub(super) fn open(link: &EngineHostLink) -> Result<Self, String> {
-        let (registry, source) = link.source_of_the_person()?;
+    /// The requests of `registry`, shown to a person from now on; a request wakes the loop by
+    /// `wake`.
+    pub(super) fn open(registry: &Arc<Registry>, wake: &Arc<HostWake>) -> Result<Self, String> {
+        let source = source_of_the_person(registry, wake)?;
+        let registry = Arc::clone(registry);
         let rung = Arc::new(AtomicBool::new(true));
-        let (told, wake) = (Arc::clone(&rung), Arc::clone(link.wake()));
+        let (told, wake) = (Arc::clone(&rung), Arc::clone(wake));
         registry.show_confirmations(Box::new(move || {
             told.store(true, Ordering::Release);
             wake.wake();
@@ -442,10 +444,8 @@ impl Running {
     /// Follows what an AI asks the person: opened with the host, its alert shown once no other
     /// alert is, its answer given to the registry. Never waited for.
     pub(super) fn follow_consent(&mut self) {
-        if self.consent.get().is_none()
-            && let Some(link) = self.host_link.as_ref()
-        {
-            let opened = Consent::open(link)
+        if self.consent.get().is_none() && (self.host_link.is_some() || self.own_link.serves()) {
+            let opened = Consent::open(self.host.shared_registry(), &self.wake)
                 .inspect_err(|error| t3dd_base::say_error!("t3dd-editor: {error}"));
             let _first = self.consent.set(opened.ok());
         }

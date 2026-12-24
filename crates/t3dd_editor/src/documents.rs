@@ -157,6 +157,8 @@ pub(crate) struct Documents {
     scene_name: String,
     /// The language the band was last painted in: the tab of the calibrator is named in it.
     tab_language: Language,
+    /// What the view says in place of the scene, while another project opens.
+    waits: Option<Label>,
 }
 
 impl Documents {
@@ -170,6 +172,7 @@ impl Documents {
             scene_unsaved: false,
             scene_name: String::new(),
             tab_language: Language::English,
+            waits: None,
         }
     }
 
@@ -225,9 +228,16 @@ impl Documents {
         self.kept.shown()
     }
 
-    /// Whether the scene is the document shown: the view shows it.
+    /// Whether the scene is the document shown and the view shows it: not while another project
+    /// opens ([`Self::wait_for`]).
     pub(crate) fn scene_shown(&self) -> bool {
-        self.shown() == Some(SCENE)
+        self.shown() == Some(SCENE) && self.waits.is_none()
+    }
+
+    /// The view of the scene says `said` in its place while another project opens; nothing: it
+    /// shows the scene again.
+    pub(crate) fn wait_for(&mut self, said: Option<Label>) {
+        self.waits = said;
     }
 
     /// Whether the calibrator of the test scenes is the document shown.
@@ -480,9 +490,12 @@ pub(crate) fn paint(
         crate::calibrator::paint(paint, view, calibrator);
         return;
     }
+    // The scene while another project opens: what the editor does, never an image of before.
+    let said = documents.waits.filter(|_| shown == SCENE);
+    let said = said.unwrap_or(Label::EditorLater);
     let icon = NEW_KINDS[DOCUMENTS[shown].0].icon;
     paint.note_inert(view);
-    paint.empty(view, (icon, Label::EditorLater), None);
+    paint.empty(view, (icon, said), None);
 }
 
 /// Paints the welcome at `rect`: under a head titled as the web editor's (« To start, pick a

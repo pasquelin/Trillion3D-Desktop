@@ -33,6 +33,12 @@ pub(crate) fn run_on(tasks: TaskOpener) {
     TASKS.set(Some(tasks));
 }
 
+/// The host stops: the works the calling thread starts from now on run on threads of their own,
+/// until another host gives its tasks ([`run_on`]).
+pub(crate) fn run_apart() {
+    TASKS.set(None);
+}
+
 /// Gives `act` what opens the tasks of the scheduler of the host, on the thread of the loop; none
 /// without a host.
 pub(crate) fn with_tasks<R>(act: impl FnOnce(Option<&TaskOpener>) -> R) -> R {

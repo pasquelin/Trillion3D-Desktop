@@ -1194,11 +1194,12 @@ pub(crate) fn status(paint: &mut Paint<'_>, rect: Rect, state: &FrameState<'_>) 
     let button = activity.draw_ending(paint.canvas, (paint.text, &look), line, right);
     paint.note(button, Hit::Status(crate::ui::STATUS_ACTIVITY));
     right = button.x - between;
-    // The tasks under way, shown only while one runs (a world being made).
-    if state.editor.making.is_some() {
+    // The tasks under way, shown only while one runs (another project opening, a world being made).
+    let making = state.editor.making.map(|_| Label::TaskOne);
+    if let Some(said) = state.editor.change.step().said().or(making) {
         let task = StatusItem {
             icon: Icon::Gauge,
-            words: Some(paint.word(Label::TaskOne)),
+            words: Some(paint.word(said)),
             ink: theme::chart().text,
             sizes,
         };

@@ -737,6 +737,8 @@ pub(crate) struct EngineSettings {
     refused: Vec<(Box<str>, Box<str>)>,
     /// How many times the schema came ([`Self::schema_version`]).
     schema_version: u64,
+    /// Whether the schema of the host that serves now came.
+    schema_came: bool,
     /// Whether a line admits Global (`all_projects`): the host has its source, and the window
     /// offers it.
     all_projects: bool,
@@ -861,6 +863,7 @@ impl EngineSettings {
             unreadable: None,
             refused: Vec::new(),
             schema_version: 0,
+            schema_came: false,
             all_projects: false,
             chosen: None,
             chose_here: false,
@@ -885,6 +888,32 @@ impl EngineSettings {
         settings
     }
 
+    /// The host stops, for `why`, which the window says: no line of the engine any more, a write
+    /// refused. The sets the editor follows keep what they hold.
+    pub(crate) fn leave_host(&mut self, why: String) {
+        let next = Self {
+            followed: std::mem::take(&mut self.followed),
+            // They go on: what reads the settings again when one moved sees that it did.
+            version: self.version + 1,
+            schema_version: self.schema_version + 1,
+            pending_reads: self.pending_reads,
+            switches: self.switches,
+            ..Self::without_host(why)
+        };
+        *self = next;
+    }
+
+    /// Another host serves the editor, on `follows`, in place of the one it left
+    /// ([`Self::leave_host`]): its values taken, its schema and its first page to come;
+    /// `system_ui_on`, whether its module `system_ui` is on.
+    pub(crate) fn serve_on(&mut self, follows: Arc<FollowBox>, system_ui_on: bool) {
+        self.leave_host(String::new());
+        self.absent = None;
+        self.follows = follows;
+        self.system_ui_on = system_ui_on;
+        self.take_follows();
+    }
+
     /// Why the window has no line of the engine because the editor has no host, if it has none.
     pub(crate) fn absent(&self) -> Option<&str> {
         self.absent.as_deref()
@@ -907,6 +936,7 @@ impl EngineSettings {
     /// The lines of the schema read installed, or why they could not be made.
     fn took_schema(&mut self, read: Result<Schema, String>) {
         self.schema_version += 1;
+        self.schema_came = true;
         match read {
             Ok(schema) => self.install(schema),
             Err(why) => {
@@ -986,7 +1016,7 @@ impl EngineSettings {
     /// Whether a host serves the editor and its schema has not come yet: the lines of the engine
     /// are still to come.
     pub(crate) fn schema_pending(&self) -> bool {
-        self.absent.is_none() && self.schema_version == 0
+        self.absent.is_none() && !self.schema_came
     }
 
     /// How many times the schema came (its lines, or why it could not be read): a window opened

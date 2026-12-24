@@ -846,6 +846,36 @@ pub struct ProjectArgs {
     /// Whether the folder was read already (the window sends it once its thread read the
     /// folder): it then only comes first among the projects opened, nothing asked again.
     pub opened: bool,
+    /// Forgets the changes of the scene not saved, which another project closes.
+    pub discard: bool,
+}
+
+/// The call a reading is about.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.change_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChangeArgs {
+    /// The number of the call that asked the change, as its answer gives it; the change asked last
+    /// is answered whatever it is.
+    pub invocation: u64,
+}
+
+/// What `editor.project.get_change` answers: where the change of project asked last is.
+#[t3dd_command::command_result]
+#[reflect(name = "editor.project_change", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProjectChangeState {
+    /// `reading` (its folder), `stopping` (the engine of the project before), `starting` (its own);
+    /// `ready` once an engine serves the project; `failed`, for `error`.
+    pub state: String,
+    /// The folder of the project asked last.
+    pub project: String,
+    /// The folder of the project whose engine served last.
+    pub served: String,
+    /// Whether an engine serves the editor.
+    pub engine: bool,
+    /// Why the project did not open; empty otherwise.
+    pub error: String,
 }
 
 /// A row of a list.
@@ -1099,6 +1129,8 @@ pub(crate) mod codes {
         pub AT_BOUND = "editor.at_bound";
         /// A world is being made: one at a time.
         pub MAKING = "editor.making";
+        /// Another project is being opened: one at a time.
+        pub CHANGING_PROJECT = "editor.changing_project";
         /// No entity is chosen.
         pub NONE_CHOSEN = "editor.none_chosen";
         /// Nothing to undo.
@@ -1202,6 +1234,7 @@ static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
     (&codes::NO_FILE, Label::RefusedNoFile),
     (&codes::UNSAVED, Label::RefusedUnsaved),
     (&codes::OUTSIDE_PROJECT, Label::RefusedOutsideProject),
+    (&codes::CHANGING_PROJECT, Label::RefusedChangingProject),
     (&codes::NOT_WRITTEN, Label::RefusedNotWritten),
     (&codes::NO_RESCUE, Label::RefusedNoRescue),
     (&t3dd_command::codes::CONFLICT, Label::RefusedConflict),
@@ -4023,19 +4056,24 @@ pub mod commands {
 
     /// Open the folder of a project.
     ///
-    /// It is read off the images: the file browser shows it once read, and a folder that cannot
-    /// be read is refused in the log with what the system says. Once read, the window says so with
-    /// `opened` (only it: a folder it did not just read is refused, `editor.not_read`): the
-    /// project comes first among the projects opened, what the browser chose and scrolled in the
-    /// one before goes, and `editor.project.path` is written for it, so that the host of the
-    /// engine starts on it at the next opening of the editor (it is not started again while the
-    /// editor runs yet).
-    #[command(name = "editor.project.open", effect = control, errors(codes::NO_NAME, codes::NOT_READ),
+    /// The editor and its windows stay open. The folder is read off the images; then the scene
+    /// closes, the engine of the project before stops, and another starts on the project. The answer
+    /// is `pending`: `editor.project.get_change` says where the change is, and its end. The link of a
+    /// program is cut meanwhile: it attaches to the same process again, as `t3dd` does by itself. A
+    /// scene with changes not saved is refused (`editor.unsaved`), unless `discard` forgets them, and
+    /// another change under way too (`editor.changing_project`). The project already open is read
+    /// again, its engine kept, and the answer is `done`; without an engine, one starts on it. Once
+    /// read, the window says so with `opened` (only it: a folder it did not just read is refused,
+    /// `editor.not_read`): the project comes first among the projects opened, what the browser chose
+    /// and scrolled in the one before goes, and `editor.project.path` is written for it.
+    #[command(name = "editor.project.open", effect = control,
+              errors(codes::NO_NAME, codes::NOT_READ, codes::UNSAVED, codes::MAKING, codes::CHANGING_PROJECT),
               example(args = r#"{"folder": "Games/Castle"}"#))]
     pub(crate) fn project_open(
         args: &ProjectArgs,
+        _result: &mut NoResult,
         ctx: &mut ControlCtx<'_>,
-    ) -> Result<NoResult, CommandError> {
+    ) -> HandlerResult {
         let folder = project_folder(&args.folder)?;
         let session = session(ctx)?;
         if args.opened {
@@ -4055,12 +4093,21 @@ pub mod commands {
             kept.recent_projects.retain(|known| *known != folder);
             kept.recent_projects.insert(0, folder);
             kept.recent_projects.truncate(most);
-            return Ok(NoResult::default());
+            return Ok(Applied::Done);
+        }
+        let changes = may_open_project(&session.editor, &folder, args.discard)?;
+        if changes {
+            let point = session.editor.history.point();
+            session.editor.change.ask(folder.clone(), point);
         }
         let kept = session.editor.kept_mut(writ());
         kept.project = Some(folder);
         kept.project_asked = kept.project_asked.wrapping_add(1);
-        Ok(NoResult::default())
+        Ok(if changes {
+            Applied::ReadLater(ProjectGetChangeCommand::REF.name)
+        } else {
+            Applied::Done
+        })
     }
     #[plan]
     fn project_open_plan(args: &ProjectArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
@@ -4073,9 +4120,68 @@ pub mod commands {
                 "the project at {folder}, read, comes first among the projects opened"
             )));
         }
-        Ok(plan_of(format!(
-            "the folder {folder} is read, then shown as the project"
-        )))
+        let changes = match observed(ctx) {
+            Some(session) => may_open_project(&session.editor, &folder, args.discard)?,
+            None => true,
+        };
+        Ok(plan_of(if changes {
+            format!("the folder {folder} is read, then an engine starts on it in place of this one")
+        } else {
+            format!("the folder {folder}, already open, is read again")
+        }))
+    }
+
+    /// Whether opening `folder` changes the project, checked for the call and its plan: refused while
+    /// another change is under way; one that closes the scene, while a world is made, and with
+    /// changes not saved and not forgotten.
+    fn may_open_project(
+        editor: &crate::session::Editor,
+        folder: &str,
+        discard: bool,
+    ) -> Result<bool, CommandError> {
+        if editor.change.step().under_way() {
+            return Err(refuse(
+                &codes::CHANGING_PROJECT,
+                t3dd_base::message!(
+                    "the project {project} is being opened: call again once it is",
+                    project = editor.change.project().to_owned()
+                ),
+            ));
+        }
+        let changes = changes_project(editor, folder);
+        if changes {
+            not_making(editor)?;
+            kept_or_forgotten(editor, discard)?;
+        }
+        Ok(changes)
+    }
+
+    /// Whether an engine starts for the project of `folder`: it is not the one open, or none serves
+    /// it.
+    pub(crate) fn changes_project(editor: &crate::session::Editor, folder: &str) -> bool {
+        editor.change.no_engine()
+            || resolved(&editor.scene.project) != resolved(std::path::Path::new(folder))
+    }
+
+    /// Where the change of project asked last is.
+    ///
+    /// What follows `editor.project.open`, whose answer is `pending`: read again until `state` is
+    /// `ready` or `failed`. Without an engine (a project that did not start), the editor answers it
+    /// all the same, and `editor.project.open` tries again or goes back to the project `served`.
+    #[command(name = "editor.project.get_change", effect = observe,
+              example(args = r#"{"invocation": 0}"#))]
+    pub(crate) fn project_get_change(
+        _args: &ChangeArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<ProjectChangeState, CommandError> {
+        let change = &observed(ctx).ok_or_else(session_missing)?.editor.change;
+        Ok(ProjectChangeState {
+            state: change.step().name().to_owned(),
+            project: change.project().to_owned(),
+            served: change.served().to_owned(),
+            engine: !change.no_engine(),
+            error: change.error().to_owned(),
+        })
     }
 
     /// Where `folder` is among the folders the window read and no call took yet (`read`): the one
@@ -7459,7 +7565,10 @@ impl Log {
         (source, step): (Source, bool),
         language: Language,
     ) {
-        let refused = envelope.status != Status::Done && envelope.status != Status::Unchanged;
+        // Under way: its end is said by what follows it.
+        let under_way = envelope.status == Status::Pending;
+        let done = matches!(envelope.status, Status::Done | Status::Unchanged);
+        let refused = !done && !under_way;
         if !refused && step {
             return;
         }
@@ -7471,6 +7580,7 @@ impl Log {
         let text = self.start(level, LogTopic::of_command(name));
         let _ = write!(text, "{name} · {} · ", source.label().text(language));
         match envelope.error_code() {
+            None if under_way => text.push_str(Label::UnderWay.text(language)),
             None => {
                 text.push_str(Label::Done.text(language));
                 if for_good && envelope.status == Status::Done {
@@ -9137,13 +9247,16 @@ mod tests {
         let test_folder = crate::test_kit::HostTestFolder::new(None);
         let folder = test_folder.project();
         let json = format!(r#"{{"folder": "{}"}}"#, folder.display());
-        for _ in 0..2 {
-            assert_eq!(code_of((&mut host, &mut session), name, &json), None);
-        }
+        assert_eq!(code_of((&mut host, &mut session), name, &json), None);
+        assert_eq!(
+            code_of((&mut host, &mut session), name, &json),
+            Some(codes::CHANGING_PROJECT),
+            "one at a time"
+        );
         let kept = session.editor.kept();
         let opened = folder.display().to_string();
         assert_eq!(kept.project.as_deref(), Some(opened.as_str()));
-        assert_eq!(kept.project_asked, 2);
+        assert_eq!(kept.project_asked, 1);
         assert!(
             kept.recent_projects.is_empty(),
             "not read yet: no recent project"
@@ -9182,14 +9295,14 @@ mod tests {
         );
         let kept = session.editor.kept();
         assert_eq!(kept.recent_projects, [opened], "once, the most recent");
-        assert_eq!(kept.project_asked, 2, "nothing asked again");
+        assert_eq!(kept.project_asked, 1, "nothing asked again");
         assert_eq!(kept.folder, None);
         let none = r#"{"folder": "  "}"#;
         assert_eq!(
             codes_planned_and_applied((&mut host, &mut session), name, none),
             [Some(codes::NO_NAME); 2]
         );
-        assert_eq!(session.editor.kept().project_asked, 2, "nothing asked");
+        assert_eq!(session.editor.kept().project_asked, 1, "nothing asked");
         // Read off the images: a folder that can be read is a project; a file, or a folder
         // that is not there, is refused with what the system says.
         const WHOLE: crate::panels::SceneWalk = crate::panels::SceneWalk {
@@ -9205,6 +9318,61 @@ mod tests {
         };
         assert!(why.starts_with(&file.display().to_string()), "{why}");
         assert!(crate::panels::project_found(&folder.join("no-such-folder"), WHOLE).is_err());
+    }
+
+    /// Another project closes the scene: refused with changes not saved, by the plan too, unless they
+    /// are forgotten; its answer is `pending` and names the command that says its end. The project
+    /// open is read again without a change, unless no engine serves it. Faults posed: no check of the
+    /// scene → its changes lost without a word; `done` answered → a program believes the project
+    /// open before it is.
+    #[test]
+    fn another_project_asks_for_the_scene_and_says_where_its_end_is_read() {
+        use crate::project_change::ChangeStep;
+        const NAME: &str = "editor.project.open";
+        let (mut host, mut session) = opened();
+        let open = std::path::PathBuf::from("/work/Castle");
+        session.editor.scene.in_project(open.clone());
+        let served = open.display().to_string();
+        session.editor.change.serves(served, false);
+        assert_eq!(
+            code_of((&mut host, &mut session), "editor.entity.create", "{}"),
+            None
+        );
+        let same = r#"{"folder": "/work/Forest/../Castle"}"#;
+        assert_eq!(code_of((&mut host, &mut session), NAME, same), None);
+        assert_eq!(
+            session.editor.change.step(),
+            ChangeStep::Ready,
+            "read again"
+        );
+        let other = r#"{"folder": "/work/Forest"}"#;
+        assert_eq!(
+            codes_planned_and_applied((&mut host, &mut session), NAME, other),
+            [Some(codes::UNSAVED); 2]
+        );
+        let forgets = r#"{"folder": "/work/Forest", "discard": true}"#;
+        assert!(host.call_json(NAME, forgets).is_none(), "it waits");
+        host.boundary(&mut session);
+        let Some(answer) = host.answer() else {
+            panic!("{NAME} answers");
+        };
+        assert_eq!(answer.status, Status::Pending);
+        assert_eq!(answer.after_pending, Some("editor.project.get_change"));
+        assert_eq!(session.editor.change.step(), ChangeStep::Reading);
+        let point = session.editor.history.point();
+        assert!(
+            session.editor.change.admits(true, point),
+            "those it forgets"
+        );
+        session.editor.change.fail("no".to_owned());
+        session.editor.change.engine_stopped();
+        let retried = r#"{"folder": "/work/Castle", "discard": true}"#;
+        assert_eq!(code_of((&mut host, &mut session), NAME, retried), None);
+        assert_eq!(
+            session.editor.change.step(),
+            ChangeStep::Reading,
+            "without an engine, the same project is a change too"
+        );
     }
 
     /// Every code a command of the step 2 refuses with is declared by it (`errors(...)`): the

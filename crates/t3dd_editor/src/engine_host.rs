@@ -27,7 +27,7 @@
 use std::any::Any;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -585,6 +585,9 @@ pub(crate) struct Served {
     pub(crate) engine: Option<MainThreadEngine>,
     /// What opens the tasks of the scheduler of the host, taken by its join.
     tasks: Option<t3dd_tasks::TaskOpener>,
+    /// What the entry point of the host opens with, for the one the editor opens itself while no
+    /// engine serves it; none when the module `link` is off.
+    pub(crate) entry: Option<crate::link::EntryValues>,
 }
 
 /// A host started on its thread, not yet joined. Dropped unjoined (a launch that stops early), its
@@ -620,7 +623,32 @@ pub(crate) struct HostEnd {
     bound: Duration,
 }
 
+/// Wakes the loop as it is dropped: the thread of a host ends, whatever way.
+struct WakesAtTheEnd(Arc<HostWake>);
+
+impl Drop for WakesAtTheEnd {
+    fn drop(&mut self) {
+        self.0.wake();
+    }
+}
+
 impl HostEnd {
+    /// Whether the host ended, its thread joined; told to stop at the first look. Waits for
+    /// nothing: the loop is woken as the thread ends.
+    pub(crate) fn over(&mut self) -> bool {
+        self.tell();
+        if self.thread.is_none() {
+            return true;
+        }
+        if !matches!(self.done.try_recv(), Err(TryRecvError::Disconnected)) {
+            return false;
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ended = thread.join();
+        }
+        true
+    }
+
     /// Tells the bridge to stop, without waiting: the host stops as soon as it serves.
     fn tell(&mut self) {
         if let Some(stop) = self.stop.take() {
@@ -748,7 +776,9 @@ impl HostStart {
         let thread = std::thread::Builder::new()
             .name(HOST_THREAD.to_owned())
             .spawn(move || {
-                // Dropped as the body ends, whatever way: the end of the host wakes at once.
+                // Dropped as the body ends, whatever way: the end of the host wakes at once, the
+                // loop last, which then finds it ended.
+                let _woken = WakesAtTheEnd(Arc::clone(&woken));
                 let _ending = ending;
                 let launch = HostLaunch {
                     kind: HostKind::Editor,
@@ -811,8 +841,46 @@ impl HostStart {
     /// Waits at most `wait` for the host to serve: the link of the window, or why there is none
     /// (the start refused, or past `wait`; the host then stopped as soon as it serves).
     pub(crate) fn join(mut self, wait: Duration) -> Result<(EngineHostLink, Served), Absent> {
+        let came = self.ready.recv_timeout(wait);
+        self.joined(came, wait)
+    }
+
+    /// As [`Self::join`], without waiting: none while the host starts and `until` has not come;
+    /// `wait`, how long it was given. The loop is woken once the host serves, or ends.
+    pub(crate) fn look(
+        &mut self,
+        until: std::time::Instant,
+        wait: Duration,
+    ) -> Option<Result<(EngineHostLink, Served), Absent>> {
+        let came = match self.ready.try_recv() {
+            Ok(came) => Ok(came),
+            Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
+            Err(TryRecvError::Empty) if std::time::Instant::now() >= until => {
+                Err(RecvTimeoutError::Timeout)
+            }
+            Err(TryRecvError::Empty) => return None,
+        };
+        let joined = self.joined(came, wait);
+        Some(joined.map_err(|mut absent| {
+            // Never joined here: its thread may still be ending.
+            absent.end = absent.end.or_else(|| self.end.take());
+            absent
+        }))
+    }
+
+    /// The end of a host nobody waits for any more: it stops as soon as it serves.
+    pub(crate) fn into_end(mut self) -> Option<HostEnd> {
+        self.end.take()
+    }
+
+    /// The link of the window with what the host answered, `came`, within `wait`.
+    fn joined(
+        &mut self,
+        came: Result<Result<Served, String>, RecvTimeoutError>,
+        wait: Duration,
+    ) -> Result<(EngineHostLink, Served), Absent> {
         let absent = |why: String| Absent { why, end: None };
-        let mut served = match self.ready.recv_timeout(wait) {
+        let mut served = match came {
             Ok(Ok(served)) => served,
             // The thread ends at once: its end joins it here.
             Ok(Err(why)) => return Err(absent(why)),
@@ -986,7 +1054,10 @@ fn serve_the_editor(
         system_ui_on: served.module_initially_on(t3dd_system_ui::MODULE_NAME),
         engine,
         tasks: served.task_opener(),
+        entry: crate::link::EntryValues::of(served),
     }));
+    // An editor open already looks at its turns.
+    wake.wake();
     // The schema (some hundreds of kilobytes) read and its lines made here, after the editor was
     // told the host serves: never on the way to its first image.
     // A source that reads, and nothing else: the schema and the budget of the stop.
@@ -1018,6 +1089,20 @@ pub(crate) fn local_source(
             Box::new(WindowWaker(Arc::clone(wake))),
         )
         .map_err(|error| format!("a source of calls of the window: {error}"))
+}
+
+/// The source of the person in front of the window on `commands`, beside the one of the window: it
+/// alone holds the scope `approve`, and only what she clicks goes through it
+/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2).
+pub(crate) fn source_of_the_person(
+    commands: &Registry,
+    wake: &Arc<HostWake>,
+) -> Result<LocalSource, String> {
+    let grants = Grants::NONE
+        .grant(Effect::Observe)
+        .grant(Effect::Control)
+        .grant_approve();
+    local_source(commands, grants, wake)
 }
 
 /// The answers the window holds for a later read in its look, each in the box it came in: the
@@ -1254,18 +1339,6 @@ impl EngineHostLink {
         Ok((Arc::clone(&self.commands), source))
     }
 
-    /// The source of the person in front of the window, beside the one of this link: it alone
-    /// holds the scope `approve`, and only what she clicks goes through it
-    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2).
-    pub(crate) fn source_of_the_person(&self) -> Result<(Arc<Registry>, LocalSource), String> {
-        let grants = Grants::NONE
-            .grant(Effect::Observe)
-            .grant(Effect::Control)
-            .grant_approve();
-        let source = local_source(&self.commands, grants, &self.wake)?;
-        Ok((Arc::clone(&self.commands), source))
-    }
-
     /// Lowers the permit of the wake: what comes from now on wakes the loop again. Called before
     /// the answers and the events are read, never after.
     pub(crate) fn lower(&self) {
@@ -1400,6 +1473,16 @@ impl EngineHostLink {
         let ending = self.ending.take();
         self.stop();
         ending.is_none_or(|end| end.bounded(bound).finish())
+    }
+
+    /// Ends the source, and gives the end of the host this link owns, told to stop: waited for by
+    /// its looks ([`HostEnd::over`]), never here.
+    pub(crate) fn into_end(mut self) -> Option<HostEnd> {
+        let mut end = self.ending.take();
+        if let Some(end) = end.as_mut() {
+            end.tell();
+        }
+        end
     }
 
     /// Ends the source; and the host when this link owns it, in its order: what the files of the
