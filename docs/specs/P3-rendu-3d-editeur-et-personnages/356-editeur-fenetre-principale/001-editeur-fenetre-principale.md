@@ -1,7 +1,7 @@
 # 356 — `editeur-fenetre`
 
 - **Famille** : P3b
-- **État** : EN PARTIE FAIT (fusionné le 2026-12-23) ; deux points de plus sur la branche du lot (2026-12-24) ; le reste est sous « Pas encore fait »
+- **État** : FAIT (premiers pas fusionnés le 2026-12-23) ; trois points de plus sur les branches des lots (2026-12-24)
 - **Ce que c'est** : pas 8
 
 ## Ce que la spec 357 laisse à celle-ci
@@ -93,16 +93,16 @@ Les deux dernières crates s'ajoutent à la liste de départ. Raison : sans elle
 
 | Étape | Ce que fait l'éditeur | Ce que voit la personne |
 |---|---|---|
-| Lecture | Lit le dossier hors de l'image. Le moteur présent tourne encore. | « Lecture du projet » |
-| Arrêt | Passe sur son propre registre, lâche tout ce qui tient l'ancien moteur, lui demande de s'arrêter, attend sa fin complète. | « Arrêt du moteur » |
-| Démarrage | Démarre le moteur sur le nouveau dossier, hors de l'image. | « Démarrage du moteur » |
+| Lecture | Lit le dossier hors de l'image. Le moteur présent tourne encore. | La vue d'avant ; la barre d'état dit « Ouverture du projet… » |
+| Arrêt | Passe sur son propre registre, lâche tout ce qui tient l'ancien moteur, lui demande de s'arrêter, attend sa fin complète. | « Fermeture du projet précédent… » |
+| Démarrage | Démarre le moteur sur le nouveau dossier, hors de l'image. | « Ouverture du projet… » |
 | Prêt | Prend le registre du nouveau moteur, lui prête ses fenêtres, ouvre la scène de départ. | La vue montre la scène |
 | Échec | Reste ouvert sans moteur. Dit la raison. Propose de réessayer, de revenir au projet d'avant ou de continuer sans moteur. | La raison et trois choix |
 
 - L'éditeur ne calcule ni n'attend rien dans une image : il regarde l'avancement à chaque tour.
-- Pendant l'arrêt et le démarrage, la vue cache l'image de la scène. Elle dit l'étape et le nom du projet. Raison : une image sans moteur serait fausse.
+- Pendant l'arrêt et le démarrage, la vue cache l'image de la scène. Elle dit l'étape, comme la barre d'état ; l'en-tête dit le nom du projet. Raison : une image sans moteur serait fausse.
 - L'attente de la fin de l'ancien moteur a une borne : le délai d'arrêt de l'hôte, multiplié par `editor.engine_host.restart_wait_factor`. Après cette borne, l'éditeur dit l'échec. Il ne démarre jamais un second moteur à côté.
-- L'attente du démarrage a la borne du premier démarrage (`editor.engine_host.start_wait_ms`), avec le même multiple.
+- L'attente du démarrage a la borne du premier démarrage (`editor.engine_host.start_wait_ms`).
 - Ouvrir le projet déjà ouvert ne redémarre rien, si son moteur tourne.
 - Une seconde demande pendant un changement est refusée (`editor.changing_project`).
 
@@ -119,9 +119,9 @@ Les deux dernières crates s'ajoutent à la liste de départ. Raison : sans elle
 - `editor.project.get_change` dit l'étape (`ready`, `reading`, `stopping`, `starting`, `failed`), le projet, celui d'avant et l'erreur.
 - L'arrêt de l'ancien moteur coupe la liaison de l'IA. Le nouveau moteur ouvre la sienne, avec un nouveau secret.
 - Le relais `t3dd` (terminal, MCP, UTCP) se rattache seul au même programme. Il lit l'étape jusqu'à la fin, puis rend l'issue : faite, ou en erreur. Il n'envoie jamais deux fois l'ouverture.
-- Sa borne est `cli.call_timeout_ms`. Passé ce délai, il dit que l'issue n'est pas connue et nomme la lecture.
+- Sa borne est `cli.call_timeout_ms`. Passé ce délai, il rend la réponse `pending`, qui nomme la lecture.
 - Un accord donné à l'IA pour l'ancien moteur ne passe pas au nouveau : elle le redemande.
-- Après un échec, l'éditeur ouvre la liaison sur son propre registre. L'IA lit l'erreur et peut réessayer.
+- Après un échec, l'éditeur ouvre la liaison sur son propre registre. L'IA lit l'erreur et peut réessayer. Cette liaison a son fil dédié, `t3dd_link::THREAD_NAME`, joint à sa fermeture. Raison : aucun ordonnanceur ne tourne alors. Si l'éditeur n'a jamais eu de moteur, elle ne s'ouvre pas.
 
 ## Rapport
 
@@ -136,8 +136,8 @@ menus, ses bulles, le choix d'une couleur et ses panneaux sortis sont des fenêt
 - **Pas essayé** : aucune fenêtre n'a été ouverte. Les trois défauts corrigés sont établis par lecture.
 - **Défauts connus, suivis** : #256 (une fenêtre couverte puis réduite) et #261 (quatre défauts mineurs).
 
-**Fenêtres prêtées au module `window` et bandes sur l'ordonnanceur, 2026-12-24.** Deux points sur trois sont faits.
-Le redémarrage de l'hôte reste à faire : il demande son propre lot et un choix du mainteneur (« Pas encore fait »).
+**Fenêtres prêtées au module `window` et bandes sur l'ordonnanceur, 2026-12-24.** Deux points sur trois.
+Le troisième, le redémarrage du moteur, a son propre lot, décrit à la fin de ce rapport.
 
 | Promesse | État | Fichier | Essai |
 |---|---|---|---|
@@ -147,7 +147,7 @@ Le redémarrage de l'hôte reste à faire : il demande son propre lot et un choi
 | Les bandes de la vue sont des tâches de l'ordonnanceur | tenue | `t3dd_editor/src/bands.rs` | `the_bands_are_drawn_by_tasks_of_the_scheduler_of_the_host` |
 | L'attente d'une bande n'alloue rien | tenue | `t3dd_editor/src/bands.rs` | `a_wait_for_a_band_handed_back_late_allocates_nothing_even_the_first_of_a_thread` |
 | Les autres fils dédiés du §5 sont sur l'ordonnanceur | en partie : certains restent dédiés, chacun avec sa raison au §5 | `t3dd_editor/src/answering.rs` | essais d'avant |
-| Redémarrer l'hôte à l'ouverture d'un projet | non tenue | aucun | aucun |
+| Redémarrer le moteur à l'ouverture d'un projet | voir le lot « Changer de projet » | `t3dd_editor/src/app/engine_change.rs` | voir ce lot |
 
 Fautes posées sous macOS, sur une branche supprimée depuis. Les dix sont rouges :
 
@@ -183,4 +183,9 @@ Essais à faire dans l'éditeur ouvert :
 6. Appelle `window.destroy` pour les réglages. Vérifie qu'ils se ferment comme par leur bouton.
 7. Agrandis la vue et déplace la caméra. Vérifie que l'image reste fluide et entière.
 8. Laisse l'éditeur au repos une minute. Vérifie dans le Moniteur d'activité qu'il ne calcule presque rien.
-9. Ouvre un autre projet. Vérifie qu'il s'affiche. Son hôte ne démarre qu'à l'ouverture suivante de l'éditeur.
+9. Ouvre un autre projet. Vérifie que la fenêtre reste, que la vue dit chaque étape, puis montre la scène.
+10. Change une scène sans l'enregistrer, puis ouvre un autre projet. Vérifie la question et ses trois choix.
+11. Ouvre des réglages et un panneau sorti, puis change de projet. Vérifie qu'ils restent ouverts et répondent.
+12. Rends illisible `settings/project.toml` d'un projet, puis ouvre-le. Vérifie l'erreur, « Réessayer » et « Revenir au projet précédent ».
+13. Change de projet dix fois. Vérifie dans le Moniteur d'activité que la mémoire et les fils ne montent pas.
+14. Lance `t3dd call editor.project.open '{"folder":"<dossier>"}'`. Vérifie que la réponse arrive quand le projet est prêt.

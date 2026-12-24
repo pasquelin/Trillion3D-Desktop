@@ -154,6 +154,13 @@ One loop passes the door per engine: a second `give` is refused with
 No door means the conductor kept the main thread (no window profile, or `window` off at the
 start): your module cannot run its loop in this process.
 
+A program that keeps its own loop serves the engine turn by turn, instead of `run`: take the engine
+of the main thread (`Engine::given_to_main`), call `MainThreadEngine::begin` with what wakes your
+loop, look at `take_loop` at each turn, and serve the loop it gives (`ServedPump` for the module
+`window`). Tell the end of that loop by `loop_left`; once `over` says the engine ended,
+`finish_run` gives its report without waiting. Another engine may then take its place. The editor
+opens another project this way. A game keeps `Engine::run`.
+
 ## Working in the background
 
 A calculation that takes long and owns its data — the compilation of a plan of the images,
