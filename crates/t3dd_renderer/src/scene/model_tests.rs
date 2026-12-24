@@ -514,7 +514,7 @@ fn a_scene_objects_left_has_slots_to_spare() {
     assert_eq!(scene.instances(), BLOCK * 6);
     assert_eq!(scene.spare_slots(), 0, "what was asked");
     let gone: Vec<DrawDelta> = (0..BLOCK * 6)
-        .map(|index| row(DeltaKind::Remove, entity(index, 1), 1.0))
+        .map(|index| DrawDelta::removed(entity(index, 1)))
         .collect();
     scene.begin_image(3);
     assert!(step(&mut scene, 3, &gone, &[], &[]));
