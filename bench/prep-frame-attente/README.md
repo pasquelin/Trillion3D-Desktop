@@ -885,6 +885,7 @@ seule charge de même classe : sur toutes les voies qui tiennent le budget, elle
    celles dont le budget tient (`holds` vrai) à la première passe de la commande 2. Le coût est
    la part d'un cœur au pas (120 Hz), la plus haute des trois charges, comme le budget la lit
    (`cpu_share_of_a_core_at_step_rate`). Un budget manqué ou non mesuré ne passe pas.
+   W2 et W4 ne sont jamais choisies : aucun autre thread ne peut les réveiller.
 4. Deux coûts se comparent par la règle du bruit (DEC-130, `noise_gap_of_means` de
    `bench/shared`). Chaque coût est une seule valeur, sans écart interquartile publié : deux coûts
    sont donc dans le bruit seulement s'ils sont égaux. Dans le bruit, le pire p99,9 le plus bas
@@ -1008,7 +1009,7 @@ résultats des commandes 1 et 3 disent avant elle si cette voie tient aussi sous
 3. La commande 2 finit une fois par « paused before the second pass … » (sortie 3). Le message nomme la
    voie choisie et chaque morceau pris hors du calme. Efface d'abord les fichiers de ces morceaux, s'il y
    en a. Cherche ensuite la voie dans les résultats des commandes 1 et 3, `budget_by_form[]`. `holds` y vaut
-   `true` : relance la même ligne. Sinon, arrête-toi : la question va au mainteneur.
+   `true`, et la voie n'est pas en `unset` (le témoin) : relance la même ligne. Sinon, arrête-toi : la question va au mainteneur.
 4. Elle finit par `result …` (sortie 0) : passe à la ligne suivante.
 5. Un autre message est un refus ou une faute : lis-le et corrige sa cause, puis relance.
 6. Les trois résultats écrits : déplace-les sous leurs noms de « Résultats », puis committe-les.

@@ -1155,11 +1155,18 @@ fn wins_over(way: &Way, kept: &Way) -> bool {
     .unwrap_or(false)
 }
 
+/// The forms measured as witnesses only: no other thread can wake them, so the conductor of the
+/// engine cannot wait by them, whatever their budget.
+const WITNESS_FORMS: [&str; 3] = [fields::W2, fields::W4_DEFAULT, fields::W4_SPIN_HINT];
+
 /// The way that becomes the default (spec 380, `002-boucle-d-image` TM-F1), the one the second
-/// pass runs: among `ways`, the least cost, ties read by DEC-130 ([`wins_over`]). None holds:
-/// none.
+/// pass runs: among `ways`, the least cost, ties read by DEC-130 ([`wins_over`]), the witnesses
+/// ([`WITNESS_FORMS`]) left out. None holds: none.
 pub fn chosen_way(ways: &[Way]) -> Option<&Way> {
-    ways.iter().fold(None, |kept, way| match kept {
+    let engine_ways = ways
+        .iter()
+        .filter(|way| !WITNESS_FORMS.contains(&way.form.as_str()));
+    engine_ways.fold(None, |kept, way| match kept {
         Some(kept) if !wins_over(way, kept) => Some(kept),
         _ => Some(way),
     })
@@ -2022,6 +2029,11 @@ mod tests {
             way("fifo", "W1", 0.002, 400_000.0, 90_000.0),
         ];
         assert_eq!(chosen(&all_equal), named("critical", "W5"));
+        // No thread can wake a plain sleep: a witness, never the way, even the cheapest.
+        let witness = way("critical", "W2", 0.0001, 1_000.0, 1_000.0);
+        assert_eq!(chosen(std::slice::from_ref(&witness)), None);
+        let w5 = way("critical", "W5", 0.004, 500_000.0, 90_000.0);
+        assert_eq!(chosen(&[witness, w5]), named("critical", "W5"));
         assert_eq!(chosen(&[]), None);
     }
 
