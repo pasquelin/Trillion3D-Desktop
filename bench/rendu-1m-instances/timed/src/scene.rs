@@ -12,6 +12,8 @@ use t3dd_renderer::commands::{MeshGenerator, MeshRecipe};
 const STEP_M: f64 = 3.0;
 /// Fixed (structure): half the height of a mesh, in metres.
 const HALF_HEIGHT_M: f32 = 0.5;
+/// Fixed (math): a half.
+const HALF: f64 = 0.5;
 /// Fixed (structure): the height of the cameras, in metres: the far rows are seen over the near ones.
 const CAMERA_HEIGHT_M: f64 = 30.0;
 /// Fixed (structure): how far the cameras look down, in radians, about ten degrees: the ground fills
@@ -31,7 +33,7 @@ fn is_square(objects: u32) -> bool {
 /// Where the instance `rank` of `objects` stands.
 pub fn placement(rank: u32, objects: u32) -> Placement {
     let side = side(objects).max(1);
-    let half = f64::from(side) / 2.0;
+    let half = f64::from(side) * HALF;
     let along = |cell: u32| (f64::from(cell) - half) * STEP_M;
     Placement {
         position: WorldPosition::from_array([
@@ -55,7 +57,7 @@ pub fn mesh(seed: u32) -> MeshGenerator {
 /// The camera of the view `rank` of `views`: all at the middle of one edge; the first looks across
 /// the square, the others turn around, each as far from the next.
 pub fn camera(rank: u32, views: u32, objects: u32) -> Placement {
-    let edge = f64::from(side(objects)) / 2.0 * STEP_M;
+    let edge = f64::from(side(objects)) * HALF * STEP_M;
     let turn = f64::from(rank) / f64::from(views.max(1)) * TAU;
     let yaw = Quat::from_axis_angle(Vec3::Y, turn as f32);
     let pitch = Quat::from_axis_angle(Vec3::X, -CAMERA_DOWN);

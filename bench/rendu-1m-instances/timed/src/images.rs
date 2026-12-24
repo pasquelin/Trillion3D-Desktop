@@ -94,8 +94,9 @@ fn figures_of(at: &[u64]) -> Result<Value, String> {
         return Err("no image came back during the measure".to_owned());
     };
     let mut intervals: Vec<f64> = at
-        .windows(2)
-        .map(|pair| pair[1].saturating_sub(pair[0]) as f64)
+        .iter()
+        .zip(at.iter().skip(1))
+        .map(|(before, after)| after.saturating_sub(*before) as f64)
         .collect();
     if intervals.is_empty() || first == last {
         return Err("one image alone came back during the measure".to_owned());
@@ -105,7 +106,10 @@ fn figures_of(at: &[u64]) -> Result<Value, String> {
     // The longest hundredth, one interval at least.
     let slowest = &intervals[intervals.len() - intervals.len().div_ceil(HUNDRED)..];
     let mean = mean_of(&intervals);
-    let squares: Vec<f64> = intervals.iter().map(|each| (each - mean).powi(2)).collect();
+    let squares: Vec<f64> = intervals
+        .iter()
+        .map(|each| (each - mean) * (each - mean))
+        .collect();
     Ok(json!({
         IMAGES: at.len(),
         fields::FPS_MEAN: intervals.len() as f64 * NANOS_PER_SECOND / last.saturating_sub(*first) as f64,

@@ -6,7 +6,7 @@
 //! exported first:
 //!
 //! ```text
-//! cargo xtask call shader_build.run --args '{"profile":"release"}'
+//! cargo run -p t3dd_cli -- shader_build run --args '{"profile":"dev"}'
 //! eval "$(cargo xtask call dev.test_shaders.generate --result-text shell_exports)"
 //! cargo run --locked --manifest-path bench/rendu-1m-instances/Cargo.toml --target-dir target/bench/rendu-1m-instances -- [--trial] [--output <file>]
 //! ```

@@ -17,6 +17,7 @@ use t3dd_command::{CallRequest, CallSource, Grants, Registry};
 use t3dd_ecs::spatial::Placement;
 use t3dd_ecs::{Component, ReflectedValues, World};
 use t3dd_engine::EngineBuilder;
+use t3dd_gpu::EXTENT_AXES;
 use t3dd_module::{
     BuildMark, ModuleDeclarations, ModuleDefinition, ModuleOpener, PrepareContext, PreparedModule,
     PresentModule, RunningModule, ServiceContext, StartOutput, StopContext,
@@ -43,6 +44,8 @@ const COUNTS: &str = "counts";
 pub const MODULE_NAME: ModuleName = ModuleName("bench_scene");
 /// Fixed (format): the command that stops the engine.
 const STOP: &str = "engine.stop";
+/// Fixed (math): the nanoseconds of a millisecond.
+const NANOS_PER_MILLI: f64 = 1e6;
 /// Fixed (structure): the time between two looks at the scene while it is waited for: twenty a
 /// second. None is taken while the images are counted.
 const LOOK: NanoDuration = NanoDuration::from_millis(50);
@@ -56,7 +59,7 @@ struct Asked {
     objects: u32,
     meshes: u32,
     views: u32,
-    extent: [u32; 2],
+    extent: [u32; EXTENT_AXES],
     warmup: Duration,
     measure: Duration,
     limit: Duration,
@@ -66,8 +69,8 @@ struct Asked {
 
 impl Asked {
     fn read(reader: &ParamsReader<'_>) -> Result<Self, String> {
-        let setting = |name: &str, field: &str| -> Result<[String; 2], String> {
-            Ok([
+        let setting = |name: &str, field: &str| -> Result<Vec<String>, String> {
+            Ok(vec![
                 "--set".to_owned(),
                 format!("{name}={}", reader.flag(field)?),
             ])
@@ -393,7 +396,8 @@ impl Running {
             cpu.push((timing.plan_ns + timing.record_ns + timing.gather_ns) as f64);
         });
         cpu.sort_by(f64::total_cmp);
-        figures[WHOLE_AFTER_MS] = json!(whole.saturating_since(self.started).0 as f64 / 1e6);
+        figures[WHOLE_AFTER_MS] =
+            json!(whole.saturating_since(self.started).0 as f64 / NANOS_PER_MILLI);
         figures[fields::CPU_NS] = centiles(&cpu);
         figures[CPU_IMAGES] = json!(cpu.len());
         figures[COUNTS] = counts.iter().map(written).collect::<Vec<_>>().into();

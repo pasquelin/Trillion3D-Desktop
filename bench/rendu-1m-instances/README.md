@@ -16,13 +16,14 @@
 Depuis la racine du dépôt, avec `slangc` et les outils de Metal :
 
 ```sh
-cargo xtask call shader_build.run --args '{"profile":"release"}'
+cargo run -p t3dd_cli -- shader_build run --args '{"profile":"dev"}'
 eval "$(cargo xtask call dev.test_shaders.generate --result-text shell_exports)"
 cargo run --locked --manifest-path bench/rendu-1m-instances/Cargo.toml --target-dir target/bench/rendu-1m-instances -- [--trial] [--output <fichier>]
 ```
 
-La première ligne écrit les shaders dans `target/t3dd-shaders/release`. La deuxième donne la clé
-publique de la machine. Sans l'une ou l'autre, le banc s'arrête avant de compiler.
+La première ligne écrit les shaders dans `target/t3dd-shaders/dev`. Le paquet « dev »
+porte la clé de développement de la machine, et le même code que celui de livraison. La deuxième ligne donne
+cette clé au moteur. Sans l'une ou l'autre, le banc s'arrête avant de compiler.
 
 ## Ce que le banc mesure
 
@@ -79,7 +80,7 @@ Le moteur tourne avec ses valeurs par défaut, sauf celles-ci :
 | Réglage | Valeur du banc | Défaut | Pourquoi |
 |---------|----------------|--------|----------|
 | `gpu.headless` | `offscreen` | `none` dans un jeu livré | le banc n'ouvre aucune fenêtre |
-| `shader.package.dir` | `target/t3dd-shaders/release` | vide | les shaders du dépôt |
+| `shader.package.dir` | `target/t3dd-shaders/dev` | vide | les shaders du dépôt |
 
 Réglages du banc :
 

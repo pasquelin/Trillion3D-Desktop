@@ -270,7 +270,7 @@ C'est la recherche de *load balancing* de moderngpu, sans sa seconde borne par d
 **Le cône de faces arrière** (`cull_fine.slang`). Le test est celui de meshoptimizer, pour une sphère :
 `dot(centre, axe) > longueur(centre) × sinus + rayon × (1 + sinus)`. Le terme en plus rend le test juste
 pour tout point de la sphère
-(https://raw.githubusercontent.com/zeux/meshoptimizer/master/src/meshoptimizer.h). Le gain connu est au
+(https://github.com/zeux/meshoptimizer, fonction `meshopt_computeClusterBounds`). Le gain connu est au
 plus d'un quart des triangles (https://zeux.io/2023/04/28/triangle-backface-culling/). Le banc du lot le mesure.
 
 - Le cône ne sert pas à une surface à deux faces.

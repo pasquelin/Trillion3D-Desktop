@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 /// the packages of this machine alone.
 pub const TRUST_KEY: &str = "T3DD_GPU_SHADER_TRUST_KEY";
 /// Fixed (format): the packages of shaders of a shipped build, under the root of the repository.
-const PACKAGES: &str = "target/t3dd-shaders/release";
+const PACKAGES: &str = "target/t3dd-shaders/dev";
 
 /// Setting default (bench.rendu_1m_instances.objects): the instances of the largest scene, 10^6, the
 /// number of the criterion C-S1.
