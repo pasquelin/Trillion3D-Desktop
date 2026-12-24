@@ -1130,6 +1130,7 @@ mod tests {
             header: WindowHeader::System,
             holders: 1,
             surface: SurfaceState::None,
+            own_surface: false,
         };
         let entry = WindowEntry::of(view.clone());
         let mode = mode_arg(Some(&entry.mode), entry.display).ok().flatten();
