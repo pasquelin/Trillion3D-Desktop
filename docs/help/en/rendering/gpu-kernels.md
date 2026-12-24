@@ -7,7 +7,10 @@ The crate `t3dd_gpu_kernels` holds the compute kernels that several systems of t
   keep their order;
 - the **compaction of indirect draw arguments**: it keeps the records that draw something with a
   pipeline of the list, in their order, writes their count for an indirect draw with a count,
-  and can write zeros in the slots past them.
+  and can write zeros in the slots past them;
+- the **encoding of indirect draw arguments**: it writes each record as the draw of its own place,
+  and zeros, which draw nothing, for a record that is not drawn. The processor then draws the same
+  few places at each image, whatever they hold.
 
 The kernels are written once in Slang (`crates/t3dd_gpu_kernels/shaders/kernels.slang`). The
 crate is a library, not a module: it has no command, no setting and no state of its own. The
@@ -34,13 +37,15 @@ you reach the kernels through that system (see "Not wired yet").
 
 1. Check the device: `check_limits(&device.capabilities().profile().limits)`. It refuses a
    device that runs fewer than 256 threads in a group.
-2. Make one compute pipeline per kernel from the sealed artifact of the kernels, with
-   `pipeline_desc`, in the order of `Kernel::ALL`. Keep them as a `KernelPipelines`.
+2. Ask the module `shader` for the recipe of each kernel you use, `Kernel::recipe`, with the recipes
+   of your own system. Keep the pipelines of the prefix sum as a `ScanPipelines`; keep all of them, in
+   the order of `Kernel::ALL`, as a `KernelPipelines` for a sort or a compaction. A caller that holds
+   the sealed artifact makes them itself with `pipeline_desc`.
 3. Make a plan once: `ScanPlan::new(capacity)`, `SortPlan::new(capacity, key_bits)` or
    `CompactPlan::new(capacity)`. The plan gives the words of each buffer to make.
 4. Make the buffers, and a view of each one that shaders can write.
-5. In a pass of compute, record the kernel: `record_scan`, `record_sort` or
-   `record_compaction`. Order your writes of the sources before the call, and your reads of the
+5. In a pass of compute, record the kernel: `record_scan`, `record_sort`, `record_compaction` or
+   `record_encoding`. Order your writes of the sources before the call, and your reads of the
    results after it, with cuts.
 
 ```rust
@@ -49,7 +54,7 @@ use t3dd_gpu_kernels::{ItemCount, ScanBuffers, ScanPlan, record_scan};
 let plan = ScanPlan::new(items)?;
 // spine: a buffer of plan.spine_words() words.
 let buffers = ScanBuffers { source, target, spine, heads: None };
-record_scan(&mut pass, &pipelines, &plan, &buffers, ItemCount::Capacity)?;
+record_scan(&mut pass, &scan_pipelines, &plan, &buffers, ItemCount::Capacity)?;
 // After the scan, the word plan.total_word() of the spine holds the total of the items.
 ```
 
@@ -63,10 +68,11 @@ To read a count that the graphics card wrote, give
 | prefix sum | items, sums (the items again for a sum in place), spine, segment starts (optional) | capacity; capacity; `spine_words()`; capacity |
 | sort | two buffers of keys, two of values (optional), table of counts, spine | capacity each; `table_words()`; `spine_words()` |
 | compaction | records, draws, pipelines (optional), marks, spine, count | 5 × capacity; `draw_words()`; capacity; `marks_words()`; `spine_words()`; one word |
+| encoding | records, draws | 5 × capacity; `draw_words()` |
 
 A record of draw arguments has five words: the pipeline, then the vertices, the instances, the
 first vertex and the first instance. A draw has the last four, the same in Metal, Vulkan and
-Direct3D 12. The compaction leaves out a record whose pipeline is at or past the bound you give,
+Direct3D 12. The compaction and the encoding leave out a record whose pipeline is at or past the bound you give,
 or that draws no vertex or no instance.
 
 ## Errors
@@ -83,10 +89,8 @@ kernels is not made, `gpu.out_of_bounds` for a block of pushed data past `gpu.pu
 
 ## Not wired yet
 
-- The package of the engine does not hold the artifact of the kernels yet: it comes with the
-  compilation of the shaders of the engine. Today only the sealed test shaders hold it, for the
-  tests on the graphics card.
-- No system records the kernels yet. The renderer, the effects and the lights will.
+- Only the renderer records the kernels: the prefix sum to spread the meshlets over the groups of
+  threads, and the encoding to write its draws. The effects and the lights will.
 - The encoding of an indirect command buffer of Metal by a kernel is not written yet: it comes in
   a later lot, once the boundary of Metal clears the range the kernel writes. Slang does not give
   its type today.

@@ -5,13 +5,24 @@ use super::*;
 /// Fixed (test): the Slang source of the kernels.
 const SOURCE: &str = include_str!("../../shaders/kernels.slang");
 
-/// Every kernel names a function of the source, each once, in the order of the set.
+/// Every kernel names a function of the source, each once, in the order of the set, and the recipe
+/// that makes its pipeline. Fault to see failing: the recipes of the mark and of the scatter exchanged.
 #[test]
 fn every_kernel_names_a_function_of_the_source() {
     for (rank, kernel) in Kernel::ALL.into_iter().enumerate() {
         assert_eq!(kernel.rank(), rank);
         let head = format!("void {}(", kernel.function());
         assert_eq!(SOURCE.matches(&head).count(), 1, "{kernel:?}");
+        let recipe = kernel.recipe();
+        assert_eq!(
+            recipe.name,
+            format!("gpu_kernels.{}", kernel.function()),
+            "{kernel:?}"
+        );
+        assert!(
+            matches!(recipe.entries, [(_, entry)] if *entry == kernel.function()),
+            "{kernel:?}"
+        );
     }
     assert_eq!(
         SOURCE.matches("[shader(\"compute\")]").count(),

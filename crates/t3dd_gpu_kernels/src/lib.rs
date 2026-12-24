@@ -9,7 +9,9 @@
 //!   ([`record_sort`]);
 //! - the **compaction of indirect draw arguments**: the records that draw something with a
 //!   pipeline of the list, in their order, their count for an indirect count, and zeros past them
-//!   for a path that draws the whole capacity ([`record_compaction`]).
+//!   for a path that draws the whole capacity ([`record_compaction`]);
+//! - the **encoding of indirect draw arguments**, each record at its own place, for a processor that
+//!   draws the same few places whatever they hold ([`record_encoding`]).
 //!
 //! **No kernel waits for another group.** Every sum is reduce-then-scan: a dispatch reduces each
 //! tile, one group scans the sums of the tiles, a last dispatch scans each tile from its prefix,
@@ -21,9 +23,9 @@
 //! ([`ItemCount::Written`]); the dispatches cover the capacity. A plan ([`ScanPlan`],
 //! [`SortPlan`], [`CompactPlan`]) is made once with the buffers; the recording allocates nothing.
 //!
-//! **The artifact** comes from the package of the engine, sealed as every artifact: the caller
-//! makes the pipeline of each kernel from [`pipeline_desc`] and gives them as a
-//! [`KernelPipelines`].
+//! **The artifact** comes from the package of the engine, sealed as every artifact. Whoever records a
+//! kernel asks its recipe ([`Kernel::recipe`]) of the module `shader`, with its own; a caller that
+//! holds the artifact makes the pipeline of each kernel from [`pipeline_desc`].
 
 pub mod codes;
 mod error;
@@ -39,9 +41,14 @@ mod reference;
 mod sealed_tests;
 
 pub use error::KernelError;
-pub use kernel::{Kernel, KernelPipelines, check_limits, pipeline_desc};
+pub use kernel::{Kernel, KernelPipelines, ScanPipelines, check_limits, pipeline_desc};
 pub use plan::{CompactPlan, Grid, ScanPlan, SortPlan};
 pub use record::{
     CompactBuffers, CompactRule, ItemCount, SORT_PAIR, ScanBuffers, SortBuffers, Sorted,
-    record_compaction, record_scan, record_sort,
+    record_compaction, record_encoding, record_scan, record_sort,
 };
+
+/// The block shared with the kernels and their recipes, mirrors of their Slang source.
+pub mod shaders {
+    pub mod generated;
+}

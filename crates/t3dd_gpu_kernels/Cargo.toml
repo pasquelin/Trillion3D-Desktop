@@ -17,8 +17,9 @@ design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique
 # records a kernel (the renderer, the effects, the lights) gives its buffers and its counts, with
 # their settings at home. Shown by the interface: the pipelines, the passes, the cases and the
 # limits of the layer (t3dd_gpu); the name and the account of a pipeline (t3dd_collections,
-# t3dd_alloc); the error codes (t3dd_base); the block of pushed data, plain words (bytemuck).
-public-deps = ["t3dd_gpu", "t3dd_collections", "t3dd_alloc", "t3dd_base", "bytemuck"]
+# t3dd_alloc); the error codes (t3dd_base); the recipes of the kernels (t3dd_shader); the block of pushed
+# data, plain words (bytemuck).
+public-deps = ["t3dd_gpu", "t3dd_collections", "t3dd_alloc", "t3dd_base", "t3dd_shader", "bytemuck"]
 
 # The layer the kernels are recorded through, the names and the accounts of their pipelines, the
 # error codes, and the block of pushed data cast to bytes.
@@ -27,6 +28,10 @@ t3dd_gpu = { path = "../t3dd_gpu" }
 t3dd_collections = { path = "../t3dd_collections" }
 t3dd_alloc = { path = "../t3dd_alloc" }
 t3dd_base = { path = "../t3dd_base" }
+# The recipes of the kernels, which the module `shader` makes their pipelines from, and the stages
+# they name.
+t3dd_shader = { path = "../t3dd_shader" }
+t3dd_shader_package = { path = "../t3dd_shader_package" }
 bytemuck = { workspace = true }
 
 # For the tests only: the check that the codes of the domain `gpu_kernels` are distinct, and the

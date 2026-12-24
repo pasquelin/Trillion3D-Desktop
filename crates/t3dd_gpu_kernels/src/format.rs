@@ -1,13 +1,11 @@
 //! The form the kernels share with their Slang source, `shaders/kernels.slang`: the sizes of a
-//! group and of a tile, the digit of the sort, the records of the compaction, and the block of
-//! pushed data, field for field. The test `format_follows_its_slang_source` compares the names,
+//! group and of a tile, the digit of the sort, the records of draw arguments, and the block of pushed
+//! data, field for field. The test `format_follows_its_slang_source` compares the names,
 //! the order and the values with the source.
 //!
 //! The sizes are of the artifact: changing one compiles the kernels again. They are not settings
 //! of the game for that reason (spec `333-carte-graphique-noyaux-somme-prefixe-et-tri`, « Ce que
 //! le lot précise »).
-
-use bytemuck::{Pod, Zeroable};
 
 /// Fixed (format): the threads of a group; one radix bin per thread in the sort.
 pub const GROUP_THREADS: u32 = 256;
@@ -47,56 +45,12 @@ pub const GROUP_MEMORY_BYTES: u32 = (2 * TILE_ITEMS + RADIX_BINS + 4 * GROUP_THR
 /// (`maxComputeSharedMemorySize`) and of the web (`maxComputeWorkgroupStorageSize`) gives.
 pub const LEAST_GROUP_MEMORY_BYTES: u32 = 16_384;
 
-/// The block of pushed data of every kernel: seventeen words, each kernel reading its own. A case
-/// is the place of a view of a buffer in the resource table; [`NO_CASE`] names none.
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
-pub struct KernelPush {
-    /// The buffer read: the items of a scan, the keys of a pass of the sort, the records of a
-    /// compaction.
-    pub source: u32,
-    /// The buffer written: the sums of a scan, the counts or the keys of a pass of the sort, the
-    /// draws of a compaction.
-    pub target: u32,
-    /// The spine of a scan (two words per tile and the total); the scanned table of the counts
-    /// in the scatter of the sort.
-    pub spine: u32,
-    /// The buffer of the count of items the GPU wrote, or [`NO_CASE`]: the capacity is read.
-    pub count: u32,
-    /// The word of that count in its buffer.
-    pub count_word: u32,
-    /// The values the sort carries with its keys, or [`NO_CASE`].
-    pub source_values: u32,
-    /// Where the sort writes them; where the compaction writes the pipeline of each draw, or
-    /// [`NO_CASE`].
-    pub target_values: u32,
-    /// The starts of the segments of a scan (one word per item, not zero at a start), or
-    /// [`NO_CASE`]; the marks, then the places, of a compaction.
-    pub heads: u32,
-    /// The items the buffers hold room for.
-    pub capacity: u32,
-    /// The tiles of the capacity.
-    pub tiles: u32,
-    /// The shift of the digit a pass of the sort reads.
-    pub shift: u32,
-    /// The pipelines of the list of a compaction: a record whose pipeline is at or past it is
-    /// left out.
-    pub bound: u32,
-    /// The buffer the compaction writes its count of draws in.
-    pub written_count: u32,
-    /// The word of that count in its buffer.
-    pub written_count_word: u32,
-    /// The options of a compaction: [`OPTION_ZERO_TAIL`].
-    pub options: u32,
-    /// The groups along the first axis of the grid of tiles.
-    pub grid_x: u32,
-    /// The bits of the digit a pass of the sort reads, under the bits of its keys: all
-    /// [`RADIX_BITS`] but in a last pass of fewer.
-    pub digit_mask: u32,
-}
+/// The block of pushed data of every kernel, each reading its own words, as `shaders/kernels.slang`
+/// says them. A case is the place of a view of a buffer in the resource table; [`NO_CASE`] names none.
+pub use crate::shaders::generated::KernelPush;
 
-/// Fixed (format): the bytes of [`KernelPush`], a block of constants of seventeen words.
-pub const PUSH_BYTES: u32 = 68;
+/// Fixed (format): the bytes of [`KernelPush`], a block of constants of twenty words.
+pub const PUSH_BYTES: u32 = 80;
 
 const _: () = assert!(size_of::<KernelPush>() == PUSH_BYTES as usize);
 const _: () = assert!(GROUP_THREADS == RADIX_BINS);
@@ -124,6 +78,9 @@ impl KernelPush {
         options: 0,
         grid_x: 0,
         digit_mask: 0,
+        reserved0: 0,
+        reserved1: 0,
+        reserved2: 0,
     };
 
     /// The bytes pushed.

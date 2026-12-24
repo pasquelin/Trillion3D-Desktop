@@ -1,0 +1,69 @@
+# The recipes of the shared kernels and the block they share with Rust, which
+# `shader_build.bindings.generate` turns into `src/shaders/generated.rs`: whoever records a kernel asks
+# its recipe of the module `shader`, with its own.
+
+[[structure]]
+name = "KernelPush"
+source = "kernels.slang"
+push = true
+indices = ["source", "target", "spine", "count", "source_values", "target_values", "heads", "written_count"]
+
+# The exclusive prefix sum, in three dispatches.
+[[recipe]]
+name = "gpu_kernels.scan_reduce"
+sort = "compute"
+group = [256, 1, 1]
+push = "KernelPush"
+entries = [{ stage = "compute", source = "kernels.slang", name = "scan_reduce" }]
+
+[[recipe]]
+name = "gpu_kernels.scan_spine"
+sort = "compute"
+group = [256, 1, 1]
+push = "KernelPush"
+entries = [{ stage = "compute", source = "kernels.slang", name = "scan_spine" }]
+
+[[recipe]]
+name = "gpu_kernels.scan_downsweep"
+sort = "compute"
+group = [256, 1, 1]
+push = "KernelPush"
+entries = [{ stage = "compute", source = "kernels.slang", name = "scan_downsweep" }]
+
+# A pass of the radix sort: this one, the prefix sum of its table, then the scatter.
+[[recipe]]
+name = "gpu_kernels.sort_count"
+sort = "compute"
+group = [256, 1, 1]
+push = "KernelPush"
+entries = [{ stage = "compute", source = "kernels.slang", name = "sort_count" }]
+
+[[recipe]]
+name = "gpu_kernels.sort_scatter"
+sort = "compute"
+group = [256, 1, 1]
+push = "KernelPush"
+entries = [{ stage = "compute", source = "kernels.slang", name = "sort_scatter" }]
+
+# The compaction of draw arguments: this one, the prefix sum of the marks, then the scatter.
+[[recipe]]
+name = "gpu_kernels.args_mark"
+sort = "compute"
+group = [256, 1, 1]
+push = "KernelPush"
+entries = [{ stage = "compute", source = "kernels.slang", name = "args_mark" }]
+
+[[recipe]]
+name = "gpu_kernels.args_scatter"
+sort = "compute"
+group = [256, 1, 1]
+push = "KernelPush"
+entries = [{ stage = "compute", source = "kernels.slang", name = "args_scatter" }]
+
+# The draw arguments written each at its own place.
+[[recipe]]
+name = "gpu_kernels.args_encode"
+sort = "compute"
+group = [256, 1, 1]
+push = "KernelPush"
+entries = [{ stage = "compute", source = "kernels.slang", name = "args_encode" }]

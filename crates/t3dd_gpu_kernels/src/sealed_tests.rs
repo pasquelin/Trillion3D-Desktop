@@ -1,6 +1,6 @@
 //! The kernels on the card, each result compared with the calculation on the processor
 //! (`reference`): the package of the sealed test shaders the tooling makes
-//! (`dev.test_shaders.generate`, which compiles `shaders/kernels.slang` with the test shaders),
+//! (`dev.test_shaders.generate`, which compiles `tests/shaders/kernels.slang` with the test shaders),
 //! verified for real under the key of the build, its artifact of the kernels made into their
 //! pipelines on a device of Metal. Each test is ignored by default and run by the step
 //! `sealed-draw` of `tools/check.sh`; without the package or without an adapter at the floor it
@@ -21,10 +21,10 @@ use crate::reference;
 use crate::{
     CompactBuffers, CompactPlan, CompactRule, ItemCount, Kernel, KernelPipelines, ScanBuffers,
     ScanPlan, SortBuffers, SortPlan, Sorted, check_limits, pipeline_desc, record_compaction,
-    record_scan, record_sort,
+    record_encoding, record_scan, record_sort,
 };
 
-/// Fixed (format): the artifact the seal compiles from `shaders/kernels.slang`.
+/// Fixed (format): the artifact the seal compiles from `tests/shaders/kernels.slang`.
 const KERNELS: &str = "kernels";
 /// Fixed (test): the bytes of one upload or one reading back, under the least region of the
 /// upload ring (`gpu.upload.bytes_per_image`, 1 MiB at least).
@@ -152,7 +152,13 @@ fn prefix_sum_matches_the_processor() {
         heads: None,
     };
     card.run(&mut |pass, pipelines| {
-        let recorded = record_scan(pass, pipelines, &plan, &buffers, ItemCount::Capacity);
+        let recorded = record_scan(
+            pass,
+            &pipelines.scans(),
+            &plan,
+            &buffers,
+            ItemCount::Capacity,
+        );
         assert_eq!(recorded, Ok(()));
     });
     assert!(
@@ -214,7 +220,10 @@ fn segmented_prefix_sum_matches_the_processor() {
         word: 1,
     };
     card.run(&mut |pass, pipelines| {
-        assert_eq!(record_scan(pass, pipelines, &plan, &buffers, count), Ok(()));
+        assert_eq!(
+            record_scan(pass, &pipelines.scans(), &plan, &buffers, count),
+            Ok(())
+        );
     });
     assert!(
         card.read(values, CAPACITY) == expected,
@@ -401,6 +410,60 @@ fn compaction_matches_the_processor() {
     );
 }
 
+/// `encoding_matches_the_processor`: records of draw arguments, some past the bound of the pipelines,
+/// some drawing nothing, counted on the card under the capacity: each draw lies at the place of its
+/// record, zeros where nothing is drawn. Fault to see failing: a record that draws nothing left as the
+/// words an earlier image wrote.
+#[test]
+#[ignore = "run by the step sealed-draw of tools/check.sh, with the sealed test shaders"]
+fn encoding_matches_the_processor() {
+    /// Fixed (test): the capacity of the records.
+    const CAPACITY: u32 = TILE_ITEMS + 100;
+    /// Fixed (test): the records the card counts.
+    const COUNTED: u32 = TILE_ITEMS + 60;
+    /// Fixed (test): the pipelines of the list.
+    const BOUND: NonZeroU32 = NonZeroU32::MIN.saturating_add(2);
+    let Some(card) = KernelCard::open() else {
+        return;
+    };
+    let mut draws = Draws::new(0x0BAD_5EED);
+    let records: Vec<u32> = (0..CAPACITY)
+        .flat_map(|_| {
+            let word = word(&mut draws);
+            [
+                word % 4,
+                (word >> 2) % 5,
+                (word >> 5) % 3,
+                word >> 8,
+                word >> 16,
+            ]
+        })
+        .collect();
+    let plan = CompactPlan::new(CAPACITY).unwrap_or_else(|error| panic!("{error}"));
+    let counted = usize::try_from(COUNTED * RECORD_WORDS).unwrap_or(0);
+    let mut expected = vec![u32::MAX; usize::try_from(plan.draw_words()).unwrap_or(0)];
+    reference::encode_args(&records[..counted], BOUND.get(), &mut expected);
+    let (_, records_case) = card.filled(&records);
+    let (draws_buffer, draws_case) = card.filled(&vec![u32::MAX; expected.len()]);
+    let (_, count_case) = card.filled(&[COUNTED]);
+    let count = ItemCount::Written {
+        buffer: count_case,
+        word: 0,
+    };
+    card.run(&mut |pass, pipelines| {
+        let pipeline = pipelines.of(Kernel::ArgsEncode);
+        let cases = (records_case, draws_case);
+        assert_eq!(
+            record_encoding(pass, pipeline, &plan, cases, count, BOUND),
+            Ok(())
+        );
+    });
+    assert!(
+        card.read(draws_buffer, plan.draw_words()) == expected,
+        "the draws of the card, each at the place of its record"
+    );
+}
+
 /// `recording_allocates_nothing_once_warm`: once a first pass took its chunks, recording a scan,
 /// a sort and a compaction into a pass allocates nothing on the thread that records (the part
 /// of an image). Fault seen failing: the block of pushed data copied into a `Vec` per dispatch.
@@ -446,8 +509,13 @@ fn recording_allocates_nothing_once_warm() {
     for _ in 0..2 {
         card.run(&mut |pass, pipelines| {
             let counted = allocation_counter::measure(|| {
-                let scanned =
-                    record_scan(pass, pipelines, &scan, &scan_buffers, ItemCount::Capacity);
+                let scanned = record_scan(
+                    pass,
+                    &pipelines.scans(),
+                    &scan,
+                    &scan_buffers,
+                    ItemCount::Capacity,
+                );
                 let sorted =
                     record_sort(pass, pipelines, &sort, &sort_buffers, ItemCount::Capacity);
                 let compacted = record_compaction(

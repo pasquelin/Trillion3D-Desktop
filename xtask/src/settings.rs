@@ -213,7 +213,7 @@ pub struct TestShadersSettings {
     /// no source.
     #[reflect(length(1..=16), path)]
     #[setting(default = SettingList::of(&[String::from("crates/t3dd_metal_bridge/tests/shaders"),
-                                          String::from("crates/t3dd_gpu_kernels/shaders"),
+                                          String::from("crates/t3dd_gpu_kernels/tests/shaders"),
                                           String::from("crates/t3dd_screen_pass/tests/shaders"),
                                           String::from("crates/t3dd_renderer/tests/shaders")]),
               machine = none,

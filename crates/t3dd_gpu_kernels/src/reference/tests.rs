@@ -40,3 +40,17 @@ fn compaction_keeps_the_records_that_draw() {
     assert_eq!(draws, [3, 1, 0, 0, 6, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(pipelines, [0, 1, 0, 0]);
 }
+
+/// The draws keep the places of their records: a record left out leaves zeros there. Fault to see
+/// failing: the kept draws moved to the first places.
+#[test]
+fn encoding_keeps_each_draw_at_the_place_of_its_record() {
+    let records = [
+        2, 3, 1, 0, 0, // pipeline past the bound
+        1, 6, 2, 3, 4, // drawn
+        1, 6, 0, 0, 0, // no instance
+    ];
+    let mut draws = [7; 16];
+    encode_args(&records, 2, &mut draws);
+    assert_eq!(draws, [0, 0, 0, 0, 6, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0]);
+}

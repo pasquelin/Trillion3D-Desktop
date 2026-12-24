@@ -51,6 +51,8 @@ t3dd_ecs = { path = "../t3dd_ecs" }
 t3dd_frame = { path = "../t3dd_frame" }
 t3dd_geometry = { path = "../t3dd_geometry" }
 t3dd_gpu = { path = "../t3dd_gpu" }
+# The prefix sum that spreads the meshlets and the encoding of the draws.
+t3dd_gpu_kernels = { path = "../t3dd_gpu_kernels" }
 # What the module says of what it could not draw.
 t3dd_journal = { path = "../t3dd_journal" }
 t3dd_math = { path = "../t3dd_math" }

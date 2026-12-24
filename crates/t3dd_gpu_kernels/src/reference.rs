@@ -100,5 +100,26 @@ pub(crate) fn compact_args(
     t3dd_base::saturated_u32(kept)
 }
 
+/// The encoding of `records` into `draws`, each at the place of its record: the words of one that is
+/// drawn, its pipeline under `bound` and its vertices and instances not zero, zeros everywhere else.
+///
+/// # Panics
+///
+/// When `draws` holds fewer slots than `records` holds records: a fault of the caller.
+pub(crate) fn encode_args(records: &[u32], bound: u32, draws: &mut [u32]) {
+    let record_words = RECORD_WORDS as usize;
+    let draw_words = DRAW_WORDS as usize;
+    let slots = draws.len() / draw_words;
+    assert!(records.len() / record_words <= slots, "a slot per record");
+    draws.fill(0);
+    let places = draws.chunks_exact_mut(draw_words);
+    for (record, place) in records.chunks_exact(record_words).zip(places) {
+        let (pipeline, draw) = (record[0], &record[1..]);
+        if pipeline < bound && draw[0] != 0 && draw[1] != 0 {
+            place.copy_from_slice(draw);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

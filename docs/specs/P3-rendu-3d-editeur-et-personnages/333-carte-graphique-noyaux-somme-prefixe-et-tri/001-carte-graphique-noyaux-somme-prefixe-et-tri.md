@@ -71,6 +71,28 @@ Source : `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/01
     n'embarque aucun octet. Tant que `shader-build-L1` n'est pas fait, seul le sceau des shaders
     d'essai (`dev.test_shaders.generate`) compile `shaders/kernels.slang`, pour les essais.
 
+**Précision de réalisation (`rendu-L2`, 2026-12-24) : les recettes et l'encodage à sa place.**
+
+11. **La crate porte ses recettes.** `shaders/manifest.toml` déclare une recette par noyau,
+    `gpu_kernels.<fonction>`, et la structure partagée `KernelPush`. `shader_build.bindings.generate`
+    en tire `src/shaders/generated.rs`. `Kernel::recipe` donne la recette d'un noyau.
+12. **Qui enregistre un noyau demande sa recette au module `shader`**, avec les siennes. La somme
+    préfixe n'a besoin que de ses trois pipelines : `ScanPipelines`.
+13. **Le bloc de données poussées compte vingt mots** (80 octets), dont trois en réserve : un bloc de
+    constantes se range par quatre mots. La source lit les tampons par `t3dd_binding.slang`, comme
+    tout shader du moteur.
+14. **Un huitième noyau, `args_encode`.** Il écrit chaque enregistrement neutre comme le dessin de sa
+    propre place, et des zéros pour celui qui ne se dessine pas. Le processeur dessine alors
+    toujours les mêmes places, chacune avec son pipeline. La compaction, elle, change les places :
+    elle demande un dessin indirect à compte et un pipeline par case.
+15. **Les essais sur la carte** compilent `tests/shaders/kernels.slang`, qui inclut la source du moteur.
+    Le défaut de `dev.test_shaders.sources` nomme ce dossier.
+
+| Essai ajouté | Ce qu'il prouve | Défaut à voir en échec |
+|--------------|-----------------|------------------------|
+| `encoding_matches_the_processor` | chaque dessin est à la place de son enregistrement, des zéros ailleurs | un enregistrement qui ne dessine rien laissé avec les mots d'une image d'avant |
+| `encoding_keeps_each_draw_at_the_place_of_its_record` | la référence sur le processeur, sur un cas écrit à la main | les dessins gardés rangés aux premières places |
+
 ## Essais du lot
 
 | Essai | Ce qu'il prouve | Défaut vu en échec |

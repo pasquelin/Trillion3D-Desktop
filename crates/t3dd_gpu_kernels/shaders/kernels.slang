@@ -2,16 +2,16 @@
 // 010-carte-graphique/009-gpu-lectures-gpu-vers-processeur-ex.md §3.15; spec
 // docs/specs/P3-rendu-3d-editeur-et-personnages/333-carte-graphique-noyaux-somme-prefixe-et-tri):
 // the exclusive prefix sum, plain or segmented, the stable radix sort of keys with their values,
-// and the compaction of indirect draw arguments with the zeros of the slots it leaves.
+// the compaction of indirect draw arguments with the zeros of the slots it leaves, and their encoding
+// each at its own place.
 //
 // No kernel waits on another group: every prefix sum is reduce-then-scan, three dispatches with a
 // cut between them, so that a kernel is correct on a GPU that gives no forward-progress guarantee
 // between groups (Metal, Mali, Adreno, the web). Every group reads its tile into the memory of the
 // group first, so that the loads and the stores of the buffers are coalesced.
 //
-// Binding: the buffer of the identifiers of the resources at binding 0 holds, for a view of a
-// buffer, its address on the GPU; the block of push data at binding 2 names the cases and gives the
-// words (`KernelPush`, mirrored by `src/format.rs`).
+// Binding: that of the engine, `t3dd_binding.slang`: the block of push data names the cases of the
+// buffers and gives the words (`KernelPush`, mirrored by `src/shaders/generated.rs`).
 
 // Fixed (format): the threads of a group; one radix bin per thread in the sort.
 static const uint GROUP_THREADS = 256;
@@ -40,6 +40,28 @@ static const uint SPINE_WORDS_PER_TILE = 2;
 static const uint INDEX_BITS = 16;
 static const uint INDEX_MASK = (1 << INDEX_BITS) - 1;
 
+// The block of push data of every kernel, each reading its own words. A case is the place of a view
+// of a buffer in the resource table; NO_CASE names none.
+//   source:                  the buffer read: the items of a scan, the keys of a pass of the sort,
+//                            the records of a compaction or of an encoding.
+//   target:                  the buffer written: the sums of a scan, the counts or the keys of a
+//                            pass of the sort, the draws.
+//   spine:                   the spine of a scan, two words per tile and the total; the scanned
+//                            table of the counts in the scatter of the sort.
+//   count, count_word:       the buffer of the count of items the GPU wrote and its word there, or
+//                            NO_CASE: the capacity is read.
+//   source_values, target_values: the values the sort carries with its keys, or NO_CASE; where the
+//                            compaction writes the pipeline of each draw, or NO_CASE.
+//   heads:                   the starts of the segments of a scan, one word per item, not zero at a
+//                            start, or NO_CASE; the marks, then the places, of a compaction.
+//   capacity, tiles, grid_x: the items the buffers hold room for, the tiles of them, the groups along
+//                            the first axis of the grid of tiles.
+//   shift, digit_mask:       the shift of the digit a pass of the sort reads, and its bits under those
+//                            of its keys.
+//   bound:                   the pipelines of the list of the draws: a record whose pipeline is at or
+//                            past it is never drawn.
+//   written_count, written_count_word: where the compaction writes its count of draws.
+//   options:                 the options of a compaction: OPTION_ZERO_TAIL.
 struct KernelPush
 {
     uint source;
@@ -59,13 +81,13 @@ struct KernelPush
     uint options;
     uint grid_x;
     uint digit_mask;
+    uint reserved0;
+    uint reserved1;
+    uint reserved2;
 };
 
-[[vk::binding(0, 0)]]
-StructuredBuffer<uint64_t> resources : register(t0);
-
-[[vk::binding(2, 0)]]
-ConstantBuffer<KernelPush> push : register(b2);
+#define T3DD_PUSH_BLOCK KernelPush
+#include "t3dd_binding.slang"
 
 // The memory of a group, one array that every kernel lays out alike, so that no kernel holds the
 // arrays of another (the code Slang writes for Metal declares every array of the module in each
@@ -81,9 +103,22 @@ static const uint BINS = SORT_ENTRIES + 2 * TILE_ITEMS;
 static const uint GROUP_WORDS = BINS + RADIX_BINS;
 groupshared uint group_words[GROUP_WORDS];
 
-uint* buffer_of(uint case_index)
+// The words of a buffer, by its case.
+struct Words
 {
-    return (uint*)(resources[case_index]);
+    uint buffer;
+
+    __subscript(uint at) -> uint
+    {
+        get { return read_element<uint>(buffer, at); }
+        [nonmutating] set { write_element<uint>(buffer, at, newValue); }
+    }
+};
+
+Words buffer_of(uint case_index)
+{
+    Words words = { case_index };
+    return words;
 }
 
 // The items the kernel reads: the count the GPU wrote, bounded by the capacity; the capacity when no
@@ -151,7 +186,7 @@ void group_scan(uint thread, uint flag, uint value, out uint before_flag, out ui
 // start of a segment where no buffer of starts is named.
 void load_tile(uint thread, uint tile, uint items)
 {
-    uint* source = buffer_of(push.source);
+    Words source = buffer_of(push.source);
     uint base = tile * TILE_ITEMS;
     for (uint k = 0; k < ITEMS_PER_THREAD; k++)
     {
@@ -210,7 +245,7 @@ void scan_reduce(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     group_scan(thread, flag, value, before_flag, before_value, total_flag, total_value);
     if (thread == 0)
     {
-        uint* spine = buffer_of(push.spine);
+        Words spine = buffer_of(push.spine);
         spine[SPINE_WORDS_PER_TILE * tile] = total_flag;
         spine[SPINE_WORDS_PER_TILE * tile + 1] = total_value;
     }
@@ -224,7 +259,7 @@ void scan_reduce(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 [numthreads(GROUP_THREADS, 1, 1)]
 void scan_spine(uint thread : SV_GroupIndex)
 {
-    uint* spine = buffer_of(push.spine);
+    Words spine = buffer_of(push.spine);
     uint carry_flag = 0;
     uint carry_value = 0;
     for (uint first = 0; first < push.tiles; first += GROUP_THREADS)
@@ -293,7 +328,7 @@ void scan_downsweep(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         group_words[TILE_VALUES + local] = written;
     }
     GroupMemoryBarrierWithGroupSync();
-    uint* target = buffer_of(push.target);
+    Words target = buffer_of(push.target);
     uint base = tile * TILE_ITEMS;
     for (uint k = 0; k < ITEMS_PER_THREAD; k++)
     {
@@ -327,7 +362,7 @@ void sort_count(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     group_words[BINS + thread] = 0;
     GroupMemoryBarrierWithGroupSync();
     uint items = item_count();
-    uint* source = buffer_of(push.source);
+    Words source = buffer_of(push.source);
     uint base = tile * TILE_ITEMS;
     for (uint k = 0; k < ITEMS_PER_THREAD; k++)
     {
@@ -338,7 +373,8 @@ void sort_count(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         }
     }
     GroupMemoryBarrierWithGroupSync();
-    buffer_of(push.target)[thread * push.tiles + tile] = group_words[BINS + thread];
+    Words counts = buffer_of(push.target);
+    counts[thread * push.tiles + tile] = group_words[BINS + thread];
 }
 
 // Third dispatch of a pass of the sort, after the scan of the table (`push.spine` names the table
@@ -354,7 +390,7 @@ void sort_scatter(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         return;
     }
     uint items = item_count();
-    uint* source = buffer_of(push.source);
+    Words source = buffer_of(push.source);
     uint base = tile * TILE_ITEMS;
     uint valid = items > base ? min(items - base, TILE_ITEMS) : 0;
     group_words[BINS + thread] = 0;
@@ -414,8 +450,8 @@ void sort_scatter(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     GroupMemoryBarrierWithGroupSync();
     group_words[BINS + thread] = start;
     GroupMemoryBarrierWithGroupSync();
-    uint* table = buffer_of(push.spine);
-    uint* target = buffer_of(push.target);
+    Words table = buffer_of(push.spine);
+    Words target = buffer_of(push.target);
     for (uint k = 0; k < ITEMS_PER_THREAD; k++)
     {
         uint sorted = k * GROUP_THREADS + thread;
@@ -428,7 +464,8 @@ void sort_scatter(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
             target[place] = source[base + local];
             if (push.source_values != NO_CASE)
             {
-                buffer_of(push.target_values)[place] = buffer_of(push.source_values)[base + local];
+                Words values = buffer_of(push.target_values);
+                values[place] = buffer_of(push.source_values)[base + local];
             }
         }
     }
@@ -436,7 +473,7 @@ void sort_scatter(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
 
 // Whether the record `index` of the source draws something with a pipeline of the list: a pipeline
 // at or past the bound is never drawn, and its record is left out.
-bool record_kept(uint* records, uint index)
+bool record_kept(Words records, uint index)
 {
     uint at = index * RECORD_WORDS;
     return records[at] < push.bound && records[at + 1] != 0 && records[at + 2] != 0;
@@ -454,8 +491,8 @@ void args_mark(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         return;
     }
     uint items = item_count();
-    uint* records = buffer_of(push.source);
-    uint* marks = buffer_of(push.heads);
+    Words records = buffer_of(push.source);
+    Words marks = buffer_of(push.heads);
     uint base = tile * TILE_ITEMS;
     for (uint k = 0; k < ITEMS_PER_THREAD; k++)
     {
@@ -481,13 +518,15 @@ void args_scatter(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         return;
     }
     uint items = item_count();
-    uint* records = buffer_of(push.source);
-    uint* places = buffer_of(push.heads);
-    uint* target = buffer_of(push.target);
+    Words records = buffer_of(push.source);
+    Words places = buffer_of(push.heads);
+    Words target = buffer_of(push.target);
+    Words pipelines = buffer_of(push.target_values);
     uint kept = buffer_of(push.spine)[SPINE_WORDS_PER_TILE * push.tiles];
     if (tile == 0 && thread == 0)
     {
-        buffer_of(push.written_count)[push.written_count_word] = kept;
+        Words written = buffer_of(push.written_count);
+        written[push.written_count_word] = kept;
     }
     uint base = tile * TILE_ITEMS;
     for (uint k = 0; k < ITEMS_PER_THREAD; k++)
@@ -502,7 +541,7 @@ void args_scatter(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
             }
             if (push.target_values != NO_CASE)
             {
-                buffer_of(push.target_values)[place] = records[at * RECORD_WORDS];
+                pipelines[place] = records[at * RECORD_WORDS];
             }
         }
         if ((push.options & OPTION_ZERO_TAIL) != 0 && at >= kept && at < push.capacity)
@@ -513,7 +552,37 @@ void args_scatter(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
             }
             if (push.target_values != NO_CASE)
             {
-                buffer_of(push.target_values)[at] = 0;
+                pipelines[at] = 0;
+            }
+        }
+    }
+}
+
+// The one dispatch of an encoding: each record written as the draw of its own place, so that the
+// processor draws each place with the pipeline it knows; zeros, which draw nothing, for a record that
+// is not drawn and in every slot past the records.
+[shader("compute")]
+[numthreads(GROUP_THREADS, 1, 1)]
+void args_encode(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
+{
+    uint tile = tile_of(group);
+    if (tile >= push.tiles)
+    {
+        return;
+    }
+    uint items = item_count();
+    Words records = buffer_of(push.source);
+    Words target = buffer_of(push.target);
+    uint base = tile * TILE_ITEMS;
+    for (uint k = 0; k < ITEMS_PER_THREAD; k++)
+    {
+        uint at = base + k * GROUP_THREADS + thread;
+        if (at < push.capacity)
+        {
+            bool drawn = at < items && record_kept(records, at);
+            for (uint w = 0; w < DRAW_WORDS; w++)
+            {
+                target[at * DRAW_WORDS + w] = drawn ? records[at * RECORD_WORDS + 1 + w] : 0;
             }
         }
     }

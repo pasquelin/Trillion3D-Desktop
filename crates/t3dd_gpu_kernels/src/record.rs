@@ -7,10 +7,12 @@
 //! the capacity, and each group past the count does nothing, so that the processor never waits
 //! for the card to know it.
 
-use t3dd_gpu::{AccessMask, BindIndex, GROUP_AXES, GpuError, PassRecorder, StageMask, SyncCut};
+use t3dd_gpu::{
+    AccessMask, BindIndex, GROUP_AXES, GpuError, PassRecorder, PipelineId, StageMask, SyncCut,
+};
 
 use crate::format::{KernelPush, NO_CASE, OPTION_ZERO_TAIL, RADIX_BITS};
-use crate::kernel::{Kernel, KernelPipelines};
+use crate::kernel::{Kernel, KernelPipelines, ScanPipelines};
 use crate::plan::{CompactPlan, ScanPlan, SortPlan};
 
 /// The writes of one dispatch made visible to the reads and the writes of the next.
@@ -143,15 +145,14 @@ const fn tiled_push(plan: &ScanPlan, count: ItemCount) -> KernelPush {
     }
 }
 
-/// `kernel` with `push`, over `groups`.
+/// The kernel of `pipeline` with `push`, over `groups`.
 fn dispatch(
     pass: &mut PassRecorder<'_>,
-    pipelines: &KernelPipelines,
-    kernel: Kernel,
+    pipeline: PipelineId,
     push: &KernelPush,
     groups: [u32; GROUP_AXES],
 ) -> Result<(), GpuError> {
-    pass.set_pipeline(pipelines.of(kernel))?;
+    pass.set_pipeline(pipeline)?;
     pass.push_data(push.bytes())?;
     pass.dispatch(groups);
     Ok(())
@@ -168,7 +169,7 @@ fn dispatch(
 /// drops the pass.
 pub fn record_scan(
     pass: &mut PassRecorder<'_>,
-    pipelines: &KernelPipelines,
+    pipelines: &ScanPipelines,
     plan: &ScanPlan,
     buffers: &ScanBuffers,
     count: ItemCount,
@@ -181,11 +182,11 @@ pub fn record_scan(
         ..tiled_push(plan, count)
     };
     let groups = plan.grid().groups();
-    dispatch(pass, pipelines, Kernel::ScanReduce, &push, groups)?;
+    dispatch(pass, pipelines.reduce, &push, groups)?;
     pass.cuts(&[BETWEEN_DISPATCHES]);
-    dispatch(pass, pipelines, Kernel::ScanSpine, &push, ONE_GROUP)?;
+    dispatch(pass, pipelines.spine, &push, ONE_GROUP)?;
     pass.cuts(&[BETWEEN_DISPATCHES]);
-    dispatch(pass, pipelines, Kernel::ScanDownsweep, &push, groups)
+    dispatch(pass, pipelines.downsweep, &push, groups)
 }
 
 /// Records the stable radix sort `plan` describes, of the keys `count` says, in
@@ -227,9 +228,15 @@ pub fn record_sort(
             digit_mask,
             ..tiled
         };
-        dispatch(pass, pipelines, Kernel::SortCount, &counted, groups)?;
+        dispatch(pass, pipelines.of(Kernel::SortCount), &counted, groups)?;
         pass.cuts(&[BETWEEN_DISPATCHES]);
-        record_scan(pass, pipelines, &table, &table_buffers, ItemCount::Capacity)?;
+        record_scan(
+            pass,
+            &pipelines.scans(),
+            &table,
+            &table_buffers,
+            ItemCount::Capacity,
+        )?;
         pass.cuts(&[BETWEEN_DISPATCHES]);
         let (source_values, target_values) = buffers
             .values
@@ -244,7 +251,7 @@ pub fn record_sort(
             digit_mask,
             ..tiled
         };
-        dispatch(pass, pipelines, Kernel::SortScatter, &scattered, groups)?;
+        dispatch(pass, pipelines.of(Kernel::SortScatter), &scattered, groups)?;
         from = to;
     }
     Ok(if from == 0 {
@@ -279,7 +286,7 @@ pub fn record_compaction(
         bound: rule.bound.get(),
         ..tiled
     };
-    dispatch(pass, pipelines, Kernel::ArgsMark, &marked, groups)?;
+    dispatch(pass, pipelines.of(Kernel::ArgsMark), &marked, groups)?;
     pass.cuts(&[BETWEEN_DISPATCHES]);
     let places = ScanBuffers {
         source: buffers.marks,
@@ -287,7 +294,7 @@ pub fn record_compaction(
         spine: buffers.spine,
         heads: None,
     };
-    record_scan(pass, pipelines, &marks, &places, count)?;
+    record_scan(pass, &pipelines.scans(), &marks, &places, count)?;
     pass.cuts(&[BETWEEN_DISPATCHES]);
     let scattered = KernelPush {
         source: buffers.records.0,
@@ -301,7 +308,33 @@ pub fn record_compaction(
         options: if rule.zero_tail { OPTION_ZERO_TAIL } else { 0 },
         ..tiled
     };
-    dispatch(pass, pipelines, Kernel::ArgsScatter, &scattered, groups)
+    dispatch(pass, pipelines.of(Kernel::ArgsScatter), &scattered, groups)
+}
+
+/// Records the encoding of the records `count` says, at most the capacity of `plan`, from the case
+/// `records` into the case `draws` ([`CompactPlan::draw_words`] words): the draw of each at its own
+/// place, zeros for a record whose pipeline is at or past `bound`, for one that draws nothing and past
+/// the count. One dispatch, by `pipeline`, that of [`Kernel::ArgsEncode`].
+///
+/// # Errors
+///
+/// As [`record_scan`].
+pub fn record_encoding(
+    pass: &mut PassRecorder<'_>,
+    pipeline: PipelineId,
+    plan: &CompactPlan,
+    (records, draws): (BindIndex, BindIndex),
+    count: ItemCount,
+    bound: core::num::NonZeroU32,
+) -> Result<(), GpuError> {
+    let marks = plan.marks();
+    let push = KernelPush {
+        source: records.0,
+        target: draws.0,
+        bound: bound.get(),
+        ..tiled_push(&marks, count)
+    };
+    dispatch(pass, pipeline, &push, marks.grid().groups())
 }
 
 #[cfg(test)]
