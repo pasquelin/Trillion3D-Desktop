@@ -20,7 +20,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, code_files, literal_at, without_items};
 use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, TrackId};
 use t3dd_command::test_support::{
-    Heard, KeptAnswers, answer_json, envelope_json, interface_person,
+    Heard, KeptAnswers, answer_json, envelope_json, interface_person, interface_person_numbered,
 };
 use t3dd_command::{CallRequest, CallTicket, Grants, Registry};
 use t3dd_module::{
@@ -4786,12 +4786,18 @@ fn trimmed(registry: &Registry, args: &str) -> Result<serde_json::Value, String>
     final_answer(registry, MemoryTrimCommand::NAME, args, false, &mut || ())
 }
 
-/// Asks `memory.trim` with `args` and does not wait: the invocation of the call.
-fn trim_not_awaited(registry: &Registry, args: &str) -> t3dd_command::InvocationId {
-    invocation_of(registry.call(
-        &mut interface_person(),
-        CallRequest::json(MemoryTrimCommand::NAME, args),
-    ))
+/// Fixed (test): the number of the person at the interface who asks the trims a test does not wait
+/// for: beside `interface_person`, whose calls — `engine.stop` too — would bear the same numbers.
+const TRIM_ASKER: u32 = 2;
+
+/// Asks `memory.trim` with `args` as `asker` and does not wait: the invocation of the call. One
+/// `asker` for the calls of a test, so that each bears its own number.
+fn trim_not_awaited(
+    registry: &Registry,
+    asker: &mut t3dd_command::CallSource,
+    args: &str,
+) -> t3dd_command::InvocationId {
+    invocation_of(registry.call(asker, CallRequest::json(MemoryTrimCommand::NAME, args)))
 }
 
 /// Simulates the pressure `level`, the main track asleep first, and waits for the answer.
@@ -4888,7 +4894,8 @@ fn memory_trim_over_several_lots_counts_each_owner_once() {
 #[test]
 fn two_trims_asked_together_each_get_their_own_answer() {
     with_hoarders(&[], |lent| {
-        let ask = |args: &str| trim_not_awaited(lent, args);
+        let mut asker = interface_person_numbered(TRIM_ASKER);
+        let mut ask = |args: &str| trim_not_awaited(lent, &mut asker, args);
         let asked = [
             ("pools", ask(r#"{"scope": "pools"}"#)),
             ("buffers", ask(r#"{"scope": "buffers"}"#)),
@@ -4940,7 +4947,7 @@ fn a_trim_asked_before_the_stop_is_answered() {
     let (asked, _run, engine) = run_driven(engine, lent, |lent| {
         wait_until(lent, "the main track falls asleep", main_track_asleep)?;
         let mut heard = Heard::sorted_by_the_host(lent, &["memory.trimmed"])?;
-        let invocation = trim_not_awaited(lent, "{}");
+        let invocation = trim_not_awaited(lent, &mut interface_person_numbered(TRIM_ASKER), "{}");
         wait_until(lent, "the trim is served", |lent| {
             !heard.since(lent, 1).is_empty()
         })?;
@@ -5107,6 +5114,14 @@ fn pressure_simulate_is_fact_simulate() {
                 &mut || (),
             )
         };
+        // Simulating the level read changes no fact, yet holds the pressure: said done.
+        let facts = format!(r#"{{"facts":[{{"name":"memory.pressure","value":"{read}"}}]}}"#);
+        for status in ["done", "unchanged"] {
+            let said = final_answer(lent, FactSimulateCommand::NAME, &facts, false, &mut || ())?;
+            assert_eq!(said["status"], status, "{said}");
+        }
+        assert_eq!(pressure_said(lent), (read.clone(), read.clone()));
+        let _back = simulate(r#"{"level": "none"}"#)?;
         let critical = (String::from("critical"), String::from("critical"));
         let said = simulate(r#"{"level": "critical"}"#)?;
         assert_eq!(said["result"]["previous"], "none", "{said}");
@@ -5126,15 +5141,7 @@ fn pressure_simulate_is_fact_simulate() {
         let said = simulate(r#"{"level": "critical"}"#)?;
         assert_eq!(said["result"]["previous"], "warning", "{said}");
         let _back = simulate(r#"{"level": "none"}"#)?;
-        assert_eq!(pressure_said(lent), (read.clone(), String::new()));
-        // Simulating the level read changes no fact, yet holds the pressure: said done.
-        let facts = format!(r#"{{"facts":[{{"name":"memory.pressure","value":"{read}"}}]}}"#);
-        for status in ["done", "unchanged"] {
-            let said = final_answer(lent, FactSimulateCommand::NAME, &facts, false, &mut || ())?;
-            assert_eq!(said["status"], status, "{said}");
-        }
-        assert_eq!(pressure_said(lent), (read.clone(), read));
-        let _back = simulate(r#"{"level": "none"}"#)?;
+        assert_eq!(pressure_said(lent), (read, String::new()));
         let refused = simulate("{}")?;
         assert_eq!(
             refused["error"]["code"], "command.invalid_arguments",
