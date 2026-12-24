@@ -204,6 +204,9 @@ pub struct PresentShared {
     /// The reads of the list of the displays `Life::pose_periods` made, for the tests.
     #[cfg(test)]
     pub(crate) display_reads: AtomicU64,
+    /// For the tests: whether the module finds no device, as once the one of `gpu` went.
+    #[cfg(test)]
+    pub(crate) device_gone: AtomicBool,
 }
 
 impl PresentShared {
@@ -224,6 +227,8 @@ impl PresentShared {
             followers: Arc::new(Followers::default()),
             #[cfg(test)]
             display_reads: AtomicU64::new(0),
+            #[cfg(test)]
+            device_gone: AtomicBool::new(false),
         }
     }
 
@@ -882,6 +887,8 @@ impl Life {
             self.layer_images(),
         );
         let device = t3dd_gpu::module_device(ctx.world);
+        #[cfg(test)]
+        let device = device.filter(|_| !self.shared.device_gone.load(Ordering::Relaxed));
         // The module is required: its state is there for as long as this one is served.
         let Ok(mut state) = ctx.world.resource_mut::<RenderGraphState>() else {
             return;

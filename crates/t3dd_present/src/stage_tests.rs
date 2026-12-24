@@ -1645,6 +1645,41 @@ fn an_unwatched_device_stops_the_outputs_without_a_loop() {
     }
 }
 
+/// `a_device_gone_closes_the_outputs_and_the_next_opens_them` (P1.7): the device of the module `gpu`
+/// gone, the stage of the window goes and its output of the graph is closed, the window kept; a
+/// device there again, another output of the graph is opened on it, whose form draws. Fault: the
+/// change of device not followed (the stage and the output of the device gone kept).
+#[test]
+fn a_device_gone_closes_the_outputs_and_the_next_opens_them() {
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.proved(window), "{}", bench.status());
+    let first = bench
+        .graph_of(window)
+        .unwrap_or_else(|| panic!("an output of the graph"));
+    let module = bench.present_shared();
+    module.device_gone.store(true, Ordering::Relaxed);
+    module.ask_service_for_tests();
+    assert!(
+        bench.until(|bench| !bench.has_stage(window) && bench.graph_of(window).is_none()),
+        "the stage and the output of the graph let go: {}",
+        bench.status()
+    );
+    let held = bench.with_graphs(|graphs| graphs.output_facts(first));
+    assert!(held.is_none(), "the output of the graph closed");
+    assert!(
+        bench.client.window(window).is_ok_and(|view| view.created),
+        "the window kept"
+    );
+    module.device_gone.store(false, Ordering::Relaxed);
+    module.ask_service_for_tests();
+    assert!(bench.proved(window), "drawn again: {}", bench.status());
+    let again = bench.graph_of(window);
+    assert!(again.is_some() && again != Some(first), "opened again");
+    let shared = bench.shared_of(window);
+    assert!(bench.presents_more(window, &shared, 1), "presented again");
+}
+
 /// `present` switched off costs nothing: no output, no thread of presentation, no surface; the
 /// window stays. No fault of `present` reaches it: off, nothing of the module runs; the test
 /// holds the contract of the host (no state of the module, no surface on the window).
@@ -1987,6 +2022,52 @@ fn the_period_follows_the_cadence_of_the_display() {
         "the period of the new cadence: {:?}",
         shared.period()
     );
+    bench.assert_presents_on(window, &shared, stage);
+}
+
+/// Fixed (test): a cadence whose images of `render_graph.stats.history_ms` pass
+/// `render_graph.stats.history_images`, at their defaults.
+const RING_HZ: u32 = 240;
+
+/// `the_period_of_the_display_sizes_the_ring_of_the_times` (P1.7, R5.8): the display of the window
+/// takes a faster cadence; `present` says its period to the graph of rendering, whose ring of the
+/// times covers `render_graph.stats.history_ms` at it, nothing compiled and the same stage. Fault:
+/// the period never given to the graph (the ring at its least for ever).
+#[test]
+fn the_period_of_the_display_sizes_the_ring_of_the_times() {
+    let stats = t3dd_render_graph::settings::RenderGraphStatsSettings::default();
+    let mut bench = Bench::new(true);
+    let window = bench.window();
+    assert!(bench.proved(window), "{}", bench.status());
+    let stage = bench.stage_added(window);
+    let posted = bench.graph_facts(window).compilations_posted;
+    assert_eq!(
+        bench.form_of(window).timing_images(),
+        stats.history_images,
+        "the least, at the cadence of the tests"
+    );
+    let faster = t3dd_platform::DisplayInfo {
+        nominal: Some(Rate::whole(RING_HZ)),
+        ..one_display()
+    };
+    bench
+        .events
+        .send(OwnedEvent::Displays(vec![faster]))
+        .unwrap_or_else(|error| panic!("the displays said: {error}"));
+    let history = NanoDuration::from_millis(u64::from(stats.history_ms)).0;
+    let images = u32::try_from(history.div_ceil(period_at(RING_HZ).0)).unwrap_or(u32::MAX);
+    assert!(images > stats.history_images, "past the least");
+    assert!(
+        bench.until(|bench| bench.form_of(window).timing_images() == images),
+        "a ring of {images} images: {}",
+        bench.form_of(window).timing_images()
+    );
+    assert_eq!(
+        bench.graph_facts(window).compilations_posted,
+        posted,
+        "nothing compiled"
+    );
+    let shared = bench.shared_of(window);
     bench.assert_presents_on(window, &shared, stage);
 }
 

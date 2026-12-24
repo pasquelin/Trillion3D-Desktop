@@ -582,8 +582,9 @@ impl OutputImage {
         self.number
     }
 
-    /// The images the ring of its times was asked to hold.
-    pub(crate) fn timing_images(&self) -> u32 {
+    /// The images the ring of its times was asked to hold: the period of the fastest output sizes it
+    /// (`RenderGraphs::set_period`).
+    pub fn timing_images(&self) -> u32 {
         self.timing_images
     }
 
