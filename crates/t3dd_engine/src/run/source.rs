@@ -3934,6 +3934,45 @@ mod tests {
         }
     }
 
+    /// A trim no lot serves is answered as lost, never carried for good; one asked past the most
+    /// that wait is refused, and moves no number of the arenas.
+    #[test]
+    fn a_trim_never_served_is_lost_and_one_too_many_is_refused() {
+        let mut harness = harness();
+        harness.services.main = Some(TrackId::MAIN);
+        let commands = Arc::clone(&harness.sink.commands);
+        let asks = t3dd_command::published::<Arc<TrimAsks>>(&commands)
+            .unwrap_or_else(|| panic!("the trims are published"));
+        let _ticket = asks
+            .ask(&commands, t3dd_alloc::TrimScope::Buffers, None)
+            .unwrap_or_else(|refused| panic!("the trim is asked: {refused}"));
+        for _ in 0..TRIM_LOTS_LOST {
+            assert!(
+                harness
+                    .services
+                    .pending(TrackId::MAIN)
+                    .contains(ServiceDemand::TRIM)
+            );
+            let bundle = harness.services.take(TrackId::MAIN, ServiceDemand::TRIM);
+            assert!(bundle.trim.is_some());
+            harness.services.give_back(bundle);
+        }
+        assert!(
+            !harness
+                .services
+                .pending(TrackId::MAIN)
+                .contains(ServiceDemand::TRIM),
+            "the trim lost is carried again"
+        );
+
+        let ask = || asks.ask(&commands, t3dd_alloc::TrimScope::All, None);
+        let mut before = t3dd_alloc::trim_requested_epoch();
+        while ask().is_ok() {
+            before = t3dd_alloc::trim_requested_epoch();
+        }
+        assert_eq!(t3dd_alloc::trim_requested_epoch(), before);
+    }
+
     /// The topic `name` of `commands`, and what hears it: the events the host numbers.
     fn heard_by_the_host(
         commands: &t3dd_command::Registry,
