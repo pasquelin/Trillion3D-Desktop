@@ -1653,6 +1653,7 @@ fn an_unwatched_device_stops_the_outputs_without_a_loop() {
 fn a_device_gone_closes_the_outputs_and_the_next_opens_them() {
     let mut bench = Bench::new(true);
     let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
     assert!(bench.proved(window), "{}", bench.status());
     let first = bench
         .graph_of(window)
@@ -2038,6 +2039,7 @@ fn the_period_of_the_display_sizes_the_ring_of_the_times() {
     let stats = t3dd_render_graph::settings::RenderGraphStatsSettings::default();
     let mut bench = Bench::new(true);
     let window = bench.window();
+    assert!(bench.presented(window, 1), "an image presented");
     assert!(bench.proved(window), "{}", bench.status());
     let stage = bench.stage_added(window);
     let posted = bench.graph_facts(window).compilations_posted;
