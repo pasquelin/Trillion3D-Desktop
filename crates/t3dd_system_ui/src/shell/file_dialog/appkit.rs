@@ -7,11 +7,14 @@ use std::path::{Path, PathBuf};
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSModalResponseOK, NSOpenPanel, NSSavePanel};
+use objc2_app_kit::{
+    NSModalResponse, NSModalResponseCancel, NSModalResponseOK, NSOpenPanel, NSSavePanel,
+};
 use objc2_foundation::{NSArray, NSString, NSURL};
 use objc2_uniform_type_identifiers::UTType;
 use t3dd_metal_bridge::{SheetEnded, SystemBox};
 
+use crate::asked::AnswerOrigin;
 use crate::file_dialog::{FileDialogKind, FileDialogRequest, FileFilter};
 use crate::shell::appkit::AppKitBox;
 use crate::shell::sheet::Chosen;
@@ -74,14 +77,42 @@ fn chosen_in(panel: &NSSavePanel) -> Vec<PathBuf> {
     }
 }
 
+/// Who ended a box with `code`: its two buttons are of the person, any other end is of the system.
+fn origin_of(code: NSModalResponse) -> AnswerOrigin {
+    if code == NSModalResponseOK || code == NSModalResponseCancel {
+        AnswerOrigin::Person
+    } else {
+        AnswerOrigin::System
+    }
+}
+
 impl AppKitBox for FileDialogRequest {
     fn made_for(&self, main: MainThreadMarker, chosen: Chosen<Self>) -> (SystemBox, SheetEnded) {
         let panel = made(self, main);
         // AppKit lets the block go once it is called, and the box it holds with it.
         let read = panel.clone();
         let ended = Box::new(move |code| {
-            chosen((code == NSModalResponseOK).then(|| chosen_in(&read)));
+            let choice = (code == NSModalResponseOK).then(|| chosen_in(&read));
+            chosen(choice, origin_of(code));
         });
         (SystemBox::Files(panel), ended)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use objc2_app_kit::{NSModalResponseAbort, NSModalResponseStop};
+
+    use super::*;
+
+    /// A box the system takes away is never said given up by the person.
+    #[test]
+    fn a_box_of_files_taken_away_is_said_ended_by_the_system() {
+        for code in [NSModalResponseOK, NSModalResponseCancel] {
+            assert_eq!(origin_of(code), AnswerOrigin::Person, "{code}");
+        }
+        for code in [NSModalResponseAbort, NSModalResponseStop] {
+            assert_eq!(origin_of(code), AnswerOrigin::System, "{code}");
+        }
     }
 }

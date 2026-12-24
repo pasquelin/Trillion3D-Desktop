@@ -124,7 +124,7 @@ impl Tried {
     fn press(&self, button: u32) {
         let system = self.system.0.borrow();
         let (_, pressed) = system.shown.first().unwrap_or_else(|| panic!("an alert"));
-        pressed(Some(button));
+        pressed(Some(button), AlertOrigin::Person);
     }
 
     fn state(&self, request: u64) -> Option<AlertState> {

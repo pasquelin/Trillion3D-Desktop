@@ -40,8 +40,9 @@ pub(crate) enum Opening {
     Absent,
 }
 
-/// What receives the choice of a person; none when the person gave up.
-pub(crate) type Chosen<R> = Box<dyn Fn(Option<<R as Asked>::Choice>)>;
+/// What receives the end of a box: the choice, none without one, and who ended it. Always called, or the
+/// box would wait for ever.
+pub(crate) type Chosen<R> = Box<dyn Fn(Option<<R as Asked>::Choice>, AnswerOrigin)>;
 
 /// The calls to the system for the boxes of one kind, on the main thread.
 pub(crate) trait SheetsBridge<R: Asked> {
@@ -105,8 +106,8 @@ impl<R: Shown> SheetsLine<R> {
                 Opening::Busy
             } else {
                 let (asked, request) = (Arc::clone(&self.asked), kept.request);
-                let chosen = Box::new(move |choice| {
-                    asked.answer(request, choice, AnswerOrigin::Person);
+                let chosen = Box::new(move |choice, origin| {
+                    asked.answer(request, choice, origin);
                 });
                 self.bridge.open(request, window, &kept.asked, chosen)
             };

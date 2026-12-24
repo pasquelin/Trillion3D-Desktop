@@ -122,8 +122,8 @@ fn file_dialog_never_blocks_the_main_loop() {
     ];
     let choose = system.shown.borrow();
     let choose = choose.as_ref().unwrap_or_else(|| panic!("a box"));
-    choose(Some(paths.clone()));
-    choose(None);
+    choose(Some(paths.clone()), AnswerOrigin::Person);
+    choose(None, AnswerOrigin::System);
     let answer = FileDialogAnswer {
         paths,
         origin: AnswerOrigin::Person,

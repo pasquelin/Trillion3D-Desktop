@@ -7,6 +7,7 @@ use objc2_foundation::{NSString, ns_string};
 use t3dd_metal_bridge::{SheetEnded, SystemBox};
 
 use crate::alert::{AlertButton, AlertLevel, AlertRequest, AlertRole};
+use crate::asked::AnswerOrigin;
 use crate::shell::appkit::AppKitBox;
 use crate::shell::sheet::Chosen;
 
@@ -25,9 +26,13 @@ fn code_of(place: u32) -> NSModalResponse {
     NSAlertFirstButtonReturn.saturating_add(place)
 }
 
-/// The button `code` names, among `count`; none for an alert taken away.
+/// The button `code` names, among `count`; none for an alert taken away. The one button the system adds to
+/// an alert without any has a code of its own.
 fn place_of(code: NSModalResponse, count: u32) -> Option<u32> {
-    (0..count.max(1)).find(|&place| code_of(place) == code)
+    if count == 0 {
+        return code.is_positive().then_some(0);
+    }
+    (0..count).find(|&place| code_of(place) == code)
 }
 
 /// The alert of the system `alert` asks, not shown.
@@ -60,10 +65,9 @@ pub(crate) fn made(alert: &AlertRequest, main: MainThreadMarker) -> Retained<NSA
 impl AppKitBox for AlertRequest {
     fn made_for(&self, main: MainThreadMarker, chosen: Chosen<Self>) -> (SystemBox, SheetEnded) {
         let count = t3dd_base::saturated_u32(self.buttons.len());
-        let ended = Box::new(move |code| {
-            if let Some(place) = place_of(code, count) {
-                chosen(Some(place));
-            }
+        let ended = Box::new(move |code| match place_of(code, count) {
+            Some(place) => chosen(Some(place), AnswerOrigin::Person),
+            None => chosen(None, AnswerOrigin::System),
         });
         (SystemBox::Alert(made(self, main)), ended)
     }
