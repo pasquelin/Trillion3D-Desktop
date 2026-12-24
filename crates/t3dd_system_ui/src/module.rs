@@ -17,7 +17,7 @@ use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue, fact_names};
 
 use crate::alert::AlertShared;
 use crate::file_dialog::FileDialogShared;
-use crate::notification::NotificationShared;
+use crate::notification::{NotificationEnd, NotificationShared};
 use crate::popup::{PopupShared, PopupTold};
 use crate::settings::{
     ButtonsSettings, FullScreenSettings, HeaderSettings, NotificationSettings, OsDialogSettings,
@@ -122,7 +122,11 @@ impl ModuleDefinition for SystemUiModule {
             alert_answered: context.emitter(crate::alert_commands::ANSWERED.name)?,
             file_dialog_answered: context.emitter(crate::file_dialog_commands::ANSWERED.name)?,
             file_dialog_cancelled: context.emitter(crate::file_dialog_commands::CANCELLED.name)?,
-            notification_refused: context.emitter(crate::notification_commands::REFUSED.name)?,
+            notifications: NotificationEvents {
+                refused: context.emitter(crate::notification_commands::REFUSED.name)?,
+                activated: context.emitter(crate::notification_commands::ACTIVATED.name)?,
+                dismissed: context.emitter(crate::notification_commands::DISMISSED.name)?,
+            },
             popups: PopupEvents {
                 opened: context.emitter(crate::popup_commands::OPENED.name)?,
                 moved: context.emitter(crate::popup_commands::MOVED.name)?,
@@ -143,9 +147,47 @@ struct Prepared {
     alert_answered: TopicEmitter,
     file_dialog_answered: TopicEmitter,
     file_dialog_cancelled: TopicEmitter,
-    notification_refused: TopicEmitter,
+    notifications: NotificationEvents,
     popups: PopupEvents,
     facts: FactOutbox,
+}
+
+/// What emits the events of the notifications.
+struct NotificationEvents {
+    refused: TopicEmitter,
+    activated: TopicEmitter,
+    dismissed: TopicEmitter,
+}
+
+impl NotificationEvents {
+    /// The notifications of a program that runs from `bundle`, whose ends these events tell.
+    fn shared(self, bundle: Option<String>, client: &WindowClient) -> NotificationShared {
+        let (ended, told) = (client.clone(), client.clone());
+        let refused = self.refused.clone();
+        NotificationShared::new(
+            bundle,
+            Box::new(move |request, (end, origin)| {
+                match end {
+                    NotificationEnd::Activated { by_action } => {
+                        let word = u64::from(by_action);
+                        self.activated.emit([request, word, 0, 0, 0, 0]);
+                    }
+                    NotificationEnd::Dismissed => {
+                        self.dismissed.emit([request, origin.word(), 0, 0, 0, 0]);
+                    }
+                    NotificationEnd::Refused(why) => {
+                        self.refused.emit([why.word(), request, 0, 0, 0, 0]);
+                    }
+                }
+                // The interface reads the end, the main thread takes it off the screen.
+                ended.wake_loop();
+            }),
+            Box::new(move |why| {
+                refused.emit([why.word(), 0, 0, 0, 0, 0]);
+            }),
+            Box::new(move || told.wake_loop()),
+        )
+    }
 }
 
 /// What emits the events of the surfaces.
@@ -226,13 +268,7 @@ impl PreparedModule for Prepared {
             }
             loop_client.wake_loop();
         })));
-        let refused = self.notification_refused;
-        let notifications = Arc::new(NotificationShared::new(
-            bundle_identifier(),
-            Box::new(move |refusal| {
-                refused.emit([refusal.word(), 0, 0, 0, 0, 0]);
-            }),
-        ));
+        let notifications = Arc::new(self.notifications.shared(bundle_identifier(), &client));
         let events = self.popups;
         let loop_client = client.clone();
         let popups = Arc::new(PopupShared::new(Box::new(move |told| {
@@ -259,6 +295,7 @@ impl PreparedModule for Prepared {
             shared: ui.shared,
             alerts: ui.alerts,
             file_dialogs: ui.file_dialogs,
+            notifications: ui.notifications,
             popups: ui.popups,
             client,
         }))
@@ -269,7 +306,7 @@ impl PreparedModule for Prepared {
 fn bundle_identifier() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        crate::shell::bundle::identifier()
+        t3dd_metal_bridge::application_bundle()
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -277,7 +314,8 @@ fn bundle_identifier() -> Option<String> {
     }
 }
 
-/// Hands the loop the line of the headers, of the alerts, of the boxes of files and of the surfaces.
+/// Hands the loop the line of the headers, of the alerts, of the boxes of files, of the notifications and of the
+/// surfaces.
 #[cfg(target_os = "macos")]
 fn serve(
     client: &WindowClient,
@@ -291,11 +329,13 @@ fn serve(
         line::{ButtonsLine, Told},
     };
     use crate::shell::line::SystemLine;
+    use crate::shell::notification::{NotificationsLine, center::SystemCenter};
     use crate::shell::popup::{PopupsLine, appkit::AppKitDesk};
     use crate::shell::sheet::SheetsLine;
 
     let (shared, alerts) = (Arc::clone(&ui.shared), Arc::clone(&ui.alerts));
     let file_dialogs = Arc::clone(&ui.file_dialogs);
+    let notifications = Arc::clone(&ui.notifications);
     let (popups, windows) = (Arc::clone(&ui.popups), client.clone());
     client
         .serve_headers(Box::new(move || {
@@ -309,6 +349,9 @@ fn serve(
                 Arc::clone(&shared),
                 Box::new(AppKitSheets::default()),
             );
+            let center = SystemCenter::new(Arc::clone(&notifications), Arc::clone(&shared));
+            let notifications =
+                NotificationsLine::new(notifications, Arc::clone(&shared), Box::new(center));
             let desk = AppKitDesk::new(windows.clone(), facts);
             let popups = PopupsLine::new(popups, Arc::clone(&shared), windows, Box::new(desk));
             let header = ButtonsLine::new(
@@ -326,7 +369,12 @@ fn serve(
             );
             Box::new(SystemLine {
                 header,
-                parts: vec![Box::new(alerts), Box::new(file_dialogs), Box::new(popups)],
+                parts: vec![
+                    Box::new(alerts),
+                    Box::new(file_dialogs),
+                    Box::new(notifications),
+                    Box::new(popups),
+                ],
             })
         }))
         .map_err(|error| error.0)
@@ -354,6 +402,7 @@ struct Running {
     shared: Arc<Shared>,
     alerts: Arc<AlertShared>,
     file_dialogs: Arc<FileDialogShared>,
+    notifications: Arc<NotificationShared>,
     popups: Arc<PopupShared>,
     client: WindowClient,
 }
@@ -388,12 +437,14 @@ impl RunningModule for Running {
     }
 
     /// The loop told that the headers are served no more, the line asked to give everything back; an
-    /// alert that waits is answered by the button that loses nothing, a box of files is cancelled.
+    /// alert that waits is answered by the button that loses nothing, a box of files is cancelled, a
+    /// notification leaves the screen.
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
         self.client.headers_absent();
         self.shared.stopping.store(true, Ordering::Release);
         self.alerts.end();
         self.file_dialogs.end();
+        self.notifications.asked.end();
         self.client.wake_loop();
         context.remove_resource(STATE_RESOURCE);
     }

@@ -9,7 +9,8 @@ ligne, ni `unsafe` : il précise P72, P112, P176, P180 et P189, et F13 nomme deu
 retirées
 (P192, P193, P195 : le bloc des heures de présentation, remplacé par la voie sûre, P149 ; la
 numérotation est gardée). *(amendement [`064-ce-que-le-lot-metal-pont-dessin-a-trouve-en-codant-15-61`](001-gpu-sommaire-et-validation.md), ligne 17)* : deux lignes de plus, P214 et P215, que
-le amendement [`061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont`](001-gpu-sommaire-et-validation.md) (ligne 10 (b) et (c)) annonçait ; P210 à P213 ne sont pas prises ici. Treize `unsafe` de structure : P171 à P179, les marques `Send` et `Sync`,
+le amendement [`061-le-dessin-sous-metal-en-premier-deux-lots-courts-metal-pont`](001-gpu-sommaire-et-validation.md) (ligne 10 (b) et (c)) annonçait ; P210 à P213 ne sont pas prises ici. *(spec 405, `fenetre-alertes-et-notifications`, précision 20)* : une fonction (F40) et cinq lignes de plus,
+P216 à P220, les notifications de macOS, hors des comptes par statut ci-dessous ; P216 à P218 sont trois `unsafe` de structure de plus. Treize `unsafe` de structure : P171 à P179, les marques `Send` et `Sync`,
 et P186 à P189, le délégué du lien d'affichage ; les `unsafe` neufs du amendement [`005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface`](001-gpu-sommaire-et-validation.md) sont rangés
 sous la fonction dont ils sont la précondition : P190, F12 ; P191, F21 (P194, F3, n'a pas
 d'`unsafe`). P180, la résidence sous Metal, P181, les objets à libérer plus tard, P182, le tas

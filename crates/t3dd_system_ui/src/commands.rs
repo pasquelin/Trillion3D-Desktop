@@ -1,8 +1,8 @@
 //! The commands of the domain `system_ui` and its event.
 
 pub(crate) use set::{
-    BUTTONS_CHANGED, EXIT_GIVEN_UP, SET, WINDOW_MAX_BYTES, file_dialog_path, path_name, planned,
-    window_of,
+    BUTTONS_CHANGED, EXIT_GIVEN_UP, SET, WINDOW_MAX_BYTES, file_dialog_path, notification_path,
+    path_name, planned, window_of,
 };
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
@@ -17,6 +17,7 @@ mod set {
 
     use crate::codes::{HEADER_NOT_OWN, ROW_INVALID, UNAVAILABLE};
     use crate::module::SystemUiState;
+    use crate::notification::NotificationRefusal;
     use crate::state::{ExitAsked, SystemUi};
 
     /// Read from `t3dd_base::RAW_HANDLE_TEXT_BYTES`: the longest identifier of a window.
@@ -33,6 +34,12 @@ mod set {
     /// served, else `blocked`: the engine shows none in its place.
     pub(crate) const fn file_dialog_path(served: bool) -> &'static str {
         if served { "system" } else { "blocked" }
+    }
+
+    /// Fixed (format): the way a notification takes, in a command: `system`, or `refused` for `why`: the
+    /// engine draws none in its place.
+    pub(crate) const fn notification_path(why: Option<NotificationRefusal>) -> &'static str {
+        if why.is_none() { "system" } else { "refused" }
     }
 
     /// The plan of a command, which `summary` says whole.
@@ -78,6 +85,11 @@ mod set {
         pub file_dialog: String,
         /// The boxes of files that wait for an answer.
         pub file_dialogs_waiting: u32,
+        /// The way a notification takes: `system`, or `refused`; `system_ui.notification.status` says why.
+        #[reflect(trusted)]
+        pub notification: String,
+        /// The notifications that wait for a person.
+        pub notifications_waiting: u32,
         /// The way a surface raised over a window takes: `system`, or `blocked` where the engine raises
         /// none yet.
         #[reflect(trusted)]
@@ -141,6 +153,8 @@ mod set {
                 alerts_waiting: state.ui.alerts.waiting(),
                 file_dialog: file_dialog_path(available).to_owned(),
                 file_dialogs_waiting: state.ui.file_dialogs.waiting(),
+                notification: notification_path(state.ui.notification_blocked()).to_owned(),
+                notifications_waiting: state.ui.notifications.asked.waiting(),
                 popup: file_dialog_path(available).to_owned(),
                 popups_open: t3dd_base::saturated_u32(popups.open.len()),
                 popup_pool_windows: t3dd_base::saturated_u32(popups.pool.len()),

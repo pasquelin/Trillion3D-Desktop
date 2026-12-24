@@ -242,6 +242,32 @@ pub struct NotificationSettings {
               origin = "reasoning: a person in another program learns that a long work is done (011-presentation 14.8)",
               scope = user, sources = "user, session", writer = player)]
     pub enabled: bool,
+
+    /// Whether a notification plays the sound of the system. The person hears it only if they allowed
+    /// the sounds: the system asks them with the first notification.
+    #[reflect(editor(title = "Sound of the notifications", category = "general"))]
+    #[setting(default = false, machine = none,
+              origin = "reasoning: a long work that ends does not have to be heard",
+              scope = user, sources = "user, session", writer = player)]
+    pub sound: bool,
+
+    /// Whether a notification shows while the program is in front too.
+    #[reflect(editor(
+        title = "Notifications while the program is in front",
+        category = "general"
+    ))]
+    #[setting(default = true, machine = none,
+              origin = "reasoning: a person in one window of the program may not see the one that worked",
+              scope = user, sources = "user, session", writer = player)]
+    pub while_in_front: bool,
+
+    /// The most notifications that wait for a person; past it, the oldest goes. The system does not say
+    /// that a person ignores one.
+    #[reflect(range(1..=256), unit = "count(notifications)", editor(title = "Notifications kept", category = "general"))]
+    #[setting(default = 16, machine = none,
+              origin = "reasoning: past this, a person reads the newest alone",
+              scope = global, sources = "user, session", writer = player)]
+    pub kept: u32,
 }
 
 /// The windows the lists, the chooser of colours and the bubbles open in (`system_ui.popup.*`).

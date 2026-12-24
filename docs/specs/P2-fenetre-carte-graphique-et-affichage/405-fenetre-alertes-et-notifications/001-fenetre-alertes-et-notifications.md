@@ -1,7 +1,7 @@
 # 405 — `fenetre-alertes-notifications`
 
 - **Famille** : P2
-- **État** : PAS FAIT ; la part macOS des alertes est faite (fusionnée le 2026-12-24)
+- **État** : PAS FAIT ; la part macOS des alertes est faite (fusionnée le 2026-12-24) ; l'envoi des notifications sous macOS est écrit, son essai sur un vrai Mac reste à faire
 - **Ce que c'est** : le temps de la fenêtre pour le service « alertes et notifications (les notifications du système, jamais dessinées) » de `system_ui` (contenu non décrit dans le découpage)
 
 ## La ligne du plan, telle qu'écrite
@@ -38,11 +38,11 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 |--------|------------------------|
 | 14.1 | Les alertes et les notifications vivent dans le module `system_ui`. Éteint, il ne coûte rien. |
 | 14.6, alertes | macOS : une feuille du système, attachée à la fenêtre. Ailleurs : `absent`, et l'interface ouvre son dialogue pour la même demande. Entrée ne prend jamais le bouton qui fait perdre le travail. |
-| 14.6, notifications | Le refus est dit avec sa raison, jamais remplacé par un dessin. L'envoi au système n'est pas écrit (voir « Attend »). |
+| 14.6, notifications | Le refus est dit avec sa raison, jamais remplacé par un dessin. macOS : le centre de notifications du système (précisions 19 à 25). |
 | 14.7 | Une alerte ouverte ne tient pas le fil principal. Une seule par fenêtre, les autres en file bornée. |
-| 14.8 | Commandes `system_ui.alert.create`, `.list`, `.wait`, `.destroy` ; `system_ui.notification.create` et `.status` ; leurs événements et leurs réglages. |
+| 14.8 | Commandes `system_ui.alert.create`, `.list`, `.wait`, `.destroy` ; `system_ui.notification.create`, `.list`, `.wait`, `.destroy` et `.status` ; leurs événements et leurs réglages. |
 
-**Fichiers** : `crates/t3dd_system_ui/` (`src/alert.rs`, `src/alert_commands.rs`, `src/asked.rs`, `src/test_support.rs`, `src/notification.rs`, `src/notification_commands.rs`, `src/shell/alert/`, `src/shell/appkit.rs`, `src/shell/sheet.rs`, `src/shell/bundle.rs`, `src/shell/line.rs`, `tests/system_alerts.rs`, `tests/window_alert.rs`) ; `crates/t3dd_metal_bridge/src/system_sheet.rs` ; `docs/help/en/gpu-and-display/system-alerts.md` ; `tools/crates.tsv` et la carte des crates ; `crates/t3dd_editor/src/engine_settings.rs` (l'éditeur suit les réglages des boîtes et des notifications, page « Général ») et les deux listes de réglages tenues par ses essais ; dans `crates/t3dd_platform/src/`, `header.rs` et `pump.rs` (la ligne du module apprend la fin de chaque fenêtre, même à en-tête du système, et sait si une fenêtre demandée n'est pas encore faite : une feuille part ainsi avant sa fenêtre), et `conformance.rs` (l'essai de cette fin).
+**Fichiers** : `crates/t3dd_system_ui/` (`src/alert.rs`, `src/alert_commands.rs`, `src/asked.rs`, `src/test_support.rs`, `src/notification.rs`, `src/notification_commands.rs`, `src/shell/alert/`, `src/shell/appkit.rs`, `src/shell/sheet.rs`, `src/shell/notification/`, `src/shell/line.rs`, `tests/system_alerts.rs`, `tests/window_alert.rs`) ; `crates/t3dd_metal_bridge/src/system_sheet.rs` et `system_notification.rs` ; `xtask/src/notification_bundle.rs` et sa commande ; `docs/help/en/gpu-and-display/system-alerts.md` ; `tools/crates.tsv` et la carte des crates ; `crates/t3dd_editor/src/engine_settings.rs` (l'éditeur suit les réglages des boîtes et des notifications, page « Général ») et les deux listes de réglages tenues par ses essais ; dans `crates/t3dd_platform/src/`, `header.rs` et `pump.rs` (la ligne du module apprend la fin de chaque fenêtre, même à en-tête du système, et sait si une fenêtre demandée n'est pas encore faite : une feuille part ainsi avant sa fenêtre), et `conformance.rs` (l'essai de cette fin).
 
 **Dépend de** : `fenetre-en-tete` (spec 403), fusionné : le module, sa ligne sur le fil principal.
 
@@ -53,7 +53,7 @@ Le critère de 14.12, mot pour mot : « une alerte en feuille et une notificatio
 | Moitié | État |
 |--------|------|
 | une alerte en feuille | tenue : `tests/window_alert.rs` la montre sur une vraie fenêtre, à la demande |
-| une notification du système | **pas tenue** : aucun envoi au système n'est écrit (précision 14, « Attend ») |
+| une notification du système | **pas encore tenue** : l'envoi est écrit et essayé sur un double du centre. Aucun essai n'a encore montré une notification sur un vrai Mac (« Attend ») |
 
 La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Linux.
 
@@ -81,11 +81,42 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 11. **Une alerte que le système ne peut pas montrer** (aucune fenêtre du système) devient `absent` : elle ne se perd pas.
 12. **Les réglages communs aux boîtes du système** sont `system_ui.os_dialog.queue`, `.answers_kept`, `.wait_max_ms` et `.look_every_ms`. Les boîtes de fichiers les suivent aussi (spec 406). `.look_every_ms` borne aussi chaque pas d'une commande `wait` : le fil se libère entre deux pas, et l'arrêt du moteur n'attend personne. L'éditeur les suit, page « Général ». `system_ui.os_dialog_class` et `system_ui.alert.linux` arrivent avec Windows et Linux.
 13. **Windows répond `absent` pour toute alerte, aujourd'hui seulement.** La ligne du fil principal n'y est pas encore écrite. La promesse de 14.6 reste entière : la boîte du système, avec les boutons aux mots du système (Oui, Non, Annuler), ne demande aucun manifeste. Seule une alerte `person_only` y reste `absent` sans manifeste. Des boutons à nos mots exigent ce manifeste (14.13, livraison).
-14. **Une notification est toujours refusée aujourd'hui**, sous macOS aussi. Les raisons, dans l'ordre : réglage éteint, programme hors d'un paquet, système non servi. Aucun appel au centre de notifications n'est écrit.
-15. **Pas encore écrits, promesses gardées** : `system_ui.notification.list`, `.wait`, `.destroy` et `.clear` ; les événements `system_ui.notification.activated` et `system_ui.notification.dismissed` ; l'identifiant rendu par `system_ui.notification.create` ; la capacité `[notification]` dans `system_ui.status` ; les champs `replaces` et `action` ; l'autorisation dans `.status` ; les réglages `system_ui.app_id` et `system_ui.notification.dev_bundle` ; les essais `notification_delivered_while_editor_is_behind`, `dev_bundle_removed_by_clear`, `person_only_alert_never_uses_zenity` et `macos_sheet_ignores_a_press_begun_before_it`. De ce dernier, le lot prouve seulement l'attente du relâché (`a_person_only_alert_waits_for_the_release_of_the_mouse`). Il ne prouve pas qu'AppKit ignore un appui commencé avant la feuille.
+14. **Les raisons d'un refus, dans l'ordre** : réglage éteint, système non servi, programme hors d'un paquet, refus de la personne, notification que le système n'a pas prise. Les trois premières se lisent sans aucun appel au centre de notifications.
+15. **Pas encore écrits, promesses gardées** : `system_ui.notification.clear` ; les réglages `system_ui.app_id` et `system_ui.notification.dev_bundle` ; le paquet fait par l'éditeur à la première notification ; les essais `notification_delivered_while_editor_is_behind`, `dev_bundle_removed_by_clear`, `person_only_alert_never_uses_zenity` et `macos_sheet_ignores_a_press_begun_before_it`. De ce dernier, le lot prouve seulement l'attente du relâché (`a_person_only_alert_waits_for_the_release_of_the_mouse`). Il ne prouve pas qu'AppKit ignore un appui commencé avant la feuille.
 16. **Trois boutons au plus par alerte.** 14.8 ne donne pas de borne. Au-delà de trois, une personne ne lit plus les choix. La boîte de message de Windows n'a que des jeux fixes, de trois boutons au plus (Oui, Non, Annuler). La même demande convient ainsi à chaque système.
 17. **La feuille vit dans `t3dd_metal_bridge`** (fonction F38), et non dans `t3dd_apple_bridge` (14.10, FA6). La conversion de la poignée en vue d'AppKit y est déjà, avec ses deux lignes d'audit (P169, P170). La feuille la reprend sans `unsafe` neuf.
 18. **`modal_alert_keeps_the_simulation_running` compte des tours du fil principal**, et non des pas de simulation (14.7). Il montre que cent tours passent pendant une alerte ouverte, sans attente ni allocation. Compter des pas exige un conducteur de l'image qui tourne à côté de l'alerte. Le banc d'essai de ce conducteur est privé aux essais de `t3dd_frame`. Le compte des pas reste à écrire.
+19. **Une notification est une demande gardée**, comme une alerte : un numéro, une attente, un événement à la fin. La même écriture sert les alertes, les boîtes de fichiers et les notifications (`src/asked.rs`).
+20. **Le centre de notifications vit dans `t3dd_metal_bridge`** (fonction F40), comme la feuille (précision 17), et non dans `t3dd_apple_bridge` (FA8), qui n'existe pas. Ses cinq lignes d'audit sont P216 à P220. Le dossier est plus bas.
+21. **Le paquet se lit avant tout appel.** Un identifiant ne suffit pas : l'éditeur nu porte déjà une liste de propriétés dans son programme. Le service exige l'identifiant et un dossier qui finit par `.app`. Le type `NotificationCenter` n'existe qu'après cette lecture.
+22. **La personne est demandée à la première notification**, jamais au démarrage. macOS demande une fois, puis répond d'après ce qu'elle a dit. `system_ui.notification.status` lit l'accord sans rien demander ; la valeur rendue est la dernière lue.
+23. **Une notification ignorée n'a pas de fin.** macOS ne dit pas qu'une personne l'a laissée passer. Le réglage `system_ui.notification.kept` borne donc l'attente : au-delà, la plus ancienne part.
+24. **Trois réglages de plus** : `.sound` (éteint), `.while_in_front` (allumé), `.kept` (16). 14.8 ne prévoit aucun réglage par genre : macOS montre les trois niveaux de la même façon, et la personne règle le reste dans les réglages du système.
+25. **Le petit paquet est fait par une commande de l'outillage**, `dev.notification_bundle.create`, et retiré par `dev.notification_bundle.clear`. Il vit dans le dossier de compilation. L'éditeur écrit lui-même son paquet (`--app-bundle`) : la fiche du paquet garde une seule écriture. L'outil le signe sans identité, contrôle la signature, et ne refait rien si l'éditeur n'a pas changé. Le choix 1 demande en plus que l'éditeur le fasse seul à la première notification : cette part reste due (« Attend »).
+
+## Dossier de l'`unsafe` des notifications
+
+1. **Recherche, le 2026-12-24.** Sources : crates.io (fiches et dépendances), docs.rs, les en-têtes de la liaison, les pages d'Apple ci-dessous.
+2. **Pourquoi rien ne convient.**
+
+| Piste | Raison qui l'écarte |
+|-------|---------------------|
+| `user-notify` 0.4.2 | licence LGPL-3.0, refusée par `deny.toml` ; tire `tokio` |
+| `notify-rust` 4.19.1 | sous macOS, passe par `mac-notification-sys` ; dépendance non accordée |
+| `mac-notification-sys` 0.6.16 | dépendance non accordée ; son code natif n'est pas plus sûr que le nôtre |
+| `objc2-user-notifications` seule, sans `unsafe` | l'envoi et le retrait sont sûrs. Le clic exige un objet qui réalise un protocole : `objc2` ne le permet que par `unsafe`. L'accord se lit par un pointeur |
+
+3. **Ce que le code enveloppe, et ce qui le tient.**
+
+| Ligne | Appel | Ce qui le tient |
+|-------|-------|-----------------|
+| P216 | la classe qui reçoit le clic, et son `init` | classe mère `NSObject`, un seul constructeur |
+| P217 | les deux protocoles réalisés | toutes les méthodes du second sont facultatives |
+| P218 | les deux méthodes appelées par le système | champs `Send` et `Sync`, rien de gardé |
+| P219 | deux chaînes constantes du système | posées au chargement, jamais récrites |
+| P220 | les réglages reçus par un pointeur | emprunt fini dans le bloc |
+
+La crate est déjà dans la liste des crates-frontière. L'agent qui conduit y ajoute le nom de la bibliothèque.
 
 ## Sources (macOS, API publiques seulement ; lues le 2026-12-24)
 
@@ -95,11 +126,14 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 4. Le bouton qui fait perdre : [`hasDestructiveAction`](https://developer.apple.com/documentation/appkit/nsbutton/hasdestructiveaction).
 5. La souris tenue : [`pressedMouseButtons`](https://developer.apple.com/documentation/appkit/nsevent/pressedmousebuttons).
 6. Le paquet : [`bundleIdentifier`](https://developer.apple.com/documentation/foundation/bundle/bundleidentifier).
+7. Les notifications : [`UNUserNotificationCenter`](https://developer.apple.com/documentation/usernotifications/unusernotificationcenter), [`requestAuthorization(options:completionHandler:)`](https://developer.apple.com/documentation/usernotifications/unusernotificationcenter/requestauthorization(options:completionhandler:)) (« Subsequent calls to this method don't prompt the person again »), [`add(_:withCompletionHandler:)`](https://developer.apple.com/documentation/usernotifications/unusernotificationcenter/add(_:withcompletionhandler:)), [`UNUserNotificationCenterDelegate`](https://developer.apple.com/documentation/usernotifications/unusernotificationcenterdelegate).
+8. Le retrait par la personne : [`UNNotificationDismissActionIdentifier`](https://developer.apple.com/documentation/usernotifications/unnotificationdismissactionidentifier). « Ignoring a notification or flicking away a notification banner doesn't trigger this action ».
 
 ## Attend
 
-- L'envoi des notifications sous macOS, à écrire après la fusion de ce lot : le paquet local, la commande qui le retire, et la bibliothèque. Les deux choix du mainteneur (ci-dessus) le permettent. La ligne du plan reste ouverte pour lui.
-- La crate de frontière du délégué des notifications (`apple-pont-L2`, FA8) : elle reçoit le clic, et montre la notification quand le programme est devant.
+- **L'essai sur un vrai Mac**, avec l'accord de la personne : la demande d'accord, la notification montrée quand l'éditeur est derrière, le clic. Il donnera `notification_delivered_while_editor_is_behind`.
+- **Le paquet fait par l'éditeur seul** à la première notification (choix 1), avec `system_ui.notification.clear`, `system_ui.notification.dev_bundle` et `system_ui.app_id`. Un programme déjà lancé hors du paquet ne peut pas y entrer : il faut le rouvrir depuis le paquet. L'outil de la précision 25 sert d'ici là.
+- La notification reçue avant le démarrage : Apple demande l'objet qui reçoit le clic avant la fin du lancement. Ici, il est posé au premier besoin. Un clic sur une notification d'une session finie n'est donc pas suivi.
 - **Windows**, à écrire dans un lot suivant ; la question 12 est tranchée (boutons de Windows, spec 403) et ne retient plus rien ici. Il faut d'abord la ligne du fil principal, qui donne la fenêtre parente d'une boîte.
   - Alertes : la boîte de message du système, sur son fil `t3dd-os-dialog` (14.7), avec le réglage `system_ui.os_dialog_class`. 14.6 nomme `rfd` 0.18, déjà dans le dépôt.
   - Notifications : les projections de `windows` 0.62.2, déjà dans le dépôt, et l'inscription par `windows-registry` 0.100.0. Le mainteneur n'a pas encore répondu sur cette bibliothèque (14.12, DEC-276 (4)) : l'accord se demande avant de la télécharger.
@@ -109,7 +143,7 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 
 ## Rapport
 
-**Les alertes sont faites sous macOS. L'envoi des notifications et les parts Windows et Linux ne sont pas faits** : la ligne du plan reste ouverte pour eux.
+**Les alertes sont faites sous macOS. L'envoi des notifications sous macOS est écrit, et attend son essai sur un vrai Mac. Les parts Windows et Linux ne sont pas faites** : la ligne du plan reste ouverte.
 
 - **Relecture complète** : faite par un agent neuf. Ses défauts sont corrigés : une attente recréée sans fin, un arrêt du moteur retardé, une boîte posée sur la mauvaise fenêtre.
 - **Conformité** : aucun écart bloquant. Les écarts relevés sont corrigés, ou écrits dans les précisions.

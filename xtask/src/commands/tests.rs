@@ -305,6 +305,8 @@ fn the_catalogue_holds_every_command_of_the_domain_dev() -> Result<()> {
         "dev.ignored_test.run",
         "dev.math_api.check",
         "dev.math_usage.measure",
+        "dev.notification_bundle.clear",
+        "dev.notification_bundle.create",
         "dev.settings_coverage.check",
         "dev.target.check",
     ] {

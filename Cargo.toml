@@ -341,6 +341,10 @@ wasmtime = "50"
 # (docs/specs/P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers/001-fenetre-boites-de-fichiers.md):
 # the version `rfd` pulls in already, so no package more. Default features off: the type alone.
 objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, features = ["std", "UTType"] }
+# The notifications of macOS, for `t3dd_metal_bridge` alone
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md):
+# accepted by the maintainer on 2026-12-24. Default features off: they take the places of the person.
+objc2-user-notifications = { version = "0.3.2", default-features = false, features = ["std", "bitflags", "block2", "UNNotification", "UNNotificationAction", "UNNotificationCategory", "UNNotificationContent", "UNNotificationRequest", "UNNotificationResponse", "UNNotificationSettings", "UNNotificationSound", "UNNotificationTrigger", "UNUserNotificationCenter"] }
 # Editor (P3b, P8)
 muda = { version = "=0.21.2", default-features = false }
 rfd = { version = "=0.18.0", default-features = false }

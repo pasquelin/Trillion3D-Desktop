@@ -3,30 +3,42 @@
 //! a word to a person who is in another program.
 //!
 //! One is shown by the system or refused, and the refusal is said with its reason: the engine never
-//! draws one. Today each is refused: what hands them to the centre of notifications is not written.
-//! The reasons are read in the order a person can act on them, and nothing of the system is called
-//! once one holds.
+//! draws one. The reasons are read in the order a person can act on them, and nothing of the system is
+//! called once one holds. The main thread hands the others to the system (`shell::notification`).
+
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::Arc;
 
 use t3dd_base::{EngineError, ErrorCode};
 
 use crate::alert::AlertLevel;
+use crate::asked::{AnswerOrigin, Asked, AskedShared, Kept, Tell};
 use crate::codes;
+use crate::settings::{OsDialogSettings, Values};
 use crate::state::SystemUi;
 
 /// A notification to show.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct NotificationRequest {
-    /// How grave it is.
+    /// How grave it is. macOS shows the three levels alike.
     pub level: AlertLevel,
     /// What happened, in a few words.
     pub title: String,
     /// The rest; may be empty.
     pub body: String,
+    /// The notification this one takes the place of, which goes away as it comes.
+    pub replaces: Option<u64>,
+    /// The words of its button; none without one. A press on the body is told too.
+    pub action: Option<String>,
 }
 
 /// Fixed (format): the word of a program without a bundle, in an event; before it, 0 for the setting off
 /// and 1 for a system not served.
 const NO_BUNDLE_WORD: u64 = 2;
+/// Fixed (format): the word of a person who refuses the notifications of this program.
+const DENIED_WORD: u64 = 3;
+/// Fixed (format): the word of a notification the system did not take.
+const FAILED_WORD: u64 = 4;
 
 /// Why the system shows no notification.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -37,6 +49,10 @@ pub enum NotificationRefusal {
     Unavailable,
     /// The program does not run from a bundle, which the system asks for.
     NoBundle,
+    /// The person refuses the notifications of this program, or the system did for them.
+    Denied,
+    /// The system did not take this one.
+    Failed,
 }
 
 impl NotificationRefusal {
@@ -46,6 +62,8 @@ impl NotificationRefusal {
             Self::Disabled => codes::NOTIFICATION_DISABLED,
             Self::Unavailable => codes::UNAVAILABLE,
             Self::NoBundle => codes::NOTIFICATION_NO_BUNDLE,
+            Self::Denied => codes::NOTIFICATION_DENIED,
+            Self::Failed => codes::NOTIFICATION_FAILED,
         }
     }
 
@@ -55,25 +73,142 @@ impl NotificationRefusal {
             Self::Disabled => 0,
             Self::Unavailable => 1,
             Self::NoBundle => NO_BUNDLE_WORD,
+            Self::Denied => DENIED_WORD,
+            Self::Failed => FAILED_WORD,
+        }
+    }
+
+    /// What to do about it.
+    pub const fn hint(self) -> &'static str {
+        match self {
+            Self::Disabled => "turn system_ui.notification.enabled on",
+            Self::Unavailable => "say the words in the interface: this system is not served yet",
+            Self::NoBundle => {
+                "make the local bundle by `cargo xtask call dev.notification_bundle.create`, then \
+                 open the program from the bundle it names"
+            }
+            Self::Denied => {
+                "allow the program in the settings of the system, page Notifications; when \
+                 system_ui.notification.status says not_asked, the system refused the bundle: sign it again"
+            }
+            Self::Failed => "ask it again; say the words in the interface meanwhile",
         }
     }
 }
 
-/// What became of a notification.
+/// What became of a notification asked.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NotificationAnswer {
+    /// Handed to the system: the number of the request. The person may still refuse it:
+    /// [`SystemUi::notification`] says so, and an event.
+    Asked(u64),
     /// Not shown, nor drawn by anything else: say its words in the line of state and in the journal.
     Refused(NotificationRefusal),
 }
 
-/// What tells the other threads a refusal.
+/// How a notification ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NotificationEnd {
+    /// A person pressed it: its button, or its body.
+    Activated {
+        /// Whether it was its button.
+        by_action: bool,
+    },
+    /// Closed: by a person, by a command, or by the system as the module stops.
+    Dismissed,
+    /// Never shown.
+    Refused(NotificationRefusal),
+}
+
+/// Where a notification stands.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NotificationState {
+    /// The person is asked to allow it, or what they said is read.
+    Asked,
+    /// Allowed, not handed to the system yet.
+    Allowed,
+    /// The system took it.
+    Shown,
+    /// Ended, and by whom.
+    Ended(NotificationEnd, AnswerOrigin),
+}
+
+impl NotificationState {
+    /// Fixed (format): its name in a command.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Asked | Self::Allowed => "asked",
+            Self::Shown => "shown",
+            Self::Ended(NotificationEnd::Activated { .. }, _) => "activated",
+            Self::Ended(NotificationEnd::Dismissed, _) => "dismissed",
+            Self::Ended(NotificationEnd::Refused(_), _) => "refused",
+        }
+    }
+}
+
+/// What a person said of the notifications of this program, as last read from the system.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[repr(u8)]
+pub enum NotificationAuthorization {
+    /// Not read yet.
+    #[default]
+    Unknown,
+    /// The person was never asked.
+    NotAsked,
+    /// Allowed.
+    Granted,
+    /// Refused.
+    Denied,
+}
+
+impl NotificationAuthorization {
+    const EVERY: [Self; 4] = [Self::Unknown, Self::NotAsked, Self::Granted, Self::Denied];
+
+    /// Fixed (format): its name in a command.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::NotAsked => "not_asked",
+            Self::Granted => "granted",
+            Self::Denied => "denied",
+        }
+    }
+}
+
+impl Asked for NotificationRequest {
+    type Choice = NotificationEnd;
+    type Answer = (NotificationEnd, AnswerOrigin);
+    type State = NotificationState;
+
+    fn answer(&self, choice: Option<NotificationEnd>, origin: AnswerOrigin) -> Self::Answer {
+        (choice.unwrap_or(NotificationEnd::Dismissed), origin)
+    }
+
+    fn answered((end, origin): Self::Answer) -> NotificationState {
+        NotificationState::Ended(end, origin)
+    }
+
+    fn waits(state: &NotificationState) -> bool {
+        !matches!(state, NotificationState::Ended(..))
+    }
+}
+
+/// What tells the other threads a notification refused before it was kept.
 pub(crate) type RefusalTell = Box<dyn Fn(NotificationRefusal) + Send + Sync>;
 
 /// What the threads share of the notifications.
 pub(crate) struct NotificationShared {
     /// The identifier of the bundle the program runs from.
     pub(crate) bundle: Option<String>,
-    tell: RefusalTell,
+    /// The notifications kept.
+    pub(crate) asked: Arc<AskedShared<NotificationRequest>>,
+    /// What the person said, as last read.
+    authorization: AtomicU8,
+    /// What the person said is to be read again.
+    read: AtomicBool,
+    refused: RefusalTell,
+    /// Asks another turn of the main thread.
+    wake: Box<dyn Fn() + Send + Sync>,
 }
 
 impl core::fmt::Debug for NotificationShared {
@@ -85,36 +220,140 @@ impl core::fmt::Debug for NotificationShared {
 }
 
 impl NotificationShared {
-    pub(crate) fn new(bundle: Option<String>, tell: RefusalTell) -> Self {
-        Self { bundle, tell }
+    pub(crate) fn new(
+        bundle: Option<String>,
+        ended: Tell<NotificationRequest>,
+        refused: RefusalTell,
+        wake: Box<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        Self {
+            bundle,
+            asked: Arc::new(AskedShared::new(ended)),
+            authorization: AtomicU8::new(0),
+            read: AtomicBool::new(false),
+            refused,
+            wake,
+        }
+    }
+
+    /// What the person said, as last read.
+    pub(crate) fn authorization(&self) -> NotificationAuthorization {
+        let word = usize::from(self.authorization.load(Ordering::Acquire));
+        NotificationAuthorization::EVERY
+            .get(word)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Asks the main thread to read what the person said.
+    pub(crate) fn ask_read(&self) {
+        self.read.store(true, Ordering::Release);
+        (self.wake)();
+    }
+
+    /// Keeps `notification`; the oldest that waits goes when `kept` of them do, for a person may never
+    /// answer one, and the system does not say it.
+    fn ask(&self, notification: NotificationRequest, values: &Values) -> Result<u64, EngineError> {
+        let kept = values.notification.kept.max(1);
+        let rooms = OsDialogSettings {
+            queue: kept,
+            ..values.os_dialog.clone()
+        };
+        let replaced = notification.replaces;
+        while self.asked.waiting() >= kept {
+            let Some(oldest) = self.asked.pending().first().map(|kept| kept.request) else {
+                break;
+            };
+            self.asked.answer(oldest, None, AnswerOrigin::System);
+        }
+        let request = self
+            .asked
+            .ask(None, notification, NotificationState::Asked, &rooms)?;
+        if let Some(replaced) = replaced {
+            self.asked.close(replaced);
+        }
+        (self.wake)();
+        Ok(request)
     }
 }
 
-/// Why none is shown: the choice of the person, the system, then the bundle.
-fn refusal(enabled: bool, served: bool, bundle: Option<&str>) -> NotificationRefusal {
-    if !enabled {
-        NotificationRefusal::Disabled
-    } else if served && bundle.is_none() {
-        NotificationRefusal::NoBundle
-    } else {
-        NotificationRefusal::Unavailable
+/// What the main thread, and the threads the system answers on, read and write.
+#[cfg(any(target_os = "macos", test))]
+impl NotificationShared {
+    /// Whether what the person said is to be read, once.
+    pub(crate) fn take_read(&self) -> bool {
+        self.read.load(Ordering::Acquire) && self.read.swap(false, Ordering::AcqRel)
     }
+
+    /// Writes what the person said.
+    pub(crate) fn say_authorization(&self, said: NotificationAuthorization) {
+        self.authorization.store(said as u8, Ordering::Release);
+    }
+
+    /// The person allows `request`, or not: the main thread hands it to the system, or it is refused.
+    pub(crate) fn say_allowed(&self, request: u64, allowed: bool) {
+        if allowed {
+            self.say_authorization(NotificationAuthorization::Granted);
+            self.asked.say(request, NotificationState::Allowed);
+            self.asked.note_changed();
+            (self.wake)();
+        } else {
+            self.refuse(request, NotificationRefusal::Denied);
+            // The system says a refusal of the person and its own alike: only the reading tells them apart.
+            self.ask_read();
+        }
+    }
+
+    /// The system does not show `request`.
+    pub(crate) fn refuse(&self, request: u64, why: NotificationRefusal) {
+        let end = NotificationEnd::Refused(why);
+        self.asked.answer(request, Some(end), AnswerOrigin::System);
+    }
+}
+
+/// Why none is shown: the choice of the person, the system, then the bundle; none when nothing holds.
+fn refusal(enabled: bool, served: bool, bundle: Option<&str>) -> Option<NotificationRefusal> {
+    if !enabled {
+        Some(NotificationRefusal::Disabled)
+    } else if !served {
+        Some(NotificationRefusal::Unavailable)
+    } else if bundle.is_none() {
+        Some(NotificationRefusal::NoBundle)
+    } else {
+        None
+    }
+}
+
+/// The refusal of a request that is not kept.
+pub(crate) fn unknown_notification() -> EngineError {
+    EngineError::new(
+        codes::NOTIFICATION_UNKNOWN,
+        t3dd_base::message!("no notification of this request is kept";
+            hint = "read the notifications that wait by system_ui.notification.list"),
+    )
 }
 
 impl SystemUi {
-    /// Asks the system to show a notification: what became of it, told by an event too.
+    /// Asks the system to show a notification, and returns at once. The first one of a program makes the
+    /// system ask the person whether they allow it; its answer comes at a later turn.
     ///
     /// # Errors
     ///
-    /// `system_ui.notification.invalid`; `system_ui.unavailable` once the module is off.
+    /// `system_ui.notification.invalid`; `system_ui.notification.unknown`, for the one it replaces;
+    /// `system_ui.unavailable` once the module is off.
     pub fn notify(
         &self,
-        notification: &NotificationRequest,
+        notification: NotificationRequest,
     ) -> Result<NotificationAnswer, EngineError> {
-        self.checked_notification(notification)?;
-        let refusal = self.notification_refusal();
-        (self.notifications.tell)(refusal);
-        Ok(NotificationAnswer::Refused(refusal))
+        self.checked_notification(&notification)?;
+        if let Some(refusal) = self.notification_refusal() {
+            (self.notifications.refused)(refusal);
+            return Ok(NotificationAnswer::Refused(refusal));
+        }
+        let values = self.shared.values.load();
+        self.notifications
+            .ask(notification, &values)
+            .map(NotificationAnswer::Asked)
     }
 
     /// The checks of [`SystemUi::notify`], nothing asked.
@@ -123,42 +362,164 @@ impl SystemUi {
         notification: &NotificationRequest,
     ) -> Result<(), EngineError> {
         self.running()?;
+        let invalid = |message| Err(EngineError::new(codes::NOTIFICATION_INVALID, message));
         if notification.title.is_empty() {
-            return Err(EngineError::new(
-                codes::NOTIFICATION_INVALID,
-                t3dd_base::message!("the notification has no title";
-                    hint = "say in title what happened, in a few words"),
-            ));
+            return invalid(t3dd_base::message!("the notification has no title";
+                    hint = "say in title what happened, in a few words"));
+        }
+        if notification.action.as_deref() == Some("") {
+            return invalid(
+                t3dd_base::message!("the button of the notification has no words";
+                    hint = "say in action what the button does, or leave it out"),
+            );
+        }
+        // A refused notification has no number: what it would replace is then never looked for.
+        if self.notification_refusal().is_none()
+            && let Some(replaced) = notification.replaces
+        {
+            self.notification(replaced)
+                .ok_or_else(unknown_notification)?;
         }
         Ok(())
     }
 
-    /// Why the system shows no notification now.
-    pub fn notification_refusal(&self) -> NotificationRefusal {
+    /// Why the system is asked to show no notification now; none when it is asked. What the person said
+    /// is not read here: [`SystemUi::notification_authorization`].
+    pub fn notification_refusal(&self) -> Option<NotificationRefusal> {
         refusal(
             self.shared.values.load().notification.enabled,
             self.available,
             self.notifications.bundle.as_deref(),
         )
     }
+
+    /// What the person said of the notifications of this program, as last read; asks the main thread to
+    /// read it again when the system may be called. Shows nothing.
+    pub fn notification_authorization(&self) -> NotificationAuthorization {
+        if self.notification_refusal().is_none() {
+            self.notifications.ask_read();
+        }
+        self.notifications.authorization()
+    }
+
+    /// Why the next notification would be refused, as far as it is known: [`Self::notification_refusal`],
+    /// then what the person said, as last read.
+    pub(crate) fn notification_blocked(&self) -> Option<NotificationRefusal> {
+        let denied = NotificationAuthorization::Denied;
+        self.notification_refusal().or_else(|| {
+            (self.notifications.authorization() == denied).then_some(NotificationRefusal::Denied)
+        })
+    }
+
+    /// Where the notification `request` stands; none when it is no longer kept.
+    pub fn notification(&self, request: u64) -> Option<NotificationState> {
+        self.notifications
+            .asked
+            .view(request)
+            .map(|kept| kept.state)
+    }
+
+    /// The notifications that wait for a person, the oldest first. One the person cleared without a word
+    /// of the system stays here until it is closed, or pushed out by `system_ui.notification.kept`.
+    pub(crate) fn notifications_waiting(&self) -> Vec<Kept<NotificationRequest>> {
+        self.notifications.asked.pending()
+    }
+
+    /// Takes the notification `request` away from the screen. Nothing when it ended already.
+    ///
+    /// # Errors
+    ///
+    /// `system_ui.notification.unknown`.
+    pub fn close_notification(&self, request: u64) -> Result<(), EngineError> {
+        if !self.notifications.asked.close(request) {
+            return Err(unknown_notification());
+        }
+        (self.notifications.wake)();
+        Ok(())
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::sync::Mutex;
+
+    use t3dd_base::sync::MutexThroughPoison;
+
     use super::*;
+
+    /// How the notifications of a test ended.
+    pub(crate) type Ends = Arc<Mutex<Vec<(u64, NotificationEnd, AnswerOrigin)>>>;
+
+    pub(crate) fn shared() -> (Arc<NotificationShared>, Ends) {
+        let ends = Ends::default();
+        let tell = Arc::clone(&ends);
+        let shared = NotificationShared::new(
+            Some("a.b".to_owned()),
+            Box::new(move |request, (end, origin)| tell.locked().push((request, end, origin))),
+            Box::new(|_| {}),
+            Box::new(|| {}),
+        );
+        (Arc::new(shared), ends)
+    }
+
+    /// Asks a notification that replaces `replaces`; `kept` wait at most.
+    pub(crate) fn ask(shared: &NotificationShared, replaces: Option<u64>, kept: u32) -> u64 {
+        let mut values = Values::default();
+        values.notification.kept = kept;
+        let notification = NotificationRequest {
+            title: "The import is done".to_owned(),
+            replaces,
+            ..NotificationRequest::default()
+        };
+        shared
+            .ask(notification, &values)
+            .unwrap_or_else(|error| panic!("the notification: {error}"))
+    }
 
     /// The reason a person can act on comes first; without a bundle nothing past it is reached.
     #[test]
     fn notification_without_bundle_never_calls_the_center() {
         use NotificationRefusal::{Disabled, NoBundle, Unavailable};
         for (enabled, served, bundle, wanted) in [
-            (false, true, None, Disabled),
-            (false, false, Some("a.b"), Disabled),
-            (true, true, None, NoBundle),
-            (true, true, Some("a.b"), Unavailable),
-            (true, false, None, Unavailable),
+            (false, true, None, Some(Disabled)),
+            (false, false, Some("a.b"), Some(Disabled)),
+            (true, true, None, Some(NoBundle)),
+            (true, true, Some("a.b"), None),
+            (true, false, None, Some(Unavailable)),
         ] {
             assert_eq!(refusal(enabled, served, bundle), wanted);
+        }
+    }
+
+    /// A person may never answer: the oldest goes, one more is never refused.
+    #[test]
+    fn the_oldest_notification_goes_when_too_many_wait() {
+        let (shared, ends) = shared();
+        let first = ask(&shared, None, 2);
+        let second = ask(&shared, None, 2);
+        let third = ask(&shared, None, 2);
+        let waiting: Vec<u64> = shared.asked.pending().iter().map(|k| k.request).collect();
+        assert_eq!(waiting, [second, third]);
+        let gone = (first, NotificationEnd::Dismissed, AnswerOrigin::System);
+        assert_eq!(*ends.locked(), [gone]);
+    }
+
+    /// Each reason has its own word and its own code: a program reads the event alone.
+    #[test]
+    fn every_refusal_is_told_apart() {
+        use NotificationRefusal::{Denied, Disabled, Failed, NoBundle, Unavailable};
+        let every = [Disabled, Unavailable, NoBundle, Denied, Failed];
+        for (word, refusal) in (0..).zip(every) {
+            assert_eq!(refusal.word(), word);
+            assert!(!refusal.hint().is_empty());
+        }
+        let codes: std::collections::BTreeSet<_> = every
+            .iter()
+            .map(|refusal| refusal.code().as_str())
+            .collect();
+        assert_eq!(codes.len(), every.len());
+        for (word, said) in (0u8..).zip(NotificationAuthorization::EVERY) {
+            assert_eq!(said as u8, word);
         }
     }
 }

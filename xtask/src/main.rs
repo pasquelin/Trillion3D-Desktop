@@ -20,6 +20,8 @@
 //! - `dev.check.run` runs the steps of `tools/check.sh`; `dev.ignored_test.run` runs one
 //!   ignored test alone; `dev.crate_skeleton.create` makes the crates of the table not made
 //!   yet.
+//! - `dev.notification_bundle.create` puts the editor in a small bundle signed on this machine, for the
+//!   notifications of macOS; `dev.notification_bundle.clear` removes it.
 //!
 //! Every command runs from a terminal without interaction (`commands`): `cargo xtask catalog`
 //! writes their catalogue, `cargo xtask call` runs one and writes its envelope, `cargo xtask
@@ -45,6 +47,7 @@ mod features;
 mod hardcoded;
 mod math_api;
 mod math_usage;
+mod notification_bundle;
 mod process;
 mod provenance;
 mod rust_text;

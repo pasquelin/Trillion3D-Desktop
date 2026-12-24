@@ -164,6 +164,7 @@ fn system_ui_off_costs_nothing() {
         std::sync::Arc::strong_count(&kept.shared) == 1
             && std::sync::Arc::strong_count(&kept.alerts) == 1
             && std::sync::Arc::strong_count(&kept.file_dialogs) == 1
+            && std::sync::Arc::strong_count(&kept.notifications) == 1
             && std::sync::Arc::strong_count(&kept.popups) == 1
     };
     assert!(!line_gone());
@@ -359,6 +360,19 @@ fn notification_refusal_is_said_never_drawn() {
         let said = hosted.call(command, args);
         assert!(said.contains("\"path\":\"refused\""), "{said}");
         assert!(said.contains(reason.as_str()), "{said}");
+        assert!(said.contains("\"hint\":"), "what to do is said: {said}");
+    }
+    let status = hosted.call("system_ui.status", "{}");
+    assert!(status.contains("\"notification\":\"refused\""), "{status}");
+    let none = hosted.call("system_ui.notification.list", "{}");
+    assert!(none.contains("\"notifications\":[]"), "{none}");
+    let unknown = crate::codes::NOTIFICATION_UNKNOWN.as_str();
+    for command in [
+        "system_ui.notification.wait",
+        "system_ui.notification.destroy",
+    ] {
+        let said = hosted.call(command, "{\"request\":\"1\"}");
+        assert!(said.contains(unknown), "{said}");
     }
     let untitled = hosted.call("system_ui.notification.create", "{}");
     assert!(!untitled.contains("\"path\":\"refused\""), "{untitled}");

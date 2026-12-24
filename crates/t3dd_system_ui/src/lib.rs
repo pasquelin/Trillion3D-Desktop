@@ -16,8 +16,8 @@
 //!
 //! An alert ([`SystemUi::open_alert`]) is a box of the system over a window: a question, or a word to
 //! a person. Its answer is read by its number ([`SystemUi::alert`]); no command chooses a button. A
-//! notification ([`SystemUi::notify`]) speaks to a person who is in another program; today each is
-//! refused, and the refusal is said.
+//! notification ([`SystemUi::notify`]) speaks to a person who is in another program; one the system does
+//! not show is refused, and the refusal is said, never drawn.
 //!
 //! A box of files ([`SystemUi::open_file_dialog`]) lets a person choose files, a file to save to, or a
 //! folder. Its answer is read the same way ([`SystemUi::file_dialog`]); no command chooses in it.
@@ -70,7 +70,10 @@ pub use file_dialog::{
     FileFilter,
 };
 pub use module::{MODULE, MODULE_NAME, SystemUiModule, system_ui};
-pub use notification::{NotificationAnswer, NotificationRefusal, NotificationRequest};
+pub use notification::{
+    NotificationAnswer, NotificationAuthorization, NotificationEnd, NotificationRefusal,
+    NotificationRequest, NotificationState,
+};
 pub use popup::{CloseCause, RaisedWindowPlaced, RaisedWindowRequest};
 pub use settings::{
     BandFill, ButtonsSettings, FullScreenSettings, HeaderDoubleClick, HeaderSettings,
@@ -113,6 +116,12 @@ pub mod codes {
         pub NOTIFICATION_DISABLED = "system_ui.notification.disabled";
         /// The program does not run from a bundle, which the system asks for to show a notification.
         pub NOTIFICATION_NO_BUNDLE = "system_ui.notification.no_bundle";
+        /// The person refuses the notifications of this program, or the system did for them.
+        pub NOTIFICATION_DENIED = "system_ui.notification.denied";
+        /// The system did not take the notification.
+        pub NOTIFICATION_FAILED = "system_ui.notification.failed";
+        /// No notification of this request is kept.
+        pub NOTIFICATION_UNKNOWN = "system_ui.notification.unknown";
         /// The request does not make a surface: its anchor or its size is not one.
         pub POPUP_INVALID = "system_ui.popup.invalid";
         /// No surface of this number is raised: it closed already.

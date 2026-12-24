@@ -1188,6 +1188,9 @@ setting system_ui.header.double_click
 setting system_ui.header.map_slots
 setting system_ui.header.zones_max
 setting system_ui.notification.enabled
+setting system_ui.notification.kept
+setting system_ui.notification.sound
+setting system_ui.notification.while_in_front
 setting system_ui.os_dialog.answers_kept
 setting system_ui.os_dialog.look_every_ms
 setting system_ui.os_dialog.queue

@@ -962,7 +962,9 @@ pub(crate) mod tests {
             ))),
             notifications: Arc::new(crate::notification::NotificationShared::new(
                 None,
+                Box::new(|_, _| {}),
                 Box::new(|_| {}),
+                Box::new(|| {}),
             )),
             popups: Arc::clone(popups),
             windows: client.clone(),

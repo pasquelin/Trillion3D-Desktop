@@ -17,6 +17,7 @@ of the workspace in one go.
 | `dev.target.check` | compile crates for the phone and web targets |
 | `dev.math_api.check` | check that no public signature of the maths crate names a library it wraps |
 | `dev.math_usage.measure` | read which public elements of the maths crate each crate of the engine names |
+| `dev.notification_bundle.create`, `dev.notification_bundle.clear` | macOS: put the editor in a small application bundle signed on this machine, so that the system shows its notifications; remove it |
 | `dev.hardcoded.check` | check that the code of the engine, of the tooling, of the examples and of the benches holds no value of behaviour written as a literal |
 | `dev.settings_coverage.check` | check the coverage of the settings, and write its dated report |
 | `dev.build_settings.check` | run the tests of each crate that reads a numeric build setting with its build settings at their least value, then at their most |
@@ -2080,6 +2081,22 @@ manifest that names its work package, its layer and its design, and a library th
 is empty until its design is validated. A crate whose manifest exists is never touched; the
 command answers `unchanged` when it made nothing. The result lists the crates `created`.
 After you add a crate to the table, write the map again with `dev.crate_map.generate`.
+
+## Show the notifications in development: `dev.notification_bundle.create`
+
+```
+cargo xtask call dev.notification_bundle.create --args '{"release": true}'
+cargo xtask call dev.notification_bundle.clear
+```
+
+macOS shows the notifications of a program that runs from an application bundle, never those of a bare
+program. This command builds the editor, has it write its bundle (`--app-bundle`) in the folder
+`notification-bundle` of the target directory, signs it on this machine without an identity, and checks
+the signature. It never opens the bundle and installs nothing. The result gives the `bundle` and the line
+that opens it, `open`. The command answers `unchanged` when the editor did not change.
+
+`clear` removes that folder. What you allowed stays in the settings of the system, page Notifications. On
+another system both commands are refused.
 
 ## Check the rules of the project: `conformity-check` and `dev.conformity.check`
 

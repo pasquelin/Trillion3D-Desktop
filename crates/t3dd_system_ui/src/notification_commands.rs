@@ -1,28 +1,30 @@
-//! The commands of the notifications of the system and their event.
+//! The commands of the notifications of the system and their events. None presses one.
 
-pub(crate) use set::{REFUSED, SET};
+pub(crate) use set::{ACTIVATED, DISMISSED, REFUSED, SET};
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
 mod set {
     use t3dd_command::{
-        Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
+        Applied, CommandError, ControlCtx, HandlerResult, JobCtx, JobStep, NoArgs, NoResult,
+        ObserveCtx, Plan, Prepared,
     };
 
     use crate::alert_commands::{MESSAGE_MAX_BYTES, NAME_MAX_BYTES, TITLE_MAX_BYTES, level_of};
-    use crate::codes::{NOTIFICATION_INVALID, UNAVAILABLE};
-    use crate::commands::planned;
+    use crate::asked::{Kept, PENDING, WaitJob, WaitStep};
+    use crate::codes::{BUSY, NOTIFICATION_INVALID, NOTIFICATION_UNKNOWN, UNAVAILABLE};
+    use crate::commands::{notification_path, planned};
     use crate::module::SystemUiState;
-    use crate::notification::{NotificationAnswer, NotificationRequest};
-
-    /// Fixed (format): the way of a notification the system does not show.
-    const REFUSED_PATH: &str = "refused";
+    use crate::notification::{
+        NotificationAnswer, NotificationEnd, NotificationRequest, NotificationState,
+        unknown_notification,
+    };
 
     /// The arguments of `system_ui.notification.create`.
     #[t3dd_command::command_args]
     #[reflect(name = "system_ui.notification_create_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct NotificationCreateArgs {
-        /// `info` (the default), `warning` or `error`.
+        /// `info` (the default), `warning` or `error`. macOS shows the three alike.
         #[reflect(length(1..=NAME_MAX_BYTES))]
         pub level: Option<String>,
         /// What happened, in a few words.
@@ -31,6 +33,11 @@ mod set {
         /// The rest.
         #[reflect(length(0..=MESSAGE_MAX_BYTES))]
         pub body: String,
+        /// The request of the notification this one takes the place of.
+        pub replaces: Option<u64>,
+        /// The words of its button; absent, it has none.
+        #[reflect(length(1..=TITLE_MAX_BYTES))]
+        pub action: Option<String>,
     }
 
     impl NotificationCreateArgs {
@@ -39,6 +46,8 @@ mod set {
                 level: level_of(self.level.as_deref())?,
                 title: self.title.clone(),
                 body: self.body.clone(),
+                replaces: self.replaces,
+                action: self.action.clone(),
             })
         }
     }
@@ -48,24 +57,33 @@ mod set {
     #[reflect(name = "system_ui.notification_create_result", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct NotificationCreateResult {
-        /// `refused`: the system does not show it, and nothing is drawn in its place.
+        /// The number of the request, which the other commands name; absent when it is refused.
+        pub request: Option<u64>,
+        /// `system`: handed to the system, which may first ask the person; `refused`: not shown, and
+        /// nothing is drawn in its place.
         #[reflect(trusted)]
         pub path: String,
         /// Why it is refused.
         #[reflect(trusted)]
         pub reason: Option<String>,
+        /// What to do about it.
+        #[reflect(trusted)]
+        pub hint: Option<String>,
     }
 
     /// Tell a person who is in another program that something happened, by the system.
     ///
-    /// A refusal is an answer (`refused` and its reason), never a notification drawn by the engine:
-    /// say the words in the interface.
+    /// Answers at once; `system_ui.notification.wait` gives what became of it. The first one makes the
+    /// system ask the person whether they allow the notifications of this program. A refusal is an answer
+    /// (`refused`, its reason, what to do), never a notification drawn by the engine: say the words in
+    /// the interface.
     #[command(
         name = "system_ui.notification.create",
         effect = control,
         scope = global,
-        errors(UNAVAILABLE, NOTIFICATION_INVALID),
+        errors(UNAVAILABLE, NOTIFICATION_INVALID, NOTIFICATION_UNKNOWN, BUSY),
         example(args = "{\"title\":\"The import is done\",\"body\":\"42 files\"}"),
+        example(args = "{\"title\":\"The import failed\",\"level\":\"error\",\"action\":\"Show\"}"),
     )]
     fn system_ui_notification_create(
         args: &NotificationCreateArgs,
@@ -73,28 +91,234 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let notification = args.notification()?;
-        let NotificationAnswer::Refused(refusal) = ctx
-            .with_module_state::<SystemUiState, _>(|state| state.ui.notify(&notification))?
+        let answer = ctx
+            .with_module_state::<SystemUiState, _>(|state| state.ui.notify(notification))?
             .map_err(CommandError)?;
-        REFUSED_PATH.clone_into(&mut result.path);
-        result.reason = Some(refusal.code().as_str().to_owned());
+        let refusal = match answer {
+            NotificationAnswer::Asked(request) => {
+                result.request = Some(request);
+                None
+            }
+            NotificationAnswer::Refused(refusal) => Some(refusal),
+        };
+        notification_path(refusal).clone_into(&mut result.path);
+        result.reason = refusal.map(|refusal| refusal.code().as_str().to_owned());
+        result.hint = refusal.map(|refusal| refusal.hint().to_owned());
         Ok(Applied::Done)
     }
 
-    /// What `system_ui.notification.create` would show.
+    /// What `system_ui.notification.create` would do.
     #[plan]
     fn system_ui_notification_create_plan(
         args: &NotificationCreateArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         let notification = args.notification()?;
+        let blocked = ctx
+            .with_module_state::<SystemUiState, _>(|state| {
+                state
+                    .ui
+                    .checked_notification(&notification)
+                    .map(|()| state.ui.notification_blocked())
+            })?
+            .map_err(CommandError)?;
+        Ok(planned(if blocked.is_some() {
+            "the notification would be refused: system_ui.notification.status says why"
+        } else {
+            "the notification would be handed to the system, which may first ask the person"
+        }))
+    }
+
+    /// A notification that waits for a person.
+    #[t3dd_command::command_result]
+    #[reflect(name = "system_ui.notification_said", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct Notification {
+        /// The number of its request.
+        pub request: u64,
+        /// `asked`: the person is asked whether they allow it; `shown`: the system took it.
+        #[reflect(trusted)]
+        pub state: String,
+        /// `info`, `warning` or `error`.
+        #[reflect(trusted)]
+        pub level: String,
+        /// Its title.
+        pub title: String,
+        /// The rest.
+        pub body: String,
+        /// The words of its button.
+        pub action: Option<String>,
+    }
+
+    fn said(kept: Kept<NotificationRequest>) -> Notification {
+        Notification {
+            request: kept.request,
+            state: kept.state.name().to_owned(),
+            level: kept.asked.level.name().to_owned(),
+            title: kept.asked.title.clone(),
+            body: kept.asked.body.clone(),
+            action: kept.asked.action.clone(),
+        }
+    }
+
+    /// What `system_ui.notification.list` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "system_ui.notification_list_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct NotificationList {
+        /// The notifications, the oldest first.
+        pub notifications: Vec<Notification>,
+    }
+
+    /// The notifications that wait for a person.
+    ///
+    /// The system does not say that a person ignored one: it stays here until it is closed, or pushed out
+    /// (`system_ui.notification.kept`).
+    #[command(name = "system_ui.notification.list", effect = observe, scope = global, idempotent, example(args = "{}"))]
+    fn system_ui_notification_list(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<NotificationList, CommandError> {
+        ctx.with_module_state::<SystemUiState, _>(|state| NotificationList {
+            notifications: state
+                .ui
+                .notifications_waiting()
+                .into_iter()
+                .map(said)
+                .collect(),
+        })
+    }
+
+    /// The arguments of `system_ui.notification.wait`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "system_ui.notification_wait_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct NotificationWaitArgs {
+        /// The request, as `system_ui.notification.create` gave it.
+        pub request: u64,
+        /// How long the wait lasts at most, in milliseconds; at most
+        /// `system_ui.os_dialog.wait_max_ms`. 0 answers at once.
+        pub timeout_ms: u32,
+    }
+
+    /// What `system_ui.notification.wait` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "system_ui.notification_wait_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct NotificationWaitResult {
+        /// `activated`: a person pressed it; `dismissed`: it was closed; `refused`: never shown;
+        /// `pending` when the delay passed first.
+        #[reflect(trusted)]
+        pub state: String,
+        /// Whether the person pressed its button rather than its body.
+        pub by_action: bool,
+        /// Who ended it: `person`, `command`, or `system` when it was refused, pushed out by newer ones,
+        /// or when the module stopped.
+        #[reflect(trusted)]
+        pub origin: Option<String>,
+        /// Why it is refused.
+        #[reflect(trusted)]
+        pub reason: Option<String>,
+        /// What to do about it.
+        #[reflect(trusted)]
+        pub hint: Option<String>,
+    }
+
+    /// Wait until a person acts on a notification, at most a delay.
+    ///
+    /// A background job, never on a thread of the image. The delay passed is an answer (`pending`), not a
+    /// failure: ask again. A person who ignores a notification never ends it.
+    #[command(
+        name = "system_ui.notification.wait",
+        effect = observe,
+        phase = background,
+        scope = global,
+        priority = interactive,
+        prepared_at_boundary = notification_wait_prepare,
+        errors(NOTIFICATION_UNKNOWN),
+        example(args = "{\"request\":\"1\",\"timeout_ms\":1000}"),
+    )]
+    fn system_ui_notification_wait(
+        args: &NotificationWaitArgs,
+        result: &mut NotificationWaitResult,
+        ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        let step = WaitJob::<NotificationRequest>::step(ctx, args.request, args.timeout_ms);
+        let state = match step {
+            WaitStep::Again => return Ok(JobStep::Continue),
+            WaitStep::Over(state) => state,
+            WaitStep::Unknown => return Err(CommandError(unknown_notification())),
+        };
+        let name = if let NotificationState::Ended(end, origin) = state {
+            result.origin = Some(origin.name().to_owned());
+            match end {
+                NotificationEnd::Activated { by_action } => result.by_action = by_action,
+                NotificationEnd::Dismissed => {}
+                NotificationEnd::Refused(why) => {
+                    result.reason = Some(why.code().as_str().to_owned());
+                    result.hint = Some(why.hint().to_owned());
+                }
+            }
+            state.name()
+        } else {
+            PENDING
+        };
+        name.clone_into(&mut result.state);
+        Ok(JobStep::Done)
+    }
+
+    fn notification_wait_prepare(
+        _args: &NotificationWaitArgs,
+        _result: &mut NotificationWaitResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<Prepared, CommandError> {
         ctx.with_module_state::<SystemUiState, _>(|state| {
-            state.ui.checked_notification(&notification)
+            let asked = &state.ui.notifications.asked;
+            Prepared::Job(Box::new(WaitJob::new(asked, &state.ui.shared)))
+        })
+    }
+
+    /// The arguments of `system_ui.notification.destroy`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "system_ui.notification_destroy_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct NotificationDestroyArgs {
+        /// The request, as `system_ui.notification.create` gave it.
+        pub request: u64,
+    }
+
+    /// Take a notification off the screen and out of the centre of the system.
+    ///
+    /// Nothing when it ended already.
+    #[command(
+        name = "system_ui.notification.destroy",
+        effect = control,
+        scope = global,
+        idempotent,
+        errors(NOTIFICATION_UNKNOWN),
+        example(args = "{\"request\":\"1\"}"),
+    )]
+    fn system_ui_notification_destroy(
+        args: &NotificationDestroyArgs,
+        _result: &mut NoResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        ctx.with_module_state::<SystemUiState, _>(|state| {
+            state.ui.close_notification(args.request)
         })?
         .map_err(CommandError)?;
-        Ok(planned(
-            "the notification would be refused: system_ui.notification.status says why",
-        ))
+        Ok(Applied::Done)
+    }
+
+    /// What `system_ui.notification.destroy` would take away.
+    #[plan]
+    fn system_ui_notification_destroy_plan(
+        args: &NotificationDestroyArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        ctx.with_module_state::<SystemUiState, _>(|state| state.ui.notification(args.request))?
+            .ok_or_else(|| CommandError(unknown_notification()))?;
+        Ok(planned("the notification would leave the screen"))
     }
 
     /// What `system_ui.notification.status` answers.
@@ -102,34 +326,63 @@ mod set {
     #[reflect(name = "system_ui.notification_status_result", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct NotificationStatus {
-        /// `refused`: the system shows none.
+        /// `system`: the next one is handed to the system; `refused`: it would not be shown.
         #[reflect(trusted)]
         pub path: String,
-        /// Why.
+        /// Why it is refused.
         #[reflect(trusted)]
         pub reason: Option<String>,
+        /// What to do about it.
+        #[reflect(trusted)]
+        pub hint: Option<String>,
+        /// Whether this system is served.
+        pub served: bool,
         /// The identifier of the bundle the program runs from, which macOS asks for; absent when it
         /// runs bare, as in development.
         pub bundle: Option<String>,
+        /// What the person said, as last read: `granted`, `denied`, `not_asked`, or `unknown` until the
+        /// system answers. This call has it read again: call once more for the fresh one.
+        #[reflect(trusted)]
+        pub authorization: String,
     }
 
-    /// The notifications of the system: shown or refused, and why.
+    /// The notifications of the system: shown or refused, why, and what to do. Asks the person nothing.
     #[command(name = "system_ui.notification.status", effect = observe, scope = global, idempotent, example(args = "{}"))]
     fn system_ui_notification_status(
         _args: &NoArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<NotificationStatus, CommandError> {
-        ctx.with_module_state::<SystemUiState, _>(|state| NotificationStatus {
-            path: REFUSED_PATH.to_owned(),
-            reason: Some(state.ui.notification_refusal().code().as_str().to_owned()),
-            bundle: state.ui.notifications.bundle.clone(),
+        ctx.with_module_state::<SystemUiState, _>(|state| {
+            let authorization = state.ui.notification_authorization();
+            let refusal = state.ui.notification_blocked();
+            NotificationStatus {
+                path: notification_path(refusal).to_owned(),
+                reason: refusal.map(|refusal| refusal.code().as_str().to_owned()),
+                hint: refusal.map(|refusal| refusal.hint().to_owned()),
+                served: state.ui.available(),
+                bundle: state.ui.notifications.bundle.clone(),
+                authorization: authorization.name().to_owned(),
+            }
         })
     }
 
     /// A notification was refused; nothing was drawn in its place.
     ///
-    /// Its word: 0 switched off by its setting, 1 not available on this system, 2 the program does not
-    /// run from a bundle.
+    /// Its words: why, then the request, 0 when it has none. Why: 0 switched off by its setting, 1 not
+    /// available on this system, 2 the program does not run from a bundle, 3 the person refuses the
+    /// notifications of this program, 4 the system did not take it.
     #[event_topic(name = "system_ui.notification.refused")]
     pub(crate) type Refused;
+
+    /// A person pressed a notification.
+    ///
+    /// Its words: the request, then 1 for its button and 0 for its body.
+    #[event_topic(name = "system_ui.notification.activated")]
+    pub(crate) type Activated;
+
+    /// A notification was closed.
+    ///
+    /// Its words: the request, then who closed it: 0 a person, 1 a command, 2 the system.
+    #[event_topic(name = "system_ui.notification.dismissed")]
+    pub(crate) type Dismissed;
 }

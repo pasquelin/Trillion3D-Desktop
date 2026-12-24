@@ -6,7 +6,7 @@ notification speaks to a person who is in another program.
 
 | System | Alerts | Notifications |
 |--------|--------|---------------|
-| macOS | served: a sheet attached to the window | not shown yet: each is refused, and the reason is said |
+| macOS | served: a sheet attached to the window | served, for a program that runs from an application bundle |
 | Windows, Linux and the others | not available yet: the interface shows its own dialog, for the same request | not available yet: refused |
 
 A new project does not take the module; it requires `window`. The editor does not use these alerts yet:
@@ -90,19 +90,54 @@ the origin of the event that pressed the button. When its window closes, close y
 ## Notifications
 
 ```text
-t3dd call system_ui.notification.create --args '{"title":"The import is done","body":"42 files"}'
+t3dd call system_ui.notification.create --args '{"title":"The import is done","body":"42 files","action":"Show"}'
+t3dd call system_ui.notification.wait --args '{"request":"1","timeout_ms":5000}'
 t3dd call system_ui.notification.status --args '{}'
 ```
 
+| Field | Meaning |
+|-------|---------|
+| `title` | what happened, in a few words; the one field you must give |
+| `body` | the rest |
+| `level` | `info` (the default), `warning`, `error`; macOS shows the three alike |
+| `action` | the words of its button; absent, it has none. A press on the body is told too |
+| `replaces` | the request of the notification this one takes the place of |
+
 The system shows a notification, or refuses it. The engine never draws one in its place: say the words
-in your line of state. **Today each one is refused**: the part that hands them to the system is not
-written.
+in your line of state.
+
+`create` answers at once: `system` and the number of the request, or `refused`, the `reason`, and the
+`hint`, what to do. **The person has the last word.** At the first notification, macOS asks them whether
+they allow this program; it asks once. If they refuse, the event `system_ui.notification.refused` says it.
+
+`wait` answers `activated` (a person pressed it; `by_action` says if it was its button), `dismissed`,
+`refused`, or `pending` when the delay passed. macOS does not say that a person ignored one: it stays in
+`system_ui.notification.list` until you close it, or until newer ones push it out
+(`system_ui.notification.kept`). The notifications leave the screen when the module stops.
+
+`status` asks the person nothing. Its `authorization` is what they said when it was last read: `granted`,
+`denied`, `not_asked`, or `unknown` before the first reading. Each call has it read again.
 
 | Reason | Meaning | What to do |
 |--------|---------|------------|
 | `system_ui.notification.disabled` | switched off by `system_ui.notification.enabled` | switch it on |
-| `system_ui.notification.no_bundle` | macOS: the program does not run from an application bundle, as in development | nothing yet |
+| `system_ui.notification.no_bundle` | macOS: the program does not run from an application bundle, as in development | make the bundle and open the program from it, below |
+| `system_ui.notification.denied` | macOS: the person refuses the notifications of this program, or macOS did for them | allow the program in the settings of the system, page Notifications |
+| `system_ui.notification.failed` | macOS did not take this one | ask it again |
 | `system_ui.unavailable` | the engine does not show them on this system yet | nothing yet |
+
+### See them in development
+
+macOS ends a bare program that calls its centre of notifications: the engine reads the bundle first, and
+refuses. Put the editor in a small bundle, signed on your machine alone:
+
+```
+cargo xtask call dev.notification_bundle.create --args '{"release": true}'
+```
+
+Run the line its result gives in `open`. The bundle is in the target directory; nothing is installed.
+`dev.notification_bundle.clear` removes it. The editor made again is a new program for macOS, which may
+ask you again.
 
 ## Commands and events
 
@@ -110,13 +145,17 @@ written.
 |---------|--------|
 | `system_ui.alert.create`, `.wait`, `.destroy` | ask an alert, await its answer, close it with the button that loses nothing |
 | `system_ui.alert.list` | the alerts that wait: words, buttons, roles, where they stand |
-| `system_ui.notification.create`, `.status` | ask a notification; read why none is shown |
-| `system_ui.status` | `alert`: `system` or `absent`; `alerts_waiting` |
+| `system_ui.notification.create`, `.wait`, `.destroy` | ask a notification, await what a person did, take it off the screen |
+| `system_ui.notification.list` | the notifications that wait for a person |
+| `system_ui.notification.status` | shown or refused, why, what to do, the bundle, what the person said |
+| `system_ui.status` | `alert`: `system` or `absent`; `alerts_waiting`; `notification`: `system` or `refused`; `notifications_waiting` |
 
 | Event | Its words |
 |-------|-----------|
 | `system_ui.alert.answered` | the request, the button from zero, then who answered: 0 a person, 1 a command, 2 the system |
-| `system_ui.notification.refused` | 0 switched off, 1 not available, 2 no bundle |
+| `system_ui.notification.refused` | why: 0 switched off, 1 not available, 2 no bundle, 3 the person refuses, 4 the system did not take it; then the request, 0 when it has none |
+| `system_ui.notification.activated` | the request, then 1 for its button, 0 for its body |
+| `system_ui.notification.dismissed` | the request, then who closed it: 0 a person, 1 a command, 2 the system |
 
 | Code | Meaning | What to do |
 |------|---------|------------|
@@ -125,7 +164,8 @@ written.
 | `system_ui.alert.unknown` | the request is answered, forgotten, or has no such button | read `system_ui.alert.list` |
 | `system_ui.alert.person_only` | a person alone may choose this button | ask the person, or close the alert |
 | `system_ui.busy` | too many alerts wait | answer or close one |
-| `system_ui.notification.invalid` | the notification has no title | give one |
+| `system_ui.notification.invalid` | the notification has no title, or its button no words | the message says which |
+| `system_ui.notification.unknown` | no notification of this request is kept | read `system_ui.notification.list` |
 | `system_ui.unavailable` | the module was switched off since | switch it on |
 
 ## Settings
@@ -134,13 +174,17 @@ written.
 |---------|--------|---------|--------|
 | `system_ui.os_dialog.queue` | 1 to 256 | 8 | the most alerts that wait for an answer |
 | `system_ui.os_dialog.answers_kept` | 1 to 256 | 16 | the alerts whose answer is kept |
-| `system_ui.os_dialog.wait_max_ms` | 0 to 60000 | 5000 | the longest wait of `system_ui.alert.wait` |
+| `system_ui.os_dialog.wait_max_ms` | 0 to 60000 | 5000 | the longest wait of `system_ui.alert.wait` and `system_ui.notification.wait` |
 | `system_ui.os_dialog.look_every_ms` | 10 to 1000 | 50 | how often an alert that cannot show yet is tried again; also the longest step of `system_ui.alert.wait`, which gives its thread back between two |
 | `system_ui.notification.enabled` | true, false | true | whether the system may be asked to show a notification |
+| `system_ui.notification.sound` | true, false | false | whether a notification plays the sound of the system |
+| `system_ui.notification.while_in_front` | true, false | true | whether one shows while the program is in front too |
+| `system_ui.notification.kept` | 1 to 256 | 16 | the most notifications that wait for a person; past it, the oldest goes |
 
 ## Cost
 
-Nothing at rest: no thread, no timer, no allocation. A turn of the main thread reads one flag.
+Nothing at rest: no thread, no timer, no allocation. A turn of the main thread reads one flag for the
+alerts, two for the notifications. The centre of the system is reached at the first need.
 
 ## The test that shows alerts
 
@@ -155,5 +199,6 @@ T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test window_alert
 
 `crates/t3dd_system_ui/src/alert.rs` (the request, its checks, the answers), `src/asked.rs` and
 `src/shell/sheet.rs` (the requests kept and the main thread, shared with the boxes of files),
-`src/shell/alert/` (AppKit), `src/notification.rs`, `crates/t3dd_metal_bridge/src/system_sheet.rs` (the
-alert attached to a window).
+`src/shell/alert/` (AppKit), `src/notification.rs` and `src/shell/notification/` (the notifications),
+`crates/t3dd_metal_bridge/src/system_sheet.rs` (the alert attached to a window) and
+`system_notification.rs` (the centre of notifications), `xtask/src/notification_bundle.rs`.

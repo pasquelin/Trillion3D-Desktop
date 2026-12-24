@@ -1,5 +1,5 @@
-//! What is asked of a person through a box of the system, an alert or a box of files: the requests kept,
-//! which the threads share. The main thread shows them (`shell::sheet`).
+//! What is asked of a person through the system, an alert, a box of files or a notification: the requests
+//! kept, which the threads share. The main thread shows them (`shell::sheet`, `shell::notification`).
 //!
 //! Nothing waits for an answer but the `wait` commands, on a thread of work. The mutex is taken when a
 //! box is asked, answered or read alone, never at an image; at rest the main thread reads one flag.
@@ -298,6 +298,11 @@ impl<R: Asked> AskedShared<R> {
     /// Whether something changed since the last call. Allocates nothing.
     pub(crate) fn take_changed(&self) -> bool {
         self.changed.load(Ordering::Acquire) && self.changed.swap(false, Ordering::AcqRel)
+    }
+
+    /// Asks the main thread to look again.
+    pub(crate) fn note_changed(&self) {
+        self.changed.store(true, Ordering::Release);
     }
 
     /// Writes that `request` is `state` now, unless it was answered meanwhile: whether it was not.

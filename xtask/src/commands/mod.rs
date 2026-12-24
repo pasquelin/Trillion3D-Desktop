@@ -34,6 +34,7 @@ mod features;
 mod flattened_tests;
 mod hardcoded;
 mod math;
+mod notification_bundle;
 mod settings;
 mod settings_coverage;
 mod shipped_build;
@@ -93,6 +94,7 @@ pub static SETS: &[&CommandSet] = &[
     &features::commands::SET,
     &hardcoded::commands::SET,
     &math::commands::SET,
+    &notification_bundle::commands::SET,
     &settings::commands::SET,
     &settings_coverage::commands::SET,
     &shipped_build::commands::SET,
