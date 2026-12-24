@@ -50,7 +50,7 @@ Les renvois 14.x, 15.x et 16.x nomment des parties validées de la présentation
 1. **Le crochet du fil principal.** Le lot `fenetre-systeme`, qui devait l'écrire (14.1), n'existe pas encore. Ce lot en écrit la seule part de l'en-tête : `HeaderLine`, inscrite par `WindowClient::serve_headers`. Une fenêtre au cadre du système ne coûte qu'un test.
 2. **La ligne est faite sur le fil principal**, par une fabrique que le module envoie. La place gardée d'AppKit ne change donc jamais de fil (15.5).
 3. **`header` absent vaut `system`**, dans tous les hôtes. Le rôle `role` d'une fenêtre (14.2) n'existe pas encore : l'éditeur demande `own` lui-même.
-4. **Zones** : `content` et `drag` seulement. Les zones des boutons, du menu et des bords servent Windows et Linux ; elles arrivent avec les questions 12 et 19. Là où deux zones se couvrent, la dernière publiée gagne. Hors de toute zone, c'est du contenu.
+4. **Zones** : `content` et `drag` seulement. Les zones des boutons, du menu et des bords servent Windows et Linux ; elles arrivent avec la part Windows et Linux. Là où deux zones se couvrent, la dernière publiée gagne. Hors de toute zone, c'est du contenu.
 5. **Double-clic.** Le compte des clics est celui du système (`NSEvent.clickCount`). La clé `AppleActionOnDoubleClick` vaut `Fill`, `Maximize`, `Minimize` ou `None`. `Fill` agrandit : AppKit n'a pas de fonction publique propre à « Remplir », et l'agrandissement « remplit presque l'écran » (source 2). Une clé absente agrandit. En plein écran, un double-clic ne fait rien.
 6. **Deux réglages de la prise d'effet**, `system_ui.header.zones_max` et `.map_slots`, valent à la publication suivante d'un écrivain neuf.
 7. **Les règles d'attente du plein écran** (`pointer_recalls`, `settle_looks`, `settle_every_ms`) sont des réglages de `system_ui.full_screen.*` : aucune valeur n'est en dur. L'éditeur les tient aujourd'hui sous `editor.system_buttons.*` ; la spec 357 les retire.
@@ -99,13 +99,12 @@ L'essai `window_header` a ouvert deux vraies fenêtres, une fois, sous macOS. Il
 
 ## Attend
 
-- Question 12 (ouverte, Windows et Linux) : qui dessine les trois boutons d'une fenêtre dans notre en-tête ? Reportée (DEC-276) : posée au mainteneur au départ de ce lot, avec la mesure du choix (a) faite sur une machine Windows. Rien de la part Windows et Linux ne se code avant sa réponse.
-- Question 19 (ouverte, Linux seulement) : sous Linux, emprunte-t-on la bibliothèque d'interface du bureau pour avoir les vrais menus, alertes, bulles et boutons de fenêtre du système ? Reportée (DEC-276) : posée au départ de ce lot, avec la question 12. Rien de la part Linux ne se code avant sa réponse.
-- La part macOS n'attend pas le mainteneur (la question 19 dit : « la part macOS n'en dépend pas »).
+- Question 12, répondue le 2026-12-24 : « Ceux de Windows (Recommandé) ». Windows dessine ses vrais boutons dans notre en-tête. Mesure le retard sur une machine Windows avant de coder ; s'il est réel, reviens au mainteneur avec le chiffre. Avec Vulkan, nous dessinons les boutons.
+- Question 19, répondue le 2026-12-24 : « Les nôtres (Recommandé) ». Sous Linux, nous dessinons les boutons, à l'ordre et à la place que règle le bureau.
 
 ## Rapport
 
-**La part macOS est faite. Les parts Windows et Linux ne sont pas faites** : elles attendent les questions 12 et 19. Là, le service répond « non disponible » et une fenêtre `own` est refusée par son nom.
+**La part macOS est faite. Les parts Windows et Linux ne sont pas faites** : leurs questions ont une réponse depuis le 2026-12-24. Windows attend la mesure du retard. Là, le service répond « non disponible » et une fenêtre `own` est refusée par son nom.
 
 | Critère de fin | Résultat (macOS) |
 |----------------|------------------|
