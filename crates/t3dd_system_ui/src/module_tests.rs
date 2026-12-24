@@ -369,6 +369,35 @@ fn notification_refusal_is_said_never_drawn() {
     assert!(!list.contains("The import is done"), "{list}");
 }
 
+/// The list says all that a box of files asks, its first folder and its first name included.
+#[test]
+fn the_list_says_where_a_box_of_files_starts() {
+    let mut hosted = Hosted::new();
+    let ui = crate::system_ui(&hosted.world).unwrap_or_else(|| panic!("the module runs"));
+    let save = crate::FileDialogRequest {
+        kind: crate::FileDialogKind::Save,
+        start_dir: Some("/levels/forest".into()),
+        name: "Forest.t3dd".to_owned(),
+        ..crate::FileDialogRequest::default()
+    };
+    // Kept without a window: no system shows it, so it waits on each of them.
+    let state = crate::FileDialogState::Asked;
+    let values = ui.shared.values.load();
+    for dialog in [save, crate::FileDialogRequest::default()] {
+        let asked = ui
+            .file_dialogs
+            .ask(None, dialog, state.clone(), &values.os_dialog);
+        assert!(asked.is_ok(), "{asked:?}");
+    }
+    let list = hosted.call("system_ui.file_dialog.list", "{}");
+    for said in [
+        "\"start_dir\":\"/levels/forest\"",
+        "\"name\":\"Forest.t3dd\"",
+    ] {
+        assert_eq!(list.matches(said).count(), 1, "{said}: {list}");
+    }
+}
+
 /// Where the system is served, a box of files is asked, and one that cannot show (the windows of the
 /// reference loop are none of the system) is cancelled by the system. Elsewhere it is blocked, by its
 /// name, and nothing is asked.
