@@ -6,7 +6,7 @@
 //! handle by the one conversion the surface uses (P169, P170), and no `unsafe` is here.
 
 use objc2::MainThreadMarker;
-use objc2_app_kit::NSMenu;
+use objc2_app_kit::{NSMenu, NSScreen};
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::{RawWindowHandle, WindowHandle};
 
@@ -14,14 +14,15 @@ use crate::BridgeError;
 use crate::surface::{appkit_view, view_of};
 
 /// Opens `menu` over `window`, its top left corner at `at_pt` (points from the top left corner of the
-/// content), and returns once it is closed: whether a row was chosen. Moved to stay on the screen.
+/// content), and returns once it is closed: whether a row was chosen. Moved to stay on the screen that
+/// holds the point.
 ///
 /// The main thread is held until then, its run loop turning in the mode where AppKit follows a menu.
 /// A view without a window opens nothing. Refused: a handle of another kind than AppKit
 /// (`gpu.surface.window_kind_unsupported`).
 pub fn pop_up_menu(
     window: &WindowHandle<'_>,
-    _main: MainThreadMarker,
+    main: MainThreadMarker,
     menu: &NSMenu,
     at_pt: [f64; t3dd_math::PAIR_PARTS],
 ) -> Result<bool, BridgeError> {
@@ -40,12 +41,25 @@ pub fn pop_up_menu(
     };
     let in_window = view.convertPoint_toView(NSPoint::new(x, y), None);
     let mut on_screen = window.convertPointToScreen(in_window);
-    if let Some(screen) = window.screen() {
+    // A window may lie over two screens: `window.screen()` is the one that holds most of it.
+    let screens = NSScreen::screens(main);
+    let under = screens
+        .iter()
+        .find(|screen| holds(screen.frame(), on_screen));
+    if let Some(screen) = under.or_else(|| window.screen()) {
         on_screen = kept_on_screen(on_screen, menu.size(), screen.visibleFrame());
     }
     let in_window = window.convertPointFromScreen(on_screen);
     let at = view.convertPoint_fromView(in_window, None);
     Ok(menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(view)))
+}
+
+/// Whether `frame` holds the point `at`; `y` goes up, and the top line of a screen is its own.
+fn holds(frame: NSRect, at: NSPoint) -> bool {
+    let (left, bottom) = (frame.origin.x, frame.origin.y);
+    (left..left + frame.size.width).contains(&at.x)
+        && at.y > bottom
+        && at.y <= bottom + frame.size.height
 }
 
 /// The top left corner of a menu of `size` asked at `corner`, moved so that it stays in `visible`;
@@ -64,7 +78,20 @@ fn kept_on_screen(corner: NSPoint, size: NSSize, visible: NSRect) -> NSPoint {
 mod tests {
     use objc2_foundation::{NSPoint, NSRect, NSSize};
 
-    use super::kept_on_screen;
+    use super::{holds, kept_on_screen};
+
+    #[test]
+    fn a_point_between_two_screens_is_on_one_alone() {
+        let size = NSSize::new(1000.0, 800.0);
+        let frames = [(0.0, 0.0), (1000.0, 0.0), (0.0, 800.0)]
+            .map(|(x, y)| NSRect::new(NSPoint::new(x, y), size));
+        let on = |x: f64, y: f64| frames.map(|frame| holds(frame, NSPoint::new(x, y)));
+        assert_eq!(on(999.0, 400.0), [true, false, false]);
+        assert_eq!(on(1000.0, 400.0), [false, true, false], "beside");
+        assert_eq!(on(10.0, 800.0), [true, false, false], "its top line");
+        assert_eq!(on(10.0, 801.0), [false, false, true], "above");
+        assert_eq!(on(-1.0, 400.0), [false; 3]);
+    }
 
     #[test]
     fn a_menu_past_an_edge_of_the_screen_is_moved_inside() {
