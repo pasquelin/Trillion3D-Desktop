@@ -149,7 +149,9 @@ done with: instances and meshlets tested, kept, left out by their distance or by
 triangles drawn. `meshlets_by_cone` counts those that show only their backs, `meshlets_by_size` those
 too small to touch the centre of a pixel. `draws` counts the draws that drew something: two at most
 for a view, the surfaces of one side and those of two sides, whatever the scene. `overflow` is not
-zero when the list of the visible meshlets was too small: some were not drawn. With `images`, it
+zero when the list of the visible meshlets was too small: some were not drawn. When it is 4294967295, the
+views of the world had more than four billion meshlets to test together: that image drew none of
+them. Show fewer objects, or bound their `draw_distance`. With `images`, it
 gives the last images of each view, the newest first, as many as `render.stats.history_ms` keeps.
 
 ```

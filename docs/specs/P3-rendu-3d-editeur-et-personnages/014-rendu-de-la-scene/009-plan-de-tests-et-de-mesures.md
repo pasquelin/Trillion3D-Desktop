@@ -71,7 +71,7 @@ Index : [Sommaire et validation](001-renderer-sommaire-et-validation.md)
 - `rendu-L2` (le socle complet) : `still_view_submits_none_of_its_passes` ;
   `draw_count_does_not_grow_with_the_scene` ; `opaque_one_and_two_sided_groups_sort_in_order` ;
   `meshlet_cull_balances_an_instance_with_many_meshlets` (un maillage de 10⁴ paquets parmi des petits :
-  même liste visible que la forme du premier lot) ; `backface_cone_and_small_meshlet_never_drop_a_covered_pixel` ;
+  même liste visible que la forme du premier lot) ; `more_meshlets_than_a_sum_holds_are_refused` ; `backface_cone_and_small_meshlet_never_drop_a_covered_pixel` ;
   **interrupteurs** : `a_still_view_is_switched_off_by_processor_facts_only` (aucun interrupteur ne lit
   un compte de la carte), `view_histories_do_not_advance_while_the_view_is_off` ; la table de politique :
   `unmeasured_policy_row_says_so`.

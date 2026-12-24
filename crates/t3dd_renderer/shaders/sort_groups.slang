@@ -43,13 +43,15 @@ groupshared uint first_places[GROUPS];
 [numthreads(1, 1, 1)]
 void write_groups()
 {
+    // Too many meshlets for a sum: none was tested, and each view says it left out all a count holds.
+    bool refused = buffer_of(push.heads)[HEAD_MESHLETS_PAST] != 0;
     uint most = 0;
     for (uint view = 0; view < push.view_count; view++)
     {
         Words counts = counts_at(push.counts, view);
         uint kept = counts[COUNT_MESHLETS_KEPT];
         uint drawn = min(kept, push.meshlet_capacity);
-        counts[COUNT_MESHLETS_OVERFLOW] = kept - drawn;
+        counts[COUNT_MESHLETS_OVERFLOW] = refused ? NONE : kept - drawn;
         most = max(most, drawn);
         uint first = 0;
         uint draws = 0;

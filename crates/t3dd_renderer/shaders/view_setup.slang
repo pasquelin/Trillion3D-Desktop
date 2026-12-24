@@ -95,6 +95,9 @@ void view_setup(uint3 group : SV_GroupID)
     }
     if (group.x == 0)
     {
-        buffer_of(push.heads)[HEAD_ENTRIES] = 0;
+        for (uint word = 0; word < HEAD_WORDS; word++)
+        {
+            buffer_of(push.heads)[word] = 0;
+        }
     }
 }

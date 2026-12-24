@@ -47,10 +47,13 @@ static const uint GROUPS = 2;
 // Fixed (format): the bits of a place in a list of instances; above them, the group of what is there.
 static const uint PLACE_BITS = 30;
 static const uint PLACE_MASK = (1 << PLACE_BITS) - 1;
-// Fixed (format): the words of the heads of a world: how many instances its views keep together,
-// then, for each view, those of each of its groups: the meshlets drawn, the place of the first one in
-// the list of the view, the next place the sort gives.
+// Fixed (format): the words of the heads of a world: how many instances its views keep together, the
+// low word of the count of their meshlets, then how many times that count passed 32 bits (not zero:
+// the image draws no meshlet); then, for each view, those of each of its groups: the meshlets drawn,
+// the place of the first one in the list of the view, the next place the sort gives.
 static const uint HEAD_ENTRIES = 0;
+static const uint HEAD_MESHLETS = 1;
+static const uint HEAD_MESHLETS_PAST = 2;
 static const uint HEAD_WORDS = 4;
 static const uint GROUP_DRAWN = 0;
 static const uint GROUP_FIRST = 1;

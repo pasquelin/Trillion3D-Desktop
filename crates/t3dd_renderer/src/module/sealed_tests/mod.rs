@@ -997,3 +997,43 @@ fn visible_overflow_is_counted_and_said() {
         assert_eq!(rig.overflows_said, 1);
     });
 }
+
+/// More meshlets to test than a sum of 32 bits holds: the image draws none of them, and its count says
+/// that it left out all it can say; no meshlet is named from a wrapped sum. Fault to see failing: the
+/// carry of the groups left out, so that what remains past 32 bits is tested as if it were all.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn more_meshlets_than_a_sum_holds_are_refused() {
+    within_limit(|| {
+        const OBJECTS: u32 = 1 << 16;
+        // Past eight million triangles: more than 2^16 meshlets, of 124 triangles at most each.
+        const CELLS: u16 = 1 << 11;
+        let Some(mut rig) = open(Rules {
+            visible_meshlets: Some(1 << 16),
+            scene: RenderSceneSettings::default(),
+            ..wide()
+        }) else {
+            return;
+        };
+        for index in 0..OBJECTS {
+            let object = facing(plane(0.5, CELLS, false), [0.0, 0.0, -9.0], true);
+            let _ = rig.add(index, object);
+        }
+        let view = main_view(&mut rig, 0);
+        rig.settle();
+        let meshlets = rig.with_scene(|scene| {
+            let meshes = scene.model.meshes().iter();
+            meshes
+                .map(|(_, mesh)| mesh.record.meshlet_count)
+                .max()
+                .unwrap_or(0)
+        });
+        assert!(u64::from(meshlets) * u64::from(OBJECTS) > u64::from(u32::MAX));
+        let seen = rig.seen(0, view);
+        assert_eq!(seen.counts.instances_kept, OBJECTS);
+        assert_eq!(seen.counts.meshlets_kept, 0);
+        assert_eq!(seen.counts.draws, 0);
+        assert_eq!(seen.counts.meshlets_overflow, u32::MAX);
+        assert!(seen.pixels().all(|at| seen.slot(at).is_none()));
+    });
+}

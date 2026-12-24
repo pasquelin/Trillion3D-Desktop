@@ -70,6 +70,7 @@ struct DispatchPass {
     pipeline: PipelineId,
     total_word: u32,
     spine: BufferRead,
+    heads: BufferReadWrite,
     arguments: BufferWrite,
 }
 
@@ -85,6 +86,7 @@ impl PassRecord for DispatchPass {
     ) -> Result<(), RecordFault> {
         let push = CullInstancesPush {
             starts: ctx.bind(self.spine.token()).0,
+            heads: ctx.bind(self.heads.token()).0,
             arguments: ctx.bind(self.arguments.token()).0,
             total_word: self.total_word,
             ..CullInstancesPush::default()
@@ -203,6 +205,7 @@ pub(crate) fn declare_meshlets(
         pipeline: pipelines.write_meshlet_dispatch,
         total_word: plan.total_word(),
         spine: pass.storage_read_buffer(lists.spine, COMPUTE),
+        heads: pass.storage_rw_buffer(lists.heads, COMPUTE),
         arguments: pass.storage_write_buffer(lists.dispatch, COMPUTE),
     };
     pass.full_write(record.arguments.token());

@@ -5,6 +5,9 @@
 // the list of its view, with their placement relative to the camera, and in the list of the entries of
 // the world: the meshlets of each, which a prefix sum then spreads over the threads (§3.10). One group
 // of one thread writes the arguments of the dispatch of the meshlets.
+//
+// The prefix sum wraps at 32 bits, and a wrapped sum would name meshlets no mesh has: the groups count
+// the meshlets past 32 bits too, and the views draw none when there are more than a sum holds.
 
 //   starts:     the meshlets of each entry; for `write_meshlet_dispatch`, the spine of their sums.
 //   owners:     the place of the instance of each entry in the lists of the views, and its group.
@@ -37,8 +40,16 @@ static const uint DISTANCE_BITS = 16;
 // Fixed (structure): the counts of a group, added to those of its view at once: the words of
 // `CullCounts` up to the frustum, then these two.
 static const uint TALLY_MESH_PENDING = COUNT_INSTANCES_FRUSTUM + 1;
-static const uint TALLY_MESHLETS = TALLY_MESH_PENDING + 1;
-static const uint TALLIES = TALLY_MESHLETS + 1;
+static const uint TALLY_MESHLETS_LOW = TALLY_MESH_PENDING + 1;
+static const uint TALLY_MESHLETS_HIGH = TALLY_MESHLETS_LOW + 1;
+static const uint TALLIES = TALLY_MESHLETS_HIGH + 1;
+// Fixed (format): the bits of the low half of a count of meshlets: a group adds the halves apart, so that
+// neither sum wraps.
+static const uint HALF_BITS = 16;
+static const uint HALF_MASK = (1 << HALF_BITS) - 1;
+// Fixed (structure): the most meshlets of the entries: the last group of threads that tests them ends
+// before 32 bits do.
+static const uint MOST_MESHLETS = 0xFFFFFFFF - GROUP_THREADS;
 groupshared uint tallies[TALLIES];
 // The instances the group keeps, then the first of their places in the list of the view and among the
 // entries.
@@ -162,7 +173,8 @@ void cull_instances(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         Words owners = buffer_of(push.owners);
         starts[first_entry + local] = meshlets;
         owners[first_entry + local] = place | (material_group << PLACE_BITS);
-        InterlockedAdd(tallies[TALLY_MESHLETS], meshlets);
+        InterlockedAdd(tallies[TALLY_MESHLETS_LOW], meshlets & HALF_MASK);
+        InterlockedAdd(tallies[TALLY_MESHLETS_HIGH], meshlets >> HALF_BITS);
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -173,16 +185,32 @@ void cull_instances(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         counts.add(COUNT_INSTANCES_DISTANCE, tallies[COUNT_INSTANCES_DISTANCE]);
         counts.add(COUNT_INSTANCES_FRUSTUM, tallies[COUNT_INSTANCES_FRUSTUM]);
         counts.add(COUNT_MESH_PENDING, tallies[TALLY_MESH_PENDING]);
-        counts.add(COUNT_MESHLETS_TESTED, tallies[TALLY_MESHLETS]);
+        uint low = tallies[TALLY_MESHLETS_LOW];
+        uint high = tallies[TALLY_MESHLETS_HIGH] + (low >> HALF_BITS);
+        uint meshlets = (high << HALF_BITS) | (low & HALF_MASK);
+        counts.add(COUNT_MESHLETS_TESTED, meshlets);
+        Words heads = buffer_of(push.heads);
+        uint before = heads.add(HEAD_MESHLETS, meshlets);
+        uint past = (high >> HALF_BITS) + (before + meshlets < before ? 1 : 0);
+        if (past > 0)
+        {
+            heads.add(HEAD_MESHLETS_PAST, past);
+        }
     }
 }
 
 // The arguments of the dispatch of the meshlets, one for the views together: one thread per meshlet of
-// every entry, on a grid as wide as one axis allows.
+// every entry, on a grid as wide as one axis allows; none when a sum of 32 bits does not hold them.
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void write_meshlet_dispatch()
 {
+    Words heads = buffer_of(push.heads);
     uint meshlets = buffer_of(push.starts)[push.total_word];
+    if (heads[HEAD_MESHLETS_PAST] != 0 || meshlets > MOST_MESHLETS)
+    {
+        heads[HEAD_MESHLETS_PAST] = max(heads[HEAD_MESHLETS_PAST], 1);
+        meshlets = 0;
+    }
     write_grid(buffer_of(push.arguments), meshlets, 1);
 }
