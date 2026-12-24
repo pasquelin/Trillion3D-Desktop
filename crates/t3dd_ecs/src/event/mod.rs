@@ -9,19 +9,26 @@
 //! was ranged, as long as its queue is kept; past that, the event is lost and the reader knows
 //! it (a count of losses per reader). No allocation in a steady state, no synchronous call.
 //! `world.event.add` (`World::add_event`) ranges an event in the queue of the step at node 1,
-//! before those of the systems.
+//! before those of the systems. An event of presentation has, with the option `rollback`, a
+//! stable key beside it (`presentation`, lot L10b).
+
+pub(crate) mod presentation;
 
 use core::any::{Any, TypeId};
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
+use t3dd_base::StableId;
 use t3dd_collections::{AtomicBitSet, WORD_BITS, WordOnes};
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 
 use crate::deferred::lanes::{Op, Record};
 use crate::deferred::{DeferredWriter, HeldEvents};
 use crate::entity::world::{StorageShare, World, WorldCells};
+#[cfg(feature = "rollback")]
+use crate::event::presentation::PresentationKey;
+use crate::event::presentation::{LaneSources, QueueKeys, RangedAt, SourceRanks};
 use crate::registry::error::EcsError;
 use crate::registry::{KeyMap, KeyTable};
 use crate::resource::table::{Declared, FrozenTable};
@@ -54,7 +61,8 @@ pub struct EventDecl {
 struct EventOps {
     type_id: fn() -> TypeId,
     size: usize,
-    ring: fn(u32) -> Box<dyn EventRing>,
+    /// The ring of the type, of the steps given, with keys for an event of presentation.
+    ring: fn(u32, bool) -> Box<dyn EventRing>,
 }
 
 impl EventDecl {
@@ -87,6 +95,11 @@ impl EventDecl {
     /// The identity of the type in this binary.
     pub(crate) fn value_type(&self) -> TypeId {
         (self.ops.type_id)()
+    }
+
+    /// The ring of the type in a world, of `steps` queues.
+    fn ring(&self, steps: u32) -> Box<dyn EventRing> {
+        (self.ops.ring)(steps, self.presentation)
     }
 }
 
@@ -205,51 +218,66 @@ pub(crate) trait EventValues: Any + Send + Sync {
 /// The events of `E` a lane recorded.
 pub(crate) struct EventQueue<E> {
     rows: Vec<Option<E>>,
+    sources: LaneSources,
 }
 
 impl<E: Reflected> EventQueue<E> {
-    /// An empty queue, boxed.
-    pub(crate) fn boxed() -> Box<dyn EventValues> {
-        Box::new(Self { rows: Vec::new() })
+    /// An empty queue, boxed, which keeps the sources of the events when they are of
+    /// presentation (`presentation`).
+    pub(crate) fn boxed(presentation: bool) -> Box<dyn EventValues> {
+        Box::new(Self {
+            rows: Vec::new(),
+            sources: LaneSources::new(presentation),
+        })
     }
 
-    /// Pushes `value`; returns its rank.
-    pub(crate) fn push(&mut self, value: E) -> Result<u32, EcsError> {
-        crate::registry::detached::push_ranked(&mut self.rows, Some(value))
+    /// Pushes `value`, which comes from `source`; returns its rank.
+    pub(crate) fn push(&mut self, value: E, source: Option<StableId>) -> Result<u32, EcsError> {
+        let rank = crate::registry::detached::push_ranked(&mut self.rows, Some(value))?;
+        self.sources.push(source);
+        Ok(rank)
     }
 }
 
 impl<E: Reflected> EventValues for EventQueue<E> {
     fn clear(&mut self) {
         self.rows.clear();
+        self.sources.clear();
     }
 
     fn held(&self) -> u64 {
-        crate::held::held_by(&self.rows)
+        crate::held::held_by(&self.rows).saturating_add(self.sources.held())
     }
 
     fn trim(&mut self, gone: &mut RoomToFree) -> u64 {
-        gone.empty(&mut self.rows)
+        let rows = gone.empty(&mut self.rows);
+        rows.saturating_add(self.sources.trim(gone))
     }
 }
 
 /// The ring of the queues by step of one type of event, behind `Any`.
 pub(crate) trait EventRing: Any + Send + Sync {
     /// Moves the events of the lane queue `lane` that `records` emitted, one group of
-    /// `Op::Emit` of this type, into the queue of the step, in their order: one cast for the
-    /// group. Returns how many were moved, and the error that stopped the group, if one did.
+    /// `Op::Emit` of this type, into the queue of the step `at`, in their order: one cast for
+    /// the group. Returns how many were moved, and the error that stopped the group, if one
+    /// did.
     fn take_group(
         &mut self,
         lane: &mut dyn EventValues,
         records: &[Record],
+        at: RangedAt,
     ) -> (usize, Result<(), EcsError>);
     /// Ranges an event made from `value` (of the type, or of the carrier of its kind) in the
-    /// queue of the step; returns its number.
-    fn add_reflected(&mut self, value: &dyn Reflect) -> Result<u64, EcsError>;
+    /// queue of the step `at`; returns its number.
+    fn add_reflected(&mut self, value: &dyn Reflect, at: RangedAt) -> Result<u64, EcsError>;
     /// The step ends: the oldest queue is emptied and becomes the queue of the next step.
     /// Returns whether a turn to come still moves something: false once every queue is empty
     /// and starts at the next number, a ring a turn leaves as it is.
     fn next_step(&mut self) -> bool;
+    /// The step `at` opens: the events ranged at the boundary take their keys in it
+    /// (`SourceRanks::key_boundary`).
+    #[cfg(feature = "rollback")]
+    fn key_boundary(&mut self, at: RangedAt);
     /// Adds a reader owned by `owner`, in a place given back if there is one; returns its rank
     /// and its generation.
     fn add_reader(
@@ -295,17 +323,21 @@ impl EventRing for KeptPlace {
         &mut self,
         _lane: &mut dyn EventValues,
         _records: &[Record],
+        _at: RangedAt,
     ) -> (usize, Result<(), EcsError>) {
         (0, Err(EcsError::UnknownType))
     }
 
-    fn add_reflected(&mut self, _value: &dyn Reflect) -> Result<u64, EcsError> {
+    fn add_reflected(&mut self, _value: &dyn Reflect, _at: RangedAt) -> Result<u64, EcsError> {
         Err(EcsError::UnknownType)
     }
 
     fn next_step(&mut self) -> bool {
         false
     }
+
+    #[cfg(feature = "rollback")]
+    fn key_boundary(&mut self, _at: RangedAt) {}
 
     fn add_reader(
         &mut self,
@@ -381,6 +413,8 @@ struct StepQueue<E> {
     /// The number of its first event.
     first: u64,
     values: Vec<E>,
+    /// The key of each event, for a type of presentation.
+    keys: QueueKeys,
 }
 
 /// The ring of `E`.
@@ -396,21 +430,27 @@ pub(crate) struct Ring<E> {
     /// The turns left before every queue is empty and starts at `next`, counted from the last
     /// event ranged: a ring at zero turns to nothing, and is left out of the turn.
     turns_left: usize,
+    /// The ranks of the events of the step by source, for a type of presentation.
+    ranks: SourceRanks,
 }
 
 impl<E: Reflected> Ring<E> {
-    /// A ring of `steps` queues, boxed.
-    fn boxed(steps: u32) -> Box<dyn EventRing> {
-        Box::new(Self::new(usize::try_from(steps.max(1)).unwrap_or(1)))
+    /// A ring of `steps` queues, boxed, with keys for a type of presentation (`presentation`).
+    fn boxed(steps: u32, presentation: bool) -> Box<dyn EventRing> {
+        Box::new(Self::new(
+            usize::try_from(steps.max(1)).unwrap_or(1),
+            presentation,
+        ))
     }
 
-    /// A ring of `steps` queues, empty.
-    fn new(steps: usize) -> Self {
+    /// A ring of `steps` queues, empty, with keys for a type of presentation (`presentation`).
+    fn new(steps: usize, presentation: bool) -> Self {
         Self {
             queues: (0..steps)
                 .map(|_| StepQueue {
                     first: 0,
                     values: Vec::new(),
+                    keys: QueueKeys::default(),
                 })
                 .collect(),
             head: 0,
@@ -418,13 +458,15 @@ impl<E: Reflected> Ring<E> {
             readers: Vec::new(),
             retired_lost: 0,
             turns_left: 0,
+            ranks: SourceRanks::new(presentation),
         }
     }
 
-    /// Pushes `value` in the queue of the step.
-    fn push(&mut self, value: E) -> Result<u64, EcsError> {
+    /// Pushes `value`, without a source, in the queue of the step `at`.
+    fn push(&mut self, value: E, at: RangedAt) -> Result<u64, EcsError> {
         let queue = self.queues.get_mut(self.head).ok_or(EcsError::Full)?;
         queue.values.push(value);
+        queue.keys.push(&mut self.ranks, None, at);
         self.turns_left = self.queues.len();
         let number = self.next;
         self.next = self.next.saturating_add(1);
@@ -450,6 +492,15 @@ impl<E: Reflected> Ring<E> {
     /// Calls `f` with each event from `cursor` on, typed, called directly; the number after
     /// the last, the events lost, and the events read (counted once per queue).
     fn read_typed<F: FnMut(u64, &E)>(&self, cursor: u64, mut f: F) -> (u64, u64, usize) {
+        self.read_places(cursor, |number, value, _, _| f(number, value))
+    }
+
+    /// `read_typed`, `f` called with the keys of the queue of each event and its rank there too.
+    fn read_places<F: FnMut(u64, &E, &QueueKeys, usize)>(
+        &self,
+        cursor: u64,
+        mut f: F,
+    ) -> (u64, u64, usize) {
         let oldest = self.oldest();
         let lost = oldest.saturating_sub(cursor);
         let start = cursor.max(oldest);
@@ -466,8 +517,8 @@ impl<E: Reflected> Ring<E> {
             };
             read = read.saturating_add(values.len());
             let mut number = start.max(queue.first);
-            for value in values {
-                f(number, value);
+            for (at, value) in (skip..).zip(values) {
+                f(number, value, &queue.keys, at);
                 number = number.saturating_add(1);
             }
         }
@@ -477,8 +528,9 @@ impl<E: Reflected> Ring<E> {
 
 impl<E: Reflected> EventRing for Ring<E> {
     fn held(&self) -> u64 {
-        self.queues.iter().fold(0_u64, |sum, queue| {
+        self.queues.iter().fold(self.ranks.held(), |sum, queue| {
             sum.saturating_add(crate::held::held_by(&queue.values))
+                .saturating_add(queue.keys.held())
         })
     }
 
@@ -486,7 +538,9 @@ impl<E: Reflected> EventRing for Ring<E> {
         let before = self.held();
         for queue in &mut self.queues {
             gone.shrink(&mut queue.values, 0);
+            queue.keys.trim(gone);
         }
+        self.ranks.trim(gone);
         before.saturating_sub(self.held())
     }
 
@@ -494,6 +548,7 @@ impl<E: Reflected> EventRing for Ring<E> {
         &mut self,
         lane: &mut dyn EventValues,
         records: &[Record],
+        at: RangedAt,
     ) -> (usize, Result<(), EcsError>) {
         let Some(lane) = (lane as &mut dyn Any).downcast_mut::<EventQueue<E>>() else {
             return (0, Err(EcsError::WrongType));
@@ -502,21 +557,25 @@ impl<E: Reflected> EventRing for Ring<E> {
             return (0, Err(EcsError::Full));
         };
         queue.values.reserve(records.len());
+        queue.keys.reserve(&self.ranks, records.len());
         let mut taken = 0_usize;
         let mut outcome = Ok(());
         for record in records {
-            let value = match record.op {
-                Op::Emit { index, .. } => usize::try_from(index)
-                    .ok()
-                    .and_then(|index| lane.rows.get_mut(index))
-                    .and_then(Option::take),
+            let found = match record.op {
+                Op::Emit { index, .. } => usize::try_from(index).ok().and_then(|index| {
+                    let value = lane.rows.get_mut(index).and_then(Option::take)?;
+                    Some((index, value))
+                }),
                 _ => None,
             };
-            let Some(value) = value else {
+            let Some((index, value)) = found else {
                 outcome = Err(EcsError::WrongType);
                 break;
             };
             queue.values.push(value);
+            queue
+                .keys
+                .push(&mut self.ranks, Some((&lane.sources, index)), at);
             taken += 1;
         }
         if taken > 0 {
@@ -528,9 +587,9 @@ impl<E: Reflected> EventRing for Ring<E> {
         (taken, outcome)
     }
 
-    fn add_reflected(&mut self, value: &dyn Reflect) -> Result<u64, EcsError> {
+    fn add_reflected(&mut self, value: &dyn Reflect, at: RangedAt) -> Result<u64, EcsError> {
         let value = crate::registry::detached::made_from_reflected::<E>(value)?;
-        self.push(value)
+        self.push(value, at)
     }
 
     fn next_step(&mut self) -> bool {
@@ -539,10 +598,19 @@ impl<E: Reflected> EventRing for Ring<E> {
         let next = self.next;
         if let Some(queue) = self.queues.get_mut(self.head) {
             queue.values.clear();
+            queue.keys.clear();
             queue.first = next;
         }
+        self.ranks.turn();
         self.turns_left = self.turns_left.saturating_sub(1);
         self.turns_left > 0
+    }
+
+    #[cfg(feature = "rollback")]
+    fn key_boundary(&mut self, at: RangedAt) {
+        if let Some(queue) = self.queues.get_mut(self.head) {
+            self.ranks.key_boundary(&mut queue.keys, at);
+        }
     }
 
     fn add_reader(
@@ -667,7 +735,7 @@ impl EventCells {
             rings: events
                 .table
                 .decls()
-                .map(|decl| AtomicRefCell::new((decl.ops.ring)(steps)))
+                .map(|decl| AtomicRefCell::new(decl.ring(steps)))
                 .collect(),
             ranged: AtomicU64::new(0),
             turning: AtomicBitSet::with_capacity(events.len()),
@@ -704,15 +772,16 @@ impl EventCells {
 
     /// Moves the events of the lane queue `lane` of the type `event` that `records` emitted
     /// (consecutive `Op::Emit` of that type) into its queue of the step, at the version
-    /// `version` of the node of plan: one borrow of the ring and one mark of the version for
-    /// the group. Returns how many were moved, and the error that stopped the group, if one
-    /// did.
+    /// `version` of the node of plan, in the step `at`: one borrow of the ring and one mark of
+    /// the version for the group. Returns how many were moved, and the error that stopped the
+    /// group, if one did.
     pub(crate) fn take_group(
         &self,
         event: EventKey,
         lane: &mut dyn EventValues,
         records: &[Record],
         version: u64,
+        at: RangedAt,
     ) -> (usize, Result<(), EcsError>) {
         let mut ring = match self.ring_mut(event) {
             Ok(ring) => ring,
@@ -720,7 +789,7 @@ impl EventCells {
         };
         #[cfg(test)]
         self.group_borrows.fetch_add(1, Ordering::Relaxed);
-        let (taken, outcome) = ring.take_group(lane, records);
+        let (taken, outcome) = ring.take_group(lane, records, at);
         if taken > 0 {
             self.ranged.fetch_max(version, Ordering::AcqRel);
             self.mark_turning(event);
@@ -780,6 +849,22 @@ impl EventCells {
             }
             if done != 0 {
                 word.lower(done, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// The track opens the step `at`: the events of presentation ranged at the boundary take
+    /// their keys in it. The rings marked alone are read, none when no event is kept.
+    #[cfg(feature = "rollback")]
+    pub(crate) fn key_boundary(&self, at: RangedAt) {
+        for (word, bits) in self.turning.words().iter().enumerate() {
+            for index in WordOnes::new(bits.load(Ordering::Relaxed), word * WORD_BITS) {
+                // No system runs as a step opens: no ring is borrowed.
+                if let Some(ring) = self.rings.get(index)
+                    && let Ok(mut ring) = ring.try_borrow_mut()
+                {
+                    ring.key_boundary(at);
+                }
             }
         }
     }
@@ -884,7 +969,7 @@ impl EventCells {
                         }
                         Box::new(KeptPlace)
                     }
-                    None => (decl.ops.ring)(steps),
+                    None => decl.ring(steps),
                 };
                 AtomicRefCell::new(ring)
             })
@@ -933,11 +1018,37 @@ impl<E: Event> EventInbox<'_, E> {
     /// Calls `f` with each event the reader has not seen, in the order they were ranged;
     /// returns how many. Events lost since the last read are counted against the reader.
     pub fn for_each(&mut self, mut f: impl FnMut(&E)) -> u32 {
+        self.read_new(|value, _, _| f(value))
+    }
+
+    /// `for_each`, `f` called with the stable key of each event too: the same each time the step
+    /// of the event is simulated again, so that what plays it (a sound, an effect) plays it
+    /// once. `WrongType` for an event that is not of presentation, which has no key: nothing is
+    /// read then.
+    #[cfg(feature = "rollback")]
+    pub fn for_each_keyed(
+        &mut self,
+        mut f: impl FnMut(PresentationKey, &E),
+    ) -> Result<u32, EcsError> {
+        self.ring.ranks.keyed()?;
+        let event = E::DECL.desc.stable_name;
+        Ok(self.read_new(|value, keys, at| {
+            if let Some(key) = keys.get(at, event) {
+                f(key, value);
+            }
+        }))
+    }
+
+    /// Calls `f` with each event the reader has not seen, the keys of its queue and its rank
+    /// there, then moves the cursor past them; returns how many.
+    fn read_new(&mut self, mut f: impl FnMut(&E, &QueueKeys, usize)) -> u32 {
         let Some(reader) = self.ring.readers.get(self.rank) else {
             return 0;
         };
         let cursor = reader.cursor.load(Ordering::Acquire);
-        let (next, lost, seen) = self.ring.read_typed(cursor, |_, value| f(value));
+        let (next, lost, seen) = self
+            .ring
+            .read_places(cursor, |_, value, keys, at| f(value, keys, at));
         reader.cursor.store(next, Ordering::Release);
         if lost > 0 {
             reader.lost.fetch_add(lost, Ordering::Relaxed);
@@ -968,6 +1079,9 @@ pub struct EventOutbox<'a, 'w, E> {
     writer: &'a mut DeferredWriter<'w>,
     key: Option<EventKey>,
     queue: Option<HeldEvents<'w, E>>,
+    /// Whether the build of the system declared the emission: what a system that says what it
+    /// touches may emit (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/006-systemes-ressources-et-couts.md amendment 24 point 36).
+    declared: bool,
 }
 
 impl<'a, 'w, E: Event> EventOutbox<'a, 'w, E> {
@@ -984,12 +1098,35 @@ impl<'a, 'w, E: Event> EventOutbox<'a, 'w, E> {
             writer,
             key,
             queue: None,
+            declared: false,
+        }
+    }
+
+    /// The outbox a system asked as a parameter, for the key `key` of `E`: its emission is among
+    /// the accesses of the system.
+    pub(crate) fn declared(writer: &'a mut DeferredWriter<'w>, key: EventKey) -> Self {
+        Self {
+            declared: true,
+            ..Self::with_key(writer, Some(key))
         }
     }
 
     /// Emits `value`.
     pub fn send(&mut self, value: E) {
-        self.writer.emit_held(self.key, &mut self.queue, value);
+        self.emit(None, value);
+    }
+
+    /// Emits `value`, which comes from `source`, the stable identity of an entity or of an
+    /// object: with the option `rollback`, an event of presentation takes it in its key
+    /// (`EventInbox::for_each_keyed`). Everywhere else the source is left, at no cost.
+    pub fn send_from(&mut self, source: StableId, value: E) {
+        self.emit(Some(source), value);
+    }
+
+    /// Emits `value`, from `source` if it says one.
+    fn emit(&mut self, source: Option<StableId>, value: E) {
+        self.writer
+            .emit_held(self.key, &mut self.queue, value, source, self.declared);
     }
 }
 
@@ -1083,7 +1220,8 @@ impl World {
     /// checked; nothing is ranged on a refusal.
     pub fn add_event(&mut self, event: EventKey, value: &dyn Reflect) -> Result<u64, EcsError> {
         let events = &self.cells.events;
-        let number = events.ring_mut(event)?.add_reflected(value)?;
+        let at = RangedAt::of(&self.cells.run_versions, self.step.is_some());
+        let number = events.ring_mut(event)?.add_reflected(value, at)?;
         events.ranged.fetch_max(self.version, Ordering::AcqRel);
         events.mark_turning(event);
         Ok(number)
@@ -1216,7 +1354,9 @@ mod tests {
         let moved = new.events().key_of::<Tick>().ok_or(EcsError::UnknownType)?;
         assert_ne!(tick, moved);
         let mut cells = EventCells::new(old.events(), 2);
-        cells.ring_mut(tick)?.add_reflected(&Tick(1))?;
+        cells
+            .ring_mut(tick)?
+            .add_reflected(&Tick(1), RangedAt::default())?;
         cells.mark_turning(tick);
         let rekeyed = cells.rekeyed(new.events(), &map, 2)?;
         cells.take_rekeyed(rekeyed, &map);
@@ -1378,7 +1518,7 @@ mod tests {
     /// Pushes the events numbered `from..to`, each holding its number.
     fn push(ring: &mut Ring<Tick>, from: u64, to: u64) -> Result<(), EcsError> {
         for number in from..to {
-            assert_eq!(ring.push(Tick(number))?, number);
+            assert_eq!(ring.push(Tick(number), RangedAt::default())?, number);
         }
         Ok(())
     }
@@ -1396,7 +1536,7 @@ mod tests {
     /// cursor older than the oldest kept counts the losses, the read starting at the oldest.
     #[test]
     fn a_read_numbers_its_events_and_counts_its_losses() -> Result<(), EcsError> {
-        let mut ring = Ring::<Tick>::new(2);
+        let mut ring = Ring::<Tick>::new(2, false);
         push(&mut ring, 0, 3)?;
         ring.next_step();
         push(&mut ring, 3, 5)?;

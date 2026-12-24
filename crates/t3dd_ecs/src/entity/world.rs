@@ -36,6 +36,7 @@ use crate::deferred::batch::{Abandoned, batch_budget_of};
 use crate::deferred::hooks::{Hooks, IndexFate, SinkTarget};
 use crate::deferred::lanes::{DeferredCells, RekeyedDeferred};
 use crate::deferred::plan::{ApplyRoom, ApplyState, MovedEntities};
+use crate::deferred::reach::Reach;
 use crate::entity::EntityHandle;
 use crate::entity::bundle::{BundleVisitor, ComponentBundle};
 use crate::entity::keyed::KeyedColumn;
@@ -865,6 +866,8 @@ pub struct World {
     pub(crate) apply: ApplyState,
     /// The generic points of hold of the node of plan.
     pub(crate) hooks: Hooks,
+    /// What the exclusive system that runs now says it reaches; `None` out of one.
+    pub(crate) running: Option<Arc<Reach>>,
     /// The resources each node of the graph writes, for the step's write summary.
     pub(crate) node_resources: NodeResources,
     /// The rows of a creation batch its groups cover, while its first application checks
@@ -1254,6 +1257,7 @@ impl World {
             doomed: BitSet::with_capacity(0),
             apply: ApplyState::default(),
             hooks: Hooks::default(),
+            running: None,
             node_resources: NodeResources::default(),
             covered_rows: BitSet::new(),
             tail_fragmented: false,
@@ -1317,6 +1321,8 @@ impl World {
     /// then calls the observers with them; then gives the observers that ask the entities that
     /// changed place, those their own changes moved included.
     pub(crate) fn notify(&mut self, records: &[StructureRecord], from: AppliedFrom) {
+        #[cfg(feature = "rollback")]
+        self.note_births(records, &from);
         // Out of a step, the bound of the log holds record by record: a world that never steps
         // keeps a bounded log.
         let bound = self.step.is_none().then_some(self.rules.log_max_bytes);
@@ -4664,7 +4670,7 @@ impl Rekeyed {
             keyed: keyed.into_boxed_slice(),
             pairs: pairs.into_boxed_slice(),
             archetypes,
-            deferred: cells.deferred.rekeyed(types)?,
+            deferred: cells.deferred.rekeyed(types, map)?,
             resources,
             events,
             seen: BitSet::with_capacity(types.len()),

@@ -94,6 +94,8 @@ pub use entity::world::{
     TypesReloadOutcome, World, WorldId, WorldStatus,
 };
 pub use entity::{BundleVisitor, ComponentBundle, EntityHandle, PendingEntity, ReflectedValues};
+#[cfg(feature = "rollback")]
+pub use event::presentation::PresentationKey;
 pub use event::{Event, EventDecl, EventInbox, EventKey, EventOutbox, EventReaderId};
 pub use fingerprint::{ComponentFilter, FingerprintForm, FingerprintsWritten, IdentityKeys};
 pub use foundation::foundation_systems;

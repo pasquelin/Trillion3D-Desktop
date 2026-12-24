@@ -40,13 +40,6 @@ pub enum RollbackScopeRefusal {
         /// The stable name of the system.
         system: &'static str,
     },
-    /// A system `predicted` that changes the structure, touches no type and destroys nothing:
-    /// all it can do is make entities without a type `predicted`, which the scope `all` does
-    /// not follow, so that a going back would leave them and the replay make them again.
-    PredictedBirthUnfollowed {
-        /// The stable name of the system.
-        system: &'static str,
-    },
 }
 
 /// Checks the systems `systems`, built on the types `types`, against the rule of the scope
@@ -96,14 +89,6 @@ pub fn check_rollback_all_scope(
             }
             if structure && touches.is_none() {
                 return Err(RollbackScopeRefusal::PredictedStructureUnsaid {
-                    system: system.name,
-                });
-            }
-            if structure
-                && touches.is_some_and(<[_]>::is_empty)
-                && accesses.destroys_with().is_some_and(<[_]>::is_empty)
-            {
-                return Err(RollbackScopeRefusal::PredictedBirthUnfollowed {
                     system: system.name,
                 });
             }

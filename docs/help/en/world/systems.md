@@ -100,9 +100,9 @@ capacity fixed when it is made and copied without allocating (implement `Rollbac
 of the module `ui`.
 
 `#[event(presentation)]` declares an event of presentation: a fact a predicted system may send
-(an effect starts, a sound plays), which tells the module that plays it. The key that lets that
-module play it once across a replay comes with the option `rollback`; until then, a replay sends
-it again.
+(an effect starts, a sound plays), which tells the module that plays it. With the option
+`rollback`, it has a key that lets that module play it once across a replay (see
+[Going back in time](rewind.md#playing-an-effect-once)); without it, a replay sends it again.
 
 ### Comparing bit by bit: `SameBits`
 
@@ -198,7 +198,7 @@ A `#[cfg(…)]` on the function takes its declaration away with it.
 | `derived` | it writes only `derived` types, and gives the same result when it runs twice |
 | `family = "npc_decide"` | a member of a family of systems with a cadence and a budget (see "Families" below); one segment `[a-z][a-z0-9_]*` of a name key, of `NAME_KEY_MAX_BYTES` bytes at most (31), refused otherwise when your code compiles (`base.name_key_invalid`) |
 | `passes = "physics.passes"` or `passes = PhysicsSettings::PASSES_NAME` | names the key of a setting, an integer with bounds, that gives the count of passes the system is compiled in (`SystemDecl::passes_setting` judges the setting): written as text, or as the path of the `<FIELD>_NAME` constant that `#[settings]` writes for the field, so the name is written once, in its declaration; never on an exclusive system nor a member of a family, and the key is segments `[a-z][a-z0-9_]*` joined by dots, checked in both forms: refused when your code compiles (`ecs.passes_refused`). Each pass is a node of its own; a parameter that shares its work between the passes reads, when it is built, the rank of its pass (`NeedBuild::pass`) and the count of passes the graph compiled (`NeedBuild::passes`), never the setting, whose value may have changed since |
-| `touches(A, B)`, `destroys_with(C)` | the types its deferred changes create, add or remove (`touches()`: none), and the types an entity it destroys has (`destroys_with()`: it destroys none); without them it may touch any type and destroy any entity. `touches` decides whether the system runs where the authority is elsewhere (see "Prediction and authority"); `touches` and `destroys_with` decide what a `cosmetic` or `derived` system may record and destroy (see "Classes of state"); a system that says `touches` sends its events by `EventOutbox`, never by its deferred writer. Until the records are checked against them (with the option `rollback`), the world trusts what they say |
+| `touches(A, B)`, `destroys_with(C)` | the types its deferred changes create, add or remove (`touches()`: none), and the types an entity it destroys has (`destroys_with()`: it destroys none); without them it may touch any type and destroy any entity. `touches` decides whether the system runs where the authority is elsewhere (see "Prediction and authority"); `touches` and `destroys_with` decide what a `cosmetic` or `derived` system may record and destroy (see "Classes of state"); a system that says `touches` sends its events by `EventOutbox`, never by its deferred writer. A world whose authority is elsewhere, and the scope `all` of the going back, refuse what a system does outside them (see [Going back in time](rewind.md#what-a-system-does-outside-its-declaration)); any other world trusts what they say |
 
 A system is never both `cosmetic` and `predicted`, nor `cosmetic` and `derived`, and an
 exclusive system is neither `cosmetic` nor `derived` (what it writes is not declared, so no
@@ -283,8 +283,8 @@ system that writes only local types (an effect, the interface), and says so with
 when it creates entities, runs everywhere; so does one that only sends events, and an
 exclusive system declared `predicted`. An empty `touches()` is admitted: it says the system
 touches no type, so one that takes the deferred writer without changing anything replicated
-runs everywhere. Until the records are checked against `touches` (with the option
-`rollback`), a world whose authority is elsewhere trusts what it says.
+runs everywhere. A world whose authority is elsewhere checks each change such a system records
+against `touches`, and refuses the others, counted in `authority_refused`.
 
 A system is built for the mode of authority of its world, and its graph keeps that mode: a
 world of another mode refuses the graph when it is prepared for it and when the graph is bound
@@ -328,8 +328,9 @@ step:
   its events by `EventOutbox`, which its graph sees. A type of `touches(…)` or
   `destroys_with(…)` that is not `cosmetic` is refused when your code compiles, on the type,
   and when the system is built, writer or not, by the same rule; the writer without both, when
-  the system is built. That an entity it destroys carries only `cosmetic` types will be checked
-  with the records (with the option `rollback`); until then the world trusts `destroys_with`;
+  the system is built. In a world whose authority is elsewhere and in the scope `all` of the
+  going back, an entity it destroys carries only the types of `destroys_with` and those the
+  engine sets itself: the destruction of any other is refused;
 - a `derived` system writes only `derived` types (`ecs.derived_write_refused`), and says
   `touches(…)` and `destroys_with(…)` of `derived` types if it takes the deferred writer,
   refused the same way.
@@ -503,6 +504,8 @@ None of these allocates once the first plan is made, except at a plan where the 
 | `task.access_conflict` | at run time, a system finds the data it declared held by another one: a mistake in a declaration, never a wait. The message names the system and the type |
 | `ecs.bind_wrong_value` | a graph of systems bound to another world than the one it was made for, or to a world not prepared for it; a system built for another world added to a graph; a built system already prepared for one graph, prepared again for another; a graph whose systems were built for another mode of authority than the world's, prepared for it or bound to it, or systems built for two modes gathered in one graph; a rank of a `TestWorld` that another system holds |
 | `ecs.stale` | a node of a graph whose world was prepared again without it: its reader of events, or its writer of deferred changes, was removed or given to another |
+| `ecs.system_name_taken` | two different systems of one stable name in a graph: give one of them another name. The passes of one system are one system |
+| `ecs.batch_outside_touches` | an exclusive system applies a batch of the world that holds a type it does not name in `touches(…)`, in a world whose authority is elsewhere or in the scope `all` of the going back: nothing is created |
 | `ecs.family_on_exclusive` | an exclusive system declared in a family; refused when your code compiles, and when a declaration written by hand is built |
 | `ecs.cosmetic_read_by_predicted` | a `predicted` system that reads a `cosmetic` type or filters on one (when it is built), or an event a `cosmetic` system of its graph sends or a resource it writes (when the graph is checked, and when a world is prepared for it): the advice is to read it elsewhere, or to send or write it from a system that is not `cosmetic` |
 | `ecs.cosmetic_write_refused` | a `cosmetic` system that writes, touches or destroys with a type that is not `cosmetic`, or writes a `predicted` resource (take `predicted` off the resource, or write it elsewhere), or takes the deferred writer without `touches(…)` and `destroys_with(…)` of `cosmetic` types |

@@ -149,16 +149,16 @@ pub struct SystemDecl {
     /// never by its deferred writer. Read when it is built: by the rules of its classes (a
     /// system `cosmetic` or `derived` that takes the deferred writer names types of its class),
     /// and to say whether it is of the authority (`BuiltSystem::authority_only`), which decides
-    /// whether a world whose authority is elsewhere runs it. The check of the records, in the
-    /// scope `all` and in such a world, compares each record with it (`ecs-L10`, amendment 24
-    /// point 36); until then the declaration is trusted.
+    /// whether a world whose authority is elsewhere runs it. In such a world, and in the
+    /// scope `all` of the going back, the node of plan refuses a record outside it (amendment 24
+    /// point 36); any other world trusts the declaration.
     pub touches: Option<&'static [&'static ComponentDecl]>,
     /// The types an entity it destroys carries (`destroys_with(C)`; `destroys_with()`: it
     /// destroys none); `None`: any entity. Read when it is built by the rules of its classes: a
     /// system `cosmetic` or `derived` that takes the deferred writer declares it, of types of
-    /// its class (amendment 24 point 39 (a)). That an entity it destroys carries only those is
-    /// checked by the check of the records (`ecs-L10`, amendment 24 points 36 and 39 (a)); until
-    /// then the declaration is trusted.
+    /// its class (amendment 24 point 39 (a)). Where the records are checked (see
+    /// `touches`), an entity that carries another type, but for those the engine sets itself, is
+    /// not destroyed (amendment 24 points 36 and 39 (a)).
     pub destroys_with: Option<&'static [&'static ComponentDecl]>,
     /// The key of the setting that gives the count of passes the system is compiled in
     /// (`#[system(passes = EcsSpatialSettings::DEPTH_PASSES_NAME)]`, docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md amendment 27

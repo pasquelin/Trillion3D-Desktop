@@ -23,6 +23,7 @@
 //!   and by what leaves the world whole (an entity moved into another world, a link undone by a
 //!   destruction): never a wrong going back, nor a partial one.
 
+mod born;
 mod capture;
 mod check;
 pub mod commands;
@@ -41,6 +42,7 @@ use atomic_refcell::AtomicRefCell;
 use t3dd_base::{ModuleName, TickIndex};
 use t3dd_collections::BitSet;
 
+pub(crate) use born::BornPredicted;
 pub use capture::{CaptureNodes, capture_nodes};
 pub use check::{RollbackScopeRefusal, check_rollback_all_scope};
 pub use settings::{
@@ -700,6 +702,10 @@ impl World {
             // Refused: the window stays closed.
             self.rollback.window = 0;
         }
+        // The births known stay from one window to the next in the scope `all`; any other state
+        // forgets them.
+        let keeps = self.rollback.active && scope == RollbackScope::All;
+        self.hooks.born.keep(keeps);
         self.publish_rollback();
         opened
     }
@@ -974,6 +980,7 @@ impl World {
         photos
             .saturating_add(graves)
             .saturating_add(resources)
+            .saturating_add(self.hooks.born.room_bytes())
             .saturating_add(u64::try_from(records).unwrap_or(u64::MAX))
     }
 
@@ -1012,8 +1019,9 @@ impl World {
     }
 
     /// Whether the live entity `entity` is followed now: in the scope `all`, when its archetype
-    /// carries a type `predicted`; in the scope `marked`, when its switch `Predicted` is on, or
-    /// it was on at the last photo, or turned off in the window.
+    /// carries a type `predicted` or a system `predicted` made it (`BornPredicted`); in the scope
+    /// `marked`, when its switch `Predicted` is on, or it was on at the last photo, or turned off
+    /// in the window.
     pub(crate) fn followed_now(&self, entity: EntityHandle) -> bool {
         let cells = &self.cells;
         let Ok(location) = cells
@@ -1023,7 +1031,9 @@ impl World {
             return false;
         };
         match self.rollback.scope {
-            RollbackScope::All => self.predicted_archetype(location.archetype),
+            RollbackScope::All => {
+                self.predicted_archetype(location.archetype) || self.hooks.born.has(entity)
+            }
             RollbackScope::Marked => {
                 let switch_on = cells.predicted_key.is_some_and(|key| {
                     cells
