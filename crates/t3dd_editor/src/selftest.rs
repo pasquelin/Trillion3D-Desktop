@@ -768,11 +768,14 @@ impl SelfTest {
             ),
             step(Gesture::Fly(KeyPlace::KeyW, true), Expect::ViewChanged),
             step(Gesture::PressInFlight, Expect::ViewChanged),
-            step(Gesture::Fly(KeyPlace::KeyW, false), Expect::Calm),
+            // A setting of the navigation changed during the flight does not end it: the press after
+            // it asks a flight under way.
             step(
                 Gesture::Setting(NavigationSettings::BOOST_KEY_NAME, None),
                 Expect::Boost(false),
             ),
+            step(Gesture::PressInFlight, Expect::ViewChanged),
+            step(Gesture::Fly(KeyPlace::KeyW, false), Expect::Calm),
             step(Gesture::Wheel(WHEEL_LINES), Expect::ViewChanged),
             // The pointer off the view, as when the view was noted: a handle of the box chosen
             // under it would be lit (charte: a handle lights under the pointer), not a change of
