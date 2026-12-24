@@ -337,26 +337,24 @@ mod apple {
         desk.on_main(bar)
     }
 
-    /// Whether AppKit holds a menu of the windows and one of the help.
-    fn places(desk: &Desk) -> Result<[bool; 2], String> {
+    /// Whether AppKit holds a menu of the help. That of the windows says nothing: AppKit never lets
+    /// its place go empty.
+    fn helped(desk: &Desk) -> Result<bool, String> {
         desk.on_main(|main| {
             let application = NSApplication::sharedApplication(main);
-            [
-                application.windowsMenu().is_some(),
-                application.helpMenu().is_some(),
-            ]
+            application.helpMenu().is_some()
         })
     }
 
     /// Another owner puts its bar over ours: a table of the same shape shows ours again, without the
-    /// menus of the windows and of the help it does not have, and none gives back that bar.
+    /// menu of the help it does not have, and none gives back that bar.
     fn taken_back(
         desk: &Desk,
         ui: &SystemUi,
         theirs: &(Vec<Seen>, [bool; 2]),
     ) -> Result<(), String> {
-        // The menus of the windows and of the help of ours are still in their places as the other
-        // bar comes: none is asked at once, then after a table.
+        // The menu of the help of ours is still in its place as the other bar comes: none is asked at
+        // once, then after a table.
         for shown_again in [false, true] {
             ask(desk, ui, Some(table()))?;
             if put_theirs(desk)? != *theirs {
@@ -366,9 +364,9 @@ mod apple {
                 ask(desk, ui, Some(table()))?;
             }
             ask(desk, ui, None)?;
-            if desk.on_main(bar)? != *theirs || places(desk)? != [false, false] {
+            if desk.on_main(bar)? != *theirs || helped(desk)? {
                 return Err(format!(
-                    "a menu of ours stays with the bar given back, shown again: {shown_again}"
+                    "the menu of the help of ours stays with the bar given back, shown again: {shown_again}"
                 ));
             }
         }
@@ -376,11 +374,8 @@ mod apple {
         ask(desk, ui, Some(table()))?;
         let rows = vec![row(1, None, MenuRowKind::Menu, "App")];
         ask(desk, ui, Some(rows.clone()))?;
-        let places = places(desk)?;
-        if places != [false, false] {
-            return Err(format!(
-                "the menus taken away keep their places: {places:?}"
-            ));
+        if helped(desk)? {
+            return Err("the menu of the help taken away keeps its place".to_owned());
         }
         if put_theirs(desk)? != *theirs {
             return Err("the bar of the other owner is not put".to_owned());

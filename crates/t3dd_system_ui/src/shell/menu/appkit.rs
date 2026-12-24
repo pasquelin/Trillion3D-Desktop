@@ -395,8 +395,8 @@ impl MenusBridge for AppKitMenus {
             self.before = Some(self.before_of(&application));
         }
         built.menu.init_for_nsapp();
-        // A table may have neither: the menus of the bar before do not keep these places.
-        application.setWindowsMenu(None);
+        // A table may have no menu of the help: the one of the bar before does not keep its place.
+        // AppKit never lets that of the windows go empty: nothing to ask there.
         application.setHelpMenu(None);
         for (item, row) in built.items.iter().zip(&**rows) {
             if let Item::Menu(menu) = item {

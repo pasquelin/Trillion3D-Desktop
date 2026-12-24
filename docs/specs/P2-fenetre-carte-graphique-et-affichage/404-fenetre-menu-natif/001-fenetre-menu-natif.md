@@ -52,7 +52,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 2. **La table est plate.** Chaque ligne nomme le menu qui la porte (`under`). Elle sert la barre et le clic droit. Ses sortes : action, coche, trait, titre de groupe, menu, menu « Fenêtre », menu « Aide ».
 3. **La table est donnée entière à chaque changement.** Les mêmes lignes dans le même ordre s'écrivent sur place : un menu ouvert ne se ferme pas. Une autre forme, ou un autre raccourci, refait la barre : `muda` ne retire jamais un raccourci d'une ligne déjà faite.
 4. **La coche montrée est celle de la table.** Le système coche une ligne de lui-même au clic : le service remet la coche de la table.
-5. **La barre d'avant revient** quand la table est retirée ou le module éteint. Si un autre propriétaire a mis la sienne entre-temps, elle reste. Une nouvelle table remontre alors la nôtre, et rend plus tard celle de ce propriétaire.
+5. **La barre d'avant revient** quand la table est retirée ou le module éteint. Si un autre propriétaire a mis la sienne entre-temps, elle reste. Une nouvelle table remontre alors la nôtre, et rend plus tard celle de ce propriétaire. AppKit garde un menu « Fenêtre » inscrit, même sans barre qui le montre : aucune voie publique ne l'en retire (mesuré, macOS 26.7, passage 51589297590).
 6. **Un seul menu du clic droit à la fois.** Un nouveau ferme celui d'avant, dit « fermé sans choix ».
 7. **Le choix arrive par deux voies** : une file bornée que lit l'interface (`next_menu_choice`), et un événement. L'anneau d'entrée du fil principal (`entrees-porte`) n'existe pas encore : le choix y passera quand il existera.
 8. **L'origine** dit une personne ou une commande. Une commande choisit une ligne par `system_ui.menu.simulate`. Une ligne grisée est refusée, comme à une personne.
@@ -105,7 +105,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 - Avec `answers_kept` à 1, la réponse du menu d'avant se perdait.
 - Un menu près du bord entre deux écrans changeait d'écran.
 - Une image vide ou incomplète n'était pas refusée.
-- La barre d'un autre propriétaire cachait nos tables suivantes. L'ancien menu « Fenêtre » ou « Aide » restait inscrit dans AppKit.
+- La barre d'un autre propriétaire cachait nos tables suivantes. L'ancien menu « Aide » restait inscrit dans AppKit.
 - Les essais d'attente ferment maintenant le menu seulement quand l'attente dort.
 
 ### L'essai à faire dans une vraie fenêtre
