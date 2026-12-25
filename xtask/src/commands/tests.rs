@@ -6,6 +6,7 @@ use std::io;
 use std::rc::Rc;
 
 use serde_json::Value;
+use t3dd_command::test_support::{SYNONYMS_OF_THE_EDITOR, synonyms_without_command};
 use t3dd_command::{Status, codes};
 
 use super::*;
@@ -1560,56 +1561,20 @@ fn the_machine_settings_of_a_series_carry_their_defaults() -> Result<()> {
     Ok(())
 }
 
-/// The pairs of `table` whose right word no command holds, as `left → right`: searched one by
-/// one in the real index, the commands of the engine and those of the tool, the table itself
-/// left out so that a right word is never met through another pair.
-fn synonyms_without_command(table: &str) -> Result<Vec<String>> {
-    let failed = |message: String| Error::Failed { message };
-    let mut settings = CommandSettingsValues::with_rules(None, MEMORY_ALLOWED_BYTES);
-    settings.search.synonyms = Vec::new();
-    let mut builder = RegistryBuilder::new(&[], &settings, HOST);
-    builder
-        .add_set(&t3dd_command::CORE_SET)
-        .map_err(|error| failed(error.to_string()))?;
-    for set in SETS {
-        builder
-            .add_set(set)
-            .map_err(|error| failed(error.to_string()))?;
-    }
-    let registry = builder
-        .freeze()
-        .map_err(|error| failed(error.to_string()))?;
-    let pairs = t3dd_command::parse_synonyms(table)
-        .map_err(|error| failed(format!("the table does not read: {error:?}")))?;
-    let mut source = call_source();
-    let mut silent = Vec::new();
-    for (from, to) in pairs {
-        let args = serde_json::json!({ "query": to }).to_string();
-        let envelope = registry
-            .call(&mut source, CallRequest::json("command.search", &args))
-            .ready()
-            .ok_or_else(|| failed("a search answers at once".to_owned()))?;
-        let answer = json(&envelope.to_json(&registry))?;
-        let hits = answer["result"]["hits"]
-            .as_array()
-            .ok_or_else(|| failed(format!("a search without hits: {answer}")))?;
-        if hits.is_empty() {
-            silent.push(format!("{from} → {to}"));
-        }
-    }
-    Ok(silent)
-}
-
+/// The right word of every shipped synonym is in the catalogue of the engine and of the tool, save
+/// those of the pairs written as held by the catalogue of the editor, whose own tests find them a
+/// command.
 #[test]
 fn every_right_word_of_the_shipped_synonyms_is_in_the_catalogue() -> Result<()> {
-    assert_eq!(
-        synonyms_without_command(t3dd_command::SHIPPED_SYNONYMS)?,
-        Vec::<String>::new()
-    );
+    let failed = |message: String| Error::Failed { message };
+    let silent = |table: &str| synonyms_without_command(&[], HOST, SETS, table).map_err(failed);
+    let of_the_editor = t3dd_command::parse_synonyms(SYNONYMS_OF_THE_EDITOR)
+        .map_err(|error| failed(format!("the table does not read: {error:?}")))?;
+    assert_eq!(silent(t3dd_command::SHIPPED_SYNONYMS)?, of_the_editor);
     // A pair whose right word no command holds is said.
     assert_eq!(
-        synonyms_without_command("revert\tundo\nrevert\tnowhereword\n")?,
-        ["revert → nowhereword"]
+        silent("revert\tundo\nrevert\tnowhereword\n")?,
+        [("revert".to_owned(), "nowhereword".to_owned())]
     );
     Ok(())
 }
