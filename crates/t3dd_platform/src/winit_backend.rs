@@ -811,10 +811,13 @@ impl ApplicationHandler for App<'_> {
             WindowEvent::Resized(size) => {
                 let mut maximized = None;
                 let minimized = self.windows.get_mut(&id).map(|entry| {
-                    entry.minimized =
-                        minimized_after_resize(entry.size, size, entry.minimized, || {
-                            entry.window.is_minimized()
-                        });
+                    let read = || entry.window.is_minimized();
+                    entry.minimized = if cfg!(windows) {
+                        // Minimised, a window without a frame keeps a size there; the read is free.
+                        read().unwrap_or(entry.minimized)
+                    } else {
+                        minimized_after_resize(entry.size, size, entry.minimized, read)
+                    };
                     entry.size = size;
                     // One minimised is maximised again, or not, as it comes back: only then said.
                     if cfg!(windows) && !entry.minimized {
