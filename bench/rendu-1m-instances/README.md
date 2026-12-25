@@ -97,6 +97,7 @@ Réglages du banc :
 | `T3DD_RENDU_1M_WARMUP_MS` | 5000 (essai : 500) | 0 au moins | échauffement |
 | `T3DD_RENDU_1M_MEASURE_MS` | 20000 (essai : 2000) | 1 à 120000 | durée comptée |
 | `T3DD_RENDU_1M_WAIT_LIMIT_MS` | 600000 | 1 au moins | attente la plus longue de la scène entière |
+| `T3DD_RENDU_1M_LOST_IMAGES` | 60 | 1 à 60 | `render_graph.trial.lost_images` de chaque projet |
 | `T3DD_RENDU_1M_RUNS` | 3 (essai : 1) | 1 au moins | tours |
 | `T3DD_RENDU_1M_SEED` | 20261224 | tout entier | graine de l'ordre des lancements |
 | `T3DD_RENDU_1M_FPS_LEAST` | 60 | 1 au moins | seuil d'images par seconde |

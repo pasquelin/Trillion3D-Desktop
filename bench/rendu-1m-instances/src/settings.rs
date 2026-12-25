@@ -51,6 +51,12 @@ pub const MOST_MEASURE_MS: u64 = 120_000;
 /// Setting default (bench.rendu_1m_instances.wait_limit_ms): the most the whole scene is waited for,
 /// ten minutes.
 pub const DEFAULT_WAIT_LIMIT_MS: u64 = 600_000;
+/// Setting default (bench.rendu_1m_instances.lost_images): `render_graph.trial.lost_images` of each
+/// project. While the scene arrives, the upload ring may stay full for several images in a row, and
+/// the graph would give the new passes up; the measure begins once an image held the whole scene.
+pub const DEFAULT_LOST_IMAGES: u64 = 60;
+/// Setting bound (bench.rendu_1m_instances.lost_images): the most the setting of the engine takes.
+pub const MOST_LOST_IMAGES: u64 = 60;
 /// Setting default (bench.rendu_1m_instances.runs): the launches of each case, 3.
 pub const DEFAULT_RUNS: u64 = 3;
 /// Setting default (bench.rendu_1m_instances.runs): one in a trial.
@@ -72,6 +78,8 @@ pub const DEFAULT_CPU_MOST_US_PER_VIEW: u64 = 5;
 /// The settings the command alone reads: the launches of a case, the seed of their order, the
 /// thresholds.
 pub const RUNS: &str = "runs";
+/// The images a new graph loses in a row before it is given up.
+pub const LOST_IMAGES: &str = "lost_images";
 /// The seed of the order of the launches.
 pub const SEED: &str = "seed";
 /// The images a second the largest scene holds at least.
@@ -128,6 +136,9 @@ pub fn read(lookup: Lookup<'_>, root: &Path, trial: bool) -> Result<Value, Stop>
         )?,
         fields::WAIT_LIMIT_MS: whole_setting(
             "T3DD_RENDU_1M_WAIT_LIMIT_MS", DEFAULT_WAIT_LIMIT_MS, 1,
+        )?,
+        LOST_IMAGES: bounded_whole_setting(
+            "T3DD_RENDU_1M_LOST_IMAGES", DEFAULT_LOST_IMAGES, 1, MOST_LOST_IMAGES,
         )?,
         RUNS: mode_setting("T3DD_RENDU_1M_RUNS", trial, DEFAULT_RUNS, TRIAL_RUNS, 1)?,
         SEED: whole_setting("T3DD_RENDU_1M_SEED", DEFAULT_SEED, 0)?,

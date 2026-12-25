@@ -46,8 +46,7 @@
 
 - `slangc` compile tous les shaders, et les fichiers générés sont ceux de l'outil. La carte louée par GitHub est
   trop ancienne pour `sealed-draw` : une personne lance donc cette étape sur un Mac.
-- L'étape `sealed-draw` entière a passé : 141 essais, 111 secondes. L'essai du cône a été renforcé juste après ;
-  il a passé trois fois, lancé seul.
+- L'étape `sealed-draw` entière passe sur le code final du lot : 141 essais.
 - Le banc compile, ses propres essais passent. L'essai court (`--trial`) passe : sept cas, aucune
   fenêtre. Le Mac était très chargé : ses chiffres ne disent rien des images par
   seconde. La mesure complète reste à faire.

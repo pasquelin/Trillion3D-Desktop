@@ -35,11 +35,6 @@ const RECORDED_PACKAGES: [&str; 1] = ["serde_json"];
 const TIMED_BUILD: TimedProgram<'static> =
     bench_runner::timed_program!("timed", &RECORDED_PACKAGES);
 
-/// Fixed (measure): `render_graph.trial.lost_images` of each project, the most it takes. While the
-/// scene arrives, the upload ring may stay full for several images in a row, and the graph
-/// would give the new passes up. The measure begins once an image held the whole scene.
-const LOADING_LOST_IMAGES: u32 = 60;
-
 /// The folder of the projects the engine opens, one a case, in the raw folder of the run.
 const PROJECT_FOLDER: &str = "project";
 
@@ -72,28 +67,31 @@ fn not_measured_here() -> Vec<Value> {
 }
 
 /// Writes under `raw` the project of the case `name`, launched with `params`: the shaders of
-/// `packages`, a device without a window, the tests of the meshlets the case asks. Its folder.
+/// `packages`, a device without a window, the images a new graph may lose, `lost_images`, the tests
+/// of the meshlets the case asks. Its folder.
 fn write_project(
     raw: &Path,
-    packages: &Path,
+    (packages, lost_images): (&Path, &Value),
     (name, params): (&str, &Value),
 ) -> Result<PathBuf, Stop> {
     let failed = |error: std::io::Error| Stop::Failed(format!("the project of the scene: {error}"));
     let project = raw.join(PROJECT_FOLDER).join(name);
     let folder = project.join("settings");
     std::fs::create_dir_all(&folder).map_err(failed)?;
-    std::fs::write(folder.join("project.toml"), project_text(packages, params)).map_err(failed)?;
+    let text = project_text(packages, lost_images, params);
+    std::fs::write(folder.join("project.toml"), text).map_err(failed)?;
     Ok(project)
 }
 
-/// The settings of the project whose shaders are in `packages`, for a case of `params`.
-fn project_text(packages: &Path, params: &Value) -> String {
+/// The settings of the project whose shaders are in `packages`, whose new graphs may lose
+/// `lost_images`, for a case of `params`.
+fn project_text(packages: &Path, lost_images: &Value, params: &Value) -> String {
     // A string of JSON is a string of TOML.
     let packages = json!(packages.to_string_lossy());
     format!(
         "format = \"t3dd.settings.v1\"\n\n[values]\n\"gpu.headless\" = \"offscreen\"\n\
          \"shader.package.dir\" = {packages}\n\
-         \"render_graph.trial.lost_images\" = {LOADING_LOST_IMAGES}\n\
+         \"render_graph.trial.lost_images\" = {lost_images}\n\
          \"render.cull.backface_cone\" = {}\n\
          \"render.cull.small_meshlets\" = {}\n",
         params[cases::CONE],
@@ -128,7 +126,11 @@ impl Bench for MillionInstances {
             for &rank in &turns {
                 let case = &cases::CASES[rank];
                 let params = case.params(settings);
-                let project = write_project(&context.raw, &packages, (case.name, &params))?;
+                let project = write_project(
+                    &context.raw,
+                    (&packages, &settings[settings::LOST_IMAGES]),
+                    (case.name, &params),
+                )?;
                 let mut command =
                     std::process::Command::new(TIMED_BUILD.program_path(&context.root));
                 // A shipped game opens the project of its working folder, and refuses one as an argument.
@@ -190,6 +192,7 @@ mod tests {
     fn the_project_names_the_shaders() {
         let text = project_text(
             Path::new("a \"b\"/release"),
+            &json!(60),
             &json!({ cases::CONE: false, cases::SIZE_TEST: true }),
         );
         assert!(text.contains("\"shader.package.dir\" = \"a \\\"b\\\"/release\"\n"));
