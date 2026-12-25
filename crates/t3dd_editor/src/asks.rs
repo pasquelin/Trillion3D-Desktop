@@ -121,7 +121,8 @@ pub(crate) enum Answer {
     Refuse,
     /// It is done.
     Accept,
-    /// It is done, and what the same AI asks next in the project too, until the editor closes.
+    /// It is done, and what the same AI asks next in the project too, until the editor closes or
+    /// another project opens.
     AcceptSession,
 }
 
