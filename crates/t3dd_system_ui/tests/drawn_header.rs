@@ -174,6 +174,46 @@ mod x11 {
             self.fake(MOTION_NOTIFY_EVENT, 0, self.there(at_px)?)
         }
 
+        /// Puts the pointer over `button`, aimed again at each look: a size the manager gave may not
+        /// have come to the module yet.
+        fn goes_over(
+            &self,
+            ui: &SystemUi,
+            window: WindowId,
+            button: WindowButton,
+            what: &str,
+        ) -> Done<()> {
+            let came = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                let there = middle(ui, window, button).and_then(|at| self.moves(at));
+                std::thread::sleep(TEST_PAUSE);
+                there.is_ok()
+                    && ui
+                        .buttons(window)
+                        .drawn
+                        .is_some_and(|drawn| drawn.hovered == Some(button))
+            });
+            let last = ui.buttons(window);
+            eprintln!("{what}: {last:?}");
+            if came {
+                Ok(())
+            } else {
+                Err(format!("{what}: {last:?}").into())
+            }
+        }
+
+        /// Puts the pointer at `at_px`, away from the buttons, once the module follows it again: a
+        /// manager that just let the pointer go may still keep a move for itself.
+        fn rests_at(&self, ui: &SystemUi, window: WindowId, at_px: [f64; PAIR_PARTS]) -> Done<()> {
+            self.goes_over(ui, window, WindowButton::Close, "the pointer followed")?;
+            self.moves(at_px)?;
+            waits(
+                "the pointer away",
+                || ui.buttons(window).drawn,
+                |drawn| drawn.is_some_and(|drawn| drawn.hovered.is_none()),
+            )?;
+            Ok(())
+        }
+
         fn button(&self, button: u8, down: bool) -> Done<()> {
             let kind = if down {
                 BUTTON_PRESS_EVENT
@@ -183,12 +223,10 @@ mod x11 {
             self.fake(kind, button, [0, 0])
         }
 
-        /// Presses at `at_px`, goes [`DRAG_PX`] further both ways, and lets go; the manager has the
+        /// Presses at `at_px`, where the pointer rests, goes [`DRAG_PX`] further both ways, and lets go; the manager has the
         /// time to take the pointer.
         fn drags(&self, at_px: [f64; PAIR_PARTS]) -> Done<()> {
             let [x, y] = self.there(at_px)?;
-            self.fake(MOTION_NOTIFY_EVENT, 0, [x, y])?;
-            std::thread::sleep(TEST_PAUSE);
             self.button(MAIN_BUTTON, true)?;
             for step in 1..=DRAG_MOVES {
                 std::thread::sleep(core::time::Duration::from_millis(100));
@@ -329,17 +367,21 @@ mod x11 {
         }
 
         // Under the pointer, then maximised and given back.
-        hand.moves(middle(&ui, window, WindowButton::Close)?)?;
-        waits("the button under the pointer", drawn, |drawn| {
-            drawn.is_some_and(|drawn| drawn.hovered == Some(WindowButton::Close))
-        })?;
+        hand.goes_over(
+            &ui,
+            window,
+            WindowButton::Close,
+            "the button under the pointer",
+        )?;
         let maximized = || client.window(window).is_ok_and(|view| view.maximized);
-        let (_, small) = hand.frame()?;
+        let (from, small) = hand.frame()?;
         for wanted in [true, false] {
-            hand.moves(middle(&ui, window, WindowButton::Maximize)?)?;
-            waits("over the maximise button", drawn, |drawn| {
-                drawn.is_some_and(|drawn| drawn.hovered == Some(WindowButton::Maximize))
-            })?;
+            hand.goes_over(
+                &ui,
+                window,
+                WindowButton::Maximize,
+                "over the maximise button",
+            )?;
             hand.button(MAIN_BUTTON, true)?;
             waits("held down", drawn, |drawn| {
                 drawn.is_some_and(|drawn| drawn.pressed == Some(WindowButton::Maximize))
@@ -351,14 +393,15 @@ mod x11 {
             })?;
         }
         waits(
-            "the size given back",
+            "the place and the size given back",
             || hand.frame().ok(),
-            |frame| frame.is_some_and(|(_, size)| size == small),
+            |frame| *frame == Some((from, small)),
         )?;
 
         // Moved by its header, resized by its corner: the manager of the windows does both.
-        let (from, _) = hand.frame()?;
-        hand.drags([200.0 * scale, 22.0 * scale])?;
+        let head = [200.0 * scale, 22.0 * scale];
+        hand.rests_at(&ui, window, head)?;
+        hand.drags(head)?;
         waits(
             "moved",
             || hand.frame().ok(),
@@ -367,6 +410,7 @@ mod x11 {
             },
         )?;
         let corner = small.map(|side| f64::from(side) - 2.0);
+        hand.rests_at(&ui, window, corner)?;
         hand.drags(corner)?;
         waits(
             "resized",
@@ -377,8 +421,7 @@ mod x11 {
         // The menu of the window, or its refusal said.
         let has_menu = hand.manager_has_menu()?;
         let before = hand.shown()?;
-        hand.moves([200.0 * scale, 22.0 * scale])?;
-        std::thread::sleep(TEST_PAUSE);
+        hand.rests_at(&ui, window, head)?;
         hand.button(SECOND_BUTTON, true)?;
         hand.button(SECOND_BUTTON, false)?;
         if has_menu {
@@ -407,10 +450,7 @@ mod x11 {
         eprintln!("the manager of the windows has a menu: {has_menu}");
 
         // Closed: the program is asked, once.
-        hand.moves(middle(&ui, window, WindowButton::Close)?)?;
-        waits("over the close button", drawn, |drawn| {
-            drawn.is_some_and(|drawn| drawn.hovered == Some(WindowButton::Close))
-        })?;
+        hand.goes_over(&ui, window, WindowButton::Close, "over the close button")?;
         hand.button(MAIN_BUTTON, true)?;
         hand.button(MAIN_BUTTON, false)?;
         waits(
