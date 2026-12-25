@@ -120,8 +120,9 @@ Each is taken at once, `pool` comprised.
 
 No window before the first surface, unless `prewarm` is on. Then the pool: hidden windows, which wake
 nothing. A surface raised from the pool makes no window and allocates nothing. The windows the pool lacks are
-asked once for each surface raised; one the system refuses is not asked again before the next surface. The loop of the windows wakes
-once, after `keep_ms`, to take back the images of a hidden window.
+asked once each time a surface is raised, a window of the program is shown or closes, or a setting changes. One
+that is refused is not asked again before that. The loop of the windows wakes once, after `keep_ms`,
+to take back the images of a hidden window.
 
 ## The test that raises surfaces
 

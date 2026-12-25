@@ -335,8 +335,9 @@ pub(crate) struct PopupShared {
     state: Mutex<Popups>,
     /// The main thread has something to look at.
     changed: AtomicBool,
-    /// The pool may lack windows: a surface was raised, a window came to raise them over, or a
-    /// setting changed. Never set by a window that went, or one refused would be asked for ever.
+    /// The pool may lack windows: a surface was raised, a window to raise them over came or went, or
+    /// a setting changed. Never set by a window the pool still counts, or one refused would be asked
+    /// for ever.
     short: AtomicBool,
     /// A surface is raised: the presses and the keys count.
     any_open: AtomicBool,
@@ -389,6 +390,13 @@ impl PopupShared {
     #[cfg(any(target_os = "macos", test))]
     pub(crate) fn take_changed(&self) -> bool {
         self.changed.load(Ordering::Acquire) && self.changed.swap(false, Ordering::AcqRel)
+    }
+
+    /// Whether the pool may lack windows, asked once: read before the settings it is filled by, or a
+    /// setting changed meanwhile is missed.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn take_short(&self) -> bool {
+        self.short.swap(false, Ordering::AcqRel)
     }
 
     /// Writes whether a surface is raised, and asks the main thread to look.
@@ -589,6 +597,10 @@ impl PopupShared {
     /// The window `window` is gone.
     pub(crate) fn lost(&self, window: WindowId) {
         let mut state = self.state();
+        if !state.raised(window) && !state.pooled(window) {
+            // A window of the program, or one the pool let go: the hidden ones over it went before it.
+            self.note_short();
+        }
         state.owners.retain(|owner| owner.window != window);
         state.pool.retain(|kept| kept.window != window);
         for open in &mut state.open {
@@ -597,19 +609,21 @@ impl PopupShared {
         self.note_changed();
     }
 
-    /// Follows the pool: hides what waits for it, makes the windows it lacks, and takes back what draws
-    /// those hidden for long or past the bytes allowed. Whether something waits for another turn.
+    /// Follows the pool: hides what waits for it, makes the windows it lacks when `short`, and takes
+    /// back what draws those hidden for long or past the bytes allowed. Whether something waits for
+    /// another turn.
     pub(crate) fn keep_pool(
         &self,
         windows: &WindowClient,
         settings: &PopupSettings,
+        short: bool,
         now: Nanos,
     ) -> bool {
         let mut reclaimed = Vec::new();
         let mut state = self.state();
         let mut waits = state.settle(windows, settings);
-        if self.short.swap(false, Ordering::AcqRel) && !state.fill(windows, settings) {
-            self.short.store(true, Ordering::Release);
+        if short {
+            state.fill(windows, settings);
         }
         let most = state.bytes_most(settings);
         let mut held = state.pool_bytes();
@@ -705,14 +719,14 @@ impl Popups {
             .map(|at| at.saturating_add(settings.keep()))
     }
 
-    /// Asks the hidden windows the pool lacks, once it served or when it is made ahead. False when it
-    /// is too early to ask them.
-    fn fill(&mut self, windows: &WindowClient, settings: &PopupSettings) -> bool {
+    /// Asks the hidden windows the pool lacks, once it served or when it is made ahead: the first
+    /// surface and the first window of the program note it short again.
+    fn fill(&mut self, windows: &WindowClient, settings: &PopupSettings) {
         if self.last == 0 && !settings.prewarm {
-            return false;
+            return;
         }
         let Some(owner) = self.owners.first().copied() else {
-            return false;
+            return;
         };
         while self.open.len() + self.pool.len() < settings.places() {
             let raise = WindowRaise {
@@ -721,7 +735,7 @@ impl Popups {
                 size_px: [1; PAIR_PARTS],
                 place: WindowPlace::InParent([0; PAIR_PARTS]),
             };
-            // A table of windows full, or a busy loop: the next surface raised tries again.
+            // A table of windows full, or a busy loop: asked again the next time it is noted short.
             let Ok(window) = windows.request_create(&spec(&raise, false)) else {
                 break;
             };
@@ -735,7 +749,6 @@ impl Popups {
             };
             self.pool.insert(0, hidden);
         }
-        true
     }
 }
 

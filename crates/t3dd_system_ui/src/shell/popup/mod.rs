@@ -404,8 +404,9 @@ impl SystemPart for PopupsLine {
             self.read_screens();
         }
         if changed || self.due.is_some_and(|due| due <= now) {
+            let short = self.popups.take_short();
             let values = self.shared.values.load();
-            again |= self.popups.keep_pool(&self.windows, &values.popup, now);
+            again |= (self.popups).keep_pool(&self.windows, &values.popup, short, now);
             self.due = self.popups.state().due(&values.popup);
         }
         if again {
