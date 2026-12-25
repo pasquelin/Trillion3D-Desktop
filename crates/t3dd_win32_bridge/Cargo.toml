@@ -1,0 +1,49 @@
+[package]
+name = "t3dd_win32_bridge"
+description = "Boundary crate to the windows of Windows: the three buttons of the system in a header of ours, and its menu of places over a button of ours."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P2"
+couche = 2
+design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md"
+
+[features]
+# The hand of a person and what the screen shows, for the tests over a real window.
+test-support = []
+
+# The frame of a window and its three buttons, which the compositor of Windows draws and answers by
+# calls that are not safe Rust; the handle of the window
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md,
+# « Frontière non Rust de la part Windows »). Every other system builds an empty crate.
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = { workspace = true }
+t3dd_math = { path = "../t3dd_math" }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+# The workspace's lints, but `unsafe_code`, which a boundary crate admits
+# (tools/frontieres-autorisees.txt): every `unsafe` block is documented and holds one
+# operation.
+[lints.rust]
+missing_docs = "warn"
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+[lints.cargo]
+unused_workspace_dependencies = "allow"

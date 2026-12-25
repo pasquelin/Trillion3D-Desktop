@@ -80,9 +80,13 @@ pub(super) fn window_menu(window: &Window, at_px: [f64; PAIR_PARTS]) -> Result<(
     Ok(())
 }
 
-/// The attributes of a window whose header is the interface's: no frame of the system.
+/// The attributes of a window whose header is the interface's: no title bar of the system, and the round
+/// corners of its other windows, which Windows 11 leaves square without a frame.
 pub(super) fn under_own_header(attributes: WindowAttributes) -> WindowAttributes {
-    attributes.with_decorations(false)
+    use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows as _};
+    attributes
+        .with_decorations(false)
+        .with_corner_preference(CornerPreference::Round)
 }
 
 /// Not asked here: the system says the pointer again once a window moved under it.

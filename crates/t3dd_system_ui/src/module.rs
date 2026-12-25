@@ -185,7 +185,7 @@ impl PopupEvents {
 /// What emits the events of the module.
 struct Events {
     #[cfg_attr(
-        not(any(target_os = "macos", target_os = "linux")),
+        not(any(target_os = "macos", target_os = "linux", windows)),
         expect(dead_code, reason = "no line emits it there yet")
     )]
     buttons_changed: TopicEmitter,
@@ -400,11 +400,7 @@ fn serve(
             let clock = MonotonicClock::start();
             Box::new(DrawnLine::new(
                 shared,
-                Box::new(move |window| {
-                    let raw = window.raw();
-                    let (slot, generation) = (u64::from(raw.index()), raw.generation().get());
-                    buttons_changed.emit([slot, u64::from(generation), 0, 0, 0, 0]);
-                }),
+                drawn_buttons_told(buttons_changed),
                 Box::new(follow),
                 Box::new(move || clock.now()),
             ))
@@ -423,8 +419,48 @@ fn no_scrollbars_said(facts: &FactOutbox) -> Result<(), EngineError> {
     Ok(())
 }
 
+/// Hands the loop the line of the headers, whose buttons Windows draws or the interface; nothing else is
+/// served.
+#[cfg(windows)]
+fn serve(
+    client: &WindowClient,
+    ui: &SystemUi,
+    events: Events,
+    facts: FactOutbox,
+) -> Result<(), EngineError> {
+    use t3dd_base::MonotonicClock;
+
+    use crate::drawn::{line::DrawnLine, win32::Win32Caption};
+
+    no_scrollbars_said(&facts)?;
+    let shared = Arc::clone(&ui.shared);
+    client
+        .serve_headers(Box::new(move || {
+            let clock = MonotonicClock::start();
+            let line = DrawnLine::new(
+                shared,
+                drawn_buttons_told(events.buttons_changed),
+                // Windows has no choice of the buttons to follow: the settings alone say it.
+                Box::new(|| {}),
+                Box::new(move || clock.now()),
+            );
+            Box::new(line.over(Box::new(Win32Caption::default())))
+        }))
+        .map_err(|error| error.0)
+}
+
+/// What says that the buttons of a window changed, by `event`.
+#[cfg(any(target_os = "linux", windows))]
+fn drawn_buttons_told(event: TopicEmitter) -> crate::drawn::line::Tell {
+    Box::new(move |window| {
+        let raw = window.raw();
+        let (slot, generation) = (u64::from(raw.index()), raw.generation().get());
+        event.emit([slot, u64::from(generation), 0, 0, 0, 0]);
+    })
+}
+
 /// Says that this system is not served.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn serve(
     client: &WindowClient,
     _ui: &SystemUi,

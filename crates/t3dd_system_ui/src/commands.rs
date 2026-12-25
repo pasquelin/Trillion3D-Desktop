@@ -68,8 +68,9 @@ mod set {
         /// Why it is not; absent when it is.
         #[reflect(trusted)]
         pub reason: Option<String>,
-        /// Who draws the buttons of a window whose header is `own`: `system`, `interface`, or
-        /// `absent` where no such window is made.
+        /// Who draws the buttons of a window whose header is `own`: `system`, `interface`,
+        /// `per_window` where each window says it (`system_ui.buttons.get`), or `absent` where no such
+        /// window is made.
         #[reflect(trusted)]
         pub buttons: String,
         /// The presses of a header the system refused: a move, a resize, the menu of the window.
@@ -126,7 +127,9 @@ mod set {
 
     /// Fixed (format): who draws the buttons of a window whose header is ours, in a command.
     fn buttons_path(ui: &SystemUi) -> &'static str {
-        if ui.draws_buttons() {
+        if cfg!(windows) {
+            "per_window"
+        } else if ui.draws_buttons() {
             "interface"
         } else {
             path_name(ui.available())
@@ -296,6 +299,10 @@ mod set {
         pub drawn: Vec<Drawn>,
         /// Whether those buttons are drawn for a window with the focus.
         pub focused: Option<bool>,
+        /// Why the interface draws them: `system_has_none`, `chosen` (`system_ui.buttons.drawn_by`),
+        /// `image_opaque`, `full_screen` or `system_refused`; absent where the system does.
+        #[reflect(trusted)]
+        pub interface_because: Option<String>,
     }
 
     /// The three buttons of the system in a window: where they are, and the row asked.
@@ -327,6 +334,7 @@ mod set {
                     buttons.map(|one| Drawn::of(&drawn, one)).collect()
                 }),
                 focused: said.drawn.map(|drawn| drawn.focused),
+                interface_because: said.interface_because.map(|why| why.name().to_owned()),
             })
         })?
     }

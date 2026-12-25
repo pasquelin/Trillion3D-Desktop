@@ -30,6 +30,10 @@
 //! ([`SystemButtonsState::drawn`]), as the desktop chose them ([`SystemUi::desktop`]), and answers
 //! their clicks, the edges that resize the window and the menu of the window.
 //!
+//! Under Windows a setting chooses (`system_ui.buttons.drawn_by`): the buttons of Windows, drawn by it
+//! through the transparent part of the image ([`SystemUi::say_image_lets_through`]), or those of the
+//! interface, as under Linux; [`SystemButtonsState::interface_because`] says why a window has ours.
+//!
 //! The rest is served under macOS alone. On another system the module runs and says it is not
 //! available ([`SystemUi::available`]); a window that asks `header: own` is refused by its name where
 //! no header is served ([`SystemUi::header_available`]), an alert is left to the dialog of the
@@ -49,7 +53,7 @@ pub(crate) mod asked;
 pub(crate) mod commands;
 pub mod desktop;
 pub(crate) mod desktop_commands;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", windows, test))]
 pub(crate) mod drawn;
 pub mod file_dialog;
 pub(crate) mod file_dialog_commands;
@@ -84,10 +88,12 @@ pub use module::{MODULE, MODULE_NAME, SystemUiModule, system_ui};
 pub use notification::{NotificationAnswer, NotificationRefusal, NotificationRequest};
 pub use popup::{CloseCause, RaisedWindowPlaced, RaisedWindowRequest};
 pub use settings::{
-    BandFill, ButtonsSettings, FullScreenSettings, HeaderDoubleClick, HeaderSecondClick,
-    HeaderSettings, NotificationSettings, OsDialogSettings, PopupSettings,
+    BandFill, ButtonsDrawnBy, ButtonsSettings, FullScreenSettings, HeaderDoubleClick,
+    HeaderSecondClick, HeaderSettings, NotificationSettings, OsDialogSettings, PopupSettings,
 };
-pub use state::{ButtonsPlace, DrawnButtons, FullScreenBar, SystemButtonsState, SystemUi};
+pub use state::{
+    ButtonsPlace, DrawnButtons, FullScreenBar, InterfaceBecause, SystemButtonsState, SystemUi,
+};
 
 /// Fixed (format): the topic of an exit from the full screen given up; its words: the slot and the
 /// generation of the window, then how many times it was sent.
