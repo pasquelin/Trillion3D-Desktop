@@ -15,8 +15,8 @@ mod set {
     use crate::codes::{BUSY, FILE_DIALOG_INVALID, FILE_DIALOG_UNKNOWN, UNAVAILABLE};
     use crate::commands::{WINDOW_MAX_BYTES, file_dialog_path, planned, window_of};
     use crate::file_dialog::{
-        FileDialogKind, FileDialogRequest, FileDialogState, FileDialogView, FileFilter,
-        unknown_file_dialog,
+        FileDialogKind, FileDialogRequest, FileDialogShared, FileDialogState, FileDialogView,
+        FileFilter, unknown_file_dialog,
     };
     use crate::module::SystemUiState;
 
@@ -314,7 +314,7 @@ mod set {
         result: &mut FileDialogWaitResult,
         ctx: &mut JobCtx<'_>,
     ) -> Result<JobStep, CommandError> {
-        let state = match WaitJob::<FileDialogRequest>::step(ctx, args.request, args.timeout_ms) {
+        let state = match WaitJob::<FileDialogShared>::step(ctx, args.request, args.timeout_ms) {
             WaitStep::Again => return Ok(JobStep::Continue),
             WaitStep::Over(state) => state,
             WaitStep::Unknown => return Err(CommandError(unknown_file_dialog())),

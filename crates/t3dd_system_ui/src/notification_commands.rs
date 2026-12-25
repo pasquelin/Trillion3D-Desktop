@@ -10,7 +10,7 @@ mod set {
     };
 
     use crate::alert_commands::{MESSAGE_MAX_BYTES, NAME_MAX_BYTES, TITLE_MAX_BYTES, level_of};
-    use crate::asked::{Kept, PENDING, WaitJob, WaitStep};
+    use crate::asked::{AskedShared, Kept, PENDING, WaitJob, WaitStep};
     use crate::codes::{NOTIFICATION_INVALID, NOTIFICATION_UNKNOWN, UNAVAILABLE};
     use crate::commands::{notification_path, planned};
     use crate::module::SystemUiState;
@@ -249,7 +249,7 @@ mod set {
         result: &mut NotificationWaitResult,
         ctx: &mut JobCtx<'_>,
     ) -> Result<JobStep, CommandError> {
-        let step = WaitJob::<NotificationRequest>::step(ctx, args.request, args.timeout_ms);
+        let step = WaitJob::<AskedShared<NotificationRequest>>::step(ctx, args.request, args.timeout_ms);
         let state = match step {
             WaitStep::Again => return Ok(JobStep::Continue),
             WaitStep::Over(state) => state,

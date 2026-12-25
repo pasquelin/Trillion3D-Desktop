@@ -1,7 +1,8 @@
 //! What is asked of a person through the system, an alert, a box of files or a notification: the requests
 //! kept, which the threads share. The main thread shows them (`shell::sheet`, `shell::notification`).
 //!
-//! Nothing waits for an answer but the `wait` commands, on a thread of work. The mutex is taken when a
+//! Nothing waits for an answer but the `wait` commands, on a thread of work: [`WaitJob`], which the
+//! menus of the right click share. The mutex is taken when a
 //! box is asked, answered or read alone, never at an image; at rest the main thread reads one flag.
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +17,7 @@ use t3dd_command::JobCtx;
 use t3dd_platform::WindowId;
 
 use crate::codes;
-use crate::settings::OsDialogSettings;
+use crate::settings::{OsDialogSettings, Values};
 use crate::state::{Shared, SystemUi};
 
 /// Fixed (format): the word of an answer the system gave, in an event; before it, 0 for a person and 1
@@ -245,19 +246,6 @@ impl<R: Asked> AskedShared<R> {
         self.requests.locked().of(request).cloned()
     }
 
-    /// Where `request` stands once it is answered, or after `timeout`; none when it is not kept.
-    pub(crate) fn waited(&self, request: u64, timeout: Duration) -> Option<R::State> {
-        let requests = self.requests.locked();
-        let (mut requests, _) =
-            self.answered
-                .wait_timeout_while_locked(requests, timeout, |requests| {
-                    requests
-                        .of(request)
-                        .is_some_and(|kept| R::waits(&kept.state))
-                });
-        requests.of(request).map(|kept| kept.state.clone())
-    }
-
     /// The box `request` is answered by `choice`, or by what loses nothing with none; written,
     /// then told. One answer alone is taken, the first.
     pub(crate) fn answer(
@@ -358,25 +346,64 @@ pub(crate) enum WaitStep<S> {
     Unknown,
 }
 
-/// What the preparation of a `wait` command hands its job: the boxes of one kind, the longest wait, and
-/// the longest step of it.
+/// Requests whose end a `wait` command awaits: the boxes of one kind, the menus of the right click.
+pub(crate) trait Awaited: 'static {
+    /// Where a request stands.
+    type State;
+
+    /// Where `request` stands once it is answered, or after `timeout`; none when it is not kept.
+    fn waited(&self, request: u64, timeout: Duration) -> Option<Self::State>;
+
+    /// Whether `state` still waits for an answer.
+    fn waits(state: &Self::State) -> bool;
+
+    /// The longest wait of a command, in milliseconds.
+    fn wait_max_ms(values: &Values) -> u32;
+}
+
+impl<R: Asked> Awaited for AskedShared<R> {
+    type State = R::State;
+
+    fn waited(&self, request: u64, timeout: Duration) -> Option<R::State> {
+        let requests = self.requests.locked();
+        let (mut requests, _) =
+            self.answered
+                .wait_timeout_while_locked(requests, timeout, |requests| {
+                    requests
+                        .of(request)
+                        .is_some_and(|kept| R::waits(&kept.state))
+                });
+        requests.of(request).map(|kept| kept.state.clone())
+    }
+
+    fn waits(state: &R::State) -> bool {
+        R::waits(state)
+    }
+
+    fn wait_max_ms(values: &Values) -> u32 {
+        values.os_dialog.wait_max_ms
+    }
+}
+
+/// What the preparation of a `wait` command hands its job: the requests of one kind, the longest wait,
+/// and the longest step of it.
 ///
 /// A wait is cut in steps: between two, the thread serves the other jobs, and a job cancelled ends. The
 /// engine that stops never waits for a person.
-pub(crate) struct WaitJob<R: Asked> {
-    asked: Arc<AskedShared<R>>,
+pub(crate) struct WaitJob<W: Awaited> {
+    asked: Arc<W>,
     wait_max: Duration,
     step_max: Duration,
     /// When the wait ends, known at its first step.
     until: Option<Instant>,
 }
 
-impl<R: Asked> WaitJob<R> {
-    pub(crate) fn new(asked: &Arc<AskedShared<R>>, shared: &Shared) -> Self {
+impl<W: Awaited> WaitJob<W> {
+    pub(crate) fn new(asked: &Arc<W>, shared: &Shared) -> Self {
         let values = shared.values.load();
         Self {
             asked: Arc::clone(asked),
-            wait_max: Duration::from_millis(u64::from(values.os_dialog.wait_max_ms)),
+            wait_max: Duration::from_millis(u64::from(W::wait_max_ms(&values))),
             step_max: Duration::from_millis(values.os_dialog.look_every_ms),
             until: None,
         }
@@ -384,21 +411,21 @@ impl<R: Asked> WaitJob<R> {
 
     /// One step of the job `ctx`, which waits for the answer of `request` for `timeout_ms`, the longest
     /// wait at most.
-    pub(crate) fn step(ctx: &mut JobCtx<'_>, request: u64, timeout_ms: u32) -> WaitStep<R::State> {
+    pub(crate) fn step(ctx: &mut JobCtx<'_>, request: u64, timeout_ms: u32) -> WaitStep<W::State> {
         let handed = ctx.handed();
         let job = handed.and_then(|handed| handed.downcast_mut::<Self>());
         job.map_or(WaitStep::Unknown, |job| job.waited(request, timeout_ms))
     }
 
     /// One step of the wait.
-    pub(crate) fn waited(&mut self, request: u64, timeout_ms: u32) -> WaitStep<R::State> {
+    pub(crate) fn waited(&mut self, request: u64, timeout_ms: u32) -> WaitStep<W::State> {
         let now = Instant::now();
         let timeout = Duration::from_millis(u64::from(timeout_ms)).min(self.wait_max);
         let until = *self.until.get_or_insert(now + timeout);
         let left = until.saturating_duration_since(now);
         match self.asked.waited(request, left.min(self.step_max)) {
             None => WaitStep::Unknown,
-            Some(state) if R::waits(&state) && left > self.step_max => WaitStep::Again,
+            Some(state) if W::waits(&state) && left > self.step_max => WaitStep::Again,
             Some(state) => WaitStep::Over(state),
         }
     }

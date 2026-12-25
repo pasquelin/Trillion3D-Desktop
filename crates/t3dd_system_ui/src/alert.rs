@@ -280,6 +280,7 @@ pub(crate) fn unknown_alert() -> EngineError {
 impl SystemUi {
     /// Asks an alert and returns at once: the number of the request. The system shows it over its
     /// window at a next turn of the main thread, one at a time for a window, the others after it.
+    /// The surfaces raised over the windows and the menu of the right click close as it is asked.
     ///
     /// Read [`SystemUi::alert`] at each turn of the loop, which an answer wakes: the images and the
     /// simulation go on meanwhile. Where the system shows none ([`SystemUi::available`]), the alert is
@@ -300,7 +301,7 @@ impl SystemUi {
             self.alerts
                 .ask(parent, alert, state, &self.shared.values.load().os_dialog)?;
         if self.available {
-            self.box_opened(false);
+            self.box_opened(crate::popup::SystemBoxKind::Alert);
         }
         self.windows.wake_loop();
         Ok(request)
@@ -399,7 +400,7 @@ pub(crate) mod tests {
     use t3dd_base::sync::MutexThroughPoison;
 
     use super::*;
-    use crate::asked::{WaitJob, WaitStep};
+    use crate::asked::{Awaited as _, WaitJob, WaitStep};
     use crate::settings::{OsDialogSettings, Values};
     use crate::state::Shared;
 

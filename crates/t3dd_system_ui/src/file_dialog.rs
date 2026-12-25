@@ -234,6 +234,7 @@ pub(crate) fn unknown_file_dialog() -> EngineError {
 impl SystemUi {
     /// Asks a box of files and returns at once: the number of the request. The system shows it over
     /// its window at a next turn of the main thread, one at a time for a window, the others after it.
+    /// The surfaces raised over the windows and the menu of the right click close as it is asked.
     ///
     /// Read [`SystemUi::file_dialog`] at each turn of the loop, which an answer wakes: the images and
     /// the simulation go on meanwhile. The interface draws no box in its place.
@@ -256,7 +257,7 @@ impl SystemUi {
         let request =
             self.file_dialogs
                 .ask(parent, dialog, state, &self.shared.values.load().os_dialog)?;
-        self.box_opened(true);
+        self.box_opened(crate::popup::SystemBoxKind::Files);
         self.windows.wake_loop();
         Ok(request)
     }

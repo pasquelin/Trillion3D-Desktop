@@ -12,6 +12,15 @@
 4. Choisir la place du sélecteur de couleur : la réserve, ou une fenêtre de l'éditeur (précision 9 de la spec 407). Le mainteneur choisit.
 5. Essayer une liste sur deux écrans réels d'échelles différentes.
 
+## Reçu de la spec 404 (menu natif)
+
+1. **Un seul menu.** L'éditeur emploie les menus de `system_ui`. `crates/t3dd_editor/src/sysmenu.rs` est retiré (DEC-265).
+2. **La barre de menus.** L'éditeur la donne par `system_ui.app_menu.set`.
+3. **Le choix d'une personne.** L'éditeur lit les clics par le service. Aujourd'hui, un menu ouvert par commande dans l'éditeur se dit fermé sans choix, même quand la personne a choisi une ligne.
+4. **Des images pendant un menu.** Un menu ouvert tient le fil principal, et l'éditeur dessine sur ce fil. Ses images attendent donc la fermeture du menu.
+   - Dessine l'éditeur hors du fil principal.
+   - Redemande une image de chaque fenêtre après le menu. Sous Windows, une peinture demandée pendant le menu peut se perdre (spec 404, précision 36).
+   - Essaie ensuite l'éditeur avec un menu ouvert sous Windows : aucun essai ne le fait encore.
 
 ## Rapport
 

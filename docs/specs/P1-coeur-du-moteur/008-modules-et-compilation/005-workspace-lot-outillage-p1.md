@@ -541,9 +541,11 @@ demande D5.
 | `&'static mut` pris pour un `static mut`, **tranché** (A6 (a), DEC-224) | `syn` distingue l'élément `static mut` (refusé) du type `&'static mut` (admis, le compilateur en tient la sûreté) ; l'alias de `prep-ecs` peut partir |
 | `[lints.cargo] unused_dependencies = "deny"` dans les bancs | §15.6 |
 
-**Le contrôle d'un lot qui corrige Windows** (précision du 2026-12-22, issue #134). GitHub contrôle
-une branche `lot/windows-…` sous Windows, macOS et Linux : une partie de l'éditeur ne compile que sous
-macOS, et un lot Windows peut y toucher. Sa branche de faute, `lot/windows-…-faute`, est contrôlée sous Windows seul : c'est là que l'essai doit échouer.
+**Le contrôle d'un lot qui corrige Windows** (précision du 2026-12-22, issue #134 ; changée le 2026-12-24).
+GitHub contrôle une branche `lot/windows-<nom>` sous Windows seul, et sa branche de faute aussi : les
+machines macOS ont une longue file. La branche `lot/<nom>` du même lot est contrôlée sous macOS et
+Linux. Pousse les deux branches : une partie de l'éditeur ne compile que sous macOS, et un lot Windows
+peut y toucher.
 Sous Windows, les étapes `fmt`, `conformity`, `hardcoded` et `sealed-draw` ne tournent pas. Les trois
 premières lisent des textes et tournent sous Linux ; la dernière demande Metal.
 

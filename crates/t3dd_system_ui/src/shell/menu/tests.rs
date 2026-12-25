@@ -1,0 +1,297 @@
+//! The menus followed over a double of the system, which says what it was asked.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use t3dd_base::Nanos;
+use t3dd_base::sync::MutexThroughPoison;
+use t3dd_base::test_support::allocations_of;
+use t3dd_platform::{HeaderWindow, HeaderWindows, WindowId};
+
+use super::line::{MenusBridge, MenusLine};
+use crate::asked::Awaited as _;
+use crate::menu::tests::{Heard, ask, row, shared, window};
+use crate::menu::{
+    ContextMenuState, MenuChoice, MenuFrom, MenuOrigin, MenuRow, MenuRowKind, MenuRows, MenuShared,
+    MenuTold,
+};
+use crate::settings::Values;
+use crate::shell::SystemPart;
+use crate::shell::alert::tests::StillWindow;
+use crate::state::Shared;
+
+/// What the system of the tests was asked, and what it answers.
+#[derive(Default)]
+struct System {
+    /// The rows of the bar at each writing of it.
+    bars: Vec<Option<usize>>,
+    /// The places of the menus opened.
+    opened: Vec<[f64; 2]>,
+    let_go: usize,
+    /// Whether the person chooses a row of the menu opened, and whether the system names it at once.
+    chooses: bool,
+    names_late: bool,
+    clicks: Vec<(MenuFrom, u32)>,
+    no_window: bool,
+    /// Whether the motions of the mouse are not heard.
+    deaf: bool,
+    /// The window that is not there is asked, and not made yet.
+    unmade: bool,
+}
+
+#[derive(Clone, Default)]
+struct Double(Rc<RefCell<System>>);
+
+impl MenusBridge for Double {
+    fn show_bar(&mut self, rows: Option<&MenuRows>) -> bool {
+        self.0.borrow_mut().bars.push(rows.map(|rows| rows.len()));
+        rows.is_some()
+    }
+    fn open(
+        &mut self,
+        request: u64,
+        _: &dyn HeaderWindow,
+        at_px: [f64; 2],
+        rows: &[MenuRow],
+    ) -> bool {
+        let mut system = self.0.borrow_mut();
+        system.opened.push(at_px);
+        assert!(system.deaf, "no motion is heard under a menu");
+        if system.chooses && !system.names_late {
+            system.clicks.push((MenuFrom::Context(request), rows[0].id));
+        }
+        system.chooses
+    }
+    fn let_go(&mut self) {
+        self.0.borrow_mut().let_go += 1;
+    }
+    fn clicked(&mut self) -> Option<(MenuFrom, u32)> {
+        self.0.borrow_mut().clicks.pop()
+    }
+}
+
+impl HeaderWindows for Double {
+    fn window(&mut self, _: WindowId) -> Option<&dyn HeaderWindow> {
+        if self.0.borrow().no_window {
+            return None;
+        }
+        Some(&StillWindow)
+    }
+    fn asked(&self, _: WindowId) -> bool {
+        self.0.borrow().unmade
+    }
+    fn hear_motions(&mut self, on: bool) {
+        self.0.borrow_mut().deaf = !on;
+    }
+}
+
+/// The line over the double.
+struct Tried {
+    line: MenusLine,
+    system: Double,
+    menus: Arc<MenuShared>,
+    told: Heard<MenuTold>,
+}
+
+impl Tried {
+    fn new() -> Self {
+        let (menus, told, _) = shared(4);
+        let system = Double::default();
+        let values = Arc::new(Shared::new(1, Values::default()));
+        Self {
+            line: MenusLine::new(Arc::clone(&menus), values, Box::new(system.clone())),
+            system,
+            menus,
+            told,
+        }
+    }
+
+    fn serve(&mut self) {
+        self.serve_at(5);
+    }
+
+    fn serve_at(&mut self, now: u64) {
+        self.line.serve(&mut self.system.clone(), Nanos(now));
+    }
+
+    fn system(&self, change: impl FnOnce(&mut System)) {
+        change(&mut self.system.0.borrow_mut());
+    }
+}
+
+#[test]
+fn a_bar_is_written_once_for_a_table_and_given_back() {
+    let mut tried = Tried::new();
+    tried.serve();
+    assert!(tried.system.0.borrow().bars.is_empty(), "nothing asked");
+    let rows = Arc::new(vec![row(1, None, MenuRowKind::Menu)]);
+    tried.menus.ask_bar(Some(Arc::clone(&rows)));
+    assert!(!tried.menus.bar_shown());
+    tried.serve();
+    tried.serve();
+    assert!(tried.menus.bar_shown());
+    tried
+        .menus
+        .ask_bar(Some(Arc::new(vec![row(2, None, MenuRowKind::Menu)])));
+    assert!(!tried.menus.bar_shown(), "another table, not shown yet");
+    tried.serve();
+    assert!(tried.menus.bar_shown());
+    tried.menus.ask_bar(None);
+    tried.serve();
+    assert!(!tried.menus.bar_shown());
+    assert_eq!(tried.system.0.borrow().bars, [Some(1), Some(1), None]);
+}
+
+#[test]
+fn a_menu_at_rest_calls_nothing_and_allocates_nothing() {
+    let mut tried = Tried::new();
+    let rows = Arc::new(vec![row(1, None, MenuRowKind::Menu)]);
+    tried.menus.ask_bar(Some(rows));
+    tried.serve();
+    let mut windows = tried.system.clone();
+    let counted = allocations_of!(|| {
+        for _ in 0..100 {
+            tried.line.serve(&mut windows, Nanos(5));
+        }
+    });
+    assert_eq!(counted, 0);
+    assert_eq!(tried.line.due(), None, "no turn asked");
+    assert_eq!(tried.system.0.borrow().bars.len(), 1);
+}
+
+#[test]
+fn a_menu_opens_where_asked_and_its_choice_is_said_once() {
+    let mut tried = Tried::new();
+    tried.system(|system| system.chooses = true);
+    let request = ask(&tried.menus);
+    tried.serve();
+    assert_eq!(tried.system.0.borrow().opened, [[20.0, 40.0]]);
+    let choice = MenuChoice {
+        from: MenuFrom::Context(request),
+        row: 7,
+        origin: MenuOrigin::Person,
+    };
+    assert_eq!(*tried.told.locked(), [MenuTold::Chosen(choice)]);
+    assert!(!tried.menus.pending(request));
+    // What was asked while the menu held the main thread is served at a turn asked at once.
+    assert_eq!(tried.line.due(), Some(Nanos(5)));
+    tried.serve();
+    assert_eq!(tried.line.due(), None);
+    assert_eq!(tried.system.0.borrow().opened.len(), 1);
+}
+
+/// Heard while the menu holds the main thread, they would all reach the game at its end.
+#[test]
+fn the_motions_of_the_mouse_are_not_heard_under_a_menu_alone() {
+    for no_window in [false, true] {
+        let mut tried = Tried::new();
+        tried.system(|system| system.no_window = no_window);
+        ask(&tried.menus);
+        tried.serve();
+        let system = tried.system.0.borrow();
+        assert_eq!(system.opened.is_empty(), no_window);
+        assert!(!system.deaf, "heard again");
+    }
+}
+
+#[test]
+fn a_choice_named_late_is_said_and_never_taken_for_a_dismissal() {
+    let mut tried = Tried::new();
+    tried.system(|system| (system.chooses, system.names_late) = (true, true));
+    let request = ask(&tried.menus);
+    tried.serve();
+    assert!(tried.menus.pending(request));
+    let kept = tried.system.0.borrow().let_go;
+    tried.serve();
+    assert_eq!(
+        tried.system.0.borrow().let_go,
+        kept,
+        "the menu is kept until its choice"
+    );
+    tried.system(|system| system.clicks.push((MenuFrom::Context(request), 7)));
+    tried.serve();
+    assert_eq!(
+        tried.menus.waited(request, core::time::Duration::ZERO),
+        Some(ContextMenuState::Chosen(7))
+    );
+    assert_eq!(tried.system.0.borrow().let_go, kept + 1);
+}
+
+#[test]
+fn a_menu_without_a_choice_or_without_a_window_is_dismissed() {
+    for no_window in [false, true] {
+        let mut tried = Tried::new();
+        tried.system(|system| system.no_window = no_window);
+        let request = ask(&tried.menus);
+        tried.serve();
+        assert_eq!(*tried.told.locked(), [MenuTold::Dismissed(request)]);
+        assert_eq!(
+            tried.system.0.borrow().opened.len(),
+            usize::from(!no_window)
+        );
+    }
+}
+
+/// A menu asked over a window the loop has not made yet waits for it, instead of closing without a
+/// choice; closed meanwhile, it asks no other turn.
+#[test]
+fn a_menu_waits_for_a_window_that_is_not_made_yet() {
+    for closed in [false, true] {
+        let mut tried = Tried::new();
+        tried.system(|system| (system.no_window, system.unmade) = (true, true));
+        let request = ask(&tried.menus);
+        tried.serve();
+        assert!(tried.menus.pending(request));
+        assert!(tried.told.locked().is_empty());
+        let due = tried.line.due().unwrap_or_else(|| panic!("another turn"));
+        assert!(due > Nanos(5), "not at once");
+        if closed {
+            tried.menus.dismiss(request);
+        } else {
+            tried.system(|system| (system.no_window, system.unmade) = (false, false));
+        }
+        tried.serve_at(due.0);
+        assert_eq!(
+            tried.system.0.borrow().opened.len(),
+            usize::from(!closed),
+            "opened once its window is made"
+        );
+        assert_eq!(*tried.told.locked(), [MenuTold::Dismissed(request)]);
+        tried.serve_at(due.0);
+        assert_eq!(tried.line.due(), None);
+    }
+}
+
+/// The surfaces a menu closes are hidden by a turn that starts after their closing: the menu, which
+/// holds the main thread, opens at that turn, never at the one that first sees it.
+#[test]
+fn a_menu_opens_once_the_surfaces_it_closes_are_hidden() {
+    let mut tried = Tried::new();
+    let rows = Arc::new(vec![row(7, None, MenuRowKind::Action)]);
+    tried.menus.ask(window(), [20.0, 40.0], rows, 1, true);
+    tried.serve();
+    assert!(tried.system.0.borrow().opened.is_empty());
+    assert_eq!(tried.line.due(), Some(Nanos(5)), "at once");
+    tried.serve();
+    assert_eq!(tried.system.0.borrow().opened.len(), 1);
+}
+
+#[test]
+fn the_end_gives_the_bar_back_and_closes_the_menu() {
+    let mut tried = Tried::new();
+    tried
+        .menus
+        .ask_bar(Some(Arc::new(vec![row(1, None, MenuRowKind::Menu)])));
+    tried.serve();
+    let request = ask(&tried.menus);
+    tried.system(|system| system.clicks.push((MenuFrom::Bar, 1)));
+    tried.menus.end();
+    tried.serve();
+    assert!(tried.line.ended());
+    assert!(!tried.menus.bar_shown(), "a service kept says it too");
+    assert_eq!(tried.system.0.borrow().bars, [Some(1), None]);
+    assert!(tried.system.0.borrow().opened.is_empty());
+    assert!(tried.system.0.borrow().clicks.is_empty(), "no click stays");
+    assert_eq!(*tried.told.locked(), [MenuTold::Dismissed(request)]);
+}

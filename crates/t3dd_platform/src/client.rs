@@ -1065,14 +1065,35 @@ impl WindowClient {
     /// # Errors
     ///
     /// `window.loop_failed`.
-    pub fn serve_headers(&self, mut maker: HeaderLineMaker) -> Result<(), WindowError> {
+    pub fn serve_headers(&self, maker: HeaderLineMaker) -> Result<(), WindowError> {
+        self.serve_line(maker, HeaderService::Served)
+    }
+
+    /// Serves the line `maker` makes as `serve_headers` does, on a system where it draws no header:
+    /// a window that asks one is refused by its name (`window.header_unavailable`), and at no
+    /// instant is one taken.
+    ///
+    /// # Errors
+    ///
+    /// `window.loop_failed`.
+    pub fn serve_line_without_headers(&self, maker: HeaderLineMaker) -> Result<(), WindowError> {
+        self.serve_line(maker, HeaderService::Unavailable)
+    }
+
+    /// Hands the loop the line `maker` makes, and writes once whether it serves the headers: any
+    /// thread may ask a window meanwhile.
+    fn serve_line(
+        &self,
+        mut maker: HeaderLineMaker,
+        headers: HeaderService,
+    ) -> Result<(), WindowError> {
         self.shared.serving()?;
         let link = &self.shared.link;
         while let Err(back) = link.header_makers.push(maker) {
             drop(link.header_makers.pop());
             maker = back;
         }
-        self.note_headers(HeaderService::Served);
+        self.note_headers(headers);
         self.shared.wake();
         Ok(())
     }

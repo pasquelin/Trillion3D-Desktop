@@ -52,7 +52,7 @@ its owner. A press in it takes the keyboard, and the module gives it back at onc
 | its owner moved, changed size, was minimised or closed | 3 | closes |
 | another window of the program in use | 3 | stays |
 | the wheel turned elsewhere | 4 | stays |
-| an alert or a box of files of the system | 5 | closes |
+| an alert, a box of files or a menu of the right click of the system | 5 | closes |
 | `system_ui.popup.destroy`, `close_popup`, or the module switched off | 6 | closes |
 | it had closed already, and its window gave back its images | 7 | |
 | its window went away | 8 | closes |
@@ -88,7 +88,7 @@ closed: read it at each turn, or follow the event.
 | `system_ui.popup.opened`, `.moved` | the number, then the slot and the generation of the window |
 | `system_ui.popup.closed` | the same, then the cause |
 | `system_ui.app_activation_changed` | 1 when a window of the program takes the focus, 0 when the program is no more in use |
-| `system_ui.os_box_opened` | a box of the system was asked: 0 an alert, 1 a box of files |
+| `system_ui.os_box_opened` | a box or a menu of the system was asked: 0 an alert, 1 a box of files, 2 a menu of the right click |
 
 | Code | Meaning | What to do |
 |------|---------|------------|

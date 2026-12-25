@@ -20,6 +20,7 @@ use crate::alert::AlertShared;
 use crate::codes;
 use crate::desktop::{DesktopChoices, DesktopShared};
 use crate::file_dialog::FileDialogShared;
+use crate::menu::MenuShared;
 use crate::notification::NotificationShared;
 use crate::popup::PopupShared;
 use crate::settings::{BandFill, Values};
@@ -233,6 +234,13 @@ impl Shared {
         }
     }
 
+    /// When what cannot show at `now` is tried again (`system_ui.os_dialog.look_every_ms`).
+    #[cfg(any(target_os = "macos", windows, test))]
+    pub(crate) fn next_look(&self, now: Nanos) -> Nanos {
+        let every = self.values.load().os_dialog.look_every_ms;
+        now.saturating_add(t3dd_base::NanoDuration::from_millis(every))
+    }
+
     fn slot(&self, window: WindowId) -> Option<&Slot> {
         let at = usize::try_from(window.raw().index()).ok()?;
         self.slots.get(at)
@@ -356,11 +364,12 @@ impl Shared {
     }
 }
 
-/// The headers of the windows, the alerts, the boxes of files and the notifications of the system, and
-/// the surfaces raised over a window, as the interface asks them from any thread.
+/// The headers of the windows, the menus, the alerts, the boxes of files and the notifications of the
+/// system, and the surfaces raised over a window, as the interface asks them from any thread.
 #[derive(Clone, Debug)]
 pub struct SystemUi {
     pub(crate) shared: Arc<Shared>,
+    pub(crate) menus: Arc<MenuShared>,
     pub(crate) alerts: Arc<AlertShared>,
     pub(crate) file_dialogs: Arc<FileDialogShared>,
     pub(crate) notifications: Arc<NotificationShared>,
@@ -370,8 +379,7 @@ pub struct SystemUi {
 }
 
 impl SystemUi {
-    /// Whether this system is served, its alerts, its boxes of files and its surfaces comprised; the
-    /// reason is always that its part is not written yet.
+    /// Whether this system is served whole; the reason is always that its part is not written yet.
     pub fn available(&self) -> bool {
         self.available
     }
@@ -391,6 +399,12 @@ impl SystemUi {
     /// What the desktop chose for its windows, where the interface draws their buttons.
     pub fn desktop(&self) -> Arc<DesktopChoices> {
         self.shared.desktop.choices()
+    }
+
+    /// Whether the menu of the right click is the system's: under Windows it is, though the rest is not
+    /// served yet.
+    pub fn context_menu_available(&self) -> bool {
+        self.available || cfg!(windows)
     }
 
     /// Whether this service serves: no more once the module is switched off, whose next start gives
@@ -511,16 +525,26 @@ impl SystemUi {
         ))
     }
 
-    /// Whether the header of `window` is ours, on a system served.
-    fn own(&self, window: WindowId) -> Result<(), EngineError> {
-        if !self.header_available() {
+    /// Whether `what` is served here and now.
+    pub(crate) fn serving(&self, what: &'static str) -> Result<(), EngineError> {
+        self.serving_where(self.available, what)
+    }
+
+    /// Whether `what`, which this system serves when `here`, is served now.
+    pub(crate) fn serving_where(&self, here: bool, what: &'static str) -> Result<(), EngineError> {
+        if !here {
             return Err(EngineError::new(
                 codes::UNAVAILABLE,
-                t3dd_base::message!("the header of the interface is not available on this system yet";
-                    hint = "the windows keep the header of the system"),
+                t3dd_base::message!("{what} is not available on this system yet", what = what;
+                    hint = "read system_ui.status: the interface shows its own meanwhile"),
             ));
         }
-        self.running()?;
+        self.running()
+    }
+
+    /// Whether the header of `window` is ours, on a system served.
+    fn own(&self, window: WindowId) -> Result<(), EngineError> {
+        self.serving_where(self.header_available(), "the header of the interface")?;
         let view = self.windows.window(window).map_err(|error| error.0)?;
         if view.header == WindowHeader::Own {
             return Ok(());

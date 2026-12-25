@@ -70,7 +70,8 @@ mod set {
     #[reflect(name = "system_ui.status_result", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct Status {
-        /// Whether this system is served: a window may be created with `header: own`.
+        /// Whether this system is served whole: a window may be created with `header: own`. Where it
+        /// is not, a menu, an alert or a surface may be all the same: read its own field.
         pub available: bool,
         /// Why it is not; absent when it is.
         #[reflect(trusted)]
@@ -84,6 +85,18 @@ mod set {
         /// The code of the last one: `window.menu_unavailable` where the system has no such menu.
         #[reflect(trusted)]
         pub header_press_refusal: Option<String>,
+        /// The way the bar of menus takes: `system`, or `absent` where it is not served.
+        #[reflect(trusted)]
+        pub app_menu: String,
+        /// Whether the bar of the system shows our rows.
+        pub app_menu_shown: bool,
+        /// The way a menu of the right click takes: `system`, or `absent` where it is not served.
+        #[reflect(trusted)]
+        pub context_menu: String,
+        /// How long menus of the right click held the main thread, in milliseconds.
+        pub context_menu_held_ms: u64,
+        /// The rows chosen that nobody read in time, gone past `system_ui.menu.choices_max`.
+        pub menu_choices_lost: u64,
         /// The way an alert takes: `system`, or `absent` where the interface shows its own dialog.
         #[reflect(trusted)]
         pub alert: String,
@@ -154,7 +167,7 @@ mod set {
         }
     }
 
-    /// The headers and the surfaces of the interface, the alerts and boxes of files of the system.
+    /// The headers, the surfaces and the menus of the interface; the boxes of the system.
     ///
     /// Served or not; then what did not go as asked.
     #[command(name = "system_ui.status", effect = observe, scope = global, idempotent, example(args = "{}"))]
@@ -164,6 +177,7 @@ mod set {
             let count = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
             let available = state.ui.available();
             let served = state.ui.header_available();
+            let path = path_name(available);
             let popups = state.ui.popups.state();
             Status {
                 available: served,
@@ -175,7 +189,12 @@ mod set {
                     .shared
                     .press_refused()
                     .map(|code| code.as_str().to_owned()),
-                alert: path_name(available).to_owned(),
+                app_menu: path.to_owned(),
+                app_menu_shown: state.ui.app_menu_shown(),
+                context_menu: path_name(state.ui.context_menu_available()).to_owned(),
+                context_menu_held_ms: state.ui.menus.held_ms(),
+                menu_choices_lost: state.ui.menus.choices_lost(),
+                alert: path.to_owned(),
                 alerts_waiting: state.ui.alerts.waiting(),
                 file_dialog: file_dialog_path(available).to_owned(),
                 file_dialogs_waiting: state.ui.file_dialogs.waiting(),

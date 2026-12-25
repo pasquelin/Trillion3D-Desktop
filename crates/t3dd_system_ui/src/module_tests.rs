@@ -201,6 +201,7 @@ fn system_ui_off_costs_nothing() {
     // The service kept here is the last to hold what the line shared.
     let line_gone = || {
         std::sync::Arc::strong_count(&kept.shared) == 1
+            && std::sync::Arc::strong_count(&kept.menus) == 1
             && std::sync::Arc::strong_count(&kept.alerts) == 1
             && std::sync::Arc::strong_count(&kept.file_dialogs) == 1
             && std::sync::Arc::strong_count(&kept.notifications) == 1
@@ -225,6 +226,8 @@ fn system_ui_off_costs_nothing() {
     // What was given before says it serves no more, instead of doing nothing.
     let refused = kept.set_row(own, None).map_err(|error| error.code);
     assert_eq!(refused, Err(crate::codes::UNAVAILABLE));
+    let refused = kept.set_app_menu(None).map_err(|error| error.code);
+    assert_eq!(refused, Err(crate::codes::UNAVAILABLE));
     let alert = crate::alert::tests::delete(false);
     let refused = kept.open_alert(alert).map_err(|error| error.code);
     assert_eq!(refused, Err(crate::codes::UNAVAILABLE));
@@ -236,6 +239,168 @@ fn system_ui_off_costs_nothing() {
     let refused = kept.open_popup(list).map_err(|error| error.code);
     assert_eq!(refused, Err(crate::codes::UNAVAILABLE));
     assert_own_refused(&hosted, t3dd_platform::codes::HEADER_NEEDS_SYSTEM_UI);
+}
+
+/// The rows of a menu, and those of a bar.
+const MENU_ROWS: &str = "\"rows\":[{\"id\":1,\"words\":\"Copy\"}]";
+const BAR_ROWS: &str = "{\"rows\":[{\"id\":1,\"kind\":\"menu\",\"words\":\"File\"},\
+    {\"id\":2,\"under\":1,\"words\":\"Save\"},\
+    {\"id\":3,\"under\":1,\"words\":\"Print\",\"greyed\":true}]}";
+
+/// A menu where the system has none is an answer, `absent`, never a refusal.
+#[test]
+fn menus_answer_on_every_system() {
+    let mut hosted = Hosted::new();
+    let window = hosted.window(WindowHeader::System);
+    let bar_served = cfg!(target_os = "macos");
+    let served = cfg!(any(target_os = "macos", windows));
+    let path_of = |served: bool| if served { "system" } else { "absent" };
+    let path = path_of(served);
+    let status = hosted.call("system_ui.status", "{}");
+    for (menu, path) in [("app_menu", path_of(bar_served)), ("context_menu", path)] {
+        assert!(
+            status.contains(&format!("\"{menu}\":\"{path}\"")),
+            "{status}"
+        );
+    }
+    let opened = hosted.call(
+        "system_ui.context_menu.create",
+        &args(window, &format!(",{MENU_ROWS}")),
+    );
+    assert!(opened.contains(&format!("\"path\":\"{path}\"")), "{opened}");
+    assert_eq!(
+        opened.contains(crate::codes::UNAVAILABLE.as_str()),
+        !served,
+        "{opened}"
+    );
+    let bar = hosted.call("system_ui.app_menu.set", BAR_ROWS);
+    assert_eq!(
+        bar.contains(crate::codes::UNAVAILABLE.as_str()),
+        !bar_served,
+        "{bar}"
+    );
+    // Closed by now, or never asked: nothing waits.
+    hosted.call("system_ui.context_menu.destroy", "{\"request\":\"1\"}");
+    let list = hosted.call("system_ui.context_menu.list", "{}");
+    assert!(list.contains("\"menus\":[]"), "{list}");
+    // Rows of no known kind are refused on every system.
+    let wrong = "{\"rows\":[{\"id\":1,\"kind\":\"button\",\"words\":\"File\"}]}";
+    let refused = hosted.call("system_ui.app_menu.set", wrong);
+    assert!(
+        refused.contains(crate::codes::ROWS_INVALID.as_str()),
+        "{refused}"
+    );
+}
+
+/// The command answers when the menu closes: it sleeps already as the menu does.
+#[test]
+fn a_command_waits_until_the_menu_closes() {
+    let mut hosted = Hosted::new();
+    let ui = crate::system_ui(&hosted.world).unwrap_or_else(|| panic!("the module runs"));
+    let menus = &*ui.menus;
+    let request = menus.unheard();
+    let waited = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            menus.until_awaited();
+            menus.dismiss(request);
+        });
+        hosted.call(
+            "system_ui.context_menu.wait",
+            &format!("{{\"request\":\"{request}\",\"timeout_ms\":60000}}"),
+        )
+    });
+    assert!(waited.contains("\"state\":\"dismissed\""), "{waited}");
+}
+
+/// A command that did not open the menu reads what it needs to answer it: the request, the window, the
+/// rows. The refusal of a row sends there.
+#[test]
+fn the_menu_that_waits_is_listed_with_its_rows() {
+    let mut hosted = Hosted::new();
+    let ui = crate::system_ui(&hosted.world).unwrap_or_else(|| panic!("the module runs"));
+    let request = ui.menus.unheard();
+    let list = hosted.call("system_ui.context_menu.list", "{}");
+    for said in [
+        format!("\"request\":\"{request}\""),
+        "\"window\":\"0v1\"".to_owned(),
+        "\"open\":false".to_owned(),
+        "\"words\":\"row 7\"".to_owned(),
+        "\"greyed\":true".to_owned(),
+    ] {
+        assert!(list.contains(&said), "{said}: {list}");
+    }
+    if cfg!(any(target_os = "macos", windows)) {
+        let refused = hosted.call(
+            "system_ui.menu.simulate",
+            &format!("{{\"request\":\"{request}\",\"row\":7}}"),
+        );
+        assert!(refused.contains("system_ui.context_menu.list"), "{refused}");
+    }
+    ui.menus.dismiss(request);
+    let list = hosted.call("system_ui.context_menu.list", "{}");
+    assert!(list.contains("\"menus\":[]"), "answered: {list}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_bar_is_asked_read_back_driven_and_undone_by_commands() {
+    let mut hosted = Hosted::new();
+    let set = hosted.call("system_ui.app_menu.set", BAR_ROWS);
+    assert!(!set.contains("Save"), "no rows before: {set}");
+    let said = hosted.call("system_ui.app_menu.get", "{}");
+    assert!(said.contains("Save"), "{said}");
+    let ui = crate::system_ui(&hosted.world).unwrap_or_else(|| panic!("the module runs"));
+    hosted.call("system_ui.menu.simulate", "{\"row\":2}");
+    let choice = crate::MenuChoice {
+        from: crate::MenuFrom::Bar,
+        row: 2,
+        origin: crate::MenuOrigin::Command,
+    };
+    assert_eq!(ui.next_menu_choice(), Some(choice));
+    let greyed = hosted.call("system_ui.menu.simulate", "{\"row\":3}");
+    assert!(
+        greyed.contains(crate::codes::MENU_UNKNOWN.as_str()),
+        "{greyed}"
+    );
+    assert_eq!(ui.next_menu_choice(), None);
+    let undone = hosted.call("system_ui.app_menu.set", "{}");
+    assert!(undone.contains("Save"), "{undone}");
+    let said = hosted.call("system_ui.app_menu.get", "{}");
+    assert!(!said.contains("Save"), "{said}");
+}
+
+/// Where no menu can open (off the main thread of the process, or over the windows of the reference
+/// loop, which are none of the system), the one asked is said dismissed, never left waiting.
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_menu_of_the_right_click_is_awaited_by_a_command() {
+    let mut hosted = Hosted::new();
+    let window = hosted.window(WindowHeader::System);
+    let opened = hosted.call(
+        "system_ui.context_menu.create",
+        &args(window, &format!(",{MENU_ROWS}")),
+    );
+    assert!(opened.contains("\"request\":\"1\""), "{opened}");
+    let waited = hosted.call(
+        "system_ui.context_menu.wait",
+        "{\"request\":\"1\",\"timeout_ms\":60000}",
+    );
+    assert!(waited.contains("\"state\":\"dismissed\""), "{waited}");
+    let again = hosted.call("system_ui.context_menu.destroy", "{\"request\":\"1\"}");
+    assert!(
+        !again.contains(crate::codes::MENU_UNKNOWN.as_str()),
+        "closed already: {again}"
+    );
+    for command in [
+        "system_ui.context_menu.wait",
+        "system_ui.context_menu.destroy",
+    ] {
+        let unknown = hosted.call(command, "{\"request\":\"9\"}");
+        assert!(
+            unknown.contains(crate::codes::MENU_UNKNOWN.as_str()),
+            "{unknown}"
+        );
+    }
 }
 
 /// An alert that a person alone may answer.

@@ -1986,6 +1986,10 @@ impl HeaderWindows for HeaderView<'_, '_> {
     fn asked(&self, id: WindowId) -> bool {
         self.board.state_of(id) == Some(SlotState::Asked)
     }
+
+    fn hear_motions(&mut self, on: bool) {
+        self.out.hear_motions(on);
+    }
 }
 
 impl EventWindows for LineView<'_, '_> {

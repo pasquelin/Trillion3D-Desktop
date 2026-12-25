@@ -10,8 +10,8 @@ mod set {
     };
 
     use crate::alert::{
-        AlertButton, AlertLevel, AlertRequest, AlertRole, AlertState, AlertView, BUTTONS_MOST,
-        unknown_alert,
+        AlertButton, AlertLevel, AlertRequest, AlertRole, AlertShared, AlertState, AlertView,
+        BUTTONS_MOST, unknown_alert,
     };
     use crate::asked::{PENDING, WaitJob, WaitStep};
     use crate::codes::{
@@ -337,7 +337,7 @@ mod set {
         result: &mut AlertWaitResult,
         ctx: &mut JobCtx<'_>,
     ) -> Result<JobStep, CommandError> {
-        let state = match WaitJob::<AlertRequest>::step(ctx, args.request, args.timeout_ms) {
+        let state = match WaitJob::<AlertShared>::step(ctx, args.request, args.timeout_ms) {
             WaitStep::Again => return Ok(JobStep::Continue),
             WaitStep::Over(state) => state,
             WaitStep::Unknown => return Err(CommandError(unknown_alert())),

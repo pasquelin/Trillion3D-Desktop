@@ -154,7 +154,8 @@ raw-window-handle = { workspace = true }
 # of the order of the subviews; the color spaces of the layer (P191); the window of the view, its
 # style and its three standard buttons (F35, P210); in full screen, the application and its main
 # menu, the screen of the window and the heights read on them (`CGFloat`, under
-# `objc2-core-foundation`), for the head of the window (F36, P211).
+# `objc2-core-foundation`), for the head of the window (F36, P211); a menu opened at a point of the
+# window (`NSMenuItem`, F37).
 # The alert or the box of files attached to the window, and the block of its end (`NSAlert`,
 # `NSSavePanel`, `block2`, F38).
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -173,6 +174,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSControl",
     "NSApplication",
     "NSMenu",
+    "NSMenuItem",
     "NSScreen",
     "objc2-core-foundation",
     "objc2-core-graphics",

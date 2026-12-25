@@ -4,7 +4,6 @@
 //! At rest a turn reads one flag: no call to the system, no allocation, no wake asked. A box open never
 //! holds the main thread.
 
-use core::time::Duration;
 use std::sync::Arc;
 
 use t3dd_base::Nanos;
@@ -123,10 +122,7 @@ impl<R: Shown> SheetsLine<R> {
                 }
                 Opening::Busy => {
                     taken.push(id);
-                    let every = self.shared.values.load().os_dialog.look_every_ms;
-                    let every = Duration::from_millis(every).as_nanos();
-                    let every = u64::try_from(every).unwrap_or(u64::MAX);
-                    self.again = Some(Nanos(now.0.saturating_add(every)));
+                    self.again = Some(self.shared.next_look(now));
                 }
                 Opening::Absent => {
                     if let Some(absent) = R::ABSENT {

@@ -108,7 +108,7 @@ pub enum CloseCause {
     OwnerChanged,
     /// The wheel turned elsewhere.
     Wheel,
-    /// An alert or a box of files of the system was asked.
+    /// An alert, a box of files or a menu of the system was asked.
     SystemBoxOpened,
     /// A command, the interface, or the module as it stops.
     Command,
@@ -138,6 +138,22 @@ impl CloseCause {
     }
 }
 
+/// What the system shows over the windows, which closes the surfaces.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum SystemBoxKind {
+    Alert,
+    Files,
+    /// A menu of the right click.
+    Menu,
+}
+
+impl SystemBoxKind {
+    /// Fixed (format): its number in the event `system_ui.os_box_opened`.
+    pub(crate) const fn word(self) -> u64 {
+        self as u64
+    }
+}
+
 /// What is told of the surfaces.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum PopupTold {
@@ -153,11 +169,8 @@ pub(crate) enum PopupTold {
         expect(dead_code, reason = "no line of the main thread serves there yet")
     )]
     Active(bool),
-    /// A box of the system was asked: a box of files, or an alert.
-    BoxOpened {
-        /// Whether it is a box of files.
-        files: bool,
-    },
+    /// A box or a menu of the system was asked.
+    BoxOpened(SystemBoxKind),
 }
 
 /// A window a surface may be raised over, as the main thread last read it.
@@ -262,6 +275,30 @@ impl Popups {
             }
         }
         window
+    }
+
+    /// The window under every surface `window` is raised over, and the point `at_px` of `window` in it:
+    /// where a menu opens, since the surface closes as it comes.
+    pub(crate) fn under(
+        &self,
+        window: WindowId,
+        at_px: [f64; PAIR_PARTS],
+    ) -> (WindowId, [f64; PAIR_PARTS]) {
+        let root = self.root(window);
+        if root == window {
+            return (window, at_px);
+        }
+        let (Some((area, scale)), Some((below, below_scale))) =
+            (self.owner(window), self.owner(root))
+        else {
+            return (root, at_px);
+        };
+        let [x, y] = at_px;
+        let at_px = [
+            (area.left + x / scale - below.left) * below_scale,
+            (area.top + y / scale - below.top) * below_scale,
+        ];
+        (root, at_px)
     }
 
     /// Whether `window` is a hidden window of the pool.
@@ -867,10 +904,16 @@ impl SystemUi {
         Some(open.placed)
     }
 
-    /// Closes the surfaces before a box of the system, a box of files or an alert, comes over them.
-    pub(crate) fn box_opened(&self, files: bool) {
-        self.close_popups(|_| Some(CloseCause::SystemBoxOpened));
-        self.popups.tell(PopupTold::BoxOpened { files });
+    /// Closes the surfaces before `kind` comes over them: whether there was one. A box closes the menu
+    /// of the right click too, which holds the main thread that shows the box; a menu that comes
+    /// closes the one before by itself.
+    pub(crate) fn box_opened(&self, kind: SystemBoxKind) -> bool {
+        if kind != SystemBoxKind::Menu {
+            self.menus.dismiss_waiting();
+        }
+        let closed = self.close_popups(|_| Some(CloseCause::SystemBoxOpened));
+        self.popups.tell(PopupTold::BoxOpened(kind));
+        closed > 0
     }
 
     fn close_popups(&self, cause: impl FnMut(&Popup) -> Option<CloseCause>) -> usize {
@@ -956,6 +999,11 @@ pub(crate) mod tests {
     ) -> SystemUi {
         SystemUi {
             shared: Arc::clone(shared),
+            menus: Arc::new(crate::menu::MenuShared::new(
+                8,
+                Box::new(|_| {}),
+                Box::new(|_| {}),
+            )),
             alerts: Arc::new(crate::alert::AlertShared::new(Box::new(|_, _| {}))),
             file_dialogs: Arc::new(crate::file_dialog::FileDialogShared::new(Box::new(
                 |_, _| {},

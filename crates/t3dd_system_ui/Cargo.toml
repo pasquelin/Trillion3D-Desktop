@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_system_ui"
-description = "The module system_ui: the header of a window drawn by the interface, with the buttons of the system on it; the alerts, the notifications and the boxes of files of the system; the windows of the lists and bubbles raised over a window."
+description = "The module system_ui: the header of a window drawn by the interface, with the buttons of the system on it; the bar of menus and the menu of the right click of the system, its alerts, its notifications and its boxes of files; the windows of the lists and bubbles raised over a window."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,7 +16,8 @@ design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-e
 # (`t3dd_platform`), the rectangle of the buttons (`t3dd_math`), its refusals (`t3dd_base`), its
 # settings (`t3dd_settings`, `t3dd_reflect`), the contract of a module, the world.
 public-deps = ["t3dd_base", "t3dd_ecs", "t3dd_math", "t3dd_module", "t3dd_platform", "t3dd_reflect", "t3dd_settings"]
-# A module a project chooses: without it, a window keeps the title bar of the system.
+# A module a project chooses: without it, a window keeps the title bar of the system, and the
+# application its bar of menus.
 kind = "module"
 
 # The module `system_ui` (14.1): it serves the windows of `window`. Off by default: a game keeps
@@ -29,13 +30,16 @@ active-by-default = false
 initial-state = { development = "on", shipped = "on" }
 
 [features]
-# An alert and a box of files made and never shown, for the tests on the main thread.
+# A menu of the right click, an alert and a box of files made and never shown, for the tests on the
+# main thread.
 test-support = []
 
 [dependencies]
 # What a window asks and what the main thread last did, exchanged whole between threads.
 arc-swap = { workspace = true }
 t3dd_base = { path = "../t3dd_base" }
+# The rows chosen, waiting for the interface.
+t3dd_collections = { path = "../t3dd_collections" }
 t3dd_command = { path = "../t3dd_command" }
 t3dd_ecs = { path = "../t3dd_ecs" }
 t3dd_math = { path = "../t3dd_math" }
@@ -48,12 +52,15 @@ t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings" }
 
 # The buttons of the system, moved by the boundary crate; the press being received and the choice of
-# the person for a double click, read by the safe methods of AppKit and Foundation. The alerts of the
-# system and its boxes of files, made by the same safe methods; the bundle the notifications ask for;
-# the work area of the screens and the bars of scrolling the person chose.
+# the person for a double click, read by the safe methods of AppKit and Foundation. The menus of the
+# system, made by `muda`; the queue of the main thread, which closes one from another thread. The
+# alerts of the system and its boxes of files, made by the same safe methods; the bundle the
+# notifications ask for; the work area of the screens and the bars of scrolling the person chose.
 [target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = { workspace = true, features = ["alloc"] }
+muda = { workspace = true }
 objc2 = { workspace = true }
-objc2-app-kit = { workspace = true, features = ["NSAlert", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSScreen", "NSScroller", "NSView", "NSWindow", "objc2-uniform-type-identifiers"] }
+objc2-app-kit = { workspace = true, features = ["NSAlert", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSMenu", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSScreen", "NSScroller", "NSView", "NSWindow", "objc2-uniform-type-identifiers"] }
 objc2-foundation = { workspace = true, features = ["NSArray", "NSGeometry", "NSString", "NSURL", "NSUserDefaults"] }
 # The types of the files a box of files lets choose.
 objc2-uniform-type-identifiers = { workspace = true }
@@ -67,6 +74,11 @@ t3dd_window_buttons_plan = { path = "../t3dd_window_buttons_plan" }
 [target.'cfg(target_os = "linux")'.dependencies]
 t3dd_tasks = { path = "../t3dd_tasks" }
 zbus = { workspace = true }
+
+# The menu of the right click of the system, made by `muda`, opened and closed by the boundary crate.
+[target.'cfg(windows)'.dependencies]
+muda = { workspace = true }
+t3dd_win32_bridge = { path = "../t3dd_win32_bridge" }
 
 [dev-dependencies]
 # The counter of the allocations of one thread, for the test of a move of the pointer.
@@ -87,6 +99,25 @@ libtest-mimic = { workspace = true }
 # The handle of the window of the tests, which has none.
 raw-window-handle = { workspace = true }
 
+# What the tests read in the menus of AppKit (the rows, their ticks and their keys) and in its boxes,
+# and the keys they press.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { workspace = true, features = ["NSCell", "NSEvent", "NSGraphicsContext", "NSImage", "NSMenu", "NSMenuItem"] }
+objc2-foundation = { workspace = true, features = ["NSGeometry"] }
+
+# The menus of the system over the reference loop, which the main thread runs: no window, no menu
+# opened.
+[[test]]
+name = "system_menus"
+path = "tests/system_menus.rs"
+harness = false
+
+# The menu of the right click over a real window; run only when asked.
+[[test]]
+name = "context_menu"
+path = "tests/context_menu.rs"
+harness = false
+
 # The header of a real window: the main thread runs the loop, which this binary's `main` does; run
 # only when asked.
 [[test]]
@@ -104,12 +135,6 @@ harness = false
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 x11rb = { workspace = true, features = ["xtest"] }
 zbus = { workspace = true, features = ["service"] }
-
-# What the tests read in the boxes of AppKit, and the keys they press.
-[target.'cfg(target_os = "macos")'.dev-dependencies]
-dispatch2 = { workspace = true, features = ["alloc"] }
-objc2-app-kit = { workspace = true, features = ["NSGraphicsContext"] }
-objc2-foundation = { workspace = true, features = ["NSGeometry"] }
 
 # The alerts of the system made and read back on the main thread: none shown.
 [[test]]

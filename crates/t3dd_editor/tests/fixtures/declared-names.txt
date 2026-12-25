@@ -1197,6 +1197,10 @@ setting system_ui.header.resize_border_pt
 setting system_ui.header.resize_corner_pt
 setting system_ui.header.second_click
 setting system_ui.header.zones_max
+setting system_ui.menu.answers_kept
+setting system_ui.menu.choices_max
+setting system_ui.menu.rows_max
+setting system_ui.menu.wait_max_ms
 setting system_ui.notification.enabled
 setting system_ui.notification.kept
 setting system_ui.notification.sound

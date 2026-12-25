@@ -29,7 +29,7 @@ use winit::event::{
     DeviceEvent, DeviceId, ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent,
 };
 use winit::event_loop::{
-    ActiveEventLoop, ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy,
+    ActiveEventLoop, ControlFlow, DeviceEvents, EventLoop, EventLoopBuilder, EventLoopProxy,
 };
 use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
 use winit::monitor::MonitorHandle;
@@ -1415,6 +1415,15 @@ impl NativeWindows for Natives<'_> {
         self.windows
             .get(&winit_id(id))
             .map(|entry| entry as &dyn HeaderWindow)
+    }
+
+    fn hear_motions(&mut self, on: bool) {
+        let heard = if on {
+            DeviceEvents::default()
+        } else {
+            DeviceEvents::Never
+        };
+        self.event_loop.listen_device_events(heard);
     }
 
     fn frame_of(&mut self, id: NativeWindowId) -> Option<WindowFrame> {

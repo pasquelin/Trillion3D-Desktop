@@ -631,7 +631,7 @@ macro_rules! followed {
 
 /// Fixed (structure): the count of the sets the editor follows, the editor's own, the controls' and
 /// those of the module `system_ui`.
-const FOLLOWED_SETS: usize = 34;
+const FOLLOWED_SETS: usize = 35;
 
 /// Fixed (structure): every set the editor follows, the editor's own, the controls' and those of the
 /// module `system_ui`, in the order of [`FollowedSets`]: what it passes to the host and what the
@@ -661,6 +661,7 @@ pub(crate) static FOLLOWED: [(&SettingSetDecl, &TypeDesc, Copier); FOLLOWED_SETS
         followed!(t3dd_system_ui::ButtonsSettings),
         followed!(t3dd_system_ui::HeaderSettings),
         followed!(t3dd_system_ui::FullScreenSettings),
+        followed!(t3dd_system_ui::MenuSettings),
         followed!(own::ChartValues),
         followed!(own::ChartLightValues),
         followed!(own::ChartCompactValues),
@@ -3551,6 +3552,7 @@ pub(crate) struct FollowedSets {
     pub(crate) header_buttons: Followed<t3dd_system_ui::ButtonsSettings>,
     pub(crate) header: Followed<t3dd_system_ui::HeaderSettings>,
     pub(crate) full_screen: Followed<t3dd_system_ui::FullScreenSettings>,
+    pub(crate) menus: Followed<t3dd_system_ui::MenuSettings>,
     pub(crate) chart: Followed<ChartValues>,
     pub(crate) chart_light: Followed<ChartLightValues>,
     pub(crate) chart_compact: Followed<ChartCompactValues>,
@@ -3598,6 +3600,7 @@ impl FollowedSets {
             &mut self.header_buttons,
             &mut self.header,
             &mut self.full_screen,
+            &mut self.menus,
             &mut self.chart,
             &mut self.chart_light,
             &mut self.chart_compact,

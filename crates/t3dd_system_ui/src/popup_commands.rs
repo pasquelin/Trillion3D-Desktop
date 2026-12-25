@@ -435,9 +435,9 @@ mod set {
     #[event_topic(name = "system_ui.app_activation_changed")]
     pub(crate) type ActivationChanged;
 
-    /// A box of the system was asked; the surfaces are closed.
+    /// A box or a menu of the system was asked; the surfaces are closed.
     ///
-    /// Its word: 0 an alert, 1 a box of files.
+    /// Its word: 0 an alert, 1 a box of files, 2 a menu of the right click.
     #[event_topic(name = "system_ui.os_box_opened")]
     pub(crate) type BoxOpened;
 }

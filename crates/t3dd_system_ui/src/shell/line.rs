@@ -8,11 +8,11 @@ use t3dd_platform::{
 };
 
 use super::SystemPart;
-use super::header::line::ButtonsLine;
 
 /// The line of the module `system_ui`.
 pub(crate) struct SystemLine {
-    pub(crate) header: ButtonsLine,
+    /// The headers whose buttons are the system's; none where they are not served.
+    pub(crate) header: Option<Box<dyn HeaderLine>>,
     /// The others, in the order they are served.
     pub(crate) parts: Vec<Box<dyn SystemPart>>,
 }
@@ -48,7 +48,9 @@ impl HeaderLine for SystemLine {
                 part.closing(id);
             }
         }
-        self.header.moment(id, moment, window, now);
+        if let Some(header) = &mut self.header {
+            header.moment(id, moment, window, now);
+        }
     }
 
     fn pointer(
@@ -57,11 +59,16 @@ impl HeaderLine for SystemLine {
         at_px: Option<[f64; PAIR_PARTS]>,
         window: &dyn HeaderWindow,
     ) {
-        self.header.pointer(id, at_px, window);
+        if let Some(header) = &mut self.header {
+            header.pointer(id, at_px, window);
+        }
     }
 
     fn pressed(&mut self, id: WindowId, window: &dyn HeaderWindow) -> HeaderPress {
-        let press = self.header.pressed(id, window);
+        let press = self
+            .header
+            .as_mut()
+            .map_or(HeaderPress::Passed, |header| header.pressed(id, window));
         if press != HeaderPress::Passed {
             for part in &mut self.parts {
                 part.pressed(id);
@@ -71,7 +78,9 @@ impl HeaderLine for SystemLine {
     }
 
     fn leave_full_screen(&mut self, id: WindowId, window: &dyn HeaderWindow, now: Nanos) -> bool {
-        self.header.leave_full_screen(id, window, now)
+        self.header
+            .as_mut()
+            .is_some_and(|header| header.leave_full_screen(id, window, now))
     }
 
     fn show_raised(&mut self, _id: WindowId, window: &dyn HeaderWindow) -> bool {
@@ -79,7 +88,9 @@ impl HeaderLine for SystemLine {
     }
 
     fn serve(&mut self, windows: &mut dyn HeaderWindows, now: Nanos) {
-        self.header.serve(windows, now);
+        if let Some(header) = &mut self.header {
+            header.serve(windows, now);
+        }
         for part in &mut self.parts {
             part.serve(windows, now);
         }
@@ -87,10 +98,12 @@ impl HeaderLine for SystemLine {
 
     fn due(&self) -> Option<Nanos> {
         let parts = self.parts.iter().filter_map(|part| part.due());
-        parts.chain(self.header.due()).min()
+        let header = self.header.as_ref().and_then(|header| header.due());
+        parts.chain(header).min()
     }
 
     fn ended(&self) -> bool {
-        self.header.ended() && self.parts.iter().all(|part| part.ended())
+        self.header.as_ref().is_none_or(|header| header.ended())
+            && self.parts.iter().all(|part| part.ended())
     }
 }

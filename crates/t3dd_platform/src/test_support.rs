@@ -45,6 +45,22 @@ pub fn window_loop_tests_asked() -> bool {
     std::env::var(window_loop_tests!()).as_deref() == Ok("1")
 }
 
+/// Fixed (test): the longest time of a test whose menu of the system holds the main thread: far above
+/// the few seconds such a test takes.
+const HELD_MAIN_THREAD_MAX: core::time::Duration = core::time::Duration::from_secs(90);
+
+/// Ends the process, its test failed and the reason written, when it still runs after 90 seconds: a
+/// menu of the system nothing closes holds the main thread for ever, and the test with it.
+pub fn end_if_main_thread_stays_held(test: &'static str) {
+    std::thread::spawn(move || {
+        std::thread::sleep(HELD_MAIN_THREAD_MAX);
+        eprintln!(
+            "{test}: failed, not over after {HELD_MAIN_THREAD_MAX:?}: a menu nothing closed holds the main thread"
+        );
+        std::process::exit(1);
+    });
+}
+
 /// Whether the system sees no screen, read from the loop of events: a test of a window is then
 /// skipped, with the reason that says it.
 pub fn skipped_without_screen(event_loop: &ActiveEventLoop) -> Option<&'static str> {

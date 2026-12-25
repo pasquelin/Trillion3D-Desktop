@@ -1,6 +1,8 @@
 //! The module `system_ui`: the header of a window drawn by the interface, with the three buttons of
 //! the system (close, minimize, zoom) on it
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md`);
+//! the menus of the system, the bar of the application and the menu of the right click
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif/001-fenetre-menu-natif.md`);
 //! the alerts of the system, and its notifications
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md`);
 //! its boxes of files
@@ -13,6 +15,10 @@
 //! ([`SystemUi::part_writer`]); the main thread does the rest, in and out of the full screen: the
 //! buttons stay the system's, which draws them, answers their clicks and reads them to a screen
 //! reader.
+//!
+//! The menus are made of one kind of table ([`MenuRow`]): [`SystemUi::set_app_menu`] shows one in the
+//! bar, [`SystemUi::open_context_menu`] opens one over a window, and [`SystemUi::next_menu_choice`]
+//! gives the rows chosen, in order.
 //!
 //! An alert ([`SystemUi::open_alert`]) is a box of the system over a window: a question, or a word to
 //! a person. Its answer is read by its number ([`SystemUi::alert`]); no command chooses a button. A
@@ -30,10 +36,11 @@
 //! ([`SystemButtonsState::drawn`]), as the desktop chose them ([`SystemUi::desktop`]), and answers
 //! their clicks, the edges that resize the window and the menu of the window.
 //!
-//! The rest is served under macOS alone. On another system the module runs and says it is not
-//! available ([`SystemUi::available`]); a window that asks `header: own` is refused by its name where
-//! no header is served ([`SystemUi::header_available`]), an alert is left to the dialog of the
-//! interface; a box of files and a surface are refused.
+//! The rest is served under macOS. Under Windows the menu of the right click is too
+//! ([`SystemUi::context_menu_available`]). For what a system does not serve, the module runs and says
+//! it is not available ([`SystemUi::available`]); a window that asks `header: own` is refused by its
+//! name where no header is served ([`SystemUi::header_available`]), an alert is left to the dialog of
+//! the interface; a box of files and a surface are refused.
 //!
 //! The module serves the windows of the module `window`. A program whose interface draws outside of
 //! the world takes the service by `SystemUiModule::new`.
@@ -53,6 +60,8 @@ pub(crate) mod desktop_commands;
 pub(crate) mod drawn;
 pub mod file_dialog;
 pub(crate) mod file_dialog_commands;
+pub mod menu;
+pub(crate) mod menu_commands;
 pub mod module;
 #[cfg(test)]
 mod module_tests;
@@ -61,7 +70,7 @@ pub(crate) mod notification_commands;
 pub mod popup;
 pub(crate) mod popup_commands;
 pub mod settings;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) mod shell;
 pub mod state;
 #[cfg(all(
@@ -80,6 +89,10 @@ pub use file_dialog::{
     FileDialogAnswer, FileDialogKind, FileDialogRequest, FileDialogState, FileDialogView,
     FileFilter,
 };
+pub use menu::{
+    ContextMenuState, ContextMenuView, MenuChoice, MenuFrom, MenuOrigin, MenuPicture, MenuRow,
+    MenuRowKind, MenuRows,
+};
 pub use module::{MODULE, MODULE_NAME, SystemUiModule, system_ui};
 pub use notification::{
     NotificationAnswer, NotificationAuthorization, NotificationEnd, NotificationRefusal,
@@ -88,7 +101,7 @@ pub use notification::{
 pub use popup::{CloseCause, RaisedWindowPlaced, RaisedWindowRequest};
 pub use settings::{
     BandFill, ButtonsSettings, FullScreenSettings, HeaderDoubleClick, HeaderSecondClick,
-    HeaderSettings, NotificationSettings, OsDialogSettings, PopupSettings,
+    HeaderSettings, MenuSettings, NotificationSettings, OsDialogSettings, PopupSettings,
 };
 pub use state::{ButtonsPlace, DrawnButtons, FullScreenBar, SystemButtonsState, SystemUi};
 
@@ -100,13 +113,18 @@ pub const EXIT_GIVEN_UP_TOPIC: &str = commands::EXIT_GIVEN_UP.name;
 pub mod codes {
     t3dd_base::error_codes! {
         list LIST;
-        /// This system is not served yet: its windows keep the header of the system.
+        /// This system does not serve what was asked yet: its windows keep the header of the system, and
+        /// the interface shows its own surfaces. `system_ui.status` says each.
         pub UNAVAILABLE = "system_ui.unavailable";
         /// The row of the buttons is not one: give three finite numbers, the height above zero,
         /// the two others not below it; or none of the three.
         pub ROW_INVALID = "system_ui.buttons.row_invalid";
         /// The header of this window is the system's: create the window with `header: own`.
         pub HEADER_NOT_OWN = "system_ui.buttons.header_not_own";
+        /// The rows do not make a menu; the message names the row and the rule.
+        pub ROWS_INVALID = "system_ui.menu.rows_invalid";
+        /// No menu of this request waits for an answer, or the menu has no such row to choose now.
+        pub MENU_UNKNOWN = "system_ui.menu.unknown";
         /// The request does not make an alert; the message names the rule.
         pub ALERT_INVALID = "system_ui.alert.invalid";
         /// Enter would press the button that loses work: mark another one.

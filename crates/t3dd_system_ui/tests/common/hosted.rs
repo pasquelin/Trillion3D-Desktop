@@ -202,24 +202,28 @@ impl Hosted {
 
     /// A window whose header is `header`, open.
     pub(crate) fn window(&mut self, header: WindowHeader) -> WindowId {
-        let window = self
-            .client
-            .request_create(&WindowSpec {
-                title: "header".into(),
-                size_px: Some([640, 480]),
-                mode: WindowMode::Windowed,
-                decorations: header == WindowHeader::System,
-                header,
-                ime: false,
-                placement: t3dd_platform::WindowPlacement::default(),
-            })
-            .unwrap_or_else(|error| panic!("the window: {error:?}"));
+        let window = ask_window(&self.client, header);
         let client = self.client.clone();
         self.serves_until("the window opens", |_| {
             client.window(window).is_ok_and(|view| view.created)
         });
         window
     }
+}
+
+/// A window whose header is `header`, asked: the main thread makes it at its next turn.
+pub(crate) fn ask_window(client: &WindowClient, header: WindowHeader) -> WindowId {
+    client
+        .request_create(&WindowSpec {
+            title: "header".into(),
+            size_px: Some([640, 480]),
+            mode: WindowMode::Windowed,
+            decorations: header == WindowHeader::System,
+            header,
+            ime: false,
+            placement: t3dd_platform::WindowPlacement::default(),
+        })
+        .unwrap_or_else(|error| panic!("the window: {error:?}"))
 }
 
 /// The arguments naming `window`, then `rest`.

@@ -1,6 +1,7 @@
 //! The module `system_ui`: a module a project chooses, which requires `window`. Its installation
-//! hands the loop of the windows the line of the headers, of the boxes and of the surfaces, or says the system is not
-//! served; its stop asks that line to give everything back to the system. It has no point of service.
+//! hands the loop of the windows the line of the headers, of the boxes, of the surfaces and of the
+//! menus, or says the system is not served; its stop asks that line to give everything back to the
+//! system. It has no point of service.
 
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -17,11 +18,12 @@ use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue, fact_names};
 
 use crate::alert::AlertShared;
 use crate::file_dialog::FileDialogShared;
+use crate::menu::{MenuCloser, MenuFrom, MenuShared, MenuTold};
 use crate::notification::{NotificationEnd, NotificationShared};
 use crate::popup::{PopupShared, PopupTold};
 use crate::settings::{
-    ButtonsSettings, FullScreenSettings, HeaderSettings, NotificationSettings, OsDialogSettings,
-    PopupSettings, Values,
+    ButtonsSettings, FullScreenSettings, HeaderSettings, MenuSettings, NotificationSettings,
+    OsDialogSettings, PopupSettings, Values,
 };
 use crate::state::{Shared, SystemUi};
 
@@ -84,6 +86,7 @@ impl ModuleDefinition for SystemUiModule {
             ButtonsSettings::DECL,
             HeaderSettings::DECL,
             FullScreenSettings::DECL,
+            MenuSettings::DECL,
             OsDialogSettings::DECL,
             NotificationSettings::DECL,
             PopupSettings::DECL,
@@ -95,6 +98,7 @@ impl ModuleDefinition for SystemUiModule {
         declared.resources(&SYSTEM_UI_RESOURCES);
         declared.commands(&crate::commands::SET);
         declared.commands(&crate::desktop_commands::SET);
+        declared.commands(&crate::menu_commands::SET);
         declared.commands(&crate::alert_commands::SET);
         declared.commands(&crate::file_dialog_commands::SET);
         declared.commands(&crate::notification_commands::SET);
@@ -112,6 +116,7 @@ impl ModuleDefinition for SystemUiModule {
                 buttons: context.settings_or_default(ButtonsSettings::DECL),
                 header: context.settings_or_default(HeaderSettings::DECL),
                 full_screen: context.settings_or_default(FullScreenSettings::DECL),
+                menu: context.settings_or_default(MenuSettings::DECL),
                 os_dialog: context.settings_or_default(OsDialogSettings::DECL),
                 notification: context.settings_or_default(NotificationSettings::DECL),
                 popup: context.settings_or_default(PopupSettings::DECL),
@@ -120,6 +125,11 @@ impl ModuleDefinition for SystemUiModule {
                 buttons_changed: context.emitter(crate::commands::BUTTONS_CHANGED.name)?,
                 exit_given_up: context.emitter(crate::commands::EXIT_GIVEN_UP.name)?,
                 desktop_changed: context.emitter(crate::desktop_commands::DESKTOP_CHANGED.name)?,
+            },
+            menu_events: MenuEvents {
+                bar_chosen: context.emitter(crate::menu_commands::BAR_CHOSEN.name)?,
+                context_chosen: context.emitter(crate::menu_commands::CONTEXT_CHOSEN.name)?,
+                context_dismissed: context.emitter(crate::menu_commands::CONTEXT_DISMISSED.name)?,
             },
             alert_answered: context.emitter(crate::alert_commands::ANSWERED.name)?,
             file_dialog_answered: context.emitter(crate::file_dialog_commands::ANSWERED.name)?,
@@ -148,6 +158,7 @@ struct Prepared {
     given: fn(&SystemUi),
     values: Values,
     events: Events,
+    menu_events: MenuEvents,
     alert_answered: TopicEmitter,
     file_dialog_answered: TopicEmitter,
     file_dialog_cancelled: TopicEmitter,
@@ -218,7 +229,7 @@ impl PopupEvents {
             PopupTold::Moved(id, window) => (&self.moved, of(id, window, 0)),
             PopupTold::Closed(id, window, cause) => (&self.closed, of(id, window, cause.word())),
             PopupTold::Active(active) => (&self.activation, [u64::from(active), 0, 0, 0, 0, 0]),
-            PopupTold::BoxOpened { files } => (&self.box_opened, [u64::from(files), 0, 0, 0, 0, 0]),
+            PopupTold::BoxOpened(kind) => (&self.box_opened, [kind.word(), 0, 0, 0, 0, 0]),
         };
         event.emit(words);
     }
@@ -246,6 +257,46 @@ struct Events {
     desktop_changed: TopicEmitter,
 }
 
+/// What emits the events of the menus.
+struct MenuEvents {
+    bar_chosen: TopicEmitter,
+    context_chosen: TopicEmitter,
+    context_dismissed: TopicEmitter,
+}
+
+impl MenuEvents {
+    fn tell(&self, told: MenuTold) {
+        match told {
+            MenuTold::Chosen(choice) => {
+                let (row, origin) = (u64::from(choice.row), choice.origin.word());
+                match choice.from {
+                    MenuFrom::Bar => {
+                        self.bar_chosen.emit([row, origin, 0, 0, 0, 0]);
+                    }
+                    MenuFrom::Context(request) => {
+                        self.context_chosen.emit([request, row, origin, 0, 0, 0]);
+                    }
+                }
+            }
+            MenuTold::Dismissed(request) => {
+                self.context_dismissed.emit([request, 0, 0, 0, 0, 0]);
+            }
+        }
+    }
+}
+
+/// What closes the menu of a request open on the screen, asked from any thread.
+#[cfg(target_os = "macos")]
+fn menu_closer() -> MenuCloser {
+    Box::new(crate::shell::menu::appkit::close)
+}
+
+/// No menu of the system opens there yet.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn menu_closer() -> MenuCloser {
+    Box::new(|_| {})
+}
+
 /// The refusal of the installation, the code of `error` kept.
 fn not_installed(error: &impl t3dd_base::HasErrorCode) -> EngineError {
     EngineError::new(
@@ -268,6 +319,21 @@ impl PreparedModule for Prepared {
                 ),
             ));
         };
+        #[cfg(not(windows))]
+        let close_menu = menu_closer();
+        #[cfg(windows)]
+        let door = Arc::new(crate::shell::menu::door::MenuDoor::default());
+        #[cfg(windows)]
+        let close_menu: MenuCloser = {
+            let door = Arc::clone(&door);
+            Box::new(move |request| door.close(request))
+        };
+        let menu_events = self.menu_events;
+        let menus = Arc::new(MenuShared::new(
+            self.values.menu.choices_max,
+            Box::new(move |told| menu_events.tell(told)),
+            close_menu,
+        ));
         let shared = Arc::new(Shared::new(client.slots(), self.values));
         let (answered, loop_client) = (self.alert_answered, client.clone());
         let alerts = Arc::new(AlertShared::new(Box::new(move |request, answer| {
@@ -297,6 +363,7 @@ impl PreparedModule for Prepared {
         })));
         let ui = SystemUi {
             shared,
+            menus,
             alerts,
             file_dialogs,
             notifications,
@@ -310,11 +377,14 @@ impl PreparedModule for Prepared {
         output.resource(HeldResource::of::<SystemUiState>(STATE_RESOURCE));
         #[cfg(target_os = "linux")]
         serve(&client, &ui, self.events, self.facts, self.opener)?;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        serve(&client, &ui, self.events, self.facts, door)?;
+        #[cfg(not(any(target_os = "linux", windows)))]
         serve(&client, &ui, self.events, self.facts)?;
         (self.given)(&ui);
         Ok(Box::new(Running {
             shared: ui.shared,
+            menus: ui.menus,
             alerts: ui.alerts,
             file_dialogs: ui.file_dialogs,
             notifications: ui.notifications,
@@ -336,8 +406,8 @@ fn bundle_identifier() -> Option<String> {
     }
 }
 
-/// Hands the loop the line of the headers, of the alerts, of the boxes of files, of the notifications and of the
-/// surfaces.
+/// Hands the loop the line of the headers, of the alerts, of the boxes of files, of the
+/// notifications, of the surfaces and of the menus.
 #[cfg(target_os = "macos")]
 fn serve(
     client: &WindowClient,
@@ -351,12 +421,13 @@ fn serve(
         line::{ButtonsLine, Told},
     };
     use crate::shell::line::SystemLine;
+    use crate::shell::menu::{appkit::AppKitMenus, line::MenusLine};
     use crate::shell::notification::{NotificationsLine, center::SystemCenter};
     use crate::shell::popup::{PopupsLine, appkit::AppKitDesk};
     use crate::shell::sheet::SheetsLine;
 
-    let (shared, alerts) = (Arc::clone(&ui.shared), Arc::clone(&ui.alerts));
-    let file_dialogs = Arc::clone(&ui.file_dialogs);
+    let (shared, menus) = (Arc::clone(&ui.shared), Arc::clone(&ui.menus));
+    let (alerts, file_dialogs) = (Arc::clone(&ui.alerts), Arc::clone(&ui.file_dialogs));
     let notifications = Arc::clone(&ui.notifications);
     let (popups, windows) = (Arc::clone(&ui.popups), client.clone());
     client
@@ -376,6 +447,8 @@ fn serve(
                 NotificationsLine::new(notifications, Arc::clone(&shared), Box::new(center));
             let desk = AppKitDesk::new(windows.clone(), facts);
             let popups = PopupsLine::new(popups, Arc::clone(&shared), windows, Box::new(desk));
+            let menus =
+                MenusLine::new(menus, Arc::clone(&shared), Box::new(AppKitMenus::default()));
             let header = ButtonsLine::new(
                 shared,
                 Box::new(appkit::boxed),
@@ -390,16 +463,44 @@ fn serve(
                 }),
             );
             Box::new(SystemLine {
-                header,
+                header: Some(Box::new(header)),
+                // The menus last: one that opens holds the main thread.
                 parts: vec![
                     Box::new(alerts),
                     Box::new(file_dialogs),
                     Box::new(notifications),
                     Box::new(popups),
+                    Box::new(menus),
                 ],
             })
         }))
         .map_err(|error| error.0)
+}
+
+/// Hands the loop the line of the menu of the right click; nothing else is served: a window
+/// that asks `header: own` is refused by its name.
+#[cfg(windows)]
+fn serve(
+    client: &WindowClient,
+    ui: &SystemUi,
+    _events: Events,
+    facts: FactOutbox,
+    door: Arc<crate::shell::menu::door::MenuDoor>,
+) -> Result<(), EngineError> {
+    use crate::shell::line::SystemLine;
+    use crate::shell::menu::{line::MenusLine, win32::Win32Menus};
+
+    let (shared, menus) = (Arc::clone(&ui.shared), Arc::clone(&ui.menus));
+    client
+        .serve_line_without_headers(Box::new(move || {
+            let menus = MenusLine::new(menus, shared, Box::new(Win32Menus::new(door)));
+            Box::new(SystemLine {
+                header: None,
+                parts: vec![Box::new(menus)],
+            })
+        }))
+        .map_err(|error| error.0)?;
+    no_scrollbars_said(&facts)
 }
 
 /// Hands the loop the line of the headers whose buttons the interface draws; nothing else is served.
@@ -472,7 +573,7 @@ fn no_scrollbars_said(facts: &FactOutbox) -> Result<(), EngineError> {
 }
 
 /// Says that this system is not served.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn serve(
     client: &WindowClient,
     _ui: &SystemUi,
@@ -486,6 +587,7 @@ fn serve(
 /// The module running.
 struct Running {
     shared: Arc<Shared>,
+    menus: Arc<MenuShared>,
     alerts: Arc<AlertShared>,
     file_dialogs: Arc<FileDialogShared>,
     notifications: Arc<NotificationShared>,
@@ -510,6 +612,8 @@ impl RunningModule for Running {
             next.header = header.clone();
         } else if let Some(full_screen) = value_as::<FullScreenSettings>(values) {
             next.full_screen = full_screen.clone();
+        } else if let Some(menu) = value_as::<MenuSettings>(values) {
+            next.menu = menu.clone();
         } else if let Some(os_dialog) = value_as::<OsDialogSettings>(values) {
             next.os_dialog = os_dialog.clone();
         } else if let Some(notification) = value_as::<NotificationSettings>(values) {
@@ -524,7 +628,7 @@ impl RunningModule for Running {
 
     /// The loop told that the headers are served no more, the line asked to give everything back; an
     /// alert that waits is answered by the button that loses nothing, a box of files is cancelled, a
-    /// notification leaves the screen.
+    /// notification leaves the screen; a menu open closes, which lets the main thread go.
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
         self.client.headers_absent();
         self.shared.stopping.store(true, Ordering::SeqCst);
@@ -532,6 +636,7 @@ impl RunningModule for Running {
         self.alerts.end();
         self.file_dialogs.end();
         self.notifications.asked.end();
+        self.menus.end();
         self.client.wake_loop();
         context.remove_resource(STATE_RESOURCE);
     }

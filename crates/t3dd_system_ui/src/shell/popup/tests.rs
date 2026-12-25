@@ -15,7 +15,9 @@ use t3dd_platform::{
 
 use super::{Desk, PopupsLine};
 use crate::popup::tests::{screens, windows};
-use crate::popup::{CloseCause, PopupShared, PopupTold, RaisedWindowRequest, Screen};
+use crate::popup::{
+    CloseCause, PopupShared, PopupTold, RaisedWindowRequest, Screen, SystemBoxKind,
+};
 use crate::settings::{PopupSettings, Values};
 use crate::shell::SystemPart;
 use crate::shell::alert::tests::StillWindow;
@@ -332,8 +334,42 @@ fn a_change_of_the_owner_or_a_box_of_the_system_closes_its_surfaces() {
     assert_eq!(bench.closed(), [(list, CloseCause::OwnerChanged)]);
 
     let (list, _) = bench.open(owner, |request| request.stays_open = true);
-    bench.ui.box_opened(true);
+    bench.ui.box_opened(SystemBoxKind::Files);
     assert_eq!(bench.closed(), [(list, CloseCause::SystemBoxOpened)]);
+
+    // A menu of the right click closes them too, asked over one of them: it goes to the window under
+    // it, at the same place of the screen, and waits until they are hidden.
+    let (list, over) = bench.open(owner, |_| {});
+    let state = bench.popups.state();
+    let (under, at_px) = state.under(over, [6.0, 8.0]);
+    drop(state);
+    assert_eq!(under, owner);
+    // The list hangs under its anchor, 10 pixels from the left of its owner, pushed down to 60 by the
+    // bar of the system.
+    assert_eq!(at_px, [16.0, 68.0]);
+    let rows = vec![crate::MenuRow {
+        id: 1,
+        words: "Copy".into(),
+        ..crate::MenuRow::default()
+    }];
+    let nowhere = Rect::of([6.0, 8.0, 0.0, 0.0]);
+    let request = bench.ui.open_context_menu(over, nowhere, rows);
+    let request = request.unwrap_or_else(|error| panic!("the menu: {error}"));
+    assert!(
+        (bench.told.locked()).contains(&PopupTold::BoxOpened(SystemBoxKind::Menu)),
+        "said"
+    );
+    assert_eq!(bench.closed(), [(list, CloseCause::SystemBoxOpened)]);
+    let menu = bench.ui.waiting_context_menu();
+    assert_eq!(
+        menu.map(|menu| (menu.request, menu.window)),
+        Some((request, owner))
+    );
+    let asked = bench.ui.menus.take_asked(|_| false);
+    assert_eq!(
+        asked.map(|asked| (asked.window, asked.at_px, asked.after_surfaces)),
+        Some((owner, at_px, true))
+    );
 
     // A window that goes alone, then one that goes with its owner.
     let (list, window) = bench.open(owner, |_| {});
@@ -345,6 +381,23 @@ fn a_change_of_the_owner_or_a_box_of_the_system_closes_its_surfaces() {
     bench.line.closed(owner);
     bench.serve(0);
     assert_eq!(bench.closed(), [(list, CloseCause::OwnerChanged)]);
+}
+
+/// An alert or a box of files is shown by the main thread, which a menu open holds: it closes the menu.
+/// Fault seen failing: the menu left open, and the box behind it.
+#[test]
+fn a_box_of_the_system_closes_the_menu_of_the_right_click() {
+    let bench = Bench::new(PopupSettings::default());
+    for kind in [SystemBoxKind::Alert, SystemBoxKind::Files] {
+        let request = crate::menu::tests::ask(&bench.ui.menus);
+        assert!(bench.ui.menus.take_asked(|_| false).is_some(), "open");
+        bench.ui.box_opened(kind);
+        assert_eq!(
+            bench.ui.context_menu(request),
+            Some(crate::ContextMenuState::Dismissed),
+            "{kind:?}"
+        );
+    }
 }
 
 /// Fault seen failing: a surface raised again left to the library of windows, which gives it the focus.
