@@ -2613,6 +2613,7 @@ fn failed(program: &str, status: ExitStatus, errors: &str) -> String {
 /// Fixed (format): the columns of the listing of the load ([`processes`]): number, parent,
 /// `%cpu`, and the program last, which may hold spaces. No start: a `ps` that would write it
 /// another way never makes the load unreadable.
+#[cfg(not(windows))]
 const LOAD_COLUMNS: &str = "pid=,ppid=,%cpu=,comm=";
 
 /// Fixed (format): the columns of the listing of the stop of a tree on a Unix other than Linux
@@ -2623,16 +2624,35 @@ const LINEAGE_COLUMNS: &str = "pid=,ppid=,pgid=,lstart=";
 
 /// Fixed (standard): the time zone of a listing, UTC written as a POSIX `TZ` value: two readings
 /// write a start the same way, even when the time zone of the machine changes between them.
+#[cfg(not(windows))]
 const LISTING_TIME_ZONE: &str = "UTC0";
 
 /// Every process, from one `ps` ([`listing`]): a stop that reads the processes of a build is
 /// never held by a program that inherited its reading.
+#[cfg(not(windows))]
 fn processes() -> Result<Vec<Process>, String> {
     parsed(&listing(LOAD_COLUMNS)?)
 }
 
+/// Every process, from the processes the management interface of Windows lists, read twice by
+/// PowerShell ([`WINDOWS_LOAD_LISTING`]).
+#[cfg(windows)]
+fn processes() -> Result<Vec<Process>, String> {
+    parsed(&powershell(WINDOWS_LOAD_LISTING)?)
+}
+
+/// What PowerShell writes of `script`, through a file ([`output_through_file`]).
+#[cfg(windows)]
+fn powershell(script: &str) -> Result<String, String> {
+    output_through_file(
+        "powershell",
+        Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", script]),
+    )
+}
+
 /// The text of one `ps` that lists every process with `columns`, read in the C locale and in UTC,
 /// through a file ([`output_through_file`]).
+#[cfg(not(windows))]
 fn listing(columns: &str) -> Result<String, String> {
     output_through_file(
         "ps",
@@ -2763,15 +2783,7 @@ impl ProcessList {
     /// The processes now, as this system lists them.
     #[cfg(windows)]
     fn read_here() -> Result<Self, String> {
-        windows_list(&output_through_file(
-            "powershell",
-            Command::new("powershell").args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                WINDOWS_LISTING,
-            ]),
-        )?)
+        windows_list(&powershell(WINDOWS_LISTING)?)
     }
 
     /// The processes now, as this system lists them.
@@ -3157,6 +3169,24 @@ const WINDOWS_LISTING: &str = "[DateTime]::UtcNow.ToFileTimeUtc(); \
      Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2}' -f \
      $_.ProcessId, $_.ParentProcessId, $(if ($_.CreationDate) { \
      $_.CreationDate.ToFileTimeUtc() } else { 0 }) }";
+
+/// Fixed (format): the listing of the load on Windows, in the form of `LOAD_COLUMNS`: number,
+/// parent, share of one core, and the program last. Windows gives no such share: the time each
+/// process spent on the processor (kernel and user, in units of 100 ns) is read twice, one second
+/// apart, and divided by the time between the two readings on the same clock. The formatted
+/// counters of the system are not read: they stop at 100 % for a program on several cores. The
+/// ending `.exe` is left out, as the names of the settings are. Not a setting: `ps` averages over
+/// a time of its own too, and the limit of the load is the setting.
+#[cfg(windows)]
+const WINDOWS_LOAD_LISTING: &str = "$spent = @{}; $from = [DateTime]::UtcNow; \
+     Get-CimInstance Win32_Process | ForEach-Object { \
+     $spent[$_.ProcessId] = $_.KernelModeTime + $_.UserModeTime }; \
+     Start-Sleep -Seconds 1; $to = [DateTime]::UtcNow; \
+     Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne 0 } | ForEach-Object { \
+     $more = $_.KernelModeTime + $_.UserModeTime - $spent[$_.ProcessId]; \
+     [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0} {1} {2:F1} {3}', \
+     $_.ProcessId, $_.ParentProcessId, 100.0 * [Math]::Max(0, $more) / ($to - $from).Ticks, \
+     ($_.Name -replace '\\.exe$', '')) }";
 
 /// Fixed (standard): the mark of the order of the bytes that may open a text of Unicode, which
 /// Windows PowerShell writes at the head of an output in UTF-8: the one of the tooling.
