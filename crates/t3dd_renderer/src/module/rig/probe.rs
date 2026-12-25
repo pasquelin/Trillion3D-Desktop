@@ -87,12 +87,6 @@ impl Seen {
         instances
     }
 
-    /// The slots of the instances of the visible meshlets, in the order of their list.
-    #[cfg(target_os = "macos")]
-    pub(in crate::module) fn meshlet_slots(&self) -> Vec<u32> {
-        self.visible_meshlets().map(|(slot, _)| slot).collect()
-    }
-
     /// The visible meshlets, in the order of their list: the slot of the instance, and the rank of
     /// the meshlet in its mesh.
     #[cfg(target_os = "macos")]

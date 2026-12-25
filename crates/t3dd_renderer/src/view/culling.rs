@@ -34,7 +34,7 @@ use crate::scene::model::WORD_BYTES;
 use crate::shaders::generated::{CullCounts, CullInstancesPush, ViewSetupPush};
 
 /// Fixed (format): the slots a group of `cull_instances` tests.
-const SLOTS_PER_GROUP: u32 = 64;
+pub(crate) const SLOTS_PER_GROUP: u32 = 64;
 /// Fixed (format): the bytes of the constants of a view, its tail included.
 const VIEW_BYTES: u64 = 240;
 /// Fixed (format): the bytes of a visible instance.
@@ -66,7 +66,7 @@ const BUDGET_PART: u64 = 100;
 
 /// Fixed (format): the most places of the visible instances of the views of a world: an entry names one
 /// under the bits of its group (`PLACE_BITS` of `shaders/view.slang`).
-const MOST_PLACES: u32 = 1 << 30;
+pub(crate) const MOST_PLACES: u32 = 1 << 30;
 
 /// Fixed (structure): the lists of its visible meshlets a view takes: as the elimination leaves them,
 /// then by groups.
@@ -245,7 +245,8 @@ pub fn declare_culling(
     const COMPUTE: ReadStage = ReadStage::Compute;
     let named = |name: NameKey| of_rank(name, shape.world);
     let views_shown = saturated_u32(values.len());
-    // Never empty: a scene without an instance keeps a room of one.
+    // Never empty: a scene without an instance keeps a room of one, and so does a world without a view.
+    let shown = views_shown.max(1);
     let shape = CullShape {
         slots: shape.slots.max(1),
         visible_meshlets: shape.visible_meshlets.max(1),
@@ -255,7 +256,7 @@ pub fn declare_culling(
         set.buffer(
             named(name),
             &DeclaredBufferDesc {
-                bytes: bytes * u64::from(views_shown.max(1)),
+                bytes: bytes * u64::from(shown),
             },
         )
     };
@@ -275,7 +276,6 @@ pub fn declare_culling(
     );
     let starts = buffer(names::STARTS, u64::from(shape.slots) * WORD_BYTES);
     let owners = buffer(names::OWNERS, u64::from(shape.slots) * WORD_BYTES);
-    let shown = views_shown.max(1);
     let places = shape.slots.saturating_mul(shown);
     if places > MOST_PLACES {
         return Err(KernelError::TooLarge { capacity: places });

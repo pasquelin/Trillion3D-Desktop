@@ -194,6 +194,7 @@ impl WorldScene {
 
     /// Notes what the contributions and the commands read of the scene; its meshes when it changed.
     fn note(&mut self, device: DeviceId, scene: &DeviceScene) {
+        let world = self.world;
         let version = (scene.model.revision(), scene.model.meshes().revision());
         if self.seen != Some(version) {
             self.seen = Some(version);
@@ -202,7 +203,7 @@ impl WorldScene {
             self.meshes.extend(
                 meshes
                     .iter()
-                    .map(|(mesh, entry)| MeshReport::of(mesh, entry)),
+                    .map(|(mesh, entry)| MeshReport::of(world, mesh, entry)),
             );
             self.meshlets = self
                 .meshes

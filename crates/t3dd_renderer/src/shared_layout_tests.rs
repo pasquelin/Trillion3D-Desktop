@@ -19,6 +19,7 @@ use crate::shaders::generated::{
     HelperOrigin, HelperPush, HelperRecord, InstanceRecord, MeshRecord, PlacementMove, PlainLight,
     RasterPush, SceneApplyPush, SceneTable, ShadePush, SortGroupsPush, ViewSetupPush,
 };
+use crate::view::culling::{MOST_PLACES, SLOTS_PER_GROUP};
 use crate::view::passes::AXIS_GROUPS;
 
 const SOURCE: &str = include_str!("../shaders/scene.slang");
@@ -566,8 +567,8 @@ fn the_grid_of_a_dispatch_has_one_width() {
 }
 
 /// The shaders and the processor count the groups of a view alike, lay their heads and their records
-/// alike, and name the tests of a meshlet by the same bits. Faults to see failing: a group added on one
-/// side; the two tests exchanged.
+/// alike, name the tests of a meshlet by the same bits, and share the threads of a group and the bits of
+/// a place. Faults to see failing: a group added on one side; the two tests exchanged.
 #[test]
 fn the_groups_and_the_tests_are_those_of_the_shaders() {
     assert_eq!(GROUPS, word_of("GROUPS"));
@@ -575,6 +576,8 @@ fn the_groups_and_the_tests_are_those_of_the_shaders() {
     assert_eq!(GROUP_WORDS, saturated_u64(word_of("GROUP_WORDS")));
     assert_eq!(at(HEAD_ENTRIES), word_of("HEAD_ENTRIES"));
     assert_eq!(at(RECORD_WORDS), word_of("DRAW_RECORD_WORDS"));
+    assert_eq!(at(SLOTS_PER_GROUP), word_of("GROUP_THREADS"));
+    assert_eq!(at(MOST_PLACES), 1 << word_of("PLACE_BITS"));
     let both = CullTests {
         backface_cone: true,
         small_meshlets: true,

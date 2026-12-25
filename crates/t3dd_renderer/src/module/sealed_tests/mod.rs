@@ -691,6 +691,23 @@ fn facing(mesh: RenderedMesh, position: [f64; AXES], towards: bool) -> Object {
     }
 }
 
+/// Neither of the two finer tests of the meshlets.
+const NO_FINER_TEST: CullTests = CullTests {
+    backface_cone: false,
+    small_meshlets: false,
+};
+
+/// The meshlets of the mesh of `rig` that has the most.
+fn most_meshlets(rig: &Rig) -> u32 {
+    rig.with_scene(|scene| {
+        let meshes = scene.model.meshes().iter();
+        meshes
+            .map(|(_, mesh)| mesh.record.meshlet_count)
+            .max()
+            .unwrap_or(0)
+    })
+}
+
 /// A surface with two sides shows from its back as from its face, lit the same way; one of one side
 /// shows nothing from its back. Faults to see failing: the group of two sides drawn by the pipeline
 /// of one side; the normal of a back left as it is.
@@ -745,9 +762,8 @@ fn opaque_one_and_two_sided_groups_sort_in_order() {
         rig.settle();
         let seen = rig.seen(0, view);
         let sides: Vec<bool> = seen
-            .meshlet_slots()
-            .into_iter()
-            .map(|slot| {
+            .visible_meshlets()
+            .map(|(slot, _)| {
                 let entity = rig.entity_of(slot);
                 let entity = entity.unwrap_or_else(|| panic!("the object of the slot {slot}"));
                 rig.objects[&entity].mesh.flags.two_sided
@@ -808,50 +824,28 @@ fn meshlet_cull_balances_an_instance_with_many_meshlets() {
         // Without the two finer tests, everything in the field of view is in the list.
         let Some(mut rig) = open(Rules {
             visible_meshlets: Some(1 << 16),
-            tests: CullTests {
-                backface_cone: false,
-                small_meshlets: false,
-            },
+            tests: NO_FINER_TEST,
             ..wide()
         }) else {
             return;
         };
         let small = |index: u32| {
             let across = f64::from(index % 20) * 0.4 - 3.8;
-            cube([across, f64::from(index / 20) * 0.4 + 0.6, -9.0])
+            let position = [across, f64::from(index / 20) * 0.4 + 0.6, -9.0];
+            Object::new(cuboid([0.12; AXES], [1.0; AXES]), position)
         };
         for index in 0..SMALL / 2 {
-            let mesh = cuboid([0.12; AXES], [1.0; AXES]);
-            let _ = rig.add(
-                index,
-                Object {
-                    mesh,
-                    ..small(index)
-                },
-            );
+            let _ = rig.add(index, small(index));
         }
         // 810 x 810 cells: past ten thousand meshlets, of 124 triangles at most each.
         let large = facing(plane(1.5, 810, false), [0.0, -1.6, -9.0], true);
         let _ = rig.add(SMALL / 2, large);
         for index in SMALL / 2 + 1..=SMALL {
-            let mesh = cuboid([0.12; AXES], [1.0; AXES]);
-            let _ = rig.add(
-                index,
-                Object {
-                    mesh,
-                    ..small(index - 1)
-                },
-            );
+            let _ = rig.add(index, small(index - 1));
         }
         let view = main_view(&mut rig, 0);
         rig.settle();
-        let meshlets: u32 = rig.with_scene(|scene| {
-            let meshes = scene.model.meshes().iter();
-            meshes
-                .map(|(_, mesh)| mesh.record.meshlet_count)
-                .max()
-                .unwrap_or(0)
-        });
+        let meshlets = most_meshlets(&rig);
         assert!(meshlets >= MANY, "{meshlets} meshlets");
         let seen = rig.seen(0, view);
         assert_eq!(seen.counts.meshlets_tested, meshlets + SMALL);
@@ -929,8 +923,8 @@ fn bowls() -> Vec<Object> {
 
 /// The image without the two finer tests and the image with them are the same, pixel by pixel, on
 /// objects turned, stretched and mirrored, from near and from so far that a meshlet is under a pixel,
-/// and on open bowls seen from behind; and each test left something out. Faults to see failing: the cone taken without the radius of the
-/// sphere; the size rounded inwards.
+/// and on open bowls seen from behind; and each test left something out. Faults to see failing: the
+/// cone taken without the radius of the sphere; the size rounded inwards.
 #[test]
 #[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
 fn backface_cone_and_small_meshlet_never_drop_a_covered_pixel() {
@@ -970,16 +964,11 @@ fn backface_cone_and_small_meshlet_never_drop_a_covered_pixel() {
             let view = main_view(&mut rig, 0);
             rig.settle();
             let seen = rig.seen(0, view);
-            let slots: Vec<Option<u32>> = seen.pixels().map(|at| seen.slot(at)).collect();
-            let entities: Vec<Option<u32>> = slots
-                .into_iter()
-                .map(|slot| slot.and_then(|slot| rig.entity_of(slot)))
+            let entities: Vec<Option<u32>> = seen
+                .pixels()
+                .map(|at| seen.slot(at).and_then(|slot| rig.entity_of(slot)))
                 .collect();
             Some((entities, seen))
-        };
-        let without = CullTests {
-            backface_cone: false,
-            small_meshlets: false,
         };
         let with = CullTests {
             backface_cone: true,
@@ -987,7 +976,10 @@ fn backface_cone_and_small_meshlet_never_drop_a_covered_pixel() {
         };
         let mut by_size = 0;
         for objects in [spread(), bowls()] {
-            let pictures = (picture(without, objects.clone()), picture(with, objects));
+            let pictures = (
+                picture(NO_FINER_TEST, objects.clone()),
+                picture(with, objects),
+            );
             let (Some((whole, all)), Some((finer, less))) = pictures else {
                 return;
             };
@@ -1112,13 +1104,7 @@ fn more_meshlets_than_a_sum_holds_are_refused() {
         }
         let view = main_view(&mut rig, 0);
         rig.settle();
-        let meshlets = rig.with_scene(|scene| {
-            let meshes = scene.model.meshes().iter();
-            meshes
-                .map(|(_, mesh)| mesh.record.meshlet_count)
-                .max()
-                .unwrap_or(0)
-        });
+        let meshlets = most_meshlets(&rig);
         assert!(u64::from(meshlets) * u64::from(OBJECTS) > u64::from(u32::MAX));
         let seen = rig.seen(0, view);
         assert_eq!(seen.counts.instances_kept, OBJECTS);

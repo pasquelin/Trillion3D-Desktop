@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use bench_runner::ParamsReader;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use t3dd_alloc::AllocatorChoice;
 use t3dd_base::{
     EngineError, HasErrorCode, HostKind, HostProfile, HostSet, ModuleName, MonotonicClock,
@@ -455,24 +455,19 @@ impl Running {
 
 /// The counts of a view, as the result writes them.
 fn written(counts: &t3dd_renderer::shaders::generated::CullCounts) -> Value {
-    let fields = [
-        ("instances_tested", counts.instances_tested),
-        ("instances_kept", counts.instances_kept),
-        ("instances_by_distance", counts.instances_by_distance),
-        ("instances_by_frustum", counts.instances_by_frustum),
-        ("meshlets_tested", counts.meshlets_tested),
-        ("meshlets_kept", counts.meshlets_kept),
-        ("meshlets_by_frustum", counts.meshlets_by_frustum),
-        ("meshlets_by_cone", counts.meshlets_by_cone),
-        ("meshlets_by_size", counts.meshlets_by_size),
-        ("triangles", counts.triangles),
-        ("draws", counts.draws),
-    ];
-    fields
-        .into_iter()
-        .map(|(name, count)| (name.to_owned(), json!(count)))
-        .collect::<Map<_, _>>()
-        .into()
+    json!({
+        "instances_tested": counts.instances_tested,
+        "instances_kept": counts.instances_kept,
+        "instances_by_distance": counts.instances_by_distance,
+        "instances_by_frustum": counts.instances_by_frustum,
+        "meshlets_tested": counts.meshlets_tested,
+        "meshlets_kept": counts.meshlets_kept,
+        "meshlets_by_frustum": counts.meshlets_by_frustum,
+        "meshlets_by_cone": counts.meshlets_by_cone,
+        "meshlets_by_size": counts.meshlets_by_size,
+        "triangles": counts.triangles,
+        "draws": counts.draws,
+    })
 }
 
 impl RunningModule for Running {
@@ -483,10 +478,8 @@ impl RunningModule for Running {
             return;
         }
         let now = self.clock.now();
-        match self.advance(ctx, now) {
-            Ok(None) => {}
-            Ok(Some(figures)) => self.finish(Ok(figures)),
-            Err(why) => self.finish(Err(why)),
+        if let Some(answer) = self.advance(ctx, now).transpose() {
+            self.finish(answer);
         }
         self.next_look = self.next(now);
     }

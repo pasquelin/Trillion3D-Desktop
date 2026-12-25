@@ -84,8 +84,10 @@ La ligne 240 du plan garde les deux premiers points : elle reste tant qu'ils ne 
 - L'étape `sealed-draw` sur la vraie carte, avec les fautes des essais qui y tournent : fait.
 - Une passe du banc et sa ligne de base : la mesure complète reste à faire, sur un Mac calme. Le critère de fin de
   la partie 011 les demande.
+- La comparaison des images du lot avec celles d'avant le lot, sur une même scène : pas faite.
 
-Un défaut du moteur, vu par l'essai du banc, reste à corriger. Il est aussi sur `develop` :
+Un défaut du moteur, vu par l'essai du banc, reste à corriger (#381). Il est aussi sur `develop`, et ce lot ne
+touche pas ce chemin :
 
 - Quand beaucoup d'objets arrivent, l'anneau d'envoi peut être plein plusieurs images de suite. La passe
   `scene_apply` refuse alors l'image (`gpu.upload_full`). Après deux images perdues, le graphe retire les passes
@@ -116,3 +118,8 @@ Les autres ont une issue :
 - Sous une API qui garde la disposition des images (Vulkan, Direct3D 12) : une passe qui lit l'image d'une vue
   éteinte part d'une disposition fausse (`t3dd_render_graph`, `compile/cuts.rs`, #153). Metal n'est pas touché. Le
   rendu l'évite dans ses passes ; la passe finale de `present` le demandera au graphe.
+
+Une promesse de la partie 008 n'a pas encore d'issue :
+
+- `render.cull.visible_capacity` devait se régler aussi pour une vue seule. Le lot ne l'a pas fait : le réglage
+  vaut pour toutes les vues.

@@ -29,9 +29,10 @@ pub(crate) struct StatsEntry {
     /// The images this entry counts, up to that one: one, unless some followed one another before
     /// the module was served.
     pub images: u64,
-    /// The instances added, changed or removed that the image applied, every scene together.
+    /// The instances added, changed or removed that these images brought the card, every scene
+    /// together.
     pub changes_applied: u64,
-    /// The bytes the image sent to the graphics card for the scenes.
+    /// The bytes these images sent to the graphics card for the scenes.
     pub sent_bytes: u64,
     /// The passes recorded, those of the other modules included.
     pub passes_recorded: u64,
@@ -39,7 +40,7 @@ pub(crate) struct StatsEntry {
     pub passes_kept: u64,
     /// The passes left out: nothing they show had changed.
     pub passes_skipped: u64,
-    /// The images lost: they showed nothing new.
+    /// The images lost, those lost just after these ones too: they showed nothing new.
     pub images_lost: u64,
 }
 
@@ -49,8 +50,8 @@ impl StatsEntry {
             output: stats.output.to_text(),
             image: stats.image,
             images: stats.did.images,
-            changes_applied: stats.changes_applied,
-            sent_bytes: stats.sent_bytes,
+            changes_applied: stats.did.changes,
+            sent_bytes: stats.did.sent_bytes,
             passes_recorded: stats.did.recorded,
             passes_kept: stats.did.kept,
             passes_skipped: stats.did.skipped,

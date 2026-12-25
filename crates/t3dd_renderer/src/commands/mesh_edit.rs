@@ -42,7 +42,7 @@ pub struct MeshGenerator {
     pub recipe: MeshRecipe,
     /// Its seed: another one, another mesh.
     pub seed: u32,
-    /// Half its height, in metres; no part of it is farther from its origin than twice that.
+    /// Its scale, in metres: half its height at most, the height of a cone; no part of it is farther from its origin than twice that.
     pub size: f32,
 }
 
@@ -99,7 +99,8 @@ impl MeshGenerator {
     }
 }
 
-/// The arguments of `render.mesh.get`: the place or the name.
+/// The arguments of `render.mesh.get`: the place, the name, or both. A place is that of one world:
+/// two worlds shown may each have it, and the first one answers.
 #[t3dd_command::command_args]
 #[reflect(name = "render.mesh_get_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -170,14 +171,16 @@ pub(crate) fn detail(
     args: &MeshGetArgs,
 ) -> Result<MeshDetail, CommandError> {
     let is_asked = |mesh: &&MeshReport| {
-        let by_place = args.mesh.is_some_and(|place| place == mesh.mesh);
+        let by_place = args.mesh.is_none_or(|place| place == mesh.mesh);
         let by_name = args
             .name
             .as_deref()
-            .is_some_and(|name| mesh.name.is_some_and(|held| held.as_str() == name));
-        by_place || by_name
+            .is_none_or(|name| mesh.name.is_some_and(|held| held.as_str() == name));
+        by_place && by_name
     };
-    let found = render.meshes().iter().find(is_asked);
+    let is_said = args.mesh.is_some() || args.name.is_some();
+    let mut meshes = render.meshes().iter().filter(|_| is_said);
+    let found = meshes.find(is_asked);
     found
         .map(|mesh| MeshDetail::of(mesh, render.report().max_triangles))
         .ok_or_else(unknown_mesh)
@@ -236,8 +239,8 @@ fn name_of(text: &str) -> Result<NameKey, CommandError> {
     NameKey::new(text).map_err(|error| invalid(&error.to_string()))
 }
 
-/// The name and the shape `args` asks.
-fn asked(args: &MeshCreateArgs) -> Result<(NameKey, MeshShape), CommandError> {
+/// The mesh `args` asks, and its name as a key.
+fn asked(args: &MeshCreateArgs) -> Result<(NameKey, NamedMesh), CommandError> {
     let shape = match (args.shape, args.generator) {
         (Some(shape), None) => shape,
         (None, Some(generator)) if generator.size.is_finite() && generator.size > 0.0 => {
@@ -246,7 +249,11 @@ fn asked(args: &MeshCreateArgs) -> Result<(NameKey, MeshShape), CommandError> {
         (None, Some(_)) => return Err(invalid("the size of a generated mesh is over zero")),
         _ => return Err(invalid("a mesh has a shape or a generator, one of the two")),
     };
-    Ok((name_of(&args.name)?, shape))
+    let mesh = NamedMesh {
+        name: args.name.clone(),
+        shape,
+    };
+    Ok((name_of(&args.name)?, mesh))
 }
 
 /// The refusal of a name whose fingerprint is that of `held`.
@@ -262,12 +269,11 @@ pub(crate) fn create(
     render: &mut RenderModule,
     args: &MeshCreateArgs,
 ) -> Result<NamedMesh, CommandError> {
-    let (name, shape) = asked(args)?;
-    render.ask_mesh(name, shape).map_err(same_fingerprint)?;
-    Ok(NamedMesh {
-        name: args.name.clone(),
-        shape,
-    })
+    let (name, mesh) = asked(args)?;
+    render
+        .ask_mesh(name, mesh.shape)
+        .map_err(same_fingerprint)?;
+    Ok(mesh)
 }
 
 /// What [`create`] would register; nothing is changed.
@@ -275,15 +281,12 @@ pub(crate) fn planned(
     render: &RenderModule,
     args: &MeshCreateArgs,
 ) -> Result<NamedMesh, CommandError> {
-    let (name, shape) = asked(args)?;
+    let (name, mesh) = asked(args)?;
     render
         .named_meshes()
         .check(name)
         .map_err(same_fingerprint)?;
-    Ok(NamedMesh {
-        name: args.name.clone(),
-        shape,
-    })
+    Ok(mesh)
 }
 
 /// The mesh registered under the name `args` gives.

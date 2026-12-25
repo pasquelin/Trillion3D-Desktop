@@ -155,8 +155,6 @@ impl Calls {
         let scene = rig.with_scene(|scene| SceneReport::of(DeviceId(0), TrackId::MAIN, scene));
         let scene = SceneReport {
             spare_bytes: SPARE_BYTES,
-            changes_applied: 7,
-            sent_bytes: 640,
             ..scene
         };
         let _ = render.note_scenes(core::iter::once(scene));
@@ -238,6 +236,8 @@ fn stats_read_is_played_through_the_registry() {
             kept: 4,
             skipped: 5,
             lost: 1,
+            changes: 7,
+            sent_bytes: 640,
         };
         for (now, totals) in [(1, first), (2, second)] {
             calls
@@ -353,6 +353,7 @@ fn mesh_get_is_played_through_the_registry() {
             panic!("a name");
         };
         let mesh = MeshReport {
+            world: TrackId::MAIN,
             mesh: 3,
             key: MeshKey::of_name(rock),
             state: MeshState::Ready,

@@ -58,10 +58,13 @@ groupshared uint group_kept;
 groupshared uint first_rank;
 groupshared uint first_entry;
 
-// What becomes of one slot: the word of the count that says it, `NONE` for a slot nobody holds.
-uint test_slot(Words view, uint slot, out SeenInstance seen)
+// What becomes of one slot: the word of the count that says it, `NONE` for a slot nobody holds. A kept
+// one says its group of the drawing and its meshlets too.
+uint test_slot(Words view, uint slot, out SeenInstance seen, out uint material_group, out uint meshlets)
 {
     seen = {};
+    material_group = GROUP_ONE_SIDED;
+    meshlets = 0;
     Scene scene = scene_at(push.scene);
     Words block = scene.block(slot);
     uint record = scene.record_word(slot);
@@ -76,9 +79,14 @@ uint test_slot(Words view, uint slot, out SeenInstance seen)
         return COUNT_INSTANCES_HIDDEN;
     }
     Mesh mesh = mesh_at(scene, mesh_place);
-    if (mesh.meshlet_count() == 0)
+    meshlets = mesh.meshlet_count();
+    if (meshlets == 0)
     {
         return COUNT_MESH_PENDING;
+    }
+    if ((flags & FLAG_TWO_SIDED) != 0)
+    {
+        material_group = GROUP_TWO_SIDED;
     }
     Placement placement = read_placement(scene, slot);
     if (!placement.is_received())
@@ -137,9 +145,11 @@ void cull_instances(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
     SeenInstance seen = {};
     uint end = NONE;
     uint local = 0;
+    uint material_group = GROUP_ONE_SIDED;
+    uint meshlets = 0;
     if (slot < push.slots)
     {
-        end = test_slot(view_at(push.views, group.z), slot, seen);
+        end = test_slot(view_at(push.views, group.z), slot, seen, material_group, meshlets);
         if (end != NONE)
         {
             InterlockedAdd(tallies[COUNT_INSTANCES_TESTED], 1);
@@ -166,10 +176,6 @@ void cull_instances(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         // The part of a view holds every slot: nothing to bound.
         uint place = group.z * push.instance_capacity + first_rank + local;
         write_seen(buffer_of(push.list), place, seen);
-        Scene scene = scene_at(push.scene);
-        uint flags = scene.block(slot)[scene.record_word(slot) + RECORD_FLAGS];
-        uint material_group = (flags & FLAG_TWO_SIDED) != 0 ? GROUP_TWO_SIDED : GROUP_ONE_SIDED;
-        uint meshlets = mesh_at(scene, seen.mesh).meshlet_count();
         Words starts = buffer_of(push.starts);
         Words owners = buffer_of(push.owners);
         starts[first_entry + local] = meshlets;
@@ -188,11 +194,11 @@ void cull_instances(uint3 group : SV_GroupID, uint thread : SV_GroupIndex)
         counts.count(COUNT_MESH_PENDING, tallies[TALLY_MESH_PENDING]);
         uint low = tallies[TALLY_MESHLETS_LOW];
         uint high = tallies[TALLY_MESHLETS_HIGH] + (low >> HALF_BITS);
-        uint meshlets = (high << HALF_BITS) | (low & HALF_MASK);
-        counts.count(COUNT_MESHLETS_TESTED, meshlets);
+        uint tested = (high << HALF_BITS) | (low & HALF_MASK);
+        counts.count(COUNT_MESHLETS_TESTED, tested);
         Words heads = buffer_of(push.heads);
-        uint before = heads.add(HEAD_MESHLETS, meshlets);
-        uint past = (high >> HALF_BITS) + (before + meshlets < before ? 1 : 0);
+        uint before = heads.add(HEAD_MESHLETS, tested);
+        uint past = (high >> HALF_BITS) + (before + tested < before ? 1 : 0);
         heads.count(HEAD_MESHLETS_PAST, past);
     }
 }

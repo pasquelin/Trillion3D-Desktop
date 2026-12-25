@@ -24,12 +24,16 @@ Surface surface_of(uint payload, Scene scene, Words view, Words instances, Words
     }
     float3 normal = cross(surface.corners[1] - surface.corners[0], surface.corners[2] - surface.corners[0]);
     surface.normal = normalize(seen.is_mirrored() ? -normal : normal);
-    uint flags = scene.block(seen.slot)[scene.record_word(seen.slot) + RECORD_FLAGS];
     // An orthographic view has one direction for all.
     float3 ray = asfloat(view[VIEW_FAR]) > 0 ? float3_at(view, VIEW_FORWARD) : surface.corners[0];
-    if ((flags & FLAG_TWO_SIDED) != 0 && dot(surface.normal, ray) > 0)
+    // The flags are read for a face seen from behind only: most pixels show a front.
+    if (dot(surface.normal, ray) > 0)
     {
-        surface.normal = -surface.normal;
+        uint flags = scene.block(seen.slot)[scene.record_word(seen.slot) + RECORD_FLAGS];
+        if ((flags & FLAG_TWO_SIDED) != 0)
+        {
+            surface.normal = -surface.normal;
+        }
     }
     return surface;
 }

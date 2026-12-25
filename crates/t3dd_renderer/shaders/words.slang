@@ -10,6 +10,8 @@
 static const uint NONE = 0xFFFFFFFF;
 // Fixed (format): the bytes of a word.
 static const uint WORD_BYTES = 4;
+// Fixed (format): the corners of a triangle.
+static const uint CORNERS = 3;
 
 // The words of a buffer, from one of them.
 struct Words

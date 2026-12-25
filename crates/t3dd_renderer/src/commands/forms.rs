@@ -196,6 +196,8 @@ pub(crate) struct MeshListArgs {
 #[reflect(name = "render.mesh_entry", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct MeshEntry {
+    /// The world of its scene, by its track.
+    pub world: u32,
     /// Its place in its scene.
     pub mesh: u32,
     /// What it comes from: `box`, `sphere`, `plane`, `cylinder`, `cone`, `capsule`, `torus`,
@@ -242,6 +244,7 @@ impl MeshEntry {
             MeshState::Failed(code) => ("failed", Some(code.as_str().to_owned())),
         };
         Self {
+            world: report.world.to_raw().into(),
             mesh: report.mesh,
             source: source_name(&report.key).to_owned(),
             state: state.to_owned(),

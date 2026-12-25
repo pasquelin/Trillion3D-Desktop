@@ -22,7 +22,9 @@ use crate::helpers::feed::HelperFeed;
 use crate::module::scene::WorldScene;
 use crate::pipelines::Pipelines;
 use crate::scene::card::Generation;
-use crate::scene::intake::{ImagesMade, IntakeOutput, IntakeSetup, SceneChannels, SceneIntake};
+use crate::scene::intake::{
+    Brought, ImagesMade, IntakeOutput, IntakeSetup, SceneChannels, SceneIntake,
+};
 use crate::scene::lent::Lent;
 use crate::scene::passes::SceneShape;
 use crate::shaders::generated::PlainLight;
@@ -145,14 +147,15 @@ impl OutputWorld {
         }
     }
 
-    /// Takes out the images and the readers of the passes given: they end on their own.
-    fn leave(&mut self) -> LeavingWorld {
+    /// Takes out the images and the readers of the passes given: they end on their own. The images to
+    /// come count in `brought`.
+    fn leave(&mut self, brought: &Arc<Brought>) -> LeavingWorld {
         for held in &mut self.views {
             held.helpers = CardSlot::default();
         }
         LeavingWorld {
             world: self.world,
-            images: core::mem::take(&mut self.images),
+            images: core::mem::replace(&mut self.images, Arc::new(ImagesMade::counted_in(brought))),
             readers: core::mem::take(&mut self.readers),
             helpers: core::mem::take(&mut self.helpers),
         }
@@ -244,6 +247,8 @@ pub(super) struct DrawnOutput {
     pub(super) shown_by: ShownBy,
     pub(super) place: OutputPlace,
     worlds: Vec<OutputWorld>,
+    /// What its images brought the card, whatever the world.
+    brought: Arc<Brought>,
     given: Option<Given>,
     /// Whether the graph holds a contribution.
     deposited: bool,
@@ -256,6 +261,7 @@ impl DrawnOutput {
             shown_by,
             place,
             worlds: Vec::new(),
+            brought: Arc::default(),
             given: None,
             deposited: false,
             drawing: OutputDrawing::WithoutView,
@@ -280,11 +286,12 @@ impl DrawnOutput {
 
     /// The output was made again elsewhere: its passes and its consumers left with the one before.
     fn moved(&mut self, place: OutputPlace, leaving: &mut Vec<LeavingWorld>) {
+        self.brought = Arc::default();
         for world in &mut self.worlds {
             world.lease = None;
             world.refused = None;
             world.reader = None;
-            leaving.push(world.leave());
+            leaving.push(world.leave(&self.brought));
         }
         self.place = place;
         self.given = None;
@@ -316,7 +323,7 @@ impl DrawnOutput {
                     world: track,
                     views: Vec::new(),
                     head: Arc::new(Lent::new(HeadViews::default())),
-                    images: Arc::default(),
+                    images: Arc::new(ImagesMade::counted_in(&self.brought)),
                     lease: None,
                     unanswered: false,
                     refused: None,
@@ -351,7 +358,7 @@ impl DrawnOutput {
             next.push(world);
         }
         for mut gone in before {
-            leaving.push(gone.leave());
+            leaving.push(gone.leave(&self.brought));
         }
         self.worlds = next;
     }
@@ -434,6 +441,11 @@ impl DrawnOutput {
     /// The worlds it shows.
     pub(super) fn worlds(&self) -> impl Iterator<Item = TrackId> + '_ {
         self.worlds.iter().map(|world| world.world)
+    }
+
+    /// The changes of the scenes its images brought the card, and the bytes they sent.
+    pub(super) fn brought(&self) -> (u64, u64) {
+        self.brought.counts()
     }
 
     /// How far it is with the images of `world`; `None` when it does not show it.

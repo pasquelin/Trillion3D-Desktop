@@ -46,7 +46,7 @@ Il ne mesure pas :
 ## Scène
 
 - Un carré d'instances sur le sol, à 3 m l'une de l'autre, sans aucun tirage au hasard.
-- 10 000 maillages de 1 m de haut, faits par le générateur `varied`, graines 0 à 9 999. Le banc les
+- 10 000 maillages de 1 m de haut au plus selon leur forme, faits par le générateur `varied`, graines 0 à 9 999. Le banc les
   enregistre par leur nom, comme `render.mesh.create`. L'instance de rang n prend le maillage n modulo 10 000.
 - Les caméras sont au milieu d'un bord, à 30 m de haut, penchées de 0,17 radian.
 - La première vue regarde le carré en face. Les autres se répartissent sur un tour.
@@ -73,6 +73,8 @@ pas qu'il se repose : chaque image dessine tout.
 - Mesure : 20 secondes, sans aucun travail du module du banc.
 - Répétitions : 3 tours. Chaque tour lance tous les cas une fois, dans un ordre tiré.
 - Le banc échoue si une image échoue, ou si un paquet manque de place.
+- La sortie garde un nombre borné d'images en vol, comme une fenêtre : la carte donne donc la cadence.
+- Une image perdue revient tout de suite sans rien dessiner. Le banc ne la compte pas, et dit leur nombre.
 
 ## Réglages
 
@@ -109,10 +111,11 @@ Réglages du banc :
 
 | Métrique | Unité | Définition exacte |
 |----------|-------|-------------------|
-| `fps_mean` | images par seconde | intervalles comptés, divisés par leur durée totale |
+| `fps_mean` | images dessinées par seconde | intervalles comptés, divisés par leur durée totale |
 | `fps_low_1_percent` | images par seconde | moyenne du centième des intervalles les plus longs, en images par seconde |
 | `interval_ns` | nanosecondes | temps entre deux images revenues : médiane et 99ᵉ centile |
 | `interval_deviation_ns` | nanosecondes | écart-type de ce temps |
+| `images_lost` | nombre | images perdues pendant la mesure ; elles n'entrent dans aucun autre chiffre |
 | `cpu_ns` | nanosecondes | plan, enregistrement et assemblage d'une image : médiane et 99ᵉ centile |
 | `cpu_images` | nombre | images dont le graphe a gardé le temps processeur : les dernières de la mesure |
 | `whole_after_ms` | millisecondes | du départ du module à la première image qui tient toute la scène |

@@ -16,7 +16,7 @@ use t3dd_frame::conductor::{
     GraphState, ImageGroup, ImageInput, ImageReport, ImageRequest, OutputBoard, OutputStage,
     StageLease, StageRequest, StageState,
 };
-use t3dd_gpu::{EXTENT_AXES, GpuDevice, ImageAccess};
+use t3dd_gpu::{EXTENT_AXES, GpuDevice, ImageAccess, QueueRole};
 use t3dd_module::{ServiceContext, ServiceRequester};
 use t3dd_render_graph::{
     GraphBefore, ImageLoss, OutputDesc, OutputHooks, OutputImage, OutputOutcome, RenderGraphState,
@@ -38,8 +38,9 @@ const NO_FORM: u64 = 0;
 
 /// Who is told of each image of the output that came back.
 pub trait ImageWatch: core::fmt::Debug + Send + Sync {
-    /// An image came back. On the thread of the conductor, between two images: no wait.
-    fn image_done(&self, report: &ImageReport);
+    /// An image came back; whether it `drew`: one lost comes back at once, without a fault. On the
+    /// thread of the conductor, between two images: no wait.
+    fn image_done(&self, report: &ImageReport, drew: bool);
 }
 
 /// What an offscreen output is opened with.
@@ -131,15 +132,53 @@ impl ImageClock {
         }
     }
 
-    fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
+    /// The image due at `now`; `held`, asked when one is, says that it waits for another period.
+    fn image_due(&mut self, now: Nanos, held: impl FnOnce() -> bool) -> Option<ImageRequest> {
         if now < self.next {
             return None;
         }
         self.next = now.saturating_add(self.period);
+        if held() {
+            return None;
+        }
         Some(ImageRequest {
             redraw: core::mem::take(&mut self.asked),
             ..ImageRequest::at(now)
         })
+    }
+}
+
+/// The images the card may not have ended yet. One more than the device has rings for is lost at its
+/// plan, at once: without this bound, a card slower than the processor would lose most of them.
+#[derive(Debug)]
+struct InFlight {
+    /// The values of the main queue the last images end at, by turns: as many as may be in flight.
+    ends: Box<[u64]>,
+    next: usize,
+}
+
+impl InFlight {
+    /// On a device whose rings hold `capacity` images, the one being recorded among them.
+    fn new(capacity: u32) -> Self {
+        let most = usize::try_from(capacity.saturating_sub(1))
+            .unwrap_or(1)
+            .max(1);
+        Self {
+            ends: vec![0; most].into(),
+            next: 0,
+        }
+    }
+
+    /// An image left, which the card ends at `value`.
+    fn note(&mut self, value: u64) {
+        self.ends[self.next] = value;
+        self.next = (self.next + 1) % self.ends.len();
+    }
+
+    /// Whether as many as may be are in flight, the card having reached `completed`: the
+    /// values only grow, the next one written over is the oldest.
+    fn is_full(&self, completed: u64) -> bool {
+        self.ends[self.next] > completed
     }
 }
 
@@ -181,13 +220,19 @@ struct OffscreenStage {
     form: u64,
     failed_runs: u32,
     proved: u64,
-    group: ImageGroup,
+    access: ImageAccess,
+    in_flight: InFlight,
     watch: Option<Arc<dyn ImageWatch>>,
 }
 
 impl OutputStage for OffscreenStage {
     fn image_due(&mut self, now: Nanos) -> Option<ImageRequest> {
-        self.clock.image_due(now)
+        // Looked at again a period later: the images in flight keep the card busy meanwhile.
+        self.clock.image_due(now, || {
+            self.access
+                .enter()
+                .is_some_and(|device| self.in_flight.is_full(device.completed(QueueRole::Main)))
+        })
     }
 
     fn next_due(&self) -> Option<Nanos> {
@@ -212,6 +257,12 @@ impl OutputStage for OffscreenStage {
         } else {
             0
         };
+        if end.lost.is_none_or(ImageLoss::went_to_its_end)
+            && let Some(device) = self.access.enter()
+        {
+            self.in_flight
+                .note(device.last_point(QueueRole::Main).value);
+        }
         let gives_up = self.outcome.gives_up_after(end.form, self.failed_runs)
             || (self.proved != end.form && self.outcome.names_gone_objects());
         match Next::after(end.lost, failed, gives_up) {
@@ -236,7 +287,7 @@ impl OutputStage for OffscreenStage {
             }
         }
         if let Some(watch) = &self.watch {
-            watch.image_done(report);
+            watch.image_done(report, end.lost.is_none() && !failed);
             self.clock.asked = true;
         }
     }
@@ -246,7 +297,7 @@ impl OutputStage for OffscreenStage {
     }
 
     fn image_group(&self) -> Option<ImageGroup> {
-        Some(self.group)
+        Some(ImageGroup(self.access.group()))
     }
 }
 
@@ -261,6 +312,7 @@ struct Desk<'d> {
 struct Opened {
     id: RenderOutputId,
     access: ImageAccess,
+    in_flight_capacity: u32,
     period: NanoDuration,
     watch: Option<Arc<dyn ImageWatch>>,
     shared: Arc<Shared>,
@@ -305,6 +357,7 @@ impl Opened {
         Ok(Self {
             id,
             access,
+            in_flight_capacity: device.images_in_flight_capacity(),
             period: rules.period,
             watch: rules.watch.clone(),
             shared: Arc::default(),
@@ -424,7 +477,8 @@ impl Opened {
                         form: NO_FORM,
                         failed_runs: 0,
                         proved: NO_FORM,
-                        group: ImageGroup(self.access.group()),
+                        access: self.access.clone(),
+                        in_flight: InFlight::new(self.in_flight_capacity),
                         watch: self.watch.clone(),
                     }),
                     graph,
@@ -567,11 +621,14 @@ mod tests {
     use super::*;
 
     /// One image a period; an image asked is drawn without news, once. Fault to see failing: the
-    /// request kept after the image it asked.
+    /// request kept after the image it asked; that of an image held dropped with it.
     #[test]
     fn an_image_is_due_each_period() {
         let mut clock = ImageClock::new(NanoDuration(10));
-        let due = |clock: &mut ImageClock, now| clock.image_due(Nanos(now)).map(|due| due.redraw);
+        let due = |clock: &mut ImageClock, now| {
+            let due = clock.image_due(Nanos(now), || false);
+            due.map(|due| due.redraw)
+        };
         assert_eq!(due(&mut clock, 5), Some(true));
         assert_eq!(due(&mut clock, 14), None);
         assert_eq!(due(&mut clock, 15), Some(false));
@@ -579,6 +636,27 @@ mod tests {
         assert_eq!(due(&mut clock, 20), None);
         assert_eq!(due(&mut clock, 25), Some(true));
         assert_eq!(due(&mut clock, 35), Some(false));
+        clock.asked = true;
+        assert!(clock.image_due(Nanos(45), || true).is_none());
+        assert_eq!(due(&mut clock, 54), None);
+        assert_eq!(due(&mut clock, 55), Some(true));
+    }
+
+    /// No image starts while the card has all those its rings hold but one to end. Faults to see
+    /// failing: the bound of the rings itself, which loses an image at each turn; the end of an image
+    /// written over that of the last one.
+    #[test]
+    fn an_image_waits_for_the_end_of_one_in_flight() {
+        let mut in_flight = InFlight::new(3);
+        assert!(!in_flight.is_full(0));
+        in_flight.note(4);
+        assert!(!in_flight.is_full(0));
+        in_flight.note(6);
+        assert!(in_flight.is_full(3));
+        assert!(!in_flight.is_full(4), "the first one ended");
+        in_flight.note(9);
+        assert!(in_flight.is_full(5));
+        assert!(!in_flight.is_full(6));
     }
 
     /// A form that draws again is not given up for the images it lost before. Fault to see failing: the

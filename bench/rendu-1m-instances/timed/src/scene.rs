@@ -7,7 +7,7 @@ use t3dd_ecs::spatial::Placement;
 use t3dd_math::{HALF_WIDE, Quat, Vec3, WorldPosition};
 use t3dd_renderer::commands::{MeshGenerator, MeshRecipe};
 
-/// Fixed (structure): the metres between two neighbours of the square: an instance is a metre high,
+/// Fixed (structure): the metres between two neighbours of the square: an instance is a metre high at most,
 /// no two touch.
 const STEP_M: f64 = 3.0;
 /// Fixed (structure): half the height of a mesh, in metres.

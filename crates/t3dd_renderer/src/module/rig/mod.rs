@@ -60,6 +60,7 @@ use crate::scene::intake::{
     ImagesMade, IntakeOutput, IntakeSetup, SceneChannels, SceneIntake, SceneStep, ran,
 };
 use crate::scene::model::SceneCounts;
+use crate::scene::named::NamedMeshes;
 use crate::scene::passes::ScenePipelines;
 use crate::scene::retry::RetryWaits;
 use crate::scene::table::Place;
@@ -289,6 +290,8 @@ pub(super) struct Rig {
     pub(super) republished: u32,
     /// Whether the last point of service asked another by itself.
     pub(super) comes_back: bool,
+    /// The meshes registered under a name.
+    pub(super) named: NamedMeshes,
     /// Whether a scene asked an image at the last point of service.
     pub(super) wants_image: bool,
     /// The records of placement the last complete publication sent, and those it had no room for.
@@ -465,6 +468,7 @@ impl Rig {
             given: 0,
             republished: 0,
             comes_back: false,
+            named: NamedMeshes::default(),
             wants_image: false,
             card_held: false,
             compilations_held: false,
@@ -735,7 +739,10 @@ impl Rig {
                 .collect();
             let done = ImagesMade::done(images.into_iter());
             scene.set_visible_capacity(self.rules.visible_meshlets);
-            let served = scene.serve(&self.device, (done, Nanos(self.now_ns)), &mut |_| {});
+            let named = &self.named;
+            let served = scene.serve(&self.device, (done, Nanos(self.now_ns)), &mut |scene| {
+                scene.follow_names(named);
+            });
             let did = served
                 .scene
                 .unwrap_or_else(|| panic!("no head holds the scene at a point of service"));

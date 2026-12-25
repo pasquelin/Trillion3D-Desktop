@@ -29,6 +29,15 @@ impl GpuDevice {
         self.completed(point.role) >= point.value
     }
 
+    /// The last point submitted on `role`; the value zero before any. One atomic load, no lock.
+    #[inline]
+    pub fn last_point(&self, role: QueueRole) -> TimelinePoint {
+        TimelinePoint {
+            role,
+            value: self.last_submitted(self.objects.queues.native(role)),
+        }
+    }
+
     /// Its logical queues and the native queues under them.
     pub fn queues(&self) -> &QueueMap {
         &self.objects.queues

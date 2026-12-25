@@ -74,6 +74,12 @@ impl MeshEntry {
         self.registered.map(|(name, ..)| name)
     }
 
+    /// The instances that name it.
+    pub fn instances(&self) -> u32 {
+        self.users
+            .saturating_sub(u32::from(self.registered.is_some()))
+    }
+
     /// Whether the build of `work` is the one it waits for: a name may have been given another
     /// shape since.
     pub fn is_built_from(&self, work: &MeshWork) -> bool {
@@ -618,6 +624,8 @@ mod tests {
             meshes.get(mesh).map(|entry| (entry.state, entry.users)),
             Some((MeshState::Ready, 2))
         );
+        // The name is not one of the instances. Fault to see failing: counted as one.
+        assert_eq!(meshes.get(mesh).map(MeshEntry::instances), Some(1));
         meshes.sent();
         assert_eq!(names.remove(name), Some(MeshShape::sphere(1.0)));
         let mut gone = Vec::new();

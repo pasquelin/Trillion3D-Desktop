@@ -11,6 +11,8 @@ use crate::offscreen::ImageWatch;
 
 /// The field: the images counted.
 const IMAGES: &str = "images";
+/// The field: the images lost during the measure, which are not counted: they drew nothing.
+const LOST: &str = "images_lost";
 /// The field: the standard deviation of the interval between two images, in nanoseconds.
 const DEVIATION_NS: &str = "interval_deviation_ns";
 /// The field of a figure: its 99th centile.
@@ -31,6 +33,7 @@ const NO_IMAGE: &str = "no image came back during the measure";
 pub struct ImageLog {
     returned: Box<[AtomicU64]>,
     images: AtomicUsize,
+    lost: AtomicU32,
     failed: AtomicU32,
     /// Whether the next image is the first one counted: the thread of the conductor alone writes the
     /// counts, so that a restart falls on no image half noted.
@@ -44,6 +47,7 @@ impl ImageLog {
         Self {
             returned: (0..room).map(|_| AtomicU64::new(0)).collect(),
             images: AtomicUsize::new(0),
+            lost: AtomicU32::new(0),
             failed: AtomicU32::new(0),
             restarts: AtomicBool::new(false),
         }
@@ -76,31 +80,41 @@ impl ImageLog {
             .iter()
             .map(|at| at.load(Ordering::Relaxed))
             .collect();
-        figures_of(&at)
+        let mut figures = figures_of(&at)?;
+        figures[LOST] = json!(self.lost.load(Ordering::Relaxed));
+        Ok(figures)
+    }
+
+    /// Notes an image that came back at `returned`, that `failed` or was `lost`.
+    fn note(&self, returned: u64, failed: bool, lost: bool) {
+        let restarts = self.restarts.load(Ordering::Acquire);
+        if restarts {
+            for count in [&self.failed, &self.lost] {
+                count.store(0, Ordering::Relaxed);
+            }
+            self.images.store(0, Ordering::Relaxed);
+        }
+        if failed {
+            self.failed.fetch_add(1, Ordering::Relaxed);
+        } else if lost {
+            self.lost.fetch_add(1, Ordering::Relaxed);
+        } else {
+            let rank = self.images.load(Ordering::Relaxed);
+            if let Some(place) = self.returned.get(rank) {
+                place.store(returned, Ordering::Relaxed);
+            }
+            self.images.store(rank + 1, Ordering::Release);
+        }
+        if restarts {
+            self.restarts.store(false, Ordering::Release);
+        }
     }
 }
 
 impl ImageWatch for ImageLog {
-    fn image_done(&self, report: &ImageReport) {
-        let restarts = self.restarts.load(Ordering::Acquire);
-        if restarts {
-            self.failed.store(0, Ordering::Relaxed);
-        }
-        if report.failed || report.consumer_fault {
-            self.failed.fetch_add(1, Ordering::Relaxed);
-        }
-        let rank = if restarts {
-            0
-        } else {
-            self.images.load(Ordering::Relaxed)
-        };
-        if let Some(place) = self.returned.get(rank) {
-            place.store(report.returned.0, Ordering::Relaxed);
-        }
-        self.images.store(rank + 1, Ordering::Release);
-        if restarts {
-            self.restarts.store(false, Ordering::Release);
-        }
+    fn image_done(&self, report: &ImageReport, drew: bool) {
+        let failed = report.failed || report.consumer_fault;
+        self.note(report.returned.0, failed, !drew);
     }
 }
 
@@ -160,6 +174,34 @@ mod tests {
         assert!((read(fields::FPS_LOW) - 50.0).abs() < 1e-6);
         assert_eq!(figures[fields::INTERVAL_NS][fields::MEDIAN], json!(1e7));
         assert!(figures_of(&[5]).is_err());
+        Ok(())
+    }
+
+    /// An image lost comes back at once and drew nothing: it is said, and never counted as an image; one
+    /// that failed gives no figure. Faults: the images lost counted, which makes a slow card look fast; the
+    /// loss of the warming kept in the measure.
+    #[test]
+    fn an_image_lost_is_not_counted_as_drawn() -> Result<(), String> {
+        const MILLI: u64 = 1_000_000;
+        let log = ImageLog::new(1);
+        log.note(0, false, true);
+        log.restart();
+        for (at, lost) in [
+            (0, false),
+            (1, true),
+            (2, true),
+            (10, false),
+            (11, true),
+            (20, false),
+        ] {
+            log.note(at * MILLI, false, lost);
+        }
+        let figures = log.figures()?;
+        assert_eq!(figures[IMAGES], json!(3));
+        assert_eq!(figures[LOST], json!(3));
+        assert_eq!(figures[fields::FPS_MEAN], json!(100.0));
+        log.note(30 * MILLI, true, false);
+        assert!(log.figures().is_err());
         Ok(())
     }
 

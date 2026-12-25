@@ -45,7 +45,7 @@ pub fn visible_capacity(scene: &SceneModel) -> u32 {
     let meshlets: u64 = scene
         .meshes()
         .iter()
-        .map(|(_, entry)| u64::from(entry.users) * u64::from(entry.record.meshlet_count))
+        .map(|(_, entry)| u64::from(entry.instances()) * u64::from(entry.record.meshlet_count))
         .sum();
     t3dd_base::saturated_u32_of(meshlets).clamp(LEAST_VISIBLE, MOST_VISIBLE)
 }

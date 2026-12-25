@@ -41,6 +41,9 @@ fn object(index: u32) -> Object {
     Object::new(RenderedMesh::default(), [f64::from(index), 0.0, -8.0])
 }
 
+/// Fixed (test): the points of service without an image: more than the arrays of a growth take.
+const MOST_TURNS: usize = 16;
+
 /// Fills the world with `count` objects.
 pub(super) fn fill(rig: &mut Rig, count: u32) {
     for index in 0..count {
@@ -446,6 +449,36 @@ fn a_long_compilation_after_two_growths_gives_no_form_up() {
         rig.compilations_held = false;
         rig.settle();
         assert!(rig.compiled(0) > compiled + 1);
+    });
+}
+
+/// A name without a place waits for the arrays an image brings: the point of service does not come
+/// back by itself for it while no image comes, a window hidden; every name is there once they come.
+/// Fault to see failing: a turn asked every millisecond for as long as a name waits.
+#[test]
+fn a_name_without_a_place_asks_no_service_by_itself() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 1);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let names = rig.rules.scene.block_slots;
+        for name in 0..names {
+            let shape = MeshShape::sphere(1.0);
+            assert_eq!(rig.named.set(name_key(&format!("n{name}")), shape), Ok(()));
+        }
+        // What the point of service does by itself: the arrays made, then an image awaited.
+        for _ in 0..MOST_TURNS {
+            rig.serve();
+        }
+        assert!(rig.wants_image, "the arrays wait for an image");
+        assert!(!rig.comes_back, "nothing to do before it");
+        rig.settle();
+        let named = rig.with_scene(|scene| {
+            let meshes = scene.model.meshes().iter();
+            meshes.filter(|(_, mesh)| mesh.registered.is_some()).count()
+        });
+        assert_eq!(t3dd_base::saturated_u32(named), names);
     });
 }
 

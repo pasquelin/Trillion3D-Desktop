@@ -201,7 +201,7 @@ entity: until it is there, the entity draws nothing.
 | `render.mesh.create` | registers `name`: a basic `shape`, or a `generator` (`recipe`, `seed`, `size`); a name registered again takes its new shape, and the same shape is tried again if its build failed |
 | `render.mesh.destroy` | forgets `name`; what names it draws nothing any more; gives what it was |
 | `render.mesh.list` | the meshes by pages, each with its state and, for one that failed, the cause |
-| `render.mesh.get` | one mesh, by `mesh` or by `name`: its levels, how full its meshlets are, its bytes on the card |
+| `render.mesh.get` | one mesh, by `mesh`, by `name`, or by both: its levels, how full its meshlets are, its bytes on the card |
 
 The recipe `varied` draws the kind, the proportions and the segments of a shape from the seed; the
 recipe `ball` draws only its segments. The same seed gives the same mesh on every machine.

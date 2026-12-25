@@ -377,12 +377,7 @@ mod set {
                     .iter()
                     .map(|(recipe, line)| PipelineEntry::of(recipe, *line))
                     .collect(),
-                paths: PathEntry::all(
-                    render
-                        .policies()
-                        .find(|(device, _)| Some(*device) == report.device)
-                        .map(|(_, policy)| policy),
-                ),
+                paths: PathEntry::all(report.device.and_then(|device| render.policy_of(device))),
                 outputs: report.outputs.iter().map(DrawnOutputEntry::of).collect(),
                 always_recorded: super::always_recorded(render.hooks()),
                 instances: sum(|scene| scene.instances.into()),

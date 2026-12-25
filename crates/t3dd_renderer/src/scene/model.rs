@@ -396,7 +396,7 @@ impl SceneModel {
             .meshes
             .iter()
             .filter(|(_, entry)| entry.record.meshlet_count == 0)
-            .map(|(_, entry)| u64::from(entry.users))
+            .map(|(_, entry)| u64::from(entry.instances()))
             .sum();
         t3dd_base::saturated_u32_of(pending)
     }

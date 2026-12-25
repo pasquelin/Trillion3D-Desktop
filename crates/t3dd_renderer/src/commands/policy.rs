@@ -120,9 +120,9 @@ pub(crate) fn unknown_device(device: u32) -> CommandError {
 /// Checks that `args` may be played on a table like that of its device.
 pub(crate) fn check(render: &RenderModule, args: &PolicySetArgs) -> Result<(), CommandError> {
     let (key, choice) = asked(args)?;
-    let mut held = render.policies().filter(|(held, _)| held.0 == args.device);
-    let (_, policy) = held.next().ok_or_else(|| unknown_device(args.device))?;
-    let mut tried = *policy;
+    let mut tried = *render
+        .policy_of(DeviceId(args.device))
+        .ok_or_else(|| unknown_device(args.device))?;
     choice.map_or(Ok(()), |choice| {
         tried.force(key, choice).map_err(|why| refused(args, why))
     })

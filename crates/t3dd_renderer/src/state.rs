@@ -203,6 +203,8 @@ impl CountsBook {
 /// A mesh of a scene, as last noted.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MeshReport {
+    /// The world of its scene.
+    pub world: TrackId,
     /// Its place in the table of the scene.
     pub mesh: u32,
     /// Its source.
@@ -222,9 +224,10 @@ pub struct MeshReport {
 }
 
 impl MeshReport {
-    /// The report of the mesh at `mesh`.
-    pub fn of(mesh: u32, entry: &MeshEntry) -> Self {
+    /// The report of the mesh at `mesh` of the scene of `world`.
+    pub fn of(world: TrackId, mesh: u32, entry: &MeshEntry) -> Self {
         Self {
+            world,
             mesh,
             key: entry.key,
             state: entry.state,
@@ -232,7 +235,7 @@ impl MeshReport {
             triangles: entry.triangles,
             bytes: entry.bytes,
             name: entry.name(),
-            users: entry.users,
+            users: entry.instances(),
         }
     }
 }
@@ -250,11 +253,22 @@ pub(crate) struct ImageTotals {
     pub(crate) skipped: u64,
     /// The images lost.
     pub(crate) lost: u64,
+    /// The changes of the scenes its images brought the card.
+    pub(crate) changes: u64,
+    /// The bytes its images sent for the scenes.
+    pub(crate) sent_bytes: u64,
+}
+
+/// What a count of the scenes of an output grew by from `before` to `now`; it starts anew with an
+/// output made again.
+fn grown(now: u64, before: u64) -> u64 {
+    now.checked_sub(before).unwrap_or(now)
 }
 
 impl ImageTotals {
-    /// What was counted since `before`; everything when the graph counts anew.
+    /// What was counted since `before`; everything of the graph when it counts anew: the scenes do not.
     fn since(self, before: Self) -> Self {
+        let scenes = before;
         let before = if self.images < before.images {
             Self::default()
         } else {
@@ -266,6 +280,21 @@ impl ImageTotals {
             kept: self.kept.saturating_sub(before.kept),
             skipped: self.skipped.saturating_sub(before.skipped),
             lost: self.lost.saturating_sub(before.lost),
+            changes: grown(self.changes, scenes.changes),
+            sent_bytes: grown(self.sent_bytes, scenes.sent_bytes),
+        }
+    }
+
+    /// The same, `more` counted too.
+    fn with(self, more: Self) -> Self {
+        Self {
+            images: self.images + more.images,
+            recorded: self.recorded + more.recorded,
+            kept: self.kept + more.kept,
+            skipped: self.skipped + more.skipped,
+            lost: self.lost + more.lost,
+            changes: self.changes + more.changes,
+            sent_bytes: self.sent_bytes + more.sent_bytes,
         }
     }
 }
@@ -280,10 +309,6 @@ pub(crate) struct ImageStats {
     pub(crate) image: u64,
     /// What they did, all together.
     pub(crate) did: ImageTotals,
-    /// The changes of the scenes the last of them applied.
-    pub(crate) changes_applied: u64,
-    /// The bytes the last of them sent for the scenes.
-    pub(crate) sent_bytes: u64,
 }
 
 /// The images of the outputs, the newest first, each with when it was noted.
@@ -295,34 +320,42 @@ pub(crate) struct StatsBook {
 }
 
 impl StatsBook {
-    /// Notes the images `output` made since the last time, `totals` being its counts, `changes` and
-    /// `sent` those of the scenes at the last one; lets go what was noted more than `kept` before
-    /// `now`. An output that made none is not noted.
+    /// Notes the images `output` made since the last time, `totals` being its counts; lets go what was
+    /// noted more than `kept` before `now`. The graph counts an image at its plan: what its passes, or
+    /// its loss, count after it was noted goes with it, like an image lost before its plan. An output
+    /// that made none is not noted.
     fn note(
         &mut self,
         (output, totals): (RenderOutputId, ImageTotals),
-        (changes_applied, sent_bytes): (u64, u64),
         (now, kept): (Nanos, NanoDuration),
     ) {
         let known = self.counted.iter_mut().find(|(held, _)| *held == output);
-        let before = if let Some((_, held)) = known {
-            core::mem::replace(held, totals)
-        } else {
-            self.counted.push((output, totals));
-            ImageTotals::default()
-        };
+        let before = known
+            .as_ref()
+            .map_or_else(ImageTotals::default, |(_, held)| *held);
         let did = totals.since(before);
-        if did.images > 0 {
+        let is_noted = if did.images > 0 {
             self.images.push_front((
                 now,
                 ImageStats {
                     output,
                     image: totals.images,
                     did,
-                    changes_applied,
-                    sent_bytes,
                 },
             ));
+            true
+        } else if did == ImageTotals::default() {
+            true
+        } else {
+            let mut noted = self.images.iter_mut().map(|(_, stats)| stats);
+            let last = noted.find(|stats| stats.output == output);
+            // None: what was counted waits for the first image noted.
+            last.map(|last| last.did = last.did.with(did)).is_some()
+        };
+        match known {
+            Some((_, held)) if is_noted => *held = totals,
+            None if is_noted => self.counted.push((output, totals)),
+            _ => {}
         }
         forget_old(&mut self.images, (now, kept));
     }
@@ -528,6 +561,13 @@ impl RenderModule {
         self.policies.iter().map(|held| (held.device, &held.taken))
     }
 
+    /// The table of policy of `device`; `None` for a device never served.
+    pub(crate) fn policy_of(&self, device: DeviceId) -> Option<&RenderPolicy> {
+        self.policies()
+            .find(|(held, _)| *held == device)
+            .map(|(_, policy)| policy)
+    }
+
     /// Forces the line `key` of the table of `device` to the choice of the word `choice`, or gives it
     /// back to the measure when absent; `None` for a device never served.
     pub(crate) fn force_policy(
@@ -567,13 +607,8 @@ impl RenderModule {
         totals: &[(RenderOutputId, ImageTotals)],
         when: (Nanos, NanoDuration),
     ) {
-        let sum = |count: fn(&SceneReport) -> u64| self.scenes.iter().map(count).sum();
-        let scenes = (
-            sum(|scene| scene.changes_applied),
-            sum(|scene| scene.sent_bytes),
-        );
         for output in totals {
-            self.stats.note(*output, scenes, when);
+            self.stats.note(*output, when);
         }
         self.stats
             .keep(|output| totals.iter().any(|(held, _)| *held == output));
@@ -866,13 +901,46 @@ mod tests {
         };
         let mut book = StatsBook::default();
         for (now, counted) in [(1, totals(2, 20)), (2, totals(3, 21)), (3, totals(3, 21))] {
-            book.note((output, counted), (0, 0), (Nanos(now), KEPT));
+            book.note((output, counted), (Nanos(now), KEPT));
         }
         let did: Vec<_> = book.images.iter().map(|(_, held)| held.did).collect();
         assert_eq!(did, [totals(1, 1), totals(2, 20)]);
-        book.note((output, totals(1, 9)), (0, 0), (Nanos(100), KEPT));
+        book.note((output, totals(1, 9)), (Nanos(100), KEPT));
         let did: Vec<_> = book.images.iter().map(|(_, held)| held.did).collect();
         assert_eq!(did, [totals(1, 9)]);
+    }
+
+    /// What the passes of an image send, and its loss, are counted after its plan: they go with it, not
+    /// with the image that follows; a loss before any image waits for the first one. Faults to see
+    /// failing: the bytes of an image given to the next one; a loss forgotten.
+    #[test]
+    fn what_an_image_counts_after_its_plan_goes_with_it() {
+        let output = t3dd_render_graph::test_support::output_id(0);
+        let mut book = StatsBook::default();
+        let early = ImageTotals {
+            lost: 1,
+            ..ImageTotals::default()
+        };
+        let planned = ImageTotals {
+            images: 1,
+            changes: 4,
+            ..early
+        };
+        let sent = ImageTotals {
+            sent_bytes: 64,
+            lost: 2,
+            ..planned
+        };
+        let next = ImageTotals { images: 2, ..sent };
+        for (now, counted) in (1..).zip([early, planned, sent, next]) {
+            book.note((output, counted), (Nanos(now), KEPT));
+        }
+        let did: Vec<_> = book.images.iter().map(|(_, held)| held.did).collect();
+        let alone = ImageTotals {
+            images: 1,
+            ..ImageTotals::default()
+        };
+        assert_eq!(did, [alone, sent]);
     }
 
     /// A list too short is said as it begins, once however many images last so, and again after one

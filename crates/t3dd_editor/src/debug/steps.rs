@@ -8,13 +8,16 @@ use crate::labels::{Label, Language};
 
 /// Fixed (format): the passes known, by the name the engine gives them, and the step each is part
 /// of. The first pass of a step stands for it ([`key_of`]).
-const KNOWN: [(&str, Label); 18] = [
+const KNOWN: [(&str, Label); 21] = [
     ("render_scene_upload", Label::DebugStepScene),
     ("render_scene_apply", Label::DebugStepScene),
     ("render_view_setup", Label::DebugStepVisible),
     ("render_cull_instances", Label::DebugStepVisible),
+    ("render_spread_meshlets", Label::DebugStepVisible),
     ("render_write_dispatch", Label::DebugStepVisible),
     ("render_cull_meshlets", Label::DebugStepVisible),
+    ("render_write_groups", Label::DebugStepVisible),
+    ("render_sort_groups", Label::DebugStepVisible),
     ("render_write_draws", Label::DebugStepVisible),
     ("render_read_counts", Label::DebugStepVisible),
     ("render_raster_instances", Label::DebugStepShapes),
@@ -89,11 +92,14 @@ mod tests {
     }
 
     /// The passes of one step share its key and its name, whatever their rank. Fault to see failing:
-    /// the second view taken for another step.
+    /// the second view taken for another step; a pass of the elimination left out of the table.
     #[test]
     fn the_passes_of_a_step_are_one() {
         assert_eq!(key_of("render_cull_meshlets_1"), "render_view_setup");
         assert_eq!(name("render_cull_meshlets_1"), name("render_view_setup"));
+        for pass in ["spread_meshlets", "write_groups", "sort_groups"] {
+            assert_eq!(key_of(&format!("render_{pass}")), "render_view_setup");
+        }
         for (pass, _) in KNOWN {
             assert!(!name(pass).contains('_'), "{pass}");
             assert_eq!(key_of(key_of(pass)), key_of(pass), "{pass}");

@@ -827,10 +827,9 @@ impl Running {
             let mut moved = false;
             scene.set_visible_capacity(self.rules.cull.visible_capacity);
             let named = &self.named;
-            let mut unnamed = false;
             let result = scene.serve(device, (done, now), &mut |scene| {
                 scene.set_rules(&rules);
-                unnamed = scene.follow_names(named);
+                scene.follow_names(named);
                 let watched = cameras.iter().filter(|(held, _)| *held == world);
                 moved = scene.cameras.replace(watched.map(|(_, camera)| *camera));
             });
@@ -868,8 +867,7 @@ impl Running {
             // Without passes, an image would bring the card nothing.
             let drawn = outputs.iter().any(DrawnOutput::is_given);
             wants_image |= drawn && (moved || did.wants_image || (did.again && silent));
-            // Refused by the memory of the card, the growth is asked again at `due`, not before.
-            self.come_back |= did.again || did.under_way || (unnamed && !did.growth_refused);
+            self.come_back |= did.again || did.under_way;
             self.retry_at = self.retry_at.into_iter().chain(did.due).min();
         }
         wants_image
@@ -961,6 +959,7 @@ impl Running {
             .filter_map(|output| {
                 let graph = output.place.graph;
                 let image = graphs.graphs.image(graph)?;
+                let (changes, sent_bytes) = output.brought();
                 let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
                 let totals = ImageTotals {
                     images: read(&image.counts.images),
@@ -968,6 +967,8 @@ impl Running {
                     kept: read(&image.counts.kept),
                     skipped: read(&image.counts.skipped),
                     lost: read(&image.counts.images_lost),
+                    changes,
+                    sent_bytes,
                 };
                 Some((graph, totals))
             })

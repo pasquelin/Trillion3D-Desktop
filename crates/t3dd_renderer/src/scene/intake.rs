@@ -87,6 +87,8 @@ pub struct DeviceScene {
     rules: SceneRules,
     /// The changes the model had taken before the last image.
     changes_before: u64,
+    /// The changes the images that left brought the card.
+    changes_landed: u64,
     /// `render.scene.waiting_capacity`.
     waiting_capacity: u32,
     /// The last image that carried the scene.
@@ -113,6 +115,8 @@ pub struct DeviceScene {
     pub(crate) cameras: WatchedCameras,
     /// The names registered, as last taken whole.
     names_taken: u64,
+    /// Whether some of them wait for a place.
+    names_wait: bool,
 }
 
 /// One step as a scene applies it: the lanes of its values, where the packages hold them.
@@ -178,6 +182,7 @@ impl DeviceScene {
             room: StepRoom::default(),
             rules,
             changes_before: 0,
+            changes_landed: 0,
             waiting_capacity: setup.waiting_capacity,
             maker: None,
             written: None,
@@ -191,6 +196,7 @@ impl DeviceScene {
             left_out: false,
             cameras: WatchedCameras::default(),
             names_taken: 0,
+            names_wait: false,
         }
     }
 
@@ -298,7 +304,9 @@ impl DeviceScene {
         link.set_carries(false);
         if let Some(maker) = &self.maker {
             link.note_landed();
-            maker.images.note_landed();
+            let changes = self.model.counts().changes;
+            let landed = core::mem::replace(&mut self.changes_landed, changes);
+            maker.images.note_landed(changes.saturating_sub(landed));
         }
     }
 
@@ -431,11 +439,11 @@ impl DeviceScene {
         }
     }
 
-    /// Takes the names registered as they are now, once for each change of them. Whether some wait for
-    /// a place. Off the image.
-    pub fn follow_names(&mut self, names: &NamedMeshes) -> bool {
+    /// Takes the names registered as they are now, once for each change of them; those without a place
+    /// wait for the growth [`Self::serve`] asks. Off the image.
+    pub fn follow_names(&mut self, names: &NamedMeshes) {
         if self.names_taken == names.revision() {
-            return false;
+            return;
         }
         let image = self.model.image();
         let card = &mut self.card;
@@ -445,7 +453,7 @@ impl DeviceScene {
         if all {
             self.names_taken = names.revision();
         }
-        !all
+        self.names_wait = !all;
     }
 
     /// The point of service, at `now`, the card done with the images up to `done`. Off the image: the
@@ -545,6 +553,9 @@ impl DeviceScene {
             served.wants_image = true;
         }
         served.wants_image |= late || model.has_changes();
+        // The growth they wait for is refused, asked again at `due`; or an image brings it, which asks
+        // the next point of service: coming back before it would find nothing new.
+        served.again |= self.names_wait && !served.wants_image && !served.growth_refused;
         served
     }
 }
@@ -584,6 +595,21 @@ impl Maker {
     }
 }
 
+/// What the images of an output brought the card for its scenes, since it opened.
+#[derive(Debug, Default)]
+pub(crate) struct Brought {
+    changes: AtomicU64,
+    bytes: AtomicU64,
+}
+
+impl Brought {
+    /// The changes of the scenes that landed, and the bytes sent.
+    pub(crate) fn counts(&self) -> (u64, u64) {
+        let read = |count: &AtomicU64| count.load(Ordering::Relaxed);
+        (read(&self.changes), read(&self.bytes))
+    }
+}
+
 /// How far an output is with the images of a scene, by the numbers of its lots: what one still
 /// reads is given to nobody.
 #[derive(Debug, Default)]
@@ -598,6 +624,8 @@ pub struct ImagesMade {
     done: AtomicU64,
     /// The images of the output that carried the scene and left.
     landed: AtomicU64,
+    /// What they brought the card, counted with the images of its other worlds.
+    brought: Arc<Brought>,
     /// Whether the head of the last image reached the scene. Not before the first head: the passes of
     /// an image without one, or whose head missed it, send none of the arrays.
     followed: AtomicBool,
@@ -608,6 +636,14 @@ pub struct ImagesMade {
 }
 
 impl ImagesMade {
+    /// Those of a world of the output whose images count in `brought`.
+    pub(crate) fn counted_in(brought: &Arc<Brought>) -> Self {
+        Self {
+            brought: Arc::clone(brought),
+            ..Self::default()
+        }
+    }
+
     /// The head of the image to come missed the scene; `end` is how the one before ended. The end of
     /// an image that reached the scene is kept through all those that miss it.
     fn note_missed(&self, end: ImageEnd) {
@@ -638,14 +674,20 @@ impl ImagesMade {
         self.reads.store(before, Ordering::Relaxed);
     }
 
-    /// An image of the output carried the scene and left.
-    fn note_landed(&self) {
+    /// An image of the output carried the scene and left, with `changes` changes.
+    fn note_landed(&self, changes: u64) {
+        self.brought.changes.fetch_add(changes, Ordering::Relaxed);
         self.landed.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The images of the output that carried the scene and left.
     pub(crate) fn landed(&self) -> u64 {
         self.landed.load(Ordering::Relaxed)
+    }
+
+    /// An image of the output sent `bytes` bytes for the scene. In its passes.
+    pub(crate) fn note_sent(&self, bytes: u64) {
+        self.brought.bytes.fetch_add(bytes, Ordering::Relaxed);
     }
 
     /// The last image begun.
@@ -890,6 +932,19 @@ mod tests {
         assert_eq!(done(), 6);
     }
 
+    /// What the images of an output brought is counted whatever the world, and stays when one leaves.
+    /// Fault to see failing: a world that leaves takes its count with it.
+    #[test]
+    fn what_an_output_brought_outlives_a_world() {
+        let brought = Arc::default();
+        let [stays, leaves] = [(), ()].map(|()| ImagesMade::counted_in(&brought));
+        stays.note_landed(3);
+        leaves.note_landed(4);
+        leaves.note_sent(64);
+        drop(leaves);
+        assert_eq!(brought.counts(), (7, 64));
+    }
+
     /// The scene is another for every output at each image that carries something, and once more for
     /// those that did not carry it, when that image left. Fault to see failing: the images landed
     /// not counted, a second window left with the scene of before.
@@ -904,7 +959,7 @@ mod tests {
         assert!(before[0] != carried[0] && before[1] != carried[1]);
         link.set_carries(false);
         link.note_landed();
-        carrier.note_landed();
+        carrier.note_landed(3);
         let landed = seen();
         assert_eq!(landed[0], carried[0], "its own image showed it");
         assert_ne!(landed[1], carried[1]);

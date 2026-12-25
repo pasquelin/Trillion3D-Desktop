@@ -34,8 +34,7 @@ static const uint CONE_CODE_MASK = (1 << CONE_CODE_BITS) - 1;
 // Fixed (format): the bits of an offset of a vertex on the grid of its mesh.
 static const uint OFFSET_BITS = 16;
 static const uint OFFSET_MASK = (1 << OFFSET_BITS) - 1;
-// Fixed (format): the corners of a triangle, the bits of a local index.
-static const uint CORNERS = 3;
+// Fixed (format): the bits of a local index.
 static const uint LOCAL_INDEX_BITS = 8;
 static const uint LOCAL_INDEX_MASK = (1 << LOCAL_INDEX_BITS) - 1;
 

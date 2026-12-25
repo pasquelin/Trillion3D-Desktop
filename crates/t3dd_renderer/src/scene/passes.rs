@@ -140,10 +140,16 @@ fn with_lot(
     done.unwrap_or(Err(refusal(SCENE_NOT_THERE)))
 }
 
-/// `bytes` put in the upload ring, counted in `link`; `None` when it has no room left.
+/// Counts `bytes` bytes sent by an image of the output of `images`.
+fn note_sent((link, images): (&SceneLink, &ImagesMade), bytes: u64) {
+    link.note_sent(bytes);
+    images.note_sent(bytes);
+}
+
+/// `bytes` put in the upload ring, counted in `counts`; `None` when it has no room left.
 fn put_in_ring(
     recorder: &mut PassRecorder<'_>,
-    link: &SceneLink,
+    counts: (&SceneLink, &ImagesMade),
     bytes: &[u8],
 ) -> Result<Option<BufferRange>, RecordFault> {
     let mut written = Ok(());
@@ -153,7 +159,7 @@ fn put_in_ring(
     match range {
         Ok(range) => {
             written.map_err(fault)?;
-            link.note_sent(t3dd_base::saturated_u64(bytes.len()));
+            note_sent(counts, t3dd_base::saturated_u64(bytes.len()));
             Ok(Some(range))
         }
         Err(GpuError::UploadFull { .. }) => Ok(None),
@@ -165,11 +171,11 @@ fn put_in_ring(
 /// has no room left: applied all the same, their place names no entity, not those of an image before.
 fn send_unit(
     recorder: &mut PassRecorder<'_>,
-    link: &SceneLink,
+    counts: (&SceneLink, &ImagesMade),
     bytes: &[u8],
     (to, to_offset): (BufferId, u64),
 ) -> Result<bool, RecordFault> {
-    if let Some(from) = put_in_ring(recorder, link, bytes)? {
+    if let Some(from) = put_in_ring(recorder, counts, bytes)? {
         recorder.copy_buffer(&BufferCopy {
             from,
             to,
@@ -210,13 +216,14 @@ impl UploadPass {
         let Some(to) = ctx.buffer(records) else {
             return Err(refusal(SCENE_NOT_THERE));
         };
+        let counts = (&*self.link, &*self.rank.images);
         with_lot(&self.link, self.generation.serial, self.room, |lot| {
             let units = lot.plan.units();
             for unit in units.get(share(items, most, units)).unwrap_or(&[]) {
                 let bytes = bytemuck::cast_slice(lot.records_of(unit));
                 let to_offset =
                     u64::from(unit.first) * t3dd_base::saturated_u64(TRANSFORM_RECORD_BYTES);
-                if !send_unit(ctx.recorder(), &self.link, bytes, (to, to_offset))? {
+                if !send_unit(ctx.recorder(), counts, bytes, (to, to_offset))? {
                     self.link.note_refused(unit.count);
                 }
             }
@@ -255,8 +262,8 @@ impl PassRecord for UploadPass {
         let sent = if missed { 0 } else { arrays };
         for array in items.start..items.end.min(sent) {
             if let Some(array) = self.arrays.get(at(array)) {
-                self.link
-                    .note_sent(array.send(ctx.recorder()).map_err(fault)?);
+                let bytes = array.send(ctx.recorder()).map_err(fault)?;
+                note_sent((&self.link, &self.rank.images), bytes);
             }
         }
         match self.records {
@@ -296,6 +303,11 @@ struct ApplyPass {
 }
 
 impl ApplyPass {
+    /// Where the bytes it sends are counted.
+    fn counts(&self) -> (&SceneLink, &ImagesMade) {
+        (&self.link, &self.rank.images)
+    }
+
     /// Records a dispatch over `count` records from the word `word` of the buffer `buffer`.
     fn dispatch(
         &self,
@@ -333,7 +345,7 @@ impl ApplyPass {
             return Ok(());
         }
         // Without them an instance would show where another one was: the image is given up rather.
-        let range = put_in_ring(ctx.recorder(), &self.link, bytemuck::cast_slice(moves))?
+        let range = put_in_ring(ctx.recorder(), self.counts(), bytemuck::cast_slice(moves))?
             .ok_or_else(|| refusal(t3dd_gpu::codes::UPLOAD_FULL))?;
         let span = Self::in_ring(ctx, &range)?;
         let count = t3dd_base::saturated_u32(moves.len());
@@ -352,13 +364,15 @@ impl ApplyPass {
                 let words = t3dd_base::saturated_u32(TRANSFORM_RECORD_BYTES) / WORD_BYTES;
                 [ctx.bind(buffer.token()).0, unit.first * words]
             }
-            None => match put_in_ring(ctx.recorder(), &self.link, bytemuck::cast_slice(records))? {
-                Some(range) => Self::in_ring(ctx, &range)?,
-                None => {
-                    self.link.note_refused(unit.count);
-                    return Ok(());
+            None => {
+                match put_in_ring(ctx.recorder(), self.counts(), bytemuck::cast_slice(records))? {
+                    Some(range) => Self::in_ring(ctx, &range)?,
+                    None => {
+                        self.link.note_refused(unit.count);
+                        return Ok(());
+                    }
                 }
-            },
+            }
         };
         self.dispatch(ctx, self.pipelines.apply_steps, span, unit.count)
     }

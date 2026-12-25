@@ -30,8 +30,6 @@ struct SortGroupsPush
 
 // Fixed (format): the words of a neutral record of a draw.
 static const uint DRAW_RECORD_WORDS = 5;
-// Fixed (format): the corners of a triangle.
-static const uint TRIANGLE_CORNERS = 3;
 
 groupshared uint group_drawn[GROUPS];
 groupshared uint first_places[GROUPS];
@@ -65,7 +63,7 @@ void write_groups()
             draws += meshlets > 0 ? 1 : 0;
             Words record = buffer_of(push.records).from((view * GROUPS + rank) * DRAW_RECORD_WORDS);
             record[0] = rank;
-            record[1] = push.max_triangles * TRIANGLE_CORNERS;
+            record[1] = push.max_triangles * CORNERS;
             record[2] = meshlets;
             record[3] = 0;
             record[4] = 0;

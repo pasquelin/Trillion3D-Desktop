@@ -53,7 +53,7 @@ fn not_measured_here() -> Vec<Value> {
     vec![
         bench_runner::case_not_measured(
             "the time of each pass on the card",
-            "the layer hands back no timestamp of the card yet",
+            "`gpu.timing.get` gives them, and this bench does not read them yet (#319)",
         ),
         bench_runner::case_not_measured(
             "the image shown in a window",
@@ -67,33 +67,29 @@ fn not_measured_here() -> Vec<Value> {
 }
 
 /// Writes under `raw` the project of the case `name`, launched with `params`: the shaders of
-/// `packages`, a device without a window, the images a new graph may lose, `lost_images`, the tests
-/// of the meshlets the case asks. Its folder.
-fn write_project(
-    raw: &Path,
-    (packages, lost_images): (&Path, &Value),
-    (name, params): (&str, &Value),
-) -> Result<PathBuf, Stop> {
+/// `packages`, a device without a window, the images a new graph may lose, the tests of the meshlets
+/// the case asks. Its folder.
+fn write_project(raw: &Path, packages: &Path, name: &str, params: &Value) -> Result<PathBuf, Stop> {
     let failed = |error: std::io::Error| Stop::Failed(format!("the project of the scene: {error}"));
     let project = raw.join(PROJECT_FOLDER).join(name);
     let folder = project.join("settings");
     std::fs::create_dir_all(&folder).map_err(failed)?;
-    let text = project_text(packages, lost_images, params);
+    let text = project_text(packages, params);
     std::fs::write(folder.join("project.toml"), text).map_err(failed)?;
     Ok(project)
 }
 
-/// The settings of the project whose shaders are in `packages`, whose new graphs may lose
-/// `lost_images`, for a case of `params`.
-fn project_text(packages: &Path, lost_images: &Value, params: &Value) -> String {
+/// The settings of the project whose shaders are in `packages`, for a case of `params`.
+fn project_text(packages: &Path, params: &Value) -> String {
     // A string of JSON is a string of TOML.
     let packages = json!(packages.to_string_lossy());
     format!(
         "format = \"t3dd.settings.v1\"\n\n[values]\n\"gpu.headless\" = \"offscreen\"\n\
          \"shader.package.dir\" = {packages}\n\
-         \"render_graph.trial.lost_images\" = {lost_images}\n\
+         \"render_graph.trial.lost_images\" = {}\n\
          \"render.cull.backface_cone\" = {}\n\
          \"render.cull.small_meshlets\" = {}\n",
+        params[settings::LOST_IMAGES],
         params[cases::CONE],
         params[cases::SIZE_TEST],
     )
@@ -118,19 +114,21 @@ impl Bench for MillionInstances {
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let settings = bench_runner::read_before(&self.settings, bench_runner::THE_SETTINGS)?;
         let packages = settings::packages(&context.root);
+        let launches = cases::CASES
+            .iter()
+            .map(|case| {
+                let params = case.params(settings);
+                let project = write_project(&context.raw, &packages, case.name, &params)?;
+                Ok((params, project))
+            })
+            .collect::<Result<Vec<_>, Stop>>()?;
         let mut order = SplitMix64::new(settings[settings::SEED].as_u64().unwrap_or_default());
-        let mut turns: Vec<usize> = (0..cases::CASES.len()).collect();
+        let mut turns: Vec<usize> = (0..launches.len()).collect();
         let mut runs = vec![Vec::new(); turns.len()];
         for _ in 0..settings[settings::RUNS].as_u64().unwrap_or_default() {
             order.shuffle(&mut turns);
             for &rank in &turns {
-                let case = &cases::CASES[rank];
-                let params = case.params(settings);
-                let project = write_project(
-                    &context.raw,
-                    (&packages, &settings[settings::LOST_IMAGES]),
-                    (case.name, &params),
-                )?;
+                let (params, project) = &launches[rank];
                 let mut command =
                     std::process::Command::new(TIMED_BUILD.program_path(&context.root));
                 // A shipped game opens the project of its working folder, and refuses one as an argument.
@@ -148,10 +146,11 @@ impl Bench for MillionInstances {
         }
         let read: Map<String, Value> = cases::CASES
             .iter()
+            .zip(&launches)
             .zip(&runs)
-            .map(|(case, runs)| {
+            .map(|((case, (params, _)), runs)| {
                 let value = json!({
-                    "params": case.params(settings),
+                    "params": params,
                     "together": cases::together(runs),
                     "runs": runs,
                 });
@@ -192,8 +191,9 @@ mod tests {
     fn the_project_names_the_shaders() {
         let text = project_text(
             Path::new("a \"b\"/release"),
-            &json!(60),
-            &json!({ cases::CONE: false, cases::SIZE_TEST: true }),
+            &json!({
+                settings::LOST_IMAGES: 60, cases::CONE: false, cases::SIZE_TEST: true,
+            }),
         );
         assert!(text.contains("\"shader.package.dir\" = \"a \\\"b\\\"/release\"\n"));
         assert!(text.contains("\"gpu.headless\" = \"offscreen\"\n"));
