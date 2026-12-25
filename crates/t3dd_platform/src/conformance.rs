@@ -633,6 +633,7 @@ impl WindowBackend for ReferenceBackend {
         self.passage(host);
         loop {
             if host.leave_asked() {
+                host.leaving();
                 host.exiting(&mut self.natives);
                 return Ok(());
             }
@@ -1004,6 +1005,7 @@ mod tests {
         shown: Vec<WindowId>,
         due: Option<Nanos>,
         ends: bool,
+        last_calls: u32,
     }
 
     /// The line of the headers of the tests: writes what it is told.
@@ -1056,6 +1058,10 @@ mod tests {
         }
         fn ended(&self) -> bool {
             self.0.locked().ends
+        }
+        fn at_loop_end(&self) -> Option<Box<dyn Fn()>> {
+            let told = Arc::clone(&self.0);
+            Some(Box::new(move || told.locked().last_calls += 1))
         }
     }
 
@@ -1577,6 +1583,37 @@ mod tests {
         let served = told.locked().served;
         driven.turn();
         assert_eq!(told.locked().served, served);
+    }
+
+    /// winit closes the windows of the system as its loop ends: what the line asked for then is called
+    /// just before, at each turn that ends it (a menu held open makes it turn on, its windows closed
+    /// again), even when the line was let go and another life of the module is served; and never
+    /// while the loop goes on, as in the editor once its engine stopped.
+    ///
+    /// Seen red with each of these faults: the call never made; made as the line is let go; lost with
+    /// the life of the module; made at the first turn alone.
+    #[test]
+    fn the_line_of_the_headers_is_told_the_loop_ends() {
+        for let_go in [false, true] {
+            let (mut driven, _, told) = with_headers();
+            if let_go {
+                told.locked().ends = true;
+                driven.turn();
+                let next = next_client(&driven);
+                let handed = Box::new(life(&next, PumpProducers::none()));
+                driven.client.shared.link.hand_next(handed);
+                driven.turn();
+            }
+            assert_eq!(told.locked().last_calls, 0, "never while the loop goes on");
+            let mut host = RunningHost {
+                core: &mut driven.core,
+                end: &driven.end,
+            };
+            for turn in 1..=2 {
+                host.leaving();
+                assert_eq!(told.locked().last_calls, turn, "let go: {let_go}");
+            }
+        }
     }
 
     /// What the line of the events of the tests was told, by words, and what it answers.

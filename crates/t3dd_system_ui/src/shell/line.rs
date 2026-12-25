@@ -3,6 +3,7 @@
 
 use t3dd_base::Nanos;
 use t3dd_math::PAIR_PARTS;
+use t3dd_metal_bridge::{closes_release_no_window, main_thread};
 use t3dd_platform::{
     HeaderLine, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows, PlatformEvent, WindowId,
 };
@@ -105,5 +106,14 @@ impl HeaderLine for SystemLine {
     fn ended(&self) -> bool {
         self.header.as_ref().is_none_or(|header| header.ended())
             && self.parts.iter().all(|part| part.ended())
+    }
+
+    fn at_loop_end(&self) -> Option<Box<dyn Fn()>> {
+        // The glass of a menu still fading out is a window of AppKit.
+        Some(Box::new(|| {
+            if let Ok(main) = main_thread() {
+                closes_release_no_window(main);
+            }
+        }))
     }
 }

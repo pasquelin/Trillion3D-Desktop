@@ -384,6 +384,9 @@ pub(crate) struct PumpCore {
     over_header: OverHeader,
     /// Whether the close of a window asked the engine to stop.
     stop_asked: bool,
+    /// What the last line of the headers asked to be called just before the loop ends
+    /// (`HeaderLine::at_loop_end`), kept past the line and from one life to the next.
+    at_loop_end: Option<Box<dyn Fn()>>,
     /// The line of the events, kept from one life to the next; none, and an event costs a test.
     events: Option<Box<dyn EventLine>>,
     /// The parent of the window of each slot, when it is a child: closed after it. One place per
@@ -437,6 +440,7 @@ impl PumpCore {
             header: None,
             over_header: OverHeader::default(),
             stop_asked: false,
+            at_loop_end: None,
             events: None,
             parents: vec![None; settings.max.get()],
             taken_back: vec![false; settings.max.get()],
@@ -509,10 +513,12 @@ impl PumpCore {
         let writer = self.turn_writer.take();
         let lines = core::mem::take(&mut self.lines);
         let header = self.header.take();
+        let at_loop_end = self.at_loop_end.take();
         let events = self.events.take();
         *self = Self::new(*next, self.clock);
         self.lines = lines;
         self.header = header;
+        self.at_loop_end = at_loop_end;
         self.events = events;
         self.attached = attached;
         #[cfg(any(test, all(feature = "conformance", debug_assertions)))]
@@ -895,6 +901,9 @@ impl PumpCore {
         let line = maker();
         if line.draws_buttons() {
             self.frame_own_windows(out, false);
+        }
+        if let Some(call) = line.at_loop_end() {
+            self.at_loop_end = Some(call);
         }
         self.header = Some(line);
         for slot in 0..self.table.len() {
@@ -2235,6 +2244,12 @@ impl PumpHost for RunningHost<'_> {
 
     fn leave_asked(&self) -> bool {
         self.core.shared.link.leave.load(Ordering::Acquire)
+    }
+
+    fn leaving(&mut self) {
+        if let Some(call) = &self.core.at_loop_end {
+            call();
+        }
     }
 
     fn exiting(&mut self, out: &mut dyn NativeWindows) {

@@ -37,9 +37,11 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 |----|----------|
 | `crates/t3dd_system_ui/`, au lot seul | `src/menu.rs`, `src/menu_commands.rs`, `src/shell/menu/` (part Windows : `made.rs`, le code commun à macOS et à Windows ; `win32.rs` ; `door.rs`), `tests/system_menus.rs`, `tests/context_menu.rs` |
 | `crates/t3dd_system_ui/`, partagés avec les specs 403, 405, 406 et 407 | `Cargo.toml`, `src/lib.rs`, `src/module.rs`, `src/module_tests.rs`, `src/state.rs`, `src/settings.rs`, `src/commands.rs`, `src/test_support.rs`, `src/shell/mod.rs`, `src/shell/line.rs` ; pour l'attente commune : `src/asked.rs`, `src/alert_commands.rs`, `src/file_dialog_commands.rs`, `src/shell/sheet.rs` ; pour fermer les surfaces : `src/popup.rs`, `src/popup_commands.rs`, `src/alert.rs`, `src/file_dialog.rs`, `src/shell/popup/tests.rs` ; pour les essais en fenêtre : `tests/common/hosted.rs` |
-| `crates/t3dd_metal_bridge/` | `src/system_menu.rs`, sa ligne dans `src/lib.rs`, les options de `Cargo.toml` |
+| `crates/t3dd_metal_bridge/` | `src/system_menu.rs`, `src/windows_at_exit.rs`, `tests/windows_at_exit.rs`, leurs lignes dans `src/lib.rs`, les options de `Cargo.toml` |
 | `crates/t3dd_win32_bridge/` (part Windows) | crate de frontière neuve : `Cargo.toml`, `src/lib.rs`, `src/system_menu.rs` |
 | `crates/t3dd_platform/` (part Windows, précisions 27 et 38) | `src/client.rs`, `src/header.rs`, `src/backend.rs`, `src/pump.rs`, `src/winit_backend.rs`, `src/conformance.rs` ; pour la limite des essais : `src/test_support.rs` |
+| `crates/t3dd_platform/` et `crates/t3dd_editor/` | l'appel avant la fin de la boucle (`leaving`, `at_loop_end`) : `src/backend.rs`, `src/header.rs`, `src/pump.rs`, `src/winit_backend.rs`, `src/conformance.rs` ; `src/app/hosted.rs` |
+| `crates/t3dd_system_ui/` | `src/shell/line.rs` (le même appel) |
 | `examples/p2-fenetre/` | `tests/menu_keeps_presenting.rs`, `Cargo.toml` (dépendances d'essai) |
 | Éditeur, la section des réglages et la fenêtre prêtée au module (précision 38) | `src/engine_settings.rs`, `src/app/hosted.rs`, `tests/fixtures/declared-names.txt`, `tests/fixtures/engine-sets.txt` |
 | Aide | `docs/help/en/README.md`, `gpu-and-display/system-menus.md`, `gpu-and-display/system-popups.md`, `gpu-and-display/window-header.md`, `editor/editor.md` |
@@ -116,6 +118,10 @@ Cette part sert `system_ui.context_menu.*` sous Windows. Elle ne sert ni la barr
     - **Ce qu'il fait** : il envoie deux touches, comme une personne. Il demande une peinture de la fenêtre, puis lit le temps de processeur du programme.
     - **La raison** : en Rust, les appels de Windows qui envoient une touche ou demandent cette peinture sont `unsafe` (`SendInput`, `FindWindowW`, `InvalidateRect`). Une crate hors frontière n'a pas droit à l'`unsafe`. La frontière acceptée ne couvre pas ces appels.
     - **Ce qui lèvera l'écart** : une aide d'essai dans la crate de frontière, avec son dossier (DEC-083).
+
+### La fin de la boucle, sous macOS
+
+41. **La fin de la boucle ne libère plus les fenêtres d'AppKit.** winit ferme toutes les fenêtres de l'application quand sa boucle finit, même celles qu'il n'a pas faites. Sous macOS 27, le cadre d'un menu tient une fenêtre de verre, que sa fermeture libère une fois de trop. Le programme plantait alors (SIGSEGV), si un menu venait de se fermer. Juste avant la fin, la boucle fait maintenant l'appel que `system_ui` lui a donné (`HeaderLine::at_loop_end`) : aucune fermeture ne libère plus une fenêtre (`closes_release_no_window`). La boucle garde cet appel quand le module s'arrête, et ne le fait qu'à sa vraie fin. Elle le refait à chaque tour jusqu'à son retour : un menu de la barre tenu ouvert la fait encore tourner, et winit ferme de nouveau les fenêtres. Dans l'éditeur, la boucle continue après l'arrêt du moteur : l'appel fait trop tôt garderait en mémoire les fenêtres d'AppKit fermées ensuite. L'éditeur fait lui-même l'appel, avec ou sans moteur : la barre de menus est la sienne. **Limites** : un jeu sans `system_ui` garde la barre de winit et n'a pas cet appel (issue 396) ; « Quitter » d'AppKit (`terminate:`) ferme aussi les fenêtres, sans passer par ce point ; le processus finit aussitôt.
 
 ### Frontière non Rust de la part Windows (règle 07, DEC-083)
 
@@ -214,6 +220,8 @@ Ces nombres montrent que le menu ne retient pas les images. Ils ne mesurent pas 
 | Faute posée | Essai | Passage |
 |-------------|-------|---------|
 | le fil qui présente attend le menu (0 image en 2 s) | `an_open_menu_keeps_the_images_presented` | 51663375140 |
+| la fin de la boucle libère une fenêtre que son propriétaire tient (l'appel `leaving` retiré) | `the_end_of_the_loop_frees_no_window_another_owner_holds` | 51834777812 |
+| l'appel de la fin jamais fait ; fait dès l'arrêt du module ; perdu avec la vie du module ; fait au premier tour seulement | `the_line_of_the_headers_is_told_the_loop_ends` | sur la machine de travail, 2026-12-25 |
 | le refus d'un choix nomme la table de la barre | `the_menu_that_waits_is_listed_with_its_rows` | 51663375140 |
 | le menu qui attend n'est pas dans la liste | `the_menu_that_waits_is_listed_with_its_rows` | 51663375140 |
 | une fenêtre pas encore faite ferme le menu ; elle n'est pas regardée de nouveau | `a_menu_waits_for_a_window_that_is_not_made_yet` | 51663375140 |
@@ -318,6 +326,18 @@ La boucle du menu regarde la file avant de retirer un message. Ce regard suffit 
 10. Ouvre un menu du clic droit. Demande une alerte par `system_ui.alert.create`. Vérifie que le menu se ferme et que l'alerte se montre.
 11. Tiens un menu de la barre ouvert. Demande un menu par `system_ui.context_menu.create`. Vérifie que le programme répond encore et que la barre reste entière.
 12. Ouvre un menu du clic droit, puis arrête le jeu par une commande. Vérifie que le menu se ferme et que le programme finit.
+
+**Le plantage du 2026-12-25**, sur un Mac sous macOS 27.2 : SIGSEGV 3 fois sur 3 à l'arrêt du jeu, juste après la fermeture d'un menu (précision 41). GitHub n'a que macOS 26, où le même essai ne plante pas, même sans la correction. La preuve de GitHub porte donc sur la cause seule : la fermeture faite par winit.
+
+**L'essai sur ce Mac, avec la correction** (2026-12-25 à 22 h 28, macOS 27.2, Apple M2 Max, tête `35b9a5e65`) : `menu_keeps_presenting`, avec `T3DD_WINDOW_LOOP_TESTS=1`, 6 lancements, 6 verts. Avant la correction, la même suite donnait 3 SIGSEGV sur 6.
+
+| Menu ouvert, pendant 2 s | Sur les 6 lancements |
+|--------------------------|----------------------|
+| images présentées | 239 à 241 |
+| plus long temps sans image | 13,5 à 16,2 ms |
+| fenêtre cachée | jamais |
+
+Depuis cette tête, la relecture a changé le moment de l'appel : à la vraie fin de la boucle seulement (précision 41). Une fenêtre découverte pendant qu'un menu est ouvert reste au repos jusqu'à sa fermeture : issue 395. **À relancer sur ce Mac** : `menu_keeps_presenting`, plusieurs fois.
 
 **Reste, pour toute la spec** :
 

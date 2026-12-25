@@ -890,6 +890,7 @@ impl ApplicationHandler for App<'_> {
             self.level_children();
         }
         if self.host.leave_asked() {
+            self.host.leaving();
             event_loop.exit();
             // Under Windows winit still waits for a message after this call, before it reads the exit: for
             // minutes when none comes.

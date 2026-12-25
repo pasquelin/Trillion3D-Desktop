@@ -369,6 +369,12 @@ pub trait PumpHost {
         None
     }
 
+    /// The loop is about to end, `leave_asked` read true: called just before the realisation ends
+    /// it, hence before `exiting`. winit then closes every window of the application, those of the
+    /// system comprised. Called again at each turn until the loop returns: a menu of the bar held open
+    /// makes it turn on, and winit closes the windows again.
+    fn leaving(&mut self);
+
     /// The callback of exit of a loop that never returns (iOS): every window closed, its
     /// surfaces first, on the main thread, then the stop of the engine waited for.
     fn exiting(&mut self, out: &mut dyn NativeWindows);

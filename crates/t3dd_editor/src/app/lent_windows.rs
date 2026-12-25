@@ -722,6 +722,10 @@ mod tests {
             self.host.leave_asked()
         }
 
+        fn leaving(&mut self) {
+            self.host.leaving();
+        }
+
         fn exiting(&mut self, out: &mut dyn NativeWindows) {
             self.host
                 .exiting(&mut self.windows.lending(&self.desk, out));
