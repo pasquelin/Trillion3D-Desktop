@@ -75,3 +75,21 @@ jobs:
         env:
           # See ci.yml: the virtual machines may hide the time-stamp counter of the processor.
           TRACY_NO_INVARIANT_CHECK: "1"
+      # The header whose buttons the interface draws, over a real window of a server of X11 without a
+      # screen: once with a manager of windows that has a menu, once with one that has none. Only for a
+      # lot that touches what it proves: the windows, their header, the versions of their libraries.
+      - name: Real windows under X11 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          if git diff --quiet "$(git merge-base origin/develop HEAD)" HEAD -- \
+            crates/t3dd_platform crates/t3dd_system_ui Cargo.toml .github/workflows/lot.yml; then
+            echo "This lot touches no window: nothing to prove here."
+            exit 0
+          fi
+          sudo apt-get install --yes --no-install-recommends xvfb xauth dbus xfwm4 openbox libxkbcommon-x11-0
+          for manager in xfwm4 openbox; do
+            echo "== $manager"
+            T3DD_WINDOW_LOOP_TESTS=1 dbus-run-session -- \
+              xvfb-run --auto-servernum --server-args="-screen 0 1600x1200x24" \
+              sh -c "$manager & cargo test --locked -p t3dd_system_ui --test drawn_header -- --nocapture"
+          done
