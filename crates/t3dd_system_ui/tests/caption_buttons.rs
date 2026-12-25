@@ -435,7 +435,7 @@ mod real_window {
         tried.full_screen_and_back()?;
         let said = hosted.call("system_ui.buttons.get", &args(window, ""));
         eprintln!("{said}");
-        if said.contains("interface_because") {
+        if !said.contains("\"interface_because\":null") {
             return Err(said.into());
         }
 
