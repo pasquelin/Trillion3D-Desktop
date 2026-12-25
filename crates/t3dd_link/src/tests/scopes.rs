@@ -11,10 +11,12 @@ use t3dd_base::Nanos;
 use t3dd_base::test_support::Outcome;
 use t3dd_command::test_support::TestServiceLot;
 use t3dd_command::{Effect, Grants};
+use t3dd_settings::SettingList;
 use t3dd_settings::commands::SettingsCatalog;
 
 use super::module::{Hosted, world_reading_link};
 use super::*;
+use crate::{LinkClass, LinkScope};
 
 /// The service lot of the host of the tests: the boundary of the main track hands node S2 the
 /// global calls, which it applies on the settings service of the host; the host then closes the
@@ -352,7 +354,10 @@ fn the_agents_of_the_next_host_are_allowed_what_both_allow() {
     assert_eq!(grants.admits(Effect::Destroy), Some(true), "not added");
     assert_eq!(grants.admits(Effect::External), None, "refused before");
     assert!(!grants.admin(), "not added");
-    assert_eq!(next.grants_of(true), own.grants_of(true), "a terminal's");
+    let (terminal, before) = (next.grants_of(true), own.grants_of(true));
+    assert_eq!(terminal.words().0, before.words().0, "a terminal's");
+    // The classes that wait for a person are those of every connection.
+    assert_eq!(terminal.admits(Effect::External), None);
     let said = [
         ("link.grants", r#"["observe"]"#.to_owned()),
         ("link.confirm_classes", r#"["edit", "destroy"]"#.to_owned()),

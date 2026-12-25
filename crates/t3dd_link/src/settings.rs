@@ -217,7 +217,7 @@ impl ScopeWord {
 /// The list of the choices of `T` whose rank `takes` admits.
 fn listed<T: SettingType>(takes: impl Fn(usize) -> bool) -> SettingList<T> {
     let taken: Vec<T> = (0..LIST_BITS)
-        .filter_map(|rank| u8::try_from(rank).ok())
+        .filter_map(|rank| u16::try_from(rank).ok())
         .filter(|rank| takes(usize::from(*rank)))
         .filter_map(|rank| T::from_value(&SettingValue::Choice(rank)).ok())
         .collect();

@@ -885,7 +885,7 @@ mod tests {
             let next = announced_whole(&second.runtime()).unwrap_or_default();
             assert!(!writes(&next), "from the first agent on");
             let read = answered_to_agent(&next, "setting.get", names);
-            let values: Vec<_> = read["result"]["settings"]
+            let values: Vec<_> = read["result"]["states"]
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -893,7 +893,10 @@ mod tests {
                 .collect();
             let said = [
                 (Some(r#"["observe"]"#), Some("session")),
-                (Some(r#"["persist","destroy","external"]"#), Some("session")),
+                (
+                    Some(r#"["persist", "destroy", "external"]"#),
+                    Some("session"),
+                ),
             ];
             assert_eq!(values, said, "{read}");
         });
