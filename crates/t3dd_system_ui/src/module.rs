@@ -413,7 +413,8 @@ fn serve(
         .map_err(|error| error.0)
 }
 
-/// Hands the loop the line of the menu of the right click; nothing else is served.
+/// Hands the loop the line of the menu of the right click; nothing else is served: a window
+/// that asks `header: own` is refused by its name.
 #[cfg(windows)]
 fn serve(
     client: &WindowClient,
@@ -427,7 +428,7 @@ fn serve(
 
     let (shared, menus) = (Arc::clone(&ui.shared), Arc::clone(&ui.menus));
     client
-        .serve_headers(Box::new(move || {
+        .serve_line_without_headers(Box::new(move || {
             let menus = MenusLine::new(menus, shared, Box::new(Win32Menus::new(door)));
             Box::new(SystemLine {
                 header: None,
@@ -435,8 +436,6 @@ fn serve(
             })
         }))
         .map_err(|error| error.0)?;
-    // The line is served all the same: a window that asks `header: own` is refused by its name.
-    client.headers_unavailable();
     no_scrollbars_said(&facts)
 }
 

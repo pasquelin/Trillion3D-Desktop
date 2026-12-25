@@ -625,13 +625,13 @@ mod tests {
     use core::num::{NonZeroU16, NonZeroUsize};
     use core::time::Duration;
     use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, Weak};
 
     use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{
         Outcome, TEST_WAIT_LIMIT, allocations_of, handle_at, until_within,
     };
-    use t3dd_base::{MonotonicClock, Nanos};
+    use t3dd_base::{ErrorCode, MonotonicClock, Nanos};
     use t3dd_input::settings::Background;
     use t3dd_input::{
         AXIS_CODES, BUTTON_CODES, BoardShape, FocusRules, InputKind, InputRecord, InputRings,
@@ -648,8 +648,8 @@ mod tests {
         LoopWaker, NativeWindowId, PlatformEvent, PumpHost, WheelUnit, WindowBackend, WindowError,
     };
     use crate::client::{
-        ChildRole, ChildWindow, PumpShared, WindowChange, WindowClient, WindowId, WindowMode,
-        WindowPlace, WindowPlacement, WindowRaise, WindowSpec,
+        ChildRole, ChildWindow, LoopLink, PumpShared, WindowChange, WindowClient, WindowId,
+        WindowMode, WindowPlace, WindowPlacement, WindowRaise, WindowSpec,
     };
     use crate::cursor::CursorMode;
     use crate::display::{DisplayInfo, DisplayKey};
@@ -1007,6 +1007,49 @@ mod tests {
         driven.client.headers_absent();
         assert_eq!(code(), Err(crate::codes::HEADER_NEEDS_SYSTEM_UI));
         assert!(driven.client.request_create(&spec()).is_ok());
+    }
+
+    /// Asks, as it wakes the loop, whether a header of ours is taken, and keeps the refusals: what
+    /// another thread may ask at that instant.
+    struct AsksOwnHeader {
+        link: Weak<LoopLink>,
+        said: Mutex<Vec<Option<ErrorCode>>>,
+    }
+
+    impl LoopWaker for AsksOwnHeader {
+        fn wake(&self) {
+            if let Some(link) = self.link.upgrade() {
+                let answer = link.takes_header(WindowHeader::Own);
+                self.said
+                    .locked()
+                    .push(answer.err().map(|error| error.code()));
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_without_headers_never_says_them_served() {
+        let mut driven = Driven::new(0);
+        let link = &driven.client.shared.link;
+        let asks = Arc::new(AsksOwnHeader {
+            link: Arc::downgrade(link),
+            said: Mutex::default(),
+        });
+        let waker = Arc::clone(&asks) as Arc<dyn LoopWaker>;
+        assert!(link.waker.set(waker).is_ok(), "the first waker of the loop");
+        let told = Arc::new(Mutex::new(Told::default()));
+        let line = Arc::clone(&told);
+        let served = driven
+            .client
+            .serve_line_without_headers(Box::new(move || Box::new(TellingLine(line))));
+        assert!(served.is_ok());
+        assert_eq!(
+            *asks.said.locked(),
+            [Some(crate::codes::HEADER_UNAVAILABLE)],
+            "no window of ours is taken as the loop wakes"
+        );
+        driven.turn();
+        assert_eq!(told.locked().served, 1, "the line is served all the same");
     }
 
     #[test]
