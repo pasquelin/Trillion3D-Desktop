@@ -1163,7 +1163,7 @@ mod tests {
     }
 
     /// winit closes the windows of the system as its loop ends: the line that made some is told just
-    /// before. Fault seen failing: the end of the loop never told.
+    /// before.
     #[test]
     fn the_line_of_the_headers_is_told_the_loop_ends() {
         let (mut driven, _, told) = with_headers();
