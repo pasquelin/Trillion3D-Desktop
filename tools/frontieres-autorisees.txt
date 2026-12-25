@@ -55,9 +55,12 @@ t3dd_apple_pressure_signal    la source de pression mémoire de la file du syst�
 # docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md, `001-socle-du-moteur-et-reglages/amendements/051-l-arret-sur-un-signal-du-systeme.md`, point 12 ; inscrite par l'agent qui conduit le 2026-12-10.
 t3dd_unix_signal_disposition    la disposition d'un signal sous les systèmes de la famille Unix, lue par sigaction sans action neuve (libc)    docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
 # Ajoutée le 2026-12-25 par l'agent qui conduit le chantier : t3dd_win32_bridge ouvre, sous Windows,
-# un menu du système au-dessus d'une fenêtre, et le ferme depuis un autre fil. Deux unsafe :
+# un menu du système au-dessus d'une fenêtre, et le ferme depuis un autre fil. Appels du menu :
 # show_context_menu_for_hwnd de muda, et PostMessageW avec WM_CANCELMODE, sans pointeur. Aucun paquet
 # neuf. Le dossier (recherche, sources, raison, DEC-083 et DEC-086) est dans
 # docs/specs/P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif/001-fenetre-menu-natif.md,
-# « Frontière non Rust de la part Windows ».
+# « Frontière non Rust de la part Windows ». Complétée le même jour : l'alerte du système sur son
+# propre fil, sa fermeture depuis un autre fil et la fenêtre rendue. Ce dossier est dans
+# docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md,
+# « Dossier de l'unsafe des alertes de Windows ».
 t3dd_win32_bridge    le menu du système ouvert en un point d'une fenêtre de Windows (muda, show_context_menu_for_hwnd) et sa fermeture depuis un autre fil (user32, PostMessageW avec WM_CANCELMODE) ; l'alerte du système sur son propre fil (user32, MessageBoxW), sa fermeture depuis un autre fil (PeekMessageW, GetCurrentThreadId, PostThreadMessageW avec WM_QUIT) et la fenêtre rendue (EnableWindow), dossier dans docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md    docs/specs/P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif/001-fenetre-menu-natif.md
