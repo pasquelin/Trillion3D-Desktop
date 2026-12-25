@@ -22,6 +22,8 @@ use crate::settings::names;
 
 /// The bit of the scope `admin`: the commands that touch the piloting itself.
 const ADMIN_BIT: u16 = 1 << 8;
+/// Fixed (structure): the characters kept of the name a client gives itself, shown to a person.
+const CLIENT_NAME_CHARS: usize = 64;
 /// The bit of the scope `approve`: approving a confirmation.
 const APPROVE_BIT: u16 = 1 << 9;
 
@@ -174,6 +176,45 @@ impl Grants {
             granted: self.granted | scope.granted,
             confirm: self.confirm & !scope.granted,
         }
+    }
+
+    /// The scopes both `self` and `asked` allow: a class is granted when both grant it, waits for a
+    /// person when one of the two asks it, and is refused when one of the two refuses it.
+    pub const fn within(self, asked: Self) -> Self {
+        let granted = self.granted & asked.granted;
+        Self {
+            granted,
+            confirm: (self.granted | self.confirm) & (asked.granted | asked.confirm) & !granted,
+        }
+    }
+
+    /// The words of the scopes granted, then of the classes that wait for a person; `approve` has
+    /// none, no program asks it.
+    pub fn words(self) -> (Vec<&'static str>, Vec<&'static str>) {
+        let of = |admitted: bool| {
+            Effect::ALL
+                .iter()
+                .filter(move |effect| self.admits(**effect) == Some(admitted))
+                .map(|effect| effect.as_str())
+        };
+        let admin = self.admin().then_some(Self::ADMIN_SCOPE);
+        (of(false).chain(admin).collect(), of(true).collect())
+    }
+
+    /// The scopes said by [`Self::words`]; `None` when a word is not one of a scope, `approve`
+    /// included.
+    pub fn from_words<'w>(
+        granted: impl IntoIterator<Item = &'w str>,
+        confirmed: impl IntoIterator<Item = &'w str>,
+    ) -> Option<Self> {
+        let mut grants = Self::NONE;
+        for word in confirmed {
+            grants = grants.under_confirmation(Effect::parse(word)?);
+        }
+        for word in granted {
+            grants = grants.with(Self::launch_scope(word)?);
+        }
+        Some(grants)
     }
 
     /// Whether every scope `scope` grants is granted here.
@@ -712,9 +753,32 @@ pub struct CallSource {
     /// (`Registry::open_local_source`): the gate takes there the places of the answers of its
     /// calls. `None` for any other source.
     pub(crate) local: Option<(usize, u64)>,
+    /// What tells its client from another, when its connection says it: an accord of the session
+    /// follows it.
+    pub(crate) session: Option<crate::consent::ClientSession>,
+    /// The name its client gives itself, for the person asked; empty when it gave none. Never an
+    /// identity.
+    pub(crate) client: String,
 }
 
 impl CallSource {
+    /// Says who the client of this source is: `session` tells it from another, for the accord of
+    /// a session.
+    pub fn set_session(&mut self, session: Option<crate::consent::ClientSession>) {
+        self.session = session;
+    }
+
+    /// Says the name the client gives itself, shown to the person asked to confirm its calls.
+    pub fn set_client(&mut self, client: &str) {
+        if !self
+            .client
+            .chars()
+            .eq(client.chars().take(CLIENT_NAME_CHARS))
+        {
+            self.client = client.chars().take(CLIENT_NAME_CHARS).collect();
+        }
+    }
+
     /// A source numbered `number`, of `origin`, with these scopes, made by `author` (the
     /// rank of the author in the table of the session). `approve` is dropped for any origin
     /// but the interface and a terminal (`terminal`).
@@ -758,6 +822,8 @@ impl CallSource {
             stamped_play: false,
             reserve: EnvelopeReserve::default(),
             local: None,
+            session: None,
+            client: String::new(),
         }
     }
 

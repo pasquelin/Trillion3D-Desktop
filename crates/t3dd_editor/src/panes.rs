@@ -114,6 +114,8 @@ fn spec_of(
             transparent: !framed,
             active: framed,
             dark: framed.then_some(true),
+            own_surface: true,
+            own_close: false,
         },
     }
 }

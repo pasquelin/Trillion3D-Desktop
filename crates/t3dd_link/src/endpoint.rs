@@ -35,8 +35,8 @@ use mio::net::{TcpListener, TcpStream};
 use mio::{Events, Interest, Token, Waker};
 use t3dd_base::TrackId;
 use t3dd_command::{
-    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, Envelope, InPlace, InvocationId,
-    NearestWait, Registry, Status, codes as command_codes,
+    AuthorKind, CallOrigin, CallRequest, CallSource, CallTicket, ClientSession, Envelope, InPlace,
+    InvocationId, NearestWait, Registry, Status, codes as command_codes,
 };
 
 use crate::announce::{AnnouncedTransport, HostAnnouncement};
@@ -525,6 +525,8 @@ struct Connection {
     source: Option<Box<CallSource>>,
     /// Whether it greeted as a terminal: a source is taken back only by the same kind.
     terminal: bool,
+    /// Whether a call of it that waits for a person is held until she answers: its welcome said so.
+    held_for_person: bool,
     /// The nearest deadline of the waits of its source.
     nearest: Option<NearestWait>,
     /// The calls waiting for their envelope.
@@ -534,7 +536,8 @@ struct Connection {
     pending_bounded: usize,
     /// To close once what it has to write is written: a refusal ends it.
     closing: bool,
-    /// Its client sent its last byte: it is closed once its calls are answered and written.
+    /// Its client sent its last byte: it is closed once its calls are answered and written, those
+    /// that wait for a person given up.
     input_ended: bool,
     /// Its socket failed, or its peer is gone.
     gone: bool,
@@ -552,6 +555,9 @@ struct Awaited {
     /// `wait_ms` as any wait of a call (`Registry::joined_wait`), then told that its first call
     /// runs still; `None` for any other call, which its answer ends.
     until: Option<Instant>,
+    /// Whether it waits for the person in front of the host: a client that sent its last byte gave
+    /// it up, and its request must leave her.
+    for_person: bool,
 }
 
 /// The bounds an answer is held to: the bound of a message, and what a key of request keeps.
@@ -595,6 +601,7 @@ impl Connection {
             blocked_since: None,
             source: None,
             terminal: false,
+            held_for_person: false,
             nearest: None,
             pending: Vec::new(),
             pending_bounded: 0,
@@ -1676,7 +1683,10 @@ impl Endpoint {
                 count
             );
         }
-        let grants = self.hot.scopes.grants(hello.terminal);
+        // The scopes the client asks to be held to never widen those the host gives.
+        let given = self.hot.scopes.grants(hello.terminal);
+        let grants = hello.scopes.map_or(given, |asked| given.within(asked));
+        let person_wait = hello.scopes.and_then(|_| self.registry.person_wait());
         let resumed = match refusal {
             Some(_) => None,
             None => hello
@@ -1726,12 +1736,21 @@ impl Endpoint {
                 made
             }
         };
+        source.set_session(
+            hello
+                .session
+                .as_deref()
+                .map(|key| ClientSession { key: key.into() }),
+        );
+        source.set_client(&hello.client);
         connection.nearest = Some(source.nearest_wait());
+        connection.held_for_person = person_wait.is_some();
         wire::write_welcome(
             &mut connection.outbox,
             source.id().number,
             was_resumed,
             self.registry.generation(),
+            person_wait.map(|wait| u32::try_from(wait.as_millis()).unwrap_or(u32::MAX)),
         );
         connection.source = Some(source);
         connection.terminal = hello.terminal;
@@ -1814,6 +1833,9 @@ impl Endpoint {
             );
             return;
         };
+        if let Some(client) = header.client.as_deref() {
+            source.set_client(client);
+        }
         let mut request = CallRequest::json(&header.name, args).wait(header.wait_ms);
         if let Some(track) = header.track {
             request = request.on(TrackId::from_raw(track));
@@ -1826,6 +1848,24 @@ impl Endpoint {
         }
         let (invocation, queued) = match registry.call(source, request) {
             CallTicket::Ready(envelope) if envelope.answer_follows => (envelope.invocation, false),
+            // Parked for the person in front of the host: its answer is hers, or the end of its
+            // time. A call with a key is asked again by its client.
+            CallTicket::Ready(envelope)
+                if connection.held_for_person
+                    && header.request_key.is_none()
+                    && envelope.error_code() == Some(command_codes::NEEDS_CONFIRMATION) =>
+            {
+                connection.wait_for(
+                    Awaited {
+                        invocation: envelope.invocation,
+                        id: header.id,
+                        until: None,
+                        for_person: true,
+                    },
+                    bounded,
+                );
+                return;
+            }
             CallTicket::Ready(envelope) => {
                 connection.answer(registry, header.id, &envelope, most);
                 return;
@@ -1874,6 +1914,7 @@ impl Endpoint {
                 invocation,
                 id: header.id,
                 until,
+                for_person: false,
             },
             bounded,
         );
@@ -2016,8 +2057,10 @@ impl Endpoint {
                     self.hot.write_timeout_ms
                 );
             }
+            // A cut read as a last byte: she would accept what nobody waits for any more.
             let done = (connection.closing
-                || (connection.input_ended && connection.pending.is_empty()))
+                || (connection.input_ended
+                    && connection.pending.iter().all(|awaited| awaited.for_person)))
                 && connection.outbox.is_empty();
             let late = !connection.gone
                 && !done

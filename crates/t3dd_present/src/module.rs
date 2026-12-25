@@ -1047,7 +1047,8 @@ impl Life {
         let now = self.clock.now();
         let mut views = core::mem::take(&mut self.views);
         let partial = client.windows(&mut views) > 0;
-        views.retain(|view| view.created);
+        // A window its program draws in by a surface of its own takes no output.
+        views.retain(|view| view.created && !view.own_surface);
         let mut open = core::mem::take(&mut self.open);
         open.clear();
         open.extend(views.iter().map(|view| view.id));

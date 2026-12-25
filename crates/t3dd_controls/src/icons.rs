@@ -174,6 +174,10 @@ pub enum Icon {
     Audio,
     /// Effects: sparks.
     Effects,
+    /// The debugging: an insect.
+    Bug,
+    /// Something wrong: a filled triangle and its exclamation mark, which no button wears.
+    Wrong,
     /// Controls: a gamepad.
     Controls,
     /// A mesh: a hexagon.
@@ -261,7 +265,7 @@ impl Icon {
 
     /// Every icon, in order: the tests draw each.
     #[cfg(test)]
-    pub const ALL: [Self; 106] = [
+    pub const ALL: [Self; 108] = [
         Self::Plus,
         Self::Close,
         Self::Collapse,
@@ -332,6 +336,8 @@ impl Icon {
         Self::Code,
         Self::Audio,
         Self::Effects,
+        Self::Bug,
+        Self::Wrong,
         Self::Controls,
         Self::Hexagon,
         Self::Ground,
@@ -446,6 +452,8 @@ const fn outline_of(icon: Icon) -> &'static str {
         Icon::Code => glyphs::CODE_BRACES,
         Icon::Audio => glyphs::VOLUME_HIGH,
         Icon::Effects => glyphs::CREATION,
+        Icon::Bug => glyphs::BUG_OUTLINE,
+        Icon::Wrong => glyphs::ALERT,
         Icon::Hexagon => glyphs::HEXAGON_OUTLINE,
         Icon::Ground => glyphs::ARROW_COLLAPSE_DOWN,
         Icon::Bot => glyphs::ROBOT_OUTLINE,

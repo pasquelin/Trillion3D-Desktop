@@ -197,6 +197,7 @@ impl OpeningFrame {
             scene: "Main",
             counts: "",
             link_open: false,
+            accord: false,
         };
         (paint, state)
     }

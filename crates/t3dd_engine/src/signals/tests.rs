@@ -22,13 +22,32 @@ const NEVER_REACHED_MS: u32 = 600_000;
 /// The route of the host whose registry is `commands`, a signal during a stop waiting
 /// `exit_after_ms`.
 fn route(commands: &Arc<Registry>, exit_after_ms: u32) -> SignalRoute {
-    SignalRoute::new(
-        Arc::downgrade(commands),
-        &StopSettings {
-            second_signal_exit_ms: exit_after_ms,
-            ..StopSettings::default()
-        },
-    )
+    SignalRoute::of_host(Arc::downgrade(commands), &exits_after(exit_after_ms))
+}
+
+/// The settings of a signal during a stop that waits `exit_after_ms`.
+fn exits_after(exit_after_ms: u32) -> StopSettings {
+    StopSettings {
+        second_signal_exit_ms: exit_after_ms,
+        ..StopSettings::default()
+    }
+}
+
+/// A program that outlives its engine is told once, by the first signal; the next one ends the process
+/// if the program has not ended in time, and waits for nothing once it has. Fault to see failing: told
+/// at each signal, a program that hangs could not be ended.
+#[test]
+fn a_program_is_told_once_then_forced() {
+    let (told, tells) = mpsc::channel();
+    let tell = Box::new(move || {
+        let _sent = told.send(());
+    });
+    let route = SignalRoute::of_program(tell, &exits_after(0));
+    assert_eq!(route.on_signal("SIGTERM"), SignalOutcome::StopAsked);
+    assert_eq!(route.on_signal("SIGTERM"), SignalOutcome::ExitNow);
+    assert_eq!(tells.iter().count(), 1, "told once");
+    route.end();
+    assert_eq!(route.on_signal("SIGINT"), SignalOutcome::StopEnded);
 }
 
 /// The request of the stop of the host whose registry is `commands`.

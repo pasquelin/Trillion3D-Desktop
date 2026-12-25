@@ -106,6 +106,9 @@ mod kept_files;
 mod labels;
 #[cfg(target_os = "macos")]
 mod layout;
+// Whether the images of the main window follow one another, or come after a rest.
+#[cfg(target_os = "macos")]
+mod movement;
 // How the mouse and the keys drive the camera of the view.
 #[cfg(target_os = "macos")]
 mod navigation;
