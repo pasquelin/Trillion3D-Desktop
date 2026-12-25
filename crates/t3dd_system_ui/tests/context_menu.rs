@@ -167,7 +167,7 @@ mod real_window {
         {
             let next = first + CLOSED_AT_ONCE;
             a_person_chooses(hosted, ui, window, next)?;
-            a_paint_asked_waits_for_the_menu(hosted, ui, window, next + 1)?;
+            a_paint_asked_under_a_menu_lets_the_main_thread_rest(hosted, ui, window, next + 1)?;
         }
         // The main thread closes the window only once the menu closed let it go.
         close(client, window)
@@ -211,9 +211,10 @@ mod real_window {
     #[cfg(windows)]
     const MENU_CPU_MAX_MS: u32 = 500;
 
-    /// Windows asks the window to paint while the menu is open: the main thread rests all the same.
+    /// Windows asks the window to paint while the menu is open: `winit` asks the paint again each time it
+    /// cannot hand it over, and the main thread rests all the same.
     #[cfg(windows)]
-    fn a_paint_asked_waits_for_the_menu(
+    fn a_paint_asked_under_a_menu_lets_the_main_thread_rest(
         hosted: &mut Hosted,
         ui: &SystemUi,
         window: WindowId,

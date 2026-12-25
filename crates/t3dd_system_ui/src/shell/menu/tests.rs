@@ -34,6 +34,9 @@ struct System {
     names_late: bool,
     clicks: Vec<(MenuFrom, u32)>,
     no_window: bool,
+    /// Whether the motions of the mouse are not heard, and what was so at each menu opened.
+    deaf: bool,
+    deaf_open: Vec<bool>,
     /// The window that is not there is asked, and not made yet.
     unmade: bool,
 }
@@ -55,6 +58,8 @@ impl MenusBridge for Double {
     ) -> bool {
         let mut system = self.0.borrow_mut();
         system.opened.push(at_px);
+        let deaf = system.deaf;
+        system.deaf_open.push(deaf);
         if system.chooses && !system.names_late {
             system.clicks.push((MenuFrom::Context(request), rows[0].id));
         }
@@ -77,6 +82,9 @@ impl HeaderWindows for Double {
     }
     fn asked(&self, _: WindowId) -> bool {
         self.0.borrow().unmade
+    }
+    fn hear_motions(&mut self, on: bool) {
+        self.0.borrow_mut().deaf = !on;
     }
 }
 
@@ -173,6 +181,20 @@ fn a_menu_opens_where_asked_and_its_choice_is_said_once() {
     tried.serve();
     assert_eq!(tried.line.due(), None);
     assert_eq!(tried.system.0.borrow().opened.len(), 1);
+}
+
+/// Heard while the menu holds the main thread, they would all reach the game at its end.
+#[test]
+fn the_motions_of_the_mouse_are_not_heard_under_a_menu_alone() {
+    for no_window in [false, true] {
+        let mut tried = Tried::new();
+        tried.system(|system| system.no_window = no_window);
+        ask(&tried.menus);
+        tried.serve();
+        let system = tried.system.0.borrow();
+        assert!(system.deaf_open.iter().all(|deaf| *deaf), "the menu open");
+        assert!(!system.deaf, "heard again");
+    }
 }
 
 #[test]

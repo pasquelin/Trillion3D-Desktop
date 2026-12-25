@@ -219,6 +219,9 @@ pub trait HeaderWindows {
     }
     /// Whether the window `id` was asked, and is not made yet: it is not lent, and is not gone.
     fn asked(&self, id: WindowId) -> bool;
+    /// Hears the raw motions of the mouse, or no more. Not heard while a menu of the system holds the
+    /// main thread: they would wait for its end without a bound, then reach the game all at once.
+    fn hear_motions(&mut self, _on: bool) {}
 }
 
 /// A moment the buttons of the system may no longer be where the header wants them.

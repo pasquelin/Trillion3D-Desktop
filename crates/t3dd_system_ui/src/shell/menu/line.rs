@@ -119,6 +119,7 @@ impl SystemPart for MenusLine {
         if let Some(asked) = asked {
             let _zone = t3dd_profiling::cpu_zone!("system_ui.menu.open");
             self.bridge.let_go();
+            windows.hear_motions(false);
             // A window closed since shows nothing.
             let chosen = windows.window(asked.window).is_some_and(|window| {
                 let opened = Instant::now();
@@ -128,6 +129,7 @@ impl SystemPart for MenusLine {
                 self.menus.add_held(opened.elapsed());
                 chosen
             });
+            windows.hear_motions(true);
             self.say_choices(now);
             if !chosen {
                 self.menus.dismiss(asked.request);

@@ -3,8 +3,6 @@
 //! Empty on another system.
 
 #[cfg(windows)]
-mod menu_filter;
-#[cfg(windows)]
 mod system_menu;
 
 #[cfg(windows)]
