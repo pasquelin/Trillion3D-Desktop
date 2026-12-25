@@ -14,10 +14,12 @@ const OWN_IDENTITY: &str = "Trillion3D.";
 /// notify.
 const REGISTERED: &str = r"Software\Classes\AppUserModelId";
 
-/// Fixed (system): the most bytes of the title, of the body and of the words of the button once written:
-/// with the format around them, below the 5 KiB Windows takes. It shows a few lines of them.
+/// Fixed (standard): the most bytes of the title once written: with the body, the button and the format,
+/// below the 5 KiB Windows takes. It shows a few lines of them.
 const TITLE_BYTES_MOST: usize = 1000;
+/// Fixed (standard): the most bytes of the body once written, for the same reason.
 const BODY_BYTES_MOST: usize = 3000;
+/// Fixed (standard): the most bytes of the words of the button once written, for the same reason.
 const ACTION_BYTES_MOST: usize = 500;
 
 /// `words` as the text of an element or of an attribute; the characters the format forbids left out, and

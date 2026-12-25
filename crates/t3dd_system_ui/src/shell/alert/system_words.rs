@@ -3,9 +3,10 @@
 
 use crate::alert::{AlertRequest, AlertRole};
 
-/// Fixed (system): the lines and the signs of a message such a box shows at most. It neither scrolls nor
-/// stops at the edge of the screen: a longer one would push its last words and its buttons out.
+/// Fixed (structure): the lines of a message such a box shows at most. It neither scrolls nor stops at the
+/// edge of the screen: a longer one would push its last words and its buttons out.
 const MESSAGE_LINES_MOST: usize = 20;
+/// Fixed (structure): the signs of that message at most, for the same reason: long lines fold.
 const MESSAGE_SIGNS_MOST: usize = 1200;
 
 /// The start of `message` that fits such a box, which says when words are left out.
