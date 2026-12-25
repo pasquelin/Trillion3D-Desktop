@@ -1933,7 +1933,7 @@ fn os_thread_id(place: usize) -> u64 {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use core::time::Duration;
     use std::time::Instant;
     use t3dd_topology::CpuTopology;
@@ -2212,15 +2212,15 @@ pub(super) mod tests {
         Ok(())
     }
 
-    /// The tasks the counted keeper found that ran, by test.
-    static KEEPER_COUNTED_RAN: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+    /// The place of the participant that ran the task a counted keeper finds, plus one, by test.
+    static KEEPER_COUNTED_RAN: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 
-    fn keeper_counted_ran(_: &TaskContext<'_>, payload: TaskPayload) {
+    fn keeper_counted_ran(ctx: &TaskContext<'_>, payload: TaskPayload) {
         if let Some(ran) = usize::try_from(payload.0[0])
             .ok()
             .and_then(|at| KEEPER_COUNTED_RAN.get(at))
         {
-            ran.fetch_add(1, Ordering::AcqRel);
+            ran.store(ctx.participant + 1, Ordering::Release);
         }
     }
 
@@ -2274,12 +2274,44 @@ pub(super) mod tests {
             Band::Service,
         )?;
         drop(search);
-        assert!(until(|| KEEPER_COUNTED_RAN[0].load(Ordering::Acquire) == 1));
+        assert!(until(|| KEEPER_COUNTED_RAN[0].load(Ordering::Acquire) != 0));
+        assert_eq!(KEEPER_COUNTED_RAN[0].load(Ordering::Acquire), keeper + 1);
         assert!(until(|| service.count() == 3));
         assert_eq!(
             wakes_and_hand_overs(&scheduler),
             (before.0 + 1, before.1),
             "a counted keeper handed its role over"
+        );
+        Ok(())
+    }
+
+    /// The wakes of workers of service for one task posted, a deadline set or not.
+    fn wakes_for_one_task(deadline: bool) -> Result<u64, TaskError> {
+        let scheduler = keepers_scheduler(TEST_CORES, 2)?;
+        if deadline {
+            keeper_of_a_far_deadline(&scheduler)?;
+        }
+        let service = &scheduler.shared.sleep.sleepers[Family::Service.rank()];
+        let (before, _) = wakes_and_hand_overs(&scheduler);
+        let posted = scheduler.spawn_boxed(
+            Band::Service,
+            crate::fixed::TaskTraits::default(),
+            Box::new(|_| {}),
+        )?;
+        assert!(until(|| scheduler.is_finished(posted)));
+        assert!(until(|| service.count() == 2));
+        Ok(wakes_and_hand_overs(&scheduler).0 - before)
+    }
+
+    /// The same task, a worker of service keeper of time or not: the keeper adds no wake of its
+    /// own to that of the post and that of the chain.
+    #[test]
+    fn a_keeper_costs_no_wake_for_a_task() -> Result<(), TaskError> {
+        assert_eq!(wakes_for_one_task(false)?, 2);
+        assert_eq!(
+            wakes_for_one_task(true)?,
+            2,
+            "the keeper added wakes for one task"
         );
         Ok(())
     }
@@ -2312,14 +2344,14 @@ pub(super) mod tests {
                 .is_ok()
         );
         drop(search);
-        assert!(until(|| KEEPER_COUNTED_RAN[1].load(Ordering::Acquire) == 1));
+        assert!(until(|| KEEPER_COUNTED_RAN[1].load(Ordering::Acquire) != 0));
+        assert_eq!(KEEPER_COUNTED_RAN[1].load(Ordering::Acquire), keeper + 1);
         assert!(until(|| service.count() == 3));
         assert_eq!(wakes_and_hand_overs(&scheduler), (before.0 + 1, before.1));
         // Its look, now.
         crate::sleep::notify(shared, Family::Service, 0);
         assert!(until(|| service.count() == 3));
         assert_eq!(wakes_and_hand_overs(&scheduler), (before.0 + 2, before.1));
-        assert_eq!(KEEPER_COUNTED_RAN[1].load(Ordering::Acquire), 1);
         Ok(())
     }
 

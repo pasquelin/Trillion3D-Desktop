@@ -1,7 +1,8 @@
 //! The timers (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/005-ordonnanceur-le-monde-pendant-une-etape-une-s.md §3.12, §3.23 point 5; amendment 21 points 12 and
 //! 13; lot L4): no wake without a timer; two timers whose windows overlap leave together, never
 //! before their due (the count of the rounds against the tolerance is played on a given time, in
-//! `src/timer.rs`: `timers_coalesce_within_tolerance`); a periodic
+//! `src/timer.rs`: `timers_coalesce_within_tolerance`,
+//! `timer_never_fires_before_due_nor_after_window`); a periodic
 //! timer keeps its phase and costs one wake per period, whatever the number of workers of
 //! service (amendment 22 point 1); a disarmed timer no longer leaves; `wake_service_at` goes
 //! through the table; a full table refuses.
@@ -109,9 +110,6 @@ fn keep_clock(at: usize, scheduler: &Scheduler) -> MonotonicClock {
     clock
 }
 
-/// A margin for a wake late on a loaded machine: the system's lateness, not the table's.
-const LATE: u64 = 250 * MS;
-
 /// The instants a one-shot timer left at.
 static ONE_SHOT: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
@@ -153,8 +151,12 @@ static ARM_TWO_WINDOWS: TaskKind = TaskKind {
     run: arm_two_windows,
 };
 
+/// Two windows that overlap leave in one round of the keeper of time, never before a due. The end of
+/// the window is the deadline the table gives the keeper, proved exactly on a given time
+/// (`timer_never_fires_before_due_nor_after_window`, `src/timer.rs`): here, only the machine could
+/// be late.
 #[test]
-fn timer_never_fires_before_due_nor_after_window() {
+fn two_windows_leave_together_through_the_keeper() {
     within(|| {
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 2), &one_level(4))?;
         let clock = keep_clock(0, &scheduler);
@@ -175,10 +177,6 @@ fn timer_never_fires_before_due_nor_after_window() {
         assert!(
             left.iter().all(|now| *now >= narrow_due),
             "a timer left before its due"
-        );
-        assert!(
-            left.iter().all(|now| *now <= narrow_due + 5 * MS + LATE),
-            "a timer left after its window: {left:?}"
         );
         assert_eq!(
             scheduler.status().timers.rounds,
@@ -494,6 +492,10 @@ fn a_timer_armed_again_by_its_task_wakes_once_per_period() {
 
 static PHASED: AtomicU64 = AtomicU64::new(0);
 
+/// The periods of 1 ms the timer of the phase passes at least: a drift of a few microseconds a
+/// period shows in its next due.
+const PHASED_PERIODS: u64 = 1_000;
+
 fn phased(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
     PHASED.fetch_add(1, Ordering::AcqRel);
 }
@@ -503,7 +505,7 @@ static PHASED_KIND: TaskKind = TaskKind {
     run: phased,
 };
 
-/// A periodic timer of 1 ms keeps its phase (amendment 21 point 12): after a second, its next due
+/// A periodic timer of 1 ms keeps its phase (amendment 21 point 12): after a thousand, its next due
 /// is a whole number of periods from the first, and its departures plus the periods it skipped are
 /// that number — a lateness, however long, never moves the phase nor loses a period.
 #[test]
@@ -519,7 +521,6 @@ fn a_periodic_timer_keeps_its_phase_over_a_second() {
             Some(period),
             Some(0),
         ))?;
-        std::thread::sleep(Duration::from_millis(1_000));
         // Read between two departures: the one under way, if any, has counted what it did not yet
         // write in its due, or the reverse.
         let mut seen = (0, 0);
@@ -530,7 +531,7 @@ fn a_periodic_timer_keeps_its_phase_over_a_second() {
                 .map_or(0, |timer| timer.next_due.0);
             let left = PHASED.load(Ordering::Acquire) + scheduler.status().timers.skipped_periods;
             seen = (due.saturating_sub(first), left);
-            seen.0 == left * period
+            seen.0 == left * period && left >= PHASED_PERIODS
         });
         assert!(scheduler.disarm_timer(handle));
         let (moved, left) = seen;
@@ -539,7 +540,6 @@ fn a_periodic_timer_keeps_its_phase_over_a_second() {
             agree,
             "{left} departures and skipped periods, the next due {moved} ns after the first"
         );
-        assert!(left >= 1_000, "{left} periods only over a second");
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));
