@@ -1765,9 +1765,9 @@ pub(crate) fn own_registry(rate_hz: u32) -> Result<Arc<Registry>, String> {
 
 #[cfg(test)]
 mod tests {
-    /// Each synonym of the command search written as held by the editor alone finds a command in
-    /// the catalogue of the editor: the tests of the tooling, which has none of its commands, take
-    /// this file at its word.
+    /// Each synonym of the command search written as held by the catalogue of the editor finds a
+    /// command there: the tests of the tooling, whose catalogue lacks it, take this file at its
+    /// word.
     #[test]
     fn every_right_word_of_the_synonyms_of_the_editor_is_in_its_catalogue() -> Result<(), String> {
         use t3dd_command::test_support::{SYNONYMS_OF_THE_EDITOR, synonyms_without_command};

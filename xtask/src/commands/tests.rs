@@ -1560,7 +1560,8 @@ fn the_machine_settings_of_a_series_carry_their_defaults() -> Result<()> {
 }
 
 /// The right word of every shipped synonym is in the catalogue of the engine and of the tool, save
-/// those of the pairs written as held by the editor alone, whose own tests find them a command.
+/// those of the pairs written as held by the catalogue of the editor, whose own tests find them a
+/// command.
 #[test]
 fn every_right_word_of_the_shipped_synonyms_is_in_the_catalogue() -> Result<()> {
     let failed = |message: String| Error::Failed { message };

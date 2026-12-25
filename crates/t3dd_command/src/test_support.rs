@@ -555,9 +555,9 @@ pub fn test_registry_builder(
     RegistryBuilder::new(directory, &test_command_settings(), host)
 }
 
-/// The pairs of [`crate::SHIPPED_SYNONYMS`] whose right word only commands of the editor hold, in
-/// the order of that table. The tests of the tooling, whose catalogue has no command of the editor,
-/// refuse any other pair without a command; those of the editor find a command for each of these.
+/// The pairs of [`crate::SHIPPED_SYNONYMS`] whose right word the catalogue of the tooling lacks and
+/// that of the editor holds, in the order of that table. The tests of the tooling refuse any other
+/// pair without a command; those of the editor find a command for each of these.
 pub const SYNONYMS_OF_THE_EDITOR: &str = include_str!("../data/synonyms_of_the_editor.tsv");
 
 /// The pairs of the table of synonyms `table` whose right word no command holds, in its order:

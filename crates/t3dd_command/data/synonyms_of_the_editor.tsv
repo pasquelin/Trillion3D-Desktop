@@ -1,4 +1,4 @@
-# The pairs of `search_synonyms.tsv` whose right word only commands of the editor hold, in the order of that table: the tests of the tooling refuse any other pair without a command, those of the editor find a command for each.
+# The pairs of `search_synonyms.tsv` whose right word the catalogue of the tooling lacks and that of the editor holds, in the order of that table: the tests of the tooling refuse any other pair without a command, those of the editor find a command for each.
 actor	entity
 box	entity
 color	colour
