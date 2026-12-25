@@ -173,7 +173,7 @@ impl<R: Shown> SystemPart for SheetsLine<R> {
         }
     }
 
-    fn closing(&mut self, window: WindowId) {
+    fn closing(&mut self, window: WindowId, _: &dyn HeaderWindow) {
         let (asked, bridge) = (&self.asked, &mut self.bridge);
         self.open.retain(|&(request, of)| {
             if of == window {

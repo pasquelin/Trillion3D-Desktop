@@ -138,8 +138,13 @@ impl Tooltip {
         }
     }
 
-    /// Its sentence, as last written: the tests read it.
-    #[cfg(test)]
+    /// The control it waits or shows for: the pointer rests on it, and nothing put it away since.
+    pub fn over(&self) -> Option<Rect> {
+        let (control, _) = self.resting.filter(|_| !self.put_away)?;
+        Some(control)
+    }
+
+    /// Its sentence, as last written.
     pub fn words(&self) -> &str {
         &self.words
     }

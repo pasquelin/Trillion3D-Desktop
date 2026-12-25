@@ -1,8 +1,8 @@
 //! The commands of the domain `system_ui` and its event.
 
 pub(crate) use set::{
-    BUTTONS_CHANGED, EXIT_GIVEN_UP, SET, WINDOW_MAX_BYTES, file_dialog_path, path_name, planned,
-    window_of,
+    BUTTONS_CHANGED, EXIT_GIVEN_UP, SET, WINDOW_MAX_BYTES, WindowArgs, file_dialog_path, path_name,
+    planned, window_of,
 };
 
 #[t3dd_command::command_set(module = crate::MODULE_NAME)]
@@ -100,6 +100,12 @@ mod set {
         pub popup_pool_bytes: u64,
         /// The windows made while the whole pool was in use (`system_ui.popup.pool`).
         pub popups_created_beyond_pool: u64,
+        /// Who draws the bubbles of help: `system`; `interface` where the system has none; `blocked`
+        /// where it has, and the engine does not ask them yet.
+        #[reflect(trusted)]
+        pub tooltip: String,
+        /// The bubbles asked of the system.
+        pub tooltips: u32,
         /// The rows the system refused, or moved the buttons off.
         pub buttons_unplaced: u64,
         /// The full screens in which the header could not be held.
@@ -175,6 +181,8 @@ mod set {
                 popup_pool_windows: t3dd_base::saturated_u32(popups.pool.len()),
                 popup_pool_bytes: popups.pool_bytes(),
                 popups_created_beyond_pool: popups.beyond_pool,
+                tooltip: crate::TipPath::HERE.name().to_owned(),
+                tooltips: t3dd_base::saturated_u32(state.ui.tips.count()),
                 buttons_unplaced: count(&counts.unplaced),
                 full_screen_unheld: count(&counts.unheld),
                 full_screen_bar_not_hidden: count(&counts.bar_not_hidden),

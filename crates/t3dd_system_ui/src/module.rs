@@ -1,5 +1,5 @@
 //! The module `system_ui`: a module a project chooses, which requires `window`. Its installation
-//! hands the loop of the windows the line of the headers, of the boxes and of the surfaces, or says the system is not
+//! hands the loop of the windows the line of the headers, of the boxes, of the surfaces and of the bubbles, or says the system is not
 //! served; its stop asks that line to give everything back to the system. It has no point of service.
 
 use core::sync::atomic::Ordering;
@@ -99,6 +99,7 @@ impl ModuleDefinition for SystemUiModule {
         declared.commands(&crate::file_dialog_commands::SET);
         declared.commands(&crate::notification_commands::SET);
         declared.commands(&crate::popup_commands::SET);
+        declared.commands(&crate::tip_commands::SET);
         Ok(declared)
     }
 
@@ -265,6 +266,7 @@ impl PreparedModule for Prepared {
             file_dialogs,
             notifications,
             popups,
+            tips: Arc::default(),
             windows: client.clone(),
             available: cfg!(target_os = "macos"),
         };
@@ -299,7 +301,7 @@ fn bundle_identifier() -> Option<String> {
     }
 }
 
-/// Hands the loop the line of the headers, of the alerts, of the boxes of files and of the surfaces.
+/// Hands the loop the line of the headers, of the alerts, of the boxes of files, of the surfaces and of the bubbles.
 #[cfg(target_os = "macos")]
 fn serve(
     client: &WindowClient,
@@ -315,10 +317,12 @@ fn serve(
     use crate::shell::line::SystemLine;
     use crate::shell::popup::{PopupsLine, appkit::AppKitDesk};
     use crate::shell::sheet::SheetsLine;
+    use crate::shell::tips::{TipsLine, appkit::AppKitTips};
 
     let (shared, alerts) = (Arc::clone(&ui.shared), Arc::clone(&ui.alerts));
     let file_dialogs = Arc::clone(&ui.file_dialogs);
     let (popups, windows) = (Arc::clone(&ui.popups), client.clone());
+    let tips = Arc::clone(&ui.tips);
     client
         .serve_headers(Box::new(move || {
             let alerts = SheetsLine::new(
@@ -333,6 +337,7 @@ fn serve(
             );
             let desk = AppKitDesk::new(windows.clone(), facts);
             let popups = PopupsLine::new(popups, Arc::clone(&shared), windows, Box::new(desk));
+            let tips = TipsLine::new(tips, Arc::clone(&shared), Box::new(AppKitTips));
             let header = ButtonsLine::new(
                 shared,
                 Box::new(appkit::boxed),
@@ -348,7 +353,12 @@ fn serve(
             );
             Box::new(SystemLine {
                 header,
-                parts: vec![Box::new(alerts), Box::new(file_dialogs), Box::new(popups)],
+                parts: vec![
+                    Box::new(alerts),
+                    Box::new(file_dialogs),
+                    Box::new(popups),
+                    Box::new(tips),
+                ],
             })
         }))
         .map_err(|error| error.0)

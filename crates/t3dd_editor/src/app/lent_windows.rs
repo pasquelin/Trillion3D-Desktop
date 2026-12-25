@@ -70,6 +70,9 @@ pub(super) struct LentWindows {
     /// Whether the module let go of a window since those refused were last asked.
     ask_refused: bool,
     rows: Vec<Row>,
+    /// The windows the editor hid, which the module was asked to let go of and still names: what it keeps
+    /// on them with the system (the text of a bubble of help) is taken back as it does.
+    leaving: Vec<NativeWindowId>,
     /// The windows a program destroyed through the module, not told yet.
     destroyed: Vec<NativeWindowId>,
 }
@@ -146,16 +149,23 @@ impl LentWindows {
         if std::mem::take(&mut self.ask_refused) {
             self.rows.retain(|row| row.stage != Stage::Refused);
         }
+        let leaving = &mut self.leaving;
         self.rows.retain(|row| {
-            desk.known(row.window)
-                .is_some_and(|known| row.is_of(&known) && is_open(&known))
-                || match row.stage {
-                    Stage::Refused => false,
-                    // Kept while the queue is full, which its loop reads at once.
-                    Stage::Asked(id) | Stage::Held(id) => client
-                        .request_destroy(id)
-                        .is_err_and(|error| error.code() == t3dd_platform::codes::BUSY),
-                }
+            let known = desk.known(row.window).filter(|known| row.is_of(known));
+            if known.as_ref().is_some_and(|known| is_open(known)) {
+                return true;
+            }
+            let (Stage::Asked(id) | Stage::Held(id)) = row.stage else {
+                return false;
+            };
+            // Kept while the queue is full, which its loop reads at once.
+            let busy = client
+                .request_destroy(id)
+                .is_err_and(|error| error.code() == t3dd_platform::codes::BUSY);
+            if !busy && known.is_some() && row.stage == Stage::Held(id) {
+                leaving.push(row.window);
+            }
+            busy
         });
         let mut why = None;
         for known in desk.windows().iter() {
@@ -218,7 +228,11 @@ impl LentWindows {
     /// # Errors
     ///
     /// Refused with that window; `window.busy` when it is still to be asked, the queue full.
-    fn identity(&self, window: NativeWindowId, main: WindowId) -> Result<WindowId, WindowError> {
+    pub(super) fn identity(
+        &self,
+        window: NativeWindowId,
+        main: WindowId,
+    ) -> Result<WindowId, WindowError> {
         if self.main == Some(window) {
             return Ok(main);
         }
@@ -466,6 +480,7 @@ impl NativeWindows for Lending<'_> {
         let same = self.row(id).is_some();
         let windows = &mut *self.windows;
         windows.ask_refused = true;
+        windows.leaving.retain(|leaving| *leaving != id);
         if windows.is_main(id) {
             windows.main_lent = false;
             windows.main_let_go = true;
@@ -488,7 +503,8 @@ impl NativeWindows for Lending<'_> {
     }
 
     fn header_window(&mut self, id: NativeWindowId) -> Option<&dyn HeaderWindow> {
-        let id = self.held(id)?;
+        let leaving = self.windows.leaving.contains(&id).then_some(id);
+        let id = self.held(id).or(leaving)?;
         self.natives.header_window(id)
     }
 
@@ -560,6 +576,8 @@ mod tests {
         Close(usize),
         /// The system gives the window the focus, before the module holds it.
         Focus(usize),
+        /// The window hidden: whether the module reaches it still at the end of that turn.
+        Hide(usize, Sender<bool>),
         /// A turn with nothing to tell: what it allocates, given back.
         Rest(Sender<u64>),
     }
@@ -649,6 +667,7 @@ mod tests {
                 }
             }
             let mut rest = None;
+            let mut hidden = None;
             while let Ok(step) = self.steps.try_recv() {
                 match step {
                     Step::Main(id) => self.main = Some(id),
@@ -665,6 +684,10 @@ mod tests {
                             *window = None;
                         }
                     }
+                    Step::Hide(place, told) => {
+                        self.window(place).set_visible(false);
+                        hidden = Some((self.window(place).id(), told));
+                    }
                     Step::Rest(told) => rest = Some(told),
                 }
             }
@@ -678,6 +701,10 @@ mod tests {
                     let counted = allocation_counter::measure(follow);
                     let _told = told.send(counted.count_total);
                 }
+            }
+            if let Some((window, told)) = hidden {
+                let mut lending = self.windows.lending(&self.desk, out);
+                let _told = told.send(lending.header_window(window).is_some());
             }
         }
 
@@ -1009,7 +1036,8 @@ mod tests {
     /// listed again. A window opened as a menu closes, which the system gives the same identity, is
     /// another one. At rest, nothing is allocated. Faults posed: the windows not asked of the module →
     /// the main one alone listed; the title not told again → the one before listed; a window destroyed
-    /// taken as closed → the editor never asked; a window destroyed closed by the module → the window
+    /// taken as closed → the editor never asked; a menu hidden out of reach at once → the text of its
+    /// bubble left on it for the next menu; a window destroyed closed by the module → the window
     /// of the system gone under the editor; a row known by the identity of the system alone → the new
     /// window taken for the menu.
     #[test]
@@ -1060,9 +1088,16 @@ mod tests {
                 ("editor", true),
                 (MENU, true),
             ]);
-            // The menu closed keeps its window, hidden, for the next one: listed no more until then.
-            play(vec![Step::Show(3, false)]);
+            // The menu closed keeps its window, hidden, for the next one: listed no more until then. The
+            // module reaches it until it let go of it, to take back the text of its bubble of help.
+            let hide = || {
+                let (told, reached) = channel();
+                play(vec![Step::Hide(3, told)]);
+                reached.recv_timeout(t3dd_base::test_support::TEST_WAIT_LIMIT)
+            };
+            assert_eq!(hide(), Ok(true));
             lists(&[("Colour", true), ("Settings", true), ("editor", true)]);
+            assert_eq!(hide(), Ok(false), "let go");
             play(vec![Step::Show(3, true)]);
             lists(&[
                 ("Colour", true),

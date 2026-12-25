@@ -45,7 +45,7 @@ impl HeaderLine for SystemLine {
     ) {
         if moment == HeaderMoment::Closing {
             for part in &mut self.parts {
-                part.closing(id);
+                part.closing(id, window);
             }
         }
         self.header.moment(id, moment, window, now);
