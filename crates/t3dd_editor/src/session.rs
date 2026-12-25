@@ -1765,6 +1765,28 @@ pub(crate) fn own_registry(rate_hz: u32) -> Result<Arc<Registry>, String> {
 
 #[cfg(test)]
 mod tests {
+    /// Each synonym of the command search written as held by the catalogue of the editor finds a
+    /// command there: the tests of the tooling, whose catalogue lacks it, take this file at its
+    /// word.
+    #[test]
+    fn every_right_word_of_the_synonyms_of_the_editor_is_in_its_catalogue() -> Result<(), String> {
+        use t3dd_command::test_support::{SYNONYMS_OF_THE_EDITOR, synonyms_without_command};
+        let host = t3dd_command::HostFacts {
+            kind: t3dd_base::HostKind::Editor,
+            ..t3dd_command::HostFacts::for_tests()
+        };
+        assert_eq!(
+            synonyms_without_command(
+                super::DIRECTORY,
+                host,
+                &[&super::command::commands::SET],
+                SYNONYMS_OF_THE_EDITOR
+            )?,
+            Vec::new()
+        );
+        Ok(())
+    }
+
     /// The projects opened are kept from one opening to the next: written, they read back in their
     /// order, the first `editor.recent_projects_most` of them; a file of another head is refused.
     #[test]
