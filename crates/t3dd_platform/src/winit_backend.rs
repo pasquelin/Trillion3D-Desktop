@@ -33,8 +33,8 @@ use winit::event_loop::{
 use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
 use winit::monitor::MonitorHandle;
 use winit::window::{
-    CursorGrabMode, Fullscreen, Theme, UserAttentionType, Window, WindowAttributes, WindowButtons,
-    WindowLevel,
+    CursorGrabMode, Fullscreen, ResizeDirection, Theme, UserAttentionType, Window,
+    WindowAttributes, WindowButtons, WindowLevel,
 };
 
 use crate::backend::{
@@ -47,10 +47,9 @@ use crate::cursor::{CursorGrab, CursorIcon, CursorMode, CursorPlan, cursor_plan}
 use crate::display::{
     DisplayInfo, DisplayKey, DisplayReadOutcome, DisplayReads, DisplaySource, DisplayTable, HdrCaps,
 };
+use crate::drawn_buttons::WindowEdge;
 use crate::event_line::WindowFrame;
-#[cfg(target_os = "macos")]
-use crate::header::WindowHeader;
-use crate::header::{HeaderMoment, HeaderWindow};
+use crate::header::{HeaderMoment, HeaderWindow, WindowHeader};
 use crate::keepalive::{HeldWindow, WindowKeepAlive};
 use crate::keys::{KeyModifiers, KeyPlace, LogicalKey, NamedKey, with_key_places, with_named_keys};
 
@@ -330,6 +329,23 @@ impl HeaderWindow for Entry {
             .current_monitor()
             .map(|monitor| key_of(&monitor))
     }
+
+    fn size_px(&self) -> Option<[u32; PAIR_PARTS]> {
+        Some([self.size.width, self.size.height])
+    }
+
+    fn focused(&self) -> bool {
+        self.focused
+    }
+}
+
+/// The refusal of a system without a menu of a window.
+fn no_window_menu(why: &'static str) -> WindowError {
+    WindowError::new(
+        codes::MENU_UNAVAILABLE,
+        t3dd_base::message!("no menu of the window to open: {why}", why = why;
+            hint = "its entries are the commands of the window: window.set"),
+    )
 }
 
 /// The windows of winit, by their identity.
@@ -574,7 +590,35 @@ impl App<'_> {
             .windows
             .get_mut(&winit_id(window))
             .is_some_and(|entry| core::mem::replace(&mut entry.press_taken, taken));
+        if !down && press_was_taken {
+            self.host.header_released(
+                &mut Natives {
+                    event_loop,
+                    windows: &mut self.windows,
+                    front: self.levels.front,
+                },
+                window,
+            );
+        }
         if down { taken } else { press_was_taken }
+    }
+
+    /// Whether the header of `window` keeps this press or release of the second button.
+    fn header_keeps_second(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window: NativeWindowId,
+        down: bool,
+    ) -> bool {
+        self.host.header_second(
+            &mut Natives {
+                event_loop,
+                windows: &mut self.windows,
+                front: self.levels.front,
+            },
+            window,
+            down,
+        )
     }
 }
 
@@ -653,9 +697,13 @@ impl ApplicationHandler for App<'_> {
                 cursor: None,
             }),
             WindowEvent::MouseInput { state, button, .. } => {
-                if button == MouseButton::Left
-                    && self.header_keeps(event_loop, window, state == ElementState::Pressed)
-                {
+                let down = state == ElementState::Pressed;
+                let kept = match button {
+                    MouseButton::Left => self.header_keeps(event_loop, window, down),
+                    MouseButton::Right => self.header_keeps_second(event_loop, window, down),
+                    _ => false,
+                };
+                if kept {
                     return;
                 }
                 self.hand(&PlatformEvent::MouseButton {
@@ -1157,8 +1205,7 @@ impl NativeWindows for Natives<'_> {
         }
         attributes = attributes.with_fullscreen(self.fullscreen(spec.mode, None)?);
         attributes = self.placed(attributes, spec, parent);
-        // The other systems refuse this header before any window is asked.
-        #[cfg(target_os = "macos")]
+        // Where no line serves it, this header is refused before any window is asked.
         if spec.header == WindowHeader::Own {
             attributes = system::under_own_header(attributes);
         }
@@ -1390,6 +1437,42 @@ impl NativeWindows for Natives<'_> {
             .window
             .drag_window()
             .map_err(|error| system_refused(&error))
+    }
+
+    fn drag_edge(&mut self, id: NativeWindowId, edge: WindowEdge) -> Result<(), WindowError> {
+        let entry = self
+            .windows
+            .get(&winit_id(id))
+            .ok_or_else(|| system_refused(&"the window is no longer open"))?;
+        entry
+            .window
+            .drag_resize_window(match edge {
+                WindowEdge::North => ResizeDirection::North,
+                WindowEdge::South => ResizeDirection::South,
+                WindowEdge::East => ResizeDirection::East,
+                WindowEdge::West => ResizeDirection::West,
+                WindowEdge::NorthEast => ResizeDirection::NorthEast,
+                WindowEdge::NorthWest => ResizeDirection::NorthWest,
+                WindowEdge::SouthEast => ResizeDirection::SouthEast,
+                WindowEdge::SouthWest => ResizeDirection::SouthWest,
+            })
+            .map_err(|error| system_refused(&error))
+    }
+
+    fn window_menu(
+        &mut self,
+        id: NativeWindowId,
+        at_px: [f64; PAIR_PARTS],
+    ) -> Result<(), WindowError> {
+        let entry = self
+            .windows
+            .get(&winit_id(id))
+            .ok_or_else(|| system_refused(&"the window is no longer open"))?;
+        system::window_menu(&entry.window, at_px)
+    }
+
+    fn window_menu_on_release(&self) -> bool {
+        system::menu_on_release(self.event_loop)
     }
 
     fn displays(&mut self) -> &mut dyn DisplaySource {

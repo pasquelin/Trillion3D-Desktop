@@ -61,6 +61,13 @@ t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }
 # Where the content of the title bar of the system was, once the full screen is given back.
 t3dd_window_buttons_plan = { path = "../t3dd_window_buttons_plan" }
 
+# The choices of the desktop, read on the bus of the session by the portal of the settings
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md); the
+# thread that waits for their changes, its spec given by the scheduler.
+[target.'cfg(target_os = "linux")'.dependencies]
+t3dd_tasks = { path = "../t3dd_tasks" }
+zbus = { workspace = true }
+
 [dev-dependencies]
 # The counter of the allocations of one thread, for the test of a move of the pointer.
 allocation-counter = { workspace = true }
@@ -86,6 +93,17 @@ raw-window-handle = { workspace = true }
 name = "window_header"
 path = "tests/window_header.rs"
 harness = false
+
+# The header whose buttons are drawn, over a real window of X11; run only when asked.
+[[test]]
+name = "drawn_header"
+path = "tests/drawn_header.rs"
+harness = false
+
+# The hand of a person on the server of X11, and the portal of the desktop, played by the test.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = { workspace = true, features = ["xtest"] }
+zbus = { workspace = true, features = ["service"] }
 
 # What the tests read in the boxes of AppKit, and the keys they press.
 [target.'cfg(target_os = "macos")'.dev-dependencies]

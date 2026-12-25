@@ -1,10 +1,13 @@
 //! What winit gives of macOS alone: the identity of a display, the head of a window, and what keeps
 //! a child over its parent.
 
-use winit::event_loop::{EventLoop, EventLoopBuilder};
+use t3dd_math::PAIR_PARTS;
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopBuilder};
 use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowAttributes};
 
+use super::no_window_menu;
+use crate::backend::WindowError;
 use crate::client::ChildRole;
 
 /// Whether this system puts a window without a frame where it is asked, over another window: what a
@@ -76,4 +79,18 @@ pub(super) fn maximized(window: &Window) -> bool {
 pub(super) fn document_edited(window: &Window, on: bool) {
     use winit::platform::macos::WindowExtMacOS as _;
     window.set_document_edited(on);
+}
+
+/// No menu of a window waits for the button here.
+pub(super) fn menu_on_release(_event_loop: &ActiveEventLoop) -> bool {
+    false
+}
+
+/// No menu of a window here.
+///
+/// # Errors
+///
+/// `window.menu_unavailable`, always.
+pub(super) fn window_menu(_window: &Window, _at_px: [f64; PAIR_PARTS]) -> Result<(), WindowError> {
+    Err(no_window_menu("this system has none"))
 }

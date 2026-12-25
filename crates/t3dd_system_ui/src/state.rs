@@ -6,15 +6,17 @@ use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use arc_swap::{ArcSwap, ArcSwapOption};
-use t3dd_base::{EngineError, Nanos};
-use t3dd_math::Rect;
+use t3dd_base::{EngineError, ErrorCode, Nanos};
+use t3dd_math::{PAIR_PARTS, Rect};
 use t3dd_platform::{
-    BandSource, ReservedBand, SystemButtonsRow, WindowClient, WindowHeader, WindowId,
-    WindowPartCell, WindowPartWriter,
+    BandSource, DrawnButton, HeaderSide, ReservedBand, SystemButtonsRow, WINDOW_BUTTONS,
+    WindowButton, WindowClient, WindowHeader, WindowId, WindowPart, WindowPartCell,
+    WindowPartWriter,
 };
 
 use crate::alert::AlertShared;
 use crate::codes;
+use crate::desktop::{DesktopChoices, DesktopShared};
 use crate::file_dialog::FileDialogShared;
 use crate::notification::NotificationShared;
 use crate::popup::PopupShared;
@@ -72,13 +74,59 @@ impl FullScreenBar {
     }
 }
 
-/// The buttons of the system of one window, as the main thread last left them.
+/// The buttons of a window the interface draws, as the main thread last left them: where each is, and
+/// how to draw it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct DrawnButtons {
+    /// The buttons, from left to right.
+    pub buttons: [Option<DrawnButton>; WINDOW_BUTTONS],
+    /// The one under the pointer.
+    pub hovered: Option<WindowButton>,
+    /// The one that went down and did not come up yet: drawn pressed while it is under the pointer.
+    pub pressed: Option<WindowButton>,
+    /// Whether the window has the focus; without it, the buttons are drawn muted.
+    pub focused: bool,
+    /// Whether the button that maximises gives the window back instead: maximised, or in full screen.
+    pub restores: bool,
+    /// Whether the person prefers a dark interface; `None` where the desktop does not say.
+    pub dark: Option<bool>,
+}
+
+impl DrawnButtons {
+    /// The button under `at_pt`.
+    pub fn button_at(&self, at_pt: [f64; PAIR_PARTS]) -> Option<WindowButton> {
+        let [x, y] = at_pt;
+        let mut buttons = self.buttons.iter().flatten();
+        buttons
+            .find(|one| {
+                let rect = one.rect_pt;
+                x >= rect.left && x < rect.right() && y >= rect.top && y < rect.top + rect.height
+            })
+            .map(|one| one.button)
+    }
+
+    /// The rectangle the header keeps free on `side`.
+    pub fn group(&self, side: HeaderSide) -> Option<Rect> {
+        t3dd_platform::side_group(&self.buttons, side)
+    }
+
+    /// The rectangle of all of them, when they are on one side.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn whole_group(&self) -> Option<Rect> {
+        match [HeaderSide::Left, HeaderSide::Right].map(|side| self.group(side)) {
+            [Some(whole), None] | [None, Some(whole)] => Some(whole),
+            _ => None,
+        }
+    }
+}
+
+/// The buttons of one window, as the main thread last left them.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct SystemButtonsState {
     /// Where they are.
     pub place: ButtonsPlace,
     /// The rectangle of the three on the row, in points from the window's top-left corner; absent
-    /// when they are not on it.
+    /// when they are not on it, or on both sides of it ([`DrawnButtons::group`]).
     pub rect_pt: Option<Rect>,
     /// The scale of the window: pixels to the point.
     pub scale: f64,
@@ -88,6 +136,8 @@ pub struct SystemButtonsState {
     pub bar: Option<FullScreenBar>,
     /// The band to keep free above the header; absent out of the full screen.
     pub top_band: Option<ReservedBand>,
+    /// The buttons to draw; absent where the system draws them, or there are none.
+    pub drawn: Option<DrawnButtons>,
 }
 
 impl SystemButtonsState {
@@ -155,6 +205,7 @@ pub(crate) struct Counts {
     pub(crate) exit_requests_kept: AtomicU64,
     pub(crate) exits_ignored: AtomicU64,
     pub(crate) exits_given_up: AtomicU64,
+    pub(crate) presses_refused: AtomicU64,
 }
 
 /// What the threads share of the headers.
@@ -166,6 +217,10 @@ pub(crate) struct Shared {
     pub(crate) counts: Counts,
     /// The module stops: the main thread gives back what it holds, then lets the line go.
     pub(crate) stopping: AtomicBool,
+    /// What the desktop chose, where the interface draws the buttons.
+    pub(crate) desktop: DesktopShared,
+    /// Why the system refused the last press a header gave it.
+    press_refused: ArcSwapOption<ErrorCode>,
 }
 
 impl Shared {
@@ -175,6 +230,8 @@ impl Shared {
             values: ArcSwap::from_pointee(values),
             counts: Counts::default(),
             stopping: AtomicBool::new(false),
+            desktop: DesktopShared::default(),
+            press_refused: ArcSwapOption::empty(),
         }
     }
 
@@ -227,6 +284,11 @@ impl Shared {
             .collect()
     }
 
+    /// Why the system refused the last press a header gave it; none, and it refused none.
+    pub(crate) fn press_refused(&self) -> Option<ErrorCode> {
+        self.press_refused.load().as_deref().copied()
+    }
+
     /// Whether close and zoom of `window` show their signs, in full screen.
     pub(crate) fn signs(&self, window: WindowId) -> bool {
         self.slot(window)
@@ -234,16 +296,9 @@ impl Shared {
     }
 }
 
-/// What the main thread writes.
+/// What the main thread writes where the buttons are the system's.
 #[cfg(any(target_os = "macos", test))]
 impl Shared {
-    /// Writes where the buttons of `window` are now.
-    pub(crate) fn say_state(&self, window: WindowId, said: SystemButtonsState) {
-        if let Some(slot) = self.slot(window) {
-            slot.state.store(Some(Arc::new(Of { window, said })));
-        }
-    }
-
     /// Writes where the exit from the full screen asked of `window` stands; none, and it ended.
     pub(crate) fn say_exit(&self, window: WindowId, said: Option<ExitAsked>) {
         if let Some(slot) = self.slot(window) {
@@ -259,6 +314,32 @@ impl Shared {
         }
     }
 
+    /// Whether the point `at_px` of `window` drags it.
+    pub(crate) fn drags(&self, window: WindowId, at_px: [f64; PAIR_PARTS]) -> bool {
+        self.part_at(window, at_px) == WindowPart::Drag
+    }
+}
+
+/// What the main thread writes where the interface draws the buttons.
+#[cfg(any(target_os = "linux", test))]
+impl Shared {
+    /// Counts a press of a header the system refused, by `code`.
+    pub(crate) fn say_press_refused(&self, code: ErrorCode) {
+        self.counts.presses_refused.fetch_add(1, Ordering::Relaxed);
+        self.press_refused.store(Some(Arc::new(code)));
+    }
+}
+
+/// What the main thread writes, whoever draws the buttons.
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+impl Shared {
+    /// Writes where the buttons of `window` are now.
+    pub(crate) fn say_state(&self, window: WindowId, said: SystemButtonsState) {
+        if let Some(slot) = self.slot(window) {
+            slot.state.store(Some(Arc::new(Of { window, said })));
+        }
+    }
+
     /// Forgets `window`, which closed.
     pub(crate) fn forget(&self, window: WindowId) {
         if let Some(slot) = self.slot(window) {
@@ -270,10 +351,10 @@ impl Shared {
         }
     }
 
-    /// Whether the point `at_px` of `window` drags it.
-    pub(crate) fn drags(&self, window: WindowId, at_px: [f64; t3dd_math::PAIR_PARTS]) -> bool {
+    /// The part of the header of `window` at `at_px`.
+    pub(crate) fn part_at(&self, window: WindowId, at_px: [f64; PAIR_PARTS]) -> WindowPart {
         self.parts(window)
-            .is_some_and(|parts| parts.part_at(at_px) == t3dd_platform::WindowPart::Drag)
+            .map_or(WindowPart::Content, |parts| parts.part_at(at_px))
     }
 }
 
@@ -291,9 +372,27 @@ pub struct SystemUi {
 }
 
 impl SystemUi {
-    /// Whether this system is served; the reason is always that its part is not written yet.
+    /// Whether this system is served, its alerts, its boxes of files and its surfaces comprised; the
+    /// reason is always that its part is not written yet.
     pub fn available(&self) -> bool {
         self.available
+    }
+
+    /// Whether a window may be created with `header: own`: its buttons are the system's, or the
+    /// interface draws them ([`SystemUi::draws_buttons`]).
+    pub fn header_available(&self) -> bool {
+        self.available || self.draws_buttons()
+    }
+
+    /// Whether the interface draws the buttons of a window whose header is ours, where
+    /// [`SystemButtonsState::drawn`] says.
+    pub fn draws_buttons(&self) -> bool {
+        cfg!(target_os = "linux")
+    }
+
+    /// What the desktop chose for its windows, where the interface draws their buttons.
+    pub fn desktop(&self) -> Arc<DesktopChoices> {
+        self.shared.desktop.choices()
     }
 
     /// Whether this service serves: no more once the module is switched off, whose next start gives
@@ -416,7 +515,7 @@ impl SystemUi {
 
     /// Whether the header of `window` is ours, on a system served.
     fn own(&self, window: WindowId) -> Result<(), EngineError> {
-        if !self.available {
+        if !self.header_available() {
             return Err(EngineError::new(
                 codes::UNAVAILABLE,
                 t3dd_base::message!("the header of the interface is not available on this system yet";

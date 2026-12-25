@@ -30,6 +30,7 @@ use crate::client::{
     LoopLink, PumpShared, Sizes, WindowChange, WindowClient, WindowMode, WindowPlace, WindowSpec,
 };
 use crate::display::{DisplayInfo, DisplayKey, DisplayReadOutcome, DisplaySource, DisplayTable};
+use crate::drawn_buttons::WindowEdge;
 use crate::event_line::WindowFrame;
 use crate::header::HeaderWindow;
 use crate::keepalive::WindowKeepAlive;
@@ -107,6 +108,10 @@ pub enum NativeOp {
     Destroyed(NativeWindowId),
     /// Dragged by the pointer.
     Dragged(NativeWindowId),
+    /// Resized by this edge with the pointer.
+    EdgeDragged(NativeWindowId, WindowEdge),
+    /// Its menu opened there.
+    MenuOpened(NativeWindowId, [f64; PAIR_PARTS]),
     /// The holders of the window as it was destroyed: the realisation's alone when every surface
     /// gave its hold back first.
     HeldAtDestruction(NativeWindowId, u32),
@@ -164,6 +169,9 @@ pub struct ReferenceNatives {
     places: Vec<Place>,
     /// The display the system gives every window, whatever its place, when set.
     pub gives_display: Option<DisplayKey>,
+    /// Whether the system has a menu of a window, and opens it as the button comes up.
+    pub has_menu: bool,
+    pub menu_on_release: bool,
 }
 
 /// Where a window of the reference realisation is, and its hold.
@@ -197,6 +205,10 @@ impl HeaderWindow for Place {
     fn display(&self) -> Option<DisplayKey> {
         None
     }
+
+    fn size_px(&self) -> Option<[u32; PAIR_PARTS]> {
+        Some(self.size_px)
+    }
 }
 
 impl ReferenceNatives {
@@ -211,6 +223,8 @@ impl ReferenceNatives {
             created_minimized: None,
             places: Vec::new(),
             gives_display: None,
+            has_menu: true,
+            menu_on_release: false,
         }
     }
 
@@ -348,6 +362,30 @@ impl NativeWindows for ReferenceNatives {
     fn drag(&mut self, id: NativeWindowId) -> Result<(), WindowError> {
         self.log.write(NativeOp::Dragged(id));
         Ok(())
+    }
+
+    fn drag_edge(&mut self, id: NativeWindowId, edge: WindowEdge) -> Result<(), WindowError> {
+        self.log.write(NativeOp::EdgeDragged(id, edge));
+        Ok(())
+    }
+
+    fn window_menu(
+        &mut self,
+        id: NativeWindowId,
+        at_px: [f64; PAIR_PARTS],
+    ) -> Result<(), WindowError> {
+        if !self.has_menu {
+            return Err(WindowError::new(
+                crate::codes::MENU_UNAVAILABLE,
+                t3dd_base::message!("the reference system has no menu of a window"),
+            ));
+        }
+        self.log.write(NativeOp::MenuOpened(id, at_px));
+        Ok(())
+    }
+
+    fn window_menu_on_release(&self) -> bool {
+        self.menu_on_release
     }
 
     fn displays(&mut self) -> &mut dyn DisplaySource {
@@ -648,8 +686,9 @@ mod tests {
         ChildRole, ChildWindow, PumpShared, WindowChange, WindowClient, WindowId, WindowMode,
         WindowPlace, WindowPlacement, WindowRaise, WindowSpec,
     };
-    use crate::cursor::CursorMode;
+    use crate::cursor::{CursorIcon, CursorMode};
     use crate::display::{DisplayInfo, DisplayKey};
+    use crate::drawn_buttons::WindowEdge;
     use crate::event_line::{EventLine, EventWindows, WindowFrame};
     use crate::header::{
         HeaderLine, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows, WindowHeader,
@@ -920,6 +959,9 @@ mod tests {
         moments: Vec<(WindowId, HeaderMoment)>,
         pointer: Option<[f64; 2]>,
         press: Option<HeaderPress>,
+        release: Option<HeaderPress>,
+        cursor: Option<CursorIcon>,
+        refused: Vec<(HeaderPress, &'static str)>,
         served: u32,
         leaves: bool,
         shows: bool,
@@ -940,6 +982,21 @@ mod tests {
         }
         fn pressed(&mut self, _: WindowId, _: &dyn HeaderWindow) -> HeaderPress {
             self.0.locked().press.unwrap_or(HeaderPress::Passed)
+        }
+        fn released(&mut self, _: WindowId, _: &dyn HeaderWindow) -> HeaderPress {
+            self.0.locked().release.unwrap_or(HeaderPress::Passed)
+        }
+        fn second_pressed(&mut self, _: WindowId, _: &dyn HeaderWindow) -> HeaderPress {
+            self.0.locked().press.unwrap_or(HeaderPress::Passed)
+        }
+        fn cursor(&self, _: WindowId) -> Option<CursorIcon> {
+            self.0.locked().cursor
+        }
+        fn refused(&mut self, _: WindowId, asked: HeaderPress, refusal: &WindowError) {
+            self.0
+                .locked()
+                .refused
+                .push((asked, refusal.code().as_str()));
         }
         fn leave_full_screen(&mut self, _: WindowId, _: &dyn HeaderWindow, _: Nanos) -> bool {
             self.0.locked().leaves
@@ -1070,6 +1127,128 @@ mod tests {
         assert!(press(&mut driven, HeaderPress::Minimize));
         let minimized = driven.client.window(own).map(|view| view.minimized);
         assert_eq!(minimized, Ok(true));
+    }
+
+    /// The operations of the window whose header is ours that `take` keeps, in order.
+    fn ops_of<T>(driven: &Driven, take: impl Fn(&NativeOp) -> Option<T>) -> Vec<T> {
+        driven
+            .log
+            .ops()
+            .iter()
+            .filter_map(|(op, _)| take(op))
+            .collect()
+    }
+
+    /// Fault posed: the release not told to the line, the button of close never closes.
+    #[test]
+    fn a_header_that_draws_its_buttons_closes_resizes_and_leaves_the_full_screen() {
+        let (mut driven, own, told) = with_headers();
+        let window = Driven::native(1);
+        told.locked().press = Some(HeaderPress::Resize(WindowEdge::SouthEast));
+        let mut host = RunningHost {
+            core: &mut driven.core,
+            end: &driven.end,
+        };
+        assert!(host.header_pressed(&mut driven.natives, window));
+        told.locked().release = Some(HeaderPress::Close);
+        host.header_released(&mut driven.natives, window);
+        // The program is asked, and may refuse: the window is there still.
+        assert_eq!(driven.end.asked.load(Ordering::Relaxed), 1);
+        assert!(driven.client.window(own).is_ok());
+        let edges = ops_of(&driven, |op| match op {
+            NativeOp::EdgeDragged(id, edge) => Some((*id, *edge)),
+            _ => None,
+        });
+        assert_eq!(edges, [(window, WindowEdge::SouthEast)]);
+        let full = WindowChange::Mode(WindowMode::Borderless { display: None });
+        assert!(driven.client.request_changes(own, &[full]).is_ok());
+        driven.turn();
+        told.locked().release = Some(HeaderPress::LeaveFullScreen);
+        let mut host = RunningHost {
+            core: &mut driven.core,
+            end: &driven.end,
+        };
+        host.header_released(&mut driven.natives, window);
+        let left = NativeOp::Changed(window, WindowChange::Mode(WindowMode::Windowed));
+        assert!(driven.log.ops().iter().any(|(op, _)| *op == left));
+    }
+
+    /// Down where the system takes it then, up where the window pressed holds the pointer until
+    /// then; a system without one is told to the line. Fault posed: the menu opened at once under
+    /// X11 → the second look is red.
+    #[test]
+    fn the_menu_of_a_window_opens_when_the_system_can_take_the_pointer() {
+        let (mut driven, _, told) = with_headers();
+        let window = Driven::native(1);
+        told.locked().press = Some(HeaderPress::WindowMenu);
+        let menus = |driven: &Driven| {
+            ops_of(driven, |op| match op {
+                NativeOp::MenuOpened(id, at) => Some((*id, *at)),
+                _ => None,
+            })
+        };
+        let mut second = |driven: &mut Driven, down| {
+            let mut host = RunningHost {
+                core: &mut driven.core,
+                end: &driven.end,
+            };
+            host.header_pointer(&mut driven.natives, window, Some([30.0, 12.0]));
+            host.header_second(&mut driven.natives, window, down)
+        };
+        assert!(second(&mut driven, true));
+        assert_eq!(menus(&driven), [(window, [30.0, 12.0])]);
+        assert!(
+            second(&mut driven, false),
+            "its release goes to no one either"
+        );
+        assert!(
+            !second(&mut driven, false),
+            "a release of another press does"
+        );
+        driven.natives.menu_on_release = true;
+        assert!(second(&mut driven, true));
+        assert_eq!(menus(&driven).len(), 1, "not while the button is held");
+        assert!(second(&mut driven, false));
+        assert_eq!(menus(&driven).len(), 2);
+        driven.natives.has_menu = false;
+        assert!(second(&mut driven, true));
+        assert!(second(&mut driven, false));
+        let refused = (HeaderPress::WindowMenu, "window.menu_unavailable");
+        assert_eq!(told.locked().refused, [refused]);
+    }
+
+    /// Fault posed: the icon asked meanwhile sent to the system → the cursor of the edge is lost.
+    #[test]
+    fn an_edge_holds_the_cursor_and_gives_back_the_one_asked() {
+        let (mut driven, own, told) = with_headers();
+        let window = Driven::native(1);
+        let icons = |driven: &Driven| {
+            ops_of(driven, |op| match op {
+                NativeOp::Changed(id, WindowChange::CursorIcon(icon)) if *id == window => {
+                    Some(*icon)
+                }
+                _ => None,
+            })
+        };
+        let mut over = |driven: &mut Driven, cursor| {
+            told.locked().cursor = cursor;
+            let mut host = RunningHost {
+                core: &mut driven.core,
+                end: &driven.end,
+            };
+            host.header_pointer(&mut driven.natives, window, Some([1.0, 1.0]));
+        };
+        over(&mut driven, None);
+        assert_eq!(icons(&driven), []);
+        over(&mut driven, Some(CursorIcon::NwseResize));
+        over(&mut driven, Some(CursorIcon::NwseResize));
+        assert_eq!(icons(&driven), [CursorIcon::NwseResize], "asked once");
+        let text = WindowChange::CursorIcon(CursorIcon::Text);
+        assert!(driven.client.request_changes(own, &[text]).is_ok());
+        driven.turn();
+        assert_eq!(icons(&driven).len(), 1, "the edge keeps it");
+        over(&mut driven, None);
+        assert_eq!(icons(&driven), [CursorIcon::NwseResize, CursorIcon::Text]);
     }
 
     #[test]

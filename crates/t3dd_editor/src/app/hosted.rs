@@ -25,7 +25,8 @@ use t3dd_platform::winit_backend::WinitBackend;
 use t3dd_platform::{
     DisplayKey, DisplaySource, HeaderMoment, HeaderWindow, LoopWaker, NativeCreated,
     NativeWindowId, NativeWindows, PlatformEvent, PumpHost, WindowBackend, WindowChange,
-    WindowError, WindowFrame, WindowKeepAlive, WindowMode, WindowModule, WindowPlace, WindowSpec,
+    WindowEdge, WindowError, WindowFrame, WindowKeepAlive, WindowMode, WindowModule, WindowPlace,
+    WindowSpec,
 };
 
 use super::{App, EngineWindow, JoinedHost, Wake, Woke};
@@ -207,6 +208,12 @@ impl PumpHost for Alone {
     }
 
     fn header_pressed(&mut self, _: &mut dyn NativeWindows, _: NativeWindowId) -> bool {
+        false
+    }
+
+    fn header_released(&mut self, _: &mut dyn NativeWindows, _: NativeWindowId) {}
+
+    fn header_second(&mut self, _: &mut dyn NativeWindows, _: NativeWindowId, _: bool) -> bool {
         false
     }
 
@@ -436,6 +443,37 @@ impl PumpHost for Hosted<'_> {
         taken
     }
 
+    fn header_released(&mut self, out: &mut dyn NativeWindows, window: NativeWindowId) {
+        if self.lent == Some(window) {
+            self.host.header_released(
+                &mut Lending {
+                    natives: out,
+                    app: &mut *self.app,
+                    lent: &mut self.lent,
+                },
+                window,
+            );
+        }
+    }
+
+    fn header_second(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        window: NativeWindowId,
+        down: bool,
+    ) -> bool {
+        self.lent == Some(window)
+            && self.host.header_second(
+                &mut Lending {
+                    natives: out,
+                    app: &mut *self.app,
+                    lent: &mut self.lent,
+                },
+                window,
+                down,
+            )
+    }
+
     fn displays_notified(&mut self) {
         self.host.displays_notified();
     }
@@ -620,6 +658,24 @@ impl NativeWindows for Lending<'_> {
     fn drag(&mut self, id: NativeWindowId) -> Result<(), WindowError> {
         let id = self.lent(id).ok_or_else(|| refused("this is not one"))?;
         self.natives.drag(id)
+    }
+
+    fn drag_edge(&mut self, id: NativeWindowId, edge: WindowEdge) -> Result<(), WindowError> {
+        let id = self.lent(id).ok_or_else(|| refused("this is not one"))?;
+        self.natives.drag_edge(id, edge)
+    }
+
+    fn window_menu(
+        &mut self,
+        id: NativeWindowId,
+        at_px: [f64; PAIR_PARTS],
+    ) -> Result<(), WindowError> {
+        let id = self.lent(id).ok_or_else(|| refused("this is not one"))?;
+        self.natives.window_menu(id, at_px)
+    }
+
+    fn window_menu_on_release(&self) -> bool {
+        self.natives.window_menu_on_release()
     }
 
     fn displays(&mut self) -> &mut dyn DisplaySource {

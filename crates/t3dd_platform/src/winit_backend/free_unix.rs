@@ -1,10 +1,17 @@
 //! What winit gives of the free systems of the Unix family (Linux, the BSD): the identity of a
 //! display, whether the session is Wayland or X11, and what keeps a child over its parent.
 
-use winit::event_loop::{EventLoop, EventLoopBuilder};
+use t3dd_math::PAIR_PARTS;
+use winit::dpi::PhysicalPosition;
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopBuilder};
 use winit::monitor::MonitorHandle;
+use winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use winit::window::{Window, WindowAttributes};
+use x11rb::connection::{Connection as _, RequestConnection as _};
+use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask};
 
+use super::{no_window_menu, system_refused};
+use crate::backend::WindowError;
 use crate::client::ChildRole;
 
 /// Whether this system puts a window without a frame where it is asked, over another window: what a
@@ -30,6 +37,80 @@ pub(super) const LEVEL_KEEPS_CHILDREN: bool = true;
 pub(super) fn identity(monitor: &MonitorHandle) -> Option<u64> {
     use winit::platform::x11::MonitorHandleExtX11 as _;
     Some(u64::from(monitor.native_id()))
+}
+
+/// The attributes of a window whose header is the interface's: no frame of the system, whose buttons
+/// the interface draws.
+pub(super) fn under_own_header(attributes: WindowAttributes) -> WindowAttributes {
+    attributes.with_decorations(false)
+}
+
+/// Whether the menu of a window opens as the button comes up: under X11, the window pressed holds the
+/// pointer until then.
+pub(super) fn menu_on_release(event_loop: &ActiveEventLoop) -> bool {
+    use winit::platform::wayland::ActiveEventLoopExtWayland as _;
+    !event_loop.is_wayland()
+}
+
+/// Opens the menu the manager of the windows has for `window`, at `at_px` of it. Under X11, winit has
+/// no call for it: it is asked of the manager by the message GTK made, where the manager lists it.
+///
+/// # Errors
+///
+/// `window.menu_unavailable`: the manager has none; `window.system_refused`.
+pub(super) fn window_menu(window: &Window, at_px: [f64; PAIR_PARTS]) -> Result<(), WindowError> {
+    let handle = window
+        .window_handle()
+        .map_err(|error| system_refused(&error))?;
+    let id = match handle.as_raw() {
+        RawWindowHandle::Xlib(xlib) => u32::try_from(xlib.window).ok(),
+        RawWindowHandle::Xcb(xcb) => Some(xcb.window.get()),
+        _ => {
+            // The compositor opens it at the last press; one without a menu ignores the request, and
+            // says so to winit alone.
+            window.show_window_menu(PhysicalPosition::new(at_px[0], at_px[1]));
+            return Ok(());
+        }
+    };
+    let id = id.ok_or_else(|| system_refused(&"the window has no number of X11"))?;
+    if x11_menu(id).map_err(|error| system_refused(&error))? {
+        Ok(())
+    } else {
+        Err(no_window_menu("the manager of the windows has none"))
+    }
+}
+
+/// Asks the menu of the window `window` where the pointer is, by a connection of its own, closed
+/// after: whether the manager of the windows has one.
+fn x11_menu(window: u32) -> Result<bool, Box<dyn core::error::Error>> {
+    /// Fixed (format): what the manager supports, and the message that asks the menu.
+    const SUPPORTED: &[u8] = b"_NET_SUPPORTED";
+    const MENU: &[u8] = b"_GTK_SHOW_WINDOW_MENU";
+    /// Fixed (format): the words of a message are of 32 bits.
+    const WORD_BITS: u8 = 32;
+    let (x11, _) = x11rb::connect(None)?;
+    let atoms = [SUPPORTED, MENU].map(|name| x11.intern_atom(false, name));
+    let [supported, menu] = atoms;
+    let (supported, menu) = (supported?.reply()?.atom, menu?.reply()?.atom);
+    let place = x11.query_pointer(window)?.reply()?;
+    let words = u32::try_from(x11.maximum_request_bytes())?;
+    let listed = x11
+        .get_property(false, place.root, supported, AtomEnum::ATOM, 0, words)?
+        .reply()?;
+    if !listed
+        .value32()
+        .is_some_and(|mut listed| listed.any(|atom| atom == menu))
+    {
+        return Ok(false);
+    }
+    // The first word is the pointer that asks: 0, the manager takes the main one.
+    let at = [place.root_x, place.root_y].map(|part| u32::try_from(part.max(0)));
+    let [x, y] = at;
+    let event = ClientMessageEvent::new(WORD_BITS, window, menu, [0, x?, y?, 0, 0]);
+    let managers = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+    x11.send_event(false, place.root, managers, event)?
+        .check()?;
+    Ok(true)
 }
 
 /// Whether the loop `event_loop` runs on Wayland rather than X11, read once.

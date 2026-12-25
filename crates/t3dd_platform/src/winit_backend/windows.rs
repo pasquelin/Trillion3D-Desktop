@@ -1,9 +1,11 @@
 //! What winit gives of Windows alone: the owner of a window, which the system keeps under it.
 
-use winit::event_loop::{EventLoop, EventLoopBuilder};
+use t3dd_math::PAIR_PARTS;
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopBuilder};
 use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowAttributes};
 
+use crate::backend::WindowError;
 use crate::client::ChildRole;
 
 /// Whether this system puts a window without a frame where it is asked, over another window: what a
@@ -62,3 +64,23 @@ pub(super) fn maximized(window: &Window) -> bool {
 
 /// No mark of a document not saved on a window of this system: its title says it.
 pub(super) fn document_edited(_window: &Window, _on: bool) {}
+
+/// The menu of a window opens as the button goes down.
+pub(super) fn menu_on_release(_event_loop: &ActiveEventLoop) -> bool {
+    false
+}
+
+/// Opens the menu of the system for `window`, at `at_px` of it.
+///
+/// # Errors
+///
+/// None here.
+pub(super) fn window_menu(window: &Window, at_px: [f64; PAIR_PARTS]) -> Result<(), WindowError> {
+    window.show_window_menu(winit::dpi::PhysicalPosition::new(at_px[0], at_px[1]));
+    Ok(())
+}
+
+/// The attributes of a window whose header is the interface's: no frame of the system.
+pub(super) fn under_own_header(attributes: WindowAttributes) -> WindowAttributes {
+    attributes.with_decorations(false)
+}

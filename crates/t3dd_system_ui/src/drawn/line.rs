@@ -1,0 +1,356 @@
+//! The line of the headers whose buttons the interface draws. It holds, for each window, which button
+//! is under the pointer and which is pressed, and asks of the loop what a press means: a button acts
+//! as it comes up over itself; an edge resizes and a drag part moves as the button goes down, for the
+//! manager of the windows takes the pointer from there.
+//!
+//! No call to a system here: the same line serves every system that leaves its buttons to us.
+
+use core::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use t3dd_base::{NanoDuration, Nanos};
+use t3dd_math::PAIR_PARTS;
+use t3dd_platform::{
+    CursorIcon, DrawnButtonSize, EdgeBand, HeaderLine, HeaderMoment, HeaderPress, HeaderWindow,
+    HeaderWindows, WindowButton, WindowEdge, WindowError, WindowId, WindowPart, edge_at,
+    placed_buttons,
+};
+
+use crate::settings::{HeaderDoubleClick, HeaderSecondClick, Values};
+use crate::state::{ButtonsPlace, DrawnButtons, Shared, SystemButtonsState};
+
+/// What tells the other threads that the buttons of a window changed.
+pub(crate) type Tell = Box<dyn Fn(WindowId)>;
+
+/// What starts the following of the desktop, at the first window served.
+pub(crate) type FollowDesktop = Box<dyn FnOnce()>;
+
+/// What gives the instant of a press.
+pub(crate) type Clock = Box<dyn Fn() -> Nanos>;
+
+/// One window served.
+struct Served {
+    id: WindowId,
+    pointer_px: Option<[f64; PAIR_PARTS]>,
+    /// The button that went down and did not come up yet.
+    pressed: Option<WindowButton>,
+    /// The edge under the pointer.
+    edge: Option<WindowEdge>,
+    /// The last press on a part that drags, while a second may follow: when, and where in points.
+    first_press: Option<(Nanos, [f64; PAIR_PARTS])>,
+    said: Option<SystemButtonsState>,
+}
+
+impl Served {
+    /// The buttons of `window` now.
+    fn buttons(
+        &self,
+        window: &dyn HeaderWindow,
+        shared: &Shared,
+        values: &Values,
+    ) -> SystemButtonsState {
+        let scale = window.scale();
+        let bare = SystemButtonsState {
+            place: ButtonsPlace::NoButtons,
+            scale,
+            ..SystemButtonsState::default()
+        };
+        let (Some(row), Some(size)) = (shared.row(self.id), window.size_px()) else {
+            return bare;
+        };
+        let desktop = shared.desktop.choices();
+        let sides = DrawnButtonSize {
+            button_pt: values.buttons.drawn_size_pt,
+            gap_pt: values.buttons.drawn_gap_pt,
+        };
+        let width_pt = f64::from(size[0]) / scale;
+        let mut drawn = DrawnButtons {
+            buttons: placed_buttons(&desktop.layout_used(values), &row, sides, width_pt),
+            hovered: None,
+            pressed: self.pressed,
+            focused: window.focused(),
+            restores: window.maximized() || window.full_screen(),
+            dark: desktop.dark,
+        };
+        drawn.hovered = self
+            .pointer_px
+            .and_then(|at| drawn.button_at(at.map(|part| part / scale)));
+        let place = match (drawn.buttons[0], window.full_screen()) {
+            (None, _) => return bare,
+            (Some(_), true) => ButtonsPlace::FullScreen,
+            (Some(_), false) => ButtonsPlace::Placed,
+        };
+        SystemButtonsState {
+            place,
+            rect_pt: drawn.whole_group(),
+            drawn: Some(drawn),
+            ..bare
+        }
+    }
+
+    /// The button under the pointer.
+    fn hovered(&self) -> Option<WindowButton> {
+        self.said?.drawn?.hovered
+    }
+
+    /// The part of the header under the pointer.
+    fn part(&self, shared: &Shared) -> WindowPart {
+        self.pointer_px
+            .map_or(WindowPart::Content, |at| shared.part_at(self.id, at))
+    }
+
+    /// The edge under the pointer: none over a button, nor where the window has no size of its own.
+    fn edge(&self, window: &dyn HeaderWindow, values: &Values) -> Option<WindowEdge> {
+        if self.hovered().is_some() || window.full_screen() || window.maximized() {
+            return None;
+        }
+        let scale = window.scale();
+        let points = |parts: [f64; PAIR_PARTS]| parts.map(|part| part / scale);
+        edge_at(
+            points(self.pointer_px?),
+            points(window.size_px()?.map(f64::from)),
+            EdgeBand {
+                border_pt: values.header.resize_border_pt,
+                corner_pt: values.header.resize_corner_pt,
+            },
+        )
+    }
+
+    /// Whether a press at `now`, on a part that drags, is the second of a double click.
+    fn second_press(&mut self, now: Nanos, scale: f64, values: &Values) -> bool {
+        let Some(at) = self.pointer_px.map(|at| at.map(|part| part / scale)) else {
+            return false;
+        };
+        let within = NanoDuration::from_millis(u64::from(values.header.double_click_ms));
+        let second = self.first_press.take().is_some_and(|(then, there)| {
+            now.0.saturating_sub(then.0) <= within.0
+                && (at[0] - there[0]).hypot(at[1] - there[1])
+                    <= values.header.double_click_distance_pt
+        });
+        if !second {
+            self.first_press = Some((now, at));
+        }
+        second
+    }
+}
+
+/// The line of the headers whose buttons are drawn.
+pub(crate) struct DrawnLine {
+    shared: Arc<Shared>,
+    tell: Tell,
+    follow_desktop: Option<FollowDesktop>,
+    clock: Clock,
+    windows: Vec<Served>,
+    ended: bool,
+}
+
+impl DrawnLine {
+    pub(crate) fn new(
+        shared: Arc<Shared>,
+        tell: Tell,
+        follow_desktop: FollowDesktop,
+        clock: Clock,
+    ) -> Self {
+        Self {
+            shared,
+            tell,
+            follow_desktop: Some(follow_desktop),
+            clock,
+            windows: Vec::new(),
+            ended: false,
+        }
+    }
+
+    /// Gives `act` the window `id`, then says what changed of its buttons.
+    fn with<R>(
+        &mut self,
+        id: WindowId,
+        window: &dyn HeaderWindow,
+        act: impl FnOnce(&mut Served, &Shared, &Values) -> R,
+    ) -> Option<R> {
+        let one = self.windows.iter_mut().find(|one| one.id == id)?;
+        let values = self.shared.values.load();
+        let done = act(one, &self.shared, &values);
+        look(one, window, &self.shared, &values, &self.tell);
+        Some(done)
+    }
+}
+
+/// Reads the buttons of `one` again, and says them to the other threads when they changed.
+fn look(
+    one: &mut Served,
+    window: &dyn HeaderWindow,
+    shared: &Shared,
+    values: &Values,
+    tell: &Tell,
+) {
+    let state = one.buttons(window, shared, values);
+    if one.said != Some(state) {
+        one.said = Some(state);
+        shared.say_state(one.id, state);
+        tell(one.id);
+    }
+    one.edge = one.edge(window, values);
+}
+
+impl HeaderLine for DrawnLine {
+    fn moment(
+        &mut self,
+        id: WindowId,
+        moment: HeaderMoment,
+        window: &dyn HeaderWindow,
+        _now: Nanos,
+    ) {
+        let _zone = t3dd_profiling::cpu_zone!("system_ui.header.moment");
+        match moment {
+            HeaderMoment::Opened if !self.windows.iter().any(|one| one.id == id) => {
+                if let Some(follow) = self.follow_desktop.take() {
+                    follow();
+                }
+                self.windows.push(Served {
+                    id,
+                    pointer_px: None,
+                    pressed: None,
+                    edge: None,
+                    first_press: None,
+                    said: None,
+                });
+            }
+            HeaderMoment::Closing => {
+                self.windows.retain(|one| one.id != id);
+                self.shared.forget(id);
+                return;
+            }
+            _ => {}
+        }
+        self.with(id, window, |one, _, _| {
+            if moment == HeaderMoment::FocusLost {
+                one.pressed = None;
+                one.first_press = None;
+            }
+        });
+    }
+
+    fn pointer(
+        &mut self,
+        id: WindowId,
+        at_px: Option<[f64; PAIR_PARTS]>,
+        window: &dyn HeaderWindow,
+    ) {
+        self.with(id, window, |one, _, _| one.pointer_px = at_px);
+    }
+
+    fn pressed(&mut self, id: WindowId, window: &dyn HeaderWindow) -> HeaderPress {
+        let now = (self.clock)();
+        self.with(id, window, |one, shared, values| {
+            one.pressed = one.hovered();
+            if one.pressed.is_some() {
+                return HeaderPress::Taken;
+            }
+            if let Some(edge) = one.edge {
+                return HeaderPress::Resize(edge);
+            }
+            match one.part(shared) {
+                WindowPart::Content => HeaderPress::Passed,
+                WindowPart::WindowMenu => HeaderPress::WindowMenu,
+                // Its place and its size are the screen's.
+                WindowPart::Drag if window.full_screen() => HeaderPress::Taken,
+                WindowPart::Drag => {
+                    if !one.second_press(now, window.scale(), values) {
+                        return HeaderPress::Drag;
+                    }
+                    match shared.desktop.choices().double_click_used(values) {
+                        HeaderDoubleClick::System | HeaderDoubleClick::Maximize => {
+                            HeaderPress::ToggleMaximized
+                        }
+                        HeaderDoubleClick::Minimize => HeaderPress::Minimize,
+                        HeaderDoubleClick::None => HeaderPress::Drag,
+                    }
+                }
+            }
+        })
+        .unwrap_or(HeaderPress::Passed)
+    }
+
+    fn released(&mut self, id: WindowId, window: &dyn HeaderWindow) -> HeaderPress {
+        self.with(id, window, |one, _, _| {
+            let pressed = one.pressed.take();
+            if pressed.is_none() || pressed != one.hovered() {
+                return HeaderPress::Taken;
+            }
+            match pressed {
+                Some(WindowButton::Close) => HeaderPress::Close,
+                Some(WindowButton::Minimize) => {
+                    // The window goes from under the pointer, which nothing may tell.
+                    one.pointer_px = None;
+                    HeaderPress::Minimize
+                }
+                Some(WindowButton::Maximize) if window.full_screen() => {
+                    HeaderPress::LeaveFullScreen
+                }
+                Some(WindowButton::Maximize) => HeaderPress::ToggleMaximized,
+                None => HeaderPress::Taken,
+            }
+        })
+        .unwrap_or(HeaderPress::Passed)
+    }
+
+    fn second_pressed(&mut self, id: WindowId, window: &dyn HeaderWindow) -> HeaderPress {
+        self.with(id, window, |one, shared, values| {
+            if one.hovered().is_some() {
+                return HeaderPress::Taken;
+            }
+            match (
+                one.part(shared),
+                shared.desktop.choices().second_click_used(values),
+            ) {
+                (WindowPart::Content, _) => HeaderPress::Passed,
+                (_, HeaderSecondClick::None) => HeaderPress::Taken,
+                (_, HeaderSecondClick::System | HeaderSecondClick::WindowMenu) => {
+                    HeaderPress::WindowMenu
+                }
+            }
+        })
+        .unwrap_or(HeaderPress::Passed)
+    }
+
+    fn cursor(&self, id: WindowId) -> Option<CursorIcon> {
+        let one = self.windows.iter().find(|one| one.id == id)?;
+        one.edge.map(WindowEdge::cursor)
+    }
+
+    fn refused(&mut self, _id: WindowId, _asked: HeaderPress, refusal: &WindowError) {
+        self.shared.say_press_refused(refusal.code());
+    }
+
+    fn leave_full_screen(&mut self, _: WindowId, _: &dyn HeaderWindow, _: Nanos) -> bool {
+        false
+    }
+
+    fn show_raised(&mut self, _: WindowId, _: &dyn HeaderWindow) -> bool {
+        false
+    }
+
+    fn serve(&mut self, windows: &mut dyn HeaderWindows, _now: Nanos) {
+        let _zone = t3dd_profiling::cpu_zone!("system_ui.header.serve");
+        if self.shared.stopping.load(Ordering::Acquire) {
+            self.windows.clear();
+            self.ended = true;
+            return;
+        }
+        let values = self.shared.values.load();
+        for one in &mut self.windows {
+            if let Some(window) = windows.window(one.id) {
+                look(one, window, &self.shared, &values, &self.tell);
+            }
+        }
+    }
+
+    fn due(&self) -> Option<Nanos> {
+        None
+    }
+
+    fn ended(&self) -> bool {
+        self.ended
+    }
+}

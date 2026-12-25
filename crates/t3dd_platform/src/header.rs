@@ -19,9 +19,11 @@ use raw_window_handle::WindowHandle;
 use t3dd_base::Nanos;
 use t3dd_math::{PAIR_PARTS, Rect};
 
-use crate::backend::PlatformEvent;
+use crate::backend::{PlatformEvent, WindowError};
 use crate::client::WindowId;
+use crate::cursor::CursorIcon;
 use crate::display::DisplayKey;
+use crate::drawn_buttons::WindowEdge;
 use crate::event_line::WindowFrame;
 
 /// Who draws the header of a window.
@@ -31,7 +33,7 @@ pub enum WindowHeader {
     #[default]
     System,
     /// The interface, the content of the window going up to its top; the buttons stay the
-    /// system's.
+    /// system's where it draws some without its title bar, and are the interface's elsewhere.
     Own,
 }
 
@@ -72,6 +74,10 @@ pub enum WindowPart {
     Content,
     /// The window is dragged by it.
     Drag,
+    /// It opens the menu of the window (the icon of the program, in a header that shows one). Served
+    /// where the system has such a menu and leaves its buttons to the interface; the interface's own
+    /// elsewhere.
+    WindowMenu,
 }
 
 impl WindowPart {
@@ -80,6 +86,7 @@ impl WindowPart {
         match self {
             Self::Content => "content",
             Self::Drag => "drag",
+            Self::WindowMenu => "window_menu",
         }
     }
 }
@@ -207,6 +214,14 @@ pub trait HeaderWindow {
     fn maximized(&self) -> bool;
     /// The display it is on.
     fn display(&self) -> Option<DisplayKey>;
+    /// The size of its content, in pixels; `None` where it is not read.
+    fn size_px(&self) -> Option<[u32; PAIR_PARTS]> {
+        None
+    }
+    /// Whether it has the focus.
+    fn focused(&self) -> bool {
+        true
+    }
 }
 
 /// The windows whose header is ours, lent to a line at a batch of requests.
@@ -254,6 +269,14 @@ pub enum HeaderPress {
     ToggleMaximized,
     /// The window is minimised.
     Minimize,
+    /// The system resizes the window by this edge with the pointer.
+    Resize(WindowEdge),
+    /// The window is asked to close, as by the button of the system: the program may refuse.
+    Close,
+    /// The menu of the window opens where the pointer is.
+    WindowMenu,
+    /// The window leaves the full screen.
+    LeaveFullScreen,
 }
 
 /// What serves the headers of the interface, called on the main thread; every call returns without
@@ -279,6 +302,21 @@ pub trait HeaderLine {
     );
     /// The main button went down where the pointer was last said.
     fn pressed(&mut self, id: WindowId, window: &dyn HeaderWindow) -> HeaderPress;
+    /// The main button came up, whose press the header took, where the pointer was last said.
+    fn released(&mut self, _id: WindowId, _window: &dyn HeaderWindow) -> HeaderPress {
+        HeaderPress::Passed
+    }
+    /// The second button went down where the pointer was last said.
+    fn second_pressed(&mut self, _id: WindowId, _window: &dyn HeaderWindow) -> HeaderPress {
+        HeaderPress::Passed
+    }
+    /// The cursor the header wants where the pointer was last said; none, and it is the one the
+    /// interface asked.
+    fn cursor(&self, _id: WindowId) -> Option<CursorIcon> {
+        None
+    }
+    /// What the header asked of a press was refused by the system.
+    fn refused(&mut self, _id: WindowId, _asked: HeaderPress, _refusal: &WindowError) {}
     /// The exit from the full screen is asked by a request: whether the line sees to it itself;
     /// `false` leaves it to the system layer, which keeps the last mode asked during an exit.
     fn leave_full_screen(&mut self, id: WindowId, window: &dyn HeaderWindow, now: Nanos) -> bool;
