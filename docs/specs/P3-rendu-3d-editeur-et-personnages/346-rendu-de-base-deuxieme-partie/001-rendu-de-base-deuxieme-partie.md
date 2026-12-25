@@ -126,8 +126,5 @@ Les autres ont une issue :
 - Sous une API qui garde la disposition des images (Vulkan, Direct3D 12) : une passe qui lit l'image d'une vue
   éteinte part d'une disposition fausse (`t3dd_render_graph`, `compile/cuts.rs`, #153). Metal n'est pas touché. Le
   rendu l'évite dans ses passes ; la passe finale de `present` le demandera au graphe.
-
-Une promesse de la partie 008 n'a pas encore d'issue :
-
 - `render.cull.visible_capacity` devait se régler aussi pour une vue seule. Le lot ne l'a pas fait : le réglage
-  vaut pour toutes les vues.
+  vaut pour toutes les vues (#387).
