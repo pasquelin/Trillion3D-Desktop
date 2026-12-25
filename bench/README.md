@@ -32,6 +32,7 @@ préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a v
 | `editeur-au-repos` (banc de l'éditeur : C-5, l'éditeur au repos en plein écran, lot `editeur-vitesse`) | `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` | écrit, pas encore mesuré (`resultats/P3b/editeur-au-repos.json` à venir) |
 | `editeur-interface-locale` (banc de l'éditeur : le coût d'un changement local, C-6 et T-LAT-2 en plein écran, lot `editeur-vitesse`) | `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` | écrit, pas encore mesuré (`resultats/P3b/editeur-interface-locale.json` à venir) |
 | `prep-shaders-metal` (banc préparatoire B-GPU-8 : les chaînes de Slang vers Metal dont l'outil est admis, lot `bench-prep-shaders-metal`) | spec des shaders et des pipelines (P3) | écrit, pas encore mesuré (`resultats/P3/prep-shaders-metal.json` à venir) |
+| `prep-boutons-windows` (banc préparatoire : le retard des vrais boutons de Windows dans notre en-tête, sous Windows seulement) | spec 403 | comparé sur GitHub, chiffres dans sa fiche ; pas encore mesuré sur une vraie machine (`resultats/P2/prep-boutons-windows.json` à venir) |
 | `shaders-chaines-metal` (banc du moteur, pas préparatoire : la vitesse sur la carte des chaînes de Slang vers Metal, puis le choix, lot `shader-build-L1`) | spec 332 | écrit, pas encore mesuré (`resultats/P3/shaders-chaines-metal.json` à venir) |
 
 Quatre bibliothèques les servent, sans rien mesurer : `shared/`, la partie « machine » de tout

@@ -104,7 +104,7 @@ L'essai `window_header` a ouvert deux vraies fenêtres, une fois, sous macOS. Il
 
 ## Rapport
 
-**La part macOS est faite. Les parts Windows et Linux ne sont pas faites** : leurs questions ont une réponse depuis le 2026-12-24. Windows attend la mesure du retard. Là, le service répond « non disponible » et une fenêtre `own` est refusée par son nom.
+**La part macOS est faite. Les parts Windows et Linux ne sont pas faites** : leurs questions ont une réponse depuis le 2026-12-24. Windows attend la mesure du retard sur une vraie machine (voir plus bas). Là, le service répond « non disponible » et une fenêtre `own` est refusée par son nom.
 
 | Critère de fin | Résultat (macOS) |
 |----------------|------------------|
@@ -124,3 +124,30 @@ La relecture complète a fait trois tours. Elle a corrigé surtout :
 - les états de la partie 16.17 qui manquaient à `system_ui.status`, et l'événement d'abandon.
 
 **Reste** : les parts Windows et Linux ; l'emploi par l'éditeur (spec 357).
+
+### Part Windows : la mesure du retard des vrais boutons (2026-12-25)
+
+**Quand Windows assemble les fenêtres, les vrais boutons n'ajoutent aucun retard mesurable : +0,01 ms, pour un bruit de 0,98 ms.** Une image dure 15,6 ms sur la machine de l'essai. La fiche `bench/prep-boutons-windows/README.md` porte le tableau complet, la commande et les limites.
+
+| Forme, comparée à la même fenêtre sans boutons | Fenêtre de 960 × 600 | Fenêtre qui couvre l'écran |
+|---|---:|---:|
+| Vrais boutons de Windows | +0,01 ms | +0,04 ms |
+| Boutons dessinés par nous | +0,08 ms | -0,16 ms |
+
+Tous ces écarts sont dans le bruit. L'essai vient d'une machine de GitHub, sans vraie carte ni vrai écran.
+
+**Prouvé** :
+
+- Windows dessine ses trois boutons dans notre en-tête, à travers un trou transparent de l'image. Une photo de l'écran le montre.
+- Il faut pour cela une image posée par DirectComposition, à alpha prémultiplié.
+- Ce chemin n'ajoute pas une image d'attente quand DWM, l'assembleur de Windows, compose l'écran.
+
+**Pas prouvé** : le cas où la carte affiche la fenêtre sans passer par DWM. Une fenêtre opaque peut le faire si elle couvre l'écran, ou si la carte offre un plan matériel. Aucune page de Microsoft lue ne dit si une image transparente le peut aussi. Si elle ne le peut pas, la perte serait d'une image environ : 16,7 ms à 60 Hz, 6,9 ms à 144 Hz. C'est un calcul, pas une mesure.
+
+**Reste dû avant le code de la part Windows** : lance le banc sur une vraie machine Windows. La marche est dans sa fiche. Si le retard est réel, la question 12 revient au mainteneur avec le chiffre.
+
+**À savoir pour la part Windows** :
+
+- Windows choisit la taille de ses boutons : 146 × 30 pixels pour les trois, dans un en-tête de 40 pixels.
+- Leur fond est à la couleur de Windows, blanc pendant l'essai. `DWMWA_CAPTION_COLOR` la change depuis Windows 11 (build 22000) ; cet effet n'est pas essayé.
+- Le menu d'ancrage de Windows 11 s'obtient aussi avec des boutons dessinés par nous, par `HTMAXBUTTON`.
