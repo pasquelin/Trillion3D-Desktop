@@ -5,8 +5,8 @@ use bytemuck::{Pod, Zeroable};
 
 // The hash of the manifest and of the sources of the structures, then that of this text,
 // its line left out.
-// SOURCE_HASH: b14e5ef0b15aaf20ecdb981386bc0ebb9cc14beb43a520af23a2004e1458ab32
-// GENERATED_HASH: ba24f69b87f5f77fdf61593244ef5bdba8bb3e3f88e468fdd134d8b58da06576
+// SOURCE_HASH: 1a0f80c23865bd0802fc7f2d6d878abc36a49e2849e3961d0e1303fabeceaa9b
+// GENERATED_HASH: b0745739c65aa0e53a7ae86086cc3683e444ac265f64766fcaf3ead9bca9fefc
 
 /// Fixed (format): a length the shaders give a field.
 const LENGTH_2: usize = 2;
