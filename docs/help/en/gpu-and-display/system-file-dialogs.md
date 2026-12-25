@@ -68,8 +68,8 @@ of another. It asks `zenity` when the portal shows none. The box is attached to 
 under Wayland; under Wayland, that of `zenity` stands alone. `system_ui.status` says the way of the last
 box in `file_dialog_way`: `portal` or `zenity`.
 
-The engine looks once, as the module starts, whether the desktop has a portal or `zenity`; it starts none
-of them. `system_ui.status` says `blocked` in `file_dialog` when there is neither, and why in
+The engine looks as the module starts, and again after each box refused, whether the desktop has a portal
+or `zenity`; it starts none of them. `system_ui.status` says `blocked` in `file_dialog` when there is neither, and why in
 `file_dialog_reason`.
 
 | `reason` | Meaning | What to do |
@@ -143,7 +143,7 @@ apart. Two more serve Linux; the next box takes them.
 ## Cost
 
 Nothing at rest: no thread, no timer, no allocation. A turn of the main thread reads one flag.
-Under Linux, a short thread looks at the desktop as the module starts, then ends; a box open has one
+Under Linux, a short thread looks at the desktop as the module starts and after each box refused, then ends; a box open has one
 thread, asleep until the answer.
 
 ## The test that shows boxes

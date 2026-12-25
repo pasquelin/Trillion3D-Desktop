@@ -21,7 +21,7 @@ pub trait HeldWindow: HasWindowHandle + HasDisplayHandle + Send + Sync {}
 impl<T: HasWindowHandle + HasDisplayHandle + Send + Sync> HeldWindow for T {}
 
 /// The shared hold of one native window: cloned by the surface made on it, dropped by the surface
-/// as it ends, on the main thread where the system asks it; cloned under Linux by the thread of a box of
+/// as it ends, on the main thread where the system asks it; cloned under Linux for the thread of a box of
 /// files too, which drops it itself.
 #[derive(Clone)]
 pub struct WindowKeepAlive {
