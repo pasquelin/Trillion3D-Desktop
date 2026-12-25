@@ -14,6 +14,10 @@ const THOUSANDTH: &str = "thousandth";
 /// The two cases that say what a test of the meshlets gives.
 const WITHOUT_CONE: &str = "largest_without_cone";
 const WITHOUT_SIZE_TEST: &str = "largest_without_size_test";
+/// The settings of the engine a case changes, under `render.cull`: written in the project of the case,
+/// a shipped game taking none of them from its command line.
+pub const CONE: &str = "backface_cone";
+pub const SIZE_TEST: &str = "small_meshlets";
 /// Fixed (math): the nanoseconds of a microsecond.
 const NANOS_PER_MICRO: f64 = 1e3;
 
@@ -72,8 +76,8 @@ impl Case {
         if !self.several_views {
             params[fields::VIEWS] = json!(1);
         }
-        params[fields::CONE] = json!(self.cone);
-        params[fields::SIZE_TEST] = json!(self.size_test);
+        params[CONE] = json!(self.cone);
+        params[SIZE_TEST] = json!(self.size_test);
         params
     }
 }
@@ -194,11 +198,8 @@ mod tests {
             (json!(1), json!(8))
         );
         for (rank, case) in CASES.iter().enumerate() {
-            assert_eq!(of(rank, fields::CONE), json!(case.name != WITHOUT_CONE));
-            assert_eq!(
-                of(rank, fields::SIZE_TEST),
-                json!(case.name != WITHOUT_SIZE_TEST)
-            );
+            assert_eq!(of(rank, CONE), json!(case.name != WITHOUT_CONE));
+            assert_eq!(of(rank, SIZE_TEST), json!(case.name != WITHOUT_SIZE_TEST));
         }
     }
 

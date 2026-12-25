@@ -2,7 +2,6 @@
 //! makes the scene, opens its views on an output no window shows, waits for the first whole image,
 //! then counts the images.
 
-use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -63,27 +62,10 @@ struct Asked {
     warmup: Duration,
     measure: Duration,
     limit: Duration,
-    /// The arguments of the engine.
-    arguments: Vec<String>,
 }
 
 impl Asked {
     fn read(reader: &ParamsReader<'_>) -> Result<Self, String> {
-        let setting = |name: &str, field: &str| -> Result<Vec<String>, String> {
-            Ok(vec![
-                "--set".to_owned(),
-                format!("{name}={}", reader.flag(field)?),
-            ])
-        };
-        let project = reader.text(fields::PROJECT)?;
-        if !Path::new(project).is_dir() {
-            return Err(format!("no project at {project}"));
-        }
-        let arguments = ["--project".to_owned(), project.to_owned()]
-            .into_iter()
-            .chain(setting("render.cull.backface_cone", fields::CONE)?)
-            .chain(setting("render.cull.small_meshlets", fields::SIZE_TEST)?)
-            .collect();
         Ok(Self {
             objects: reader.whole_u32(fields::OBJECTS)?,
             meshes: reader.whole_u32(fields::MESHES)?.max(1),
@@ -95,7 +77,6 @@ impl Asked {
             warmup: reader.millis(fields::WARMUP_MS)?,
             measure: reader.millis(fields::MEASURE_MS)?,
             limit: reader.millis(fields::WAIT_LIMIT_MS)?,
-            arguments,
         })
     }
 }
@@ -107,13 +88,13 @@ static ANSWER: Mutex<Option<Result<Value, String>>> = Mutex::new(None);
 /// One launch: the engine runs until the module stops it.
 pub fn run(reader: &ParamsReader<'_>, allocator: AllocatorChoice) -> Result<Value, String> {
     let asked = Asked::read(reader)?;
-    let arguments = asked.arguments.clone();
     ASKED
         .set(asked)
         .map_err(|_| "one launch measures one case".to_owned())?;
     let _status = EngineBuilder::new(HostKind::Game, HostProfile::ShippedGame)
         .modules(MODULES, NO_MODULES, MARK)
-        .arguments(arguments)
+        // None: a shipped game takes its project from its working folder, which the command gives.
+        .arguments(Vec::<String>::new())
         .allocator(allocator)
         .run_to_exit();
     ANSWER

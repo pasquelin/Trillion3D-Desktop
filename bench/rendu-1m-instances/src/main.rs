@@ -35,7 +35,12 @@ const RECORDED_PACKAGES: [&str; 1] = ["serde_json"];
 const TIMED_BUILD: TimedProgram<'static> =
     bench_runner::timed_program!("timed", &RECORDED_PACKAGES);
 
-/// The folder of the project the engine opens, in the raw folder of the run.
+/// Fixed (measure): `render_graph.trial.lost_images` of each project, the most it takes. While the
+/// scene arrives, the upload ring may stay full for several images in a row, and the graph
+/// would give the new passes up. The measure begins once an image held the whole scene.
+const LOADING_LOST_IMAGES: u32 = 60;
+
+/// The folder of the projects the engine opens, one a case, in the raw folder of the run.
 const PROJECT_FOLDER: &str = "project";
 
 #[derive(Default)]
@@ -66,24 +71,33 @@ fn not_measured_here() -> Vec<Value> {
     ]
 }
 
-/// Writes the project the engine opens under `raw`: the shaders of `packages`, a device without a
-/// window. Its folder.
-fn write_project(raw: &Path, packages: &Path) -> Result<PathBuf, Stop> {
+/// Writes under `raw` the project of the case `name`, launched with `params`: the shaders of
+/// `packages`, a device without a window, the tests of the meshlets the case asks. Its folder.
+fn write_project(
+    raw: &Path,
+    packages: &Path,
+    (name, params): (&str, &Value),
+) -> Result<PathBuf, Stop> {
     let failed = |error: std::io::Error| Stop::Failed(format!("the project of the scene: {error}"));
-    let project = raw.join(PROJECT_FOLDER);
+    let project = raw.join(PROJECT_FOLDER).join(name);
     let folder = project.join("settings");
     std::fs::create_dir_all(&folder).map_err(failed)?;
-    std::fs::write(folder.join("project.toml"), project_text(packages)).map_err(failed)?;
+    std::fs::write(folder.join("project.toml"), project_text(packages, params)).map_err(failed)?;
     Ok(project)
 }
 
-/// The settings of the project whose shaders are in `packages`.
-fn project_text(packages: &Path) -> String {
+/// The settings of the project whose shaders are in `packages`, for a case of `params`.
+fn project_text(packages: &Path, params: &Value) -> String {
     // A string of JSON is a string of TOML.
     let packages = json!(packages.to_string_lossy());
     format!(
         "format = \"t3dd.settings.v1\"\n\n[values]\n\"gpu.headless\" = \"offscreen\"\n\
-         \"shader.package.dir\" = {packages}\n"
+         \"shader.package.dir\" = {packages}\n\
+         \"render_graph.trial.lost_images\" = {LOADING_LOST_IMAGES}\n\
+         \"render.cull.backface_cone\" = {}\n\
+         \"render.cull.small_meshlets\" = {}\n",
+        params[cases::CONE],
+        params[cases::SIZE_TEST],
     )
 }
 
@@ -105,19 +119,22 @@ impl Bench for MillionInstances {
 
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let settings = bench_runner::read_before(&self.settings, bench_runner::THE_SETTINGS)?;
-        let project = write_project(&context.raw, &settings::packages(&context.root))?;
+        let packages = settings::packages(&context.root);
         let mut order = SplitMix64::new(settings[settings::SEED].as_u64().unwrap_or_default());
         let mut turns: Vec<usize> = (0..cases::CASES.len()).collect();
         let mut runs = vec![Vec::new(); turns.len()];
         for _ in 0..settings[settings::RUNS].as_u64().unwrap_or_default() {
             order.shuffle(&mut turns);
             for &rank in &turns {
-                let mut params = cases::CASES[rank].params(settings);
-                // A path of this machine: given to the program, never written in the result.
-                params[fields::PROJECT] = json!(project);
+                let case = &cases::CASES[rank];
+                let params = case.params(settings);
+                let project = write_project(&context.raw, &packages, (case.name, &params))?;
                 let mut command =
                     std::process::Command::new(TIMED_BUILD.program_path(&context.root));
-                command.args([bench_runner::PARAMS, &params.to_string()]);
+                // A shipped game opens the project of its working folder, and refuses one as an argument.
+                command
+                    .args([bench_runner::PARAMS, &params.to_string()])
+                    .current_dir(project);
                 let before = context.machine.conditions();
                 let read = bench_runner::printed_json(TIMED_BUILD.program, &mut command)?;
                 let after = context.machine.conditions();
@@ -166,12 +183,19 @@ mod tests {
         );
     }
 
-    /// The project names the shaders by a text TOML reads, and opens a device without a window.
-    /// Fault: a quote of the path that ends the text, a scene without a card.
+    /// The project names the shaders by a text TOML reads, opens a device without a window, and has the
+    /// tests of its case. Faults: a quote of the path that ends the text; a scene without a card; the
+    /// cone given for the size.
     #[test]
     fn the_project_names_the_shaders() {
-        let text = project_text(Path::new("a \"b\"/release"));
+        let text = project_text(
+            Path::new("a \"b\"/release"),
+            &json!({ cases::CONE: false, cases::SIZE_TEST: true }),
+        );
         assert!(text.contains("\"shader.package.dir\" = \"a \\\"b\\\"/release\"\n"));
         assert!(text.contains("\"gpu.headless\" = \"offscreen\"\n"));
+        assert!(text.contains("\"render_graph.trial.lost_images\" = 60\n"));
+        assert!(text.contains("\"render.cull.backface_cone\" = false\n"));
+        assert!(text.contains("\"render.cull.small_meshlets\" = true\n"));
     }
 }

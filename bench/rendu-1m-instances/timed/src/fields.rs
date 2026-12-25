@@ -11,18 +11,12 @@ pub const VIEWS: &str = "views";
 pub const WIDTH: &str = "width";
 /// The setting: the height of the image, in pixels.
 pub const HEIGHT: &str = "height";
-/// The setting: `render.cull.backface_cone`.
-pub const CONE: &str = "backface_cone";
-/// The setting: `render.cull.small_meshlets`.
-pub const SIZE_TEST: &str = "small_meshlets";
 /// The setting: what is drawn before the measure, from the first whole image, in milliseconds.
 pub const WARMUP_MS: &str = "warmup_ms";
 /// The setting: how long the images are counted, in milliseconds.
 pub const MEASURE_MS: &str = "measure_ms";
 /// The setting: the most the whole scene is waited for, in milliseconds.
 pub const WAIT_LIMIT_MS: &str = "wait_limit_ms";
-/// The setting: the folder of the project the engine opens.
-pub const PROJECT: &str = "project";
 
 /// The field: the images a second, over the whole measure.
 pub const FPS_MEAN: &str = "fps_mean";

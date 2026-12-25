@@ -9,7 +9,7 @@
 | **Durée** | 25 minutes estimées, jamais mesurées : compilation, puis 21 lancements d'environ 45 secondes |
 
 - Spec : [Rendu de la scène](../../docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/009-plan-de-tests-et-de-mesures.md), ligne C-S1.
-- État : écrit, compilé par GitHub, jamais lancé.
+- État : écrit, compilé par GitHub, essai court passé. Mesure complète à faire, sur un Mac au repos.
 
 ## Lancer
 
@@ -81,7 +81,9 @@ Le moteur tourne avec ses valeurs par défaut, sauf celles-ci :
 | Réglage | Valeur du banc | Défaut | Pourquoi |
 |---------|----------------|--------|----------|
 | `gpu.headless` | `offscreen` | `none` dans un jeu livré | le banc n'ouvre aucune fenêtre |
+| `render_graph.trial.lost_images` | 60 | 2 | au chargement, l'anneau d'envoi reste plein plusieurs images de suite ; avec 2, le graphe retire parfois les passes neuves et le banc s'arrête (spec 346, « Ce qui reste ») |
 | `shader.package.dir` | `target/t3dd-shaders/dev` | vide | les shaders du dépôt |
+| `render.cull.backface_cone`, `render.cull.small_meshlets` | selon le cas | vrai | chaque cas a son projet, ouvert comme dossier de travail : un jeu livré ne prend ni projet ni réglage d'auteur de sa ligne de commande |
 
 Réglages du banc :
 
