@@ -456,7 +456,7 @@ fn what_the_desktop_says_is_read_or_left_out() {
     take(DesktopKey::OlderLayout, DesktopValue::Number(1));
     assert_eq!(said.borrow().layout(), None);
     assert_eq!(said.borrow().source, DesktopSource::NotAsked);
-    for key in DesktopKey::ALL {
+    for &key in DesktopKey::ALL {
         let [group, name] = key.names();
         assert_eq!(DesktopKey::of_names(group, name), Some(key));
     }

@@ -105,7 +105,7 @@ async fn read_all(portal: &Proxy<'_>) -> DesktopChoices {
     let mut said = DesktopChoices::default();
     let mut refusal = None;
     let mut answered = false;
-    for key in DesktopKey::ALL {
+    for &key in DesktopKey::ALL {
         match read(portal, key).await {
             Ok(value) => {
                 answered = true;

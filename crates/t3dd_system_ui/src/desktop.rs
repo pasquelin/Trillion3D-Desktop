@@ -8,6 +8,8 @@ use core::task::Waker;
 use std::sync::Arc;
 
 use arc_swap::{ArcSwap, ArcSwapOption};
+#[cfg(any(target_os = "linux", test))]
+use t3dd_math::PAIR_PARTS;
 use t3dd_platform::ButtonLayout;
 
 use crate::settings::{HeaderDoubleClick, HeaderSecondClick, Values};
@@ -155,7 +157,7 @@ pub(crate) enum DesktopKey {
 #[cfg(any(target_os = "linux", test))]
 impl DesktopKey {
     /// Every one.
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: &[Self] = &[
         Self::Placement,
         Self::OlderLayout,
         Self::DoubleClick,
@@ -164,7 +166,7 @@ impl DesktopKey {
     ];
 
     /// Fixed (format): the group and the name the desktop knows it by.
-    pub(crate) const fn names(self) -> [&'static str; 2] {
+    pub(crate) const fn names(self) -> [&'static str; PAIR_PARTS] {
         const SHARED: &str = "org.freedesktop.appearance";
         const HEADERS: &str = "org.gnome.desktop.wm.preferences";
         match self {
@@ -178,9 +180,8 @@ impl DesktopKey {
 
     /// The one of these names; none for a choice not followed.
     pub(crate) fn of_names(group: &str, name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|key| key.names() == [group, name])
+        let mut keys = Self::ALL.iter().copied();
+        keys.find(|key| key.names() == [group, name])
     }
 }
 
@@ -230,7 +231,7 @@ impl DesktopChoices {
             }
             DesktopKey::Scheme => {
                 /// Fixed (format): what the desktop writes for dark, and for light.
-                const DARK_LIGHT: [u32; 2] = [1, 2];
+                const DARK_LIGHT: [u32; PAIR_PARTS] = [1, 2];
                 self.dark = match value {
                     Some(DesktopValue::Number(scheme)) => DARK_LIGHT
                         .iter()

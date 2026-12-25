@@ -384,7 +384,7 @@ fn serve(
                 let kept = Arc::clone(&followed);
                 let body = Box::new(move |_: &DedicatedContext| {
                     portal::follow(&followed, within, &|| {
-                        desktop_changed.emit([0; 6]);
+                        desktop_changed.emit(Default::default());
                         windows.wake_loop();
                     });
                 });
