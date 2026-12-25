@@ -5,7 +5,7 @@ use std::thread::JoinHandle;
 
 use t3dd_base::{ErrorCode, HostKind, HostSet};
 use t3dd_module::PresentModule;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use t3dd_module::Switch;
 use t3dd_platform::conformance::{NativeLog, ReferenceBackend, one_display};
 use t3dd_platform::{WindowHeader, WindowMode, WindowSpec};
@@ -195,8 +195,8 @@ fn a_row_is_asked_read_back_and_undone_by_the_same_command() {
     assert!(header.contains("\"publishes\":\"1\""), "{header}");
 }
 
-/// The module off: no line left in the loop, and a window whose header is ours refused.
-#[cfg(target_os = "macos")]
+/// The module off: no line left in the loop, no thread that follows the desktop, and a window whose header is ours refused.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn system_ui_off_costs_nothing() {
     let mut hosted = Hosted::new();
