@@ -12,13 +12,13 @@
 | Promesse (spec du rendu, partie 011) | Avant le lot | Maintenant |
 |---|---|---|
 | une vue immobile n'enregistre aucune passe (§3.17) | en partie : empreintes et passes gardées | fait : chaque vue a son interrupteur ; essayé sans carte |
-| le groupe opaque à deux faces (§3.13) | absent : une face perdue, comptée | écrit, à essayer sur la carte |
-| le tri par comptage, l'encodage des dessins par le noyau commun (§3.13) | absent | écrit, à essayer sur la carte |
-| la répartition des paquets par somme préfixe (§3.10) | absente : un groupe de fils par instance | écrit, à essayer sur la carte |
-| le cône de faces arrière, la taille des paquets (§3.10) | absents | écrit, à essayer sur la carte ; un réglage chacun |
+| le groupe opaque à deux faces (§3.13) | absent : une face perdue, comptée | fait, essayé sur la carte |
+| le tri par comptage, l'encodage des dessins par le noyau commun (§3.13) | absent | fait, essayé sur la carte |
+| la répartition des paquets par somme préfixe (§3.10) | absente : un groupe de fils par instance | fait, essayé sur la carte |
+| le cône de faces arrière, la taille des paquets (§3.10) | absents | fait, essayé sur la carte ; un réglage chacun |
 | la table `RenderPolicy` | en partie : le mot `unmeasured` dans `render.status` | fait : quatre lignes, `unmeasured` |
 | neuf commandes (§9) | absentes | fait ; deux ont changé de nom, et deux réponses sont incomplètes (partie 008) |
-| le banc `bench/rendu-1m-instances` | absent | écrit, jamais lancé |
+| le banc `bench/rendu-1m-instances` | absent | écrit, essai court passé ; mesure complète à faire |
 
 - Les deux noms : `render.mesh.create` et `render.mesh.destroy`. La partie 008 dit pourquoi.
 - La page d'aide `docs/help/en/rendering/render.md` décrit les commandes et les deux réglages.
@@ -33,7 +33,8 @@
   (passage 51525924308). Windows a passé sur `b8031413b` (passage 51514747277), avant les dernières corrections.
 - Le lot ajoute trente et un essais sans carte aux crates du moteur. Chacun a été vu rouge avec sa faute, sur
   GitHub. Les passages sont dans le tableau ci-dessous.
-- Le lot ajoute sept essais sur la carte : six au rendu et un aux noyaux. Aucun n'a tourné, aucun n'a été vu rouge.
+- Le lot ajoute sept essais sur la carte : six au rendu et un aux noyaux. Les sept passent sur un Mac à Metal 4.
+  Chacun a été vu rouge avec sa faute (tableau ci-dessous).
 - Le banc a dix essais à lui. La relecture ne les a pas vus rouges.
 
 | Essais sans carte vus rouges | Nombre | Passage |
@@ -44,8 +45,22 @@
 | les six commandes jouées par le registre | 6 | 51525938659 |
 
 - `slangc` compile tous les shaders, et les fichiers générés sont ceux de l'outil. La carte louée par GitHub est
-  trop ancienne pour `sealed-draw` : les essais sur la carte n'ont donc pas encore tourné.
-- Le banc compile, ses propres essais passent. Il n'a pas été lancé.
+  trop ancienne pour `sealed-draw` : une personne lance donc cette étape sur un Mac.
+- L'étape `sealed-draw` entière a passé : 141 essais, 111 secondes. L'essai du cône a été renforcé juste après ;
+  il a passé trois fois, lancé seul.
+- Le banc compile, ses propres essais passent. L'essai court (`--trial`) passe : sept cas, aucune
+  fenêtre. Le Mac était très chargé : ses chiffres ne disent rien des images par
+  seconde. La mesure complète reste à faire.
+
+| Essai sur la carte | Faute posée, vue rouge |
+|---|---|
+| `double_sided_surface_draws_both_sides` | le groupe à deux faces dessiné par le pipeline à une face ; la normale du dos non retournée |
+| `opaque_one_and_two_sided_groups_sort_in_order` | le curseur d'un groupe à zéro ; les deux groupes échangés |
+| `draw_count_does_not_grow_with_the_scene` | un dessin compté par paquet |
+| `meshlet_cull_balances_an_instance_with_many_meshlets` | l'instance cherchée dans son seul groupe ; un paquet écrit à la place du voisin |
+| `more_meshlets_than_a_sum_holds_are_refused` | la retenue de la somme oubliée ; l'anneau de la sonde qui ne grandit pas |
+| `backface_cone_and_small_meshlet_never_drop_a_covered_pixel` | le cône sans le rayon de la sphère ; la taille arrondie vers le bas |
+| `encoding_matches_the_processor` | un dessin vide laissé avec ses anciennes valeurs |
 
 ### Ce que la relecture a corrigé
 
@@ -58,14 +73,28 @@
 | `render.instance.list` gardait la scène longtemps : une image pouvait la manquer | des prêts courts ; l'écriture vient après |
 | `render.mesh.create` ne relançait pas un maillage en échec | la même forme demandée à nouveau, ou détruite puis créée, se construit à nouveau ; `register_mesh` de la même forme ne change rien |
 | l'essai des pages d'instances ne vérifiait pas le filtre par calques | il demande un calque plein et un calque vide |
+| `more_meshlets_than_a_sum_holds_are_refused` échouait : la liste relue de 65 536 instances ne tenait pas dans une case de l'anneau de relecture, donc chaque image était refusée ; son maillage de huit millions de triangles était aussi trop long à découper | l'anneau grandit à la taille des listes demandées ; un maillage léger, d'un triangle par paquet |
+| `backface_cone_and_small_meshlet_never_drop_a_covered_pixel` restait vert avec un cône sans rayon : ses formes fermées cachaient la faute | deux surfaces ouvertes en creux, vues de biais, s'ajoutent à la scène |
+| le banc donnait ses réglages en arguments : un jeu livré les refuse | chaque cas a son projet, ouvert comme dossier de travail |
 | le banc pouvait compter des images de chauffe | un seul fil écrit le compte des images |
 
 ### Ce qui reste
 
 La ligne 240 du plan garde les deux premiers points : elle reste tant qu'ils ne sont pas faits.
 
-- L'étape `sealed-draw` sur la vraie carte, avec les fautes des essais qui y tournent.
-- Une passe du banc et sa ligne de base. Le critère de fin de la partie 011 les demande.
+- L'étape `sealed-draw` sur la vraie carte, avec les fautes des essais qui y tournent : fait.
+- Une passe du banc et sa ligne de base : la mesure complète reste à faire, sur un Mac calme. Le critère de fin de
+  la partie 011 les demande.
+
+Un défaut du moteur, vu par l'essai du banc, reste à corriger. Il est aussi sur `develop` :
+
+- Quand beaucoup d'objets arrivent, l'anneau d'envoi peut être plein plusieurs images de suite. La passe
+  `scene_apply` refuse alors l'image (`gpu.upload_full`). Après deux images perdues, le graphe retire les passes
+  neuves, et la sortie s'arrête. Le code dit peut aussi être `render.scene_replaced`.
+- La passe ne demande jamais le point de service où l'anneau grandit (`PassContext::ask_service`), alors que la règle
+  du graphe le veut.
+- Sur un Mac très chargé, 10 000 objets : 1 lancement sur 3 s'arrête ainsi. Avec `render_graph.trial.lost_images` à
+  60, 3 lancements sur 3 passent : le banc emploie cette valeur.
 
 La ligne 368 du plan (rendu de la scène) porte ceux-ci, par ses lots :
 
