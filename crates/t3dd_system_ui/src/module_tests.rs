@@ -122,8 +122,8 @@ fn a_header_of_ours_is_said_unavailable() {
 }
 
 /// Under Linux and Windows the buttons to draw are said with the row, by the layout of the setting, and
-/// why they are ours; what the desktop chose is said on every system. Fault posed: the line of the headers not handed to the loop
-/// → the window is refused.
+/// why they are ours; what the desktop chose is said on every system. Fault posed: the line of the
+/// headers not handed to the loop → the window is refused.
 #[cfg(any(target_os = "linux", windows))]
 #[test]
 fn the_buttons_to_draw_are_read_by_a_command() {
