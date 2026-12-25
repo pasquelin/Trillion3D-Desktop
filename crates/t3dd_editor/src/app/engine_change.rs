@@ -738,9 +738,8 @@ mod tests {
     /// `editor.project.get_change`, and is gone once the next engine serves; what the person took
     /// back from the agents while the engine served stays taken back there; nothing holds the engine
     /// before, though none took its place. Faults posed: the service of its header kept → its
-    /// registry held until another engine starts; the end of the thread of its entry point not waited for → at times, it
-    /// removes the files of the next one; no entry
-    /// point of its own → nothing answers; its values those of the start of the engine → an agent
+    /// registry held until another engine starts; the end of the thread of its entry point not
+    /// waited for → at times, it removes the files of the next one; no entry point of its own → nothing answers; its values those of the start of the engine → an agent
     /// has its scopes again.
     #[test]
     fn a_project_that_does_not_start_is_said_and_another_opens() {

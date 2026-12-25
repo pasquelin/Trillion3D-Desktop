@@ -268,7 +268,7 @@ Fautes posées sur une branche supprimée depuis, sous Linux et macOS. Toutes so
 - **GitHub** : le passage de la tête de la branche dit l'état final, sous macOS, Linux et Windows.
 - **Pas essayé** : aucune fenêtre n'a été ouverte. La mémoire de la carte graphique n'a pas été mesurée. Les essais
   9 à 17 ci-dessus restent à faire dans l'éditeur ouvert.
-- **Relecture complète** : faite par un agent neuf, en trois tours. **Conformité** : à faire par un agent neuf.
+- **Relecture complète** : faite par un agent neuf, en quatre tours. **Conformité** : à faire par un agent neuf.
 - **Défauts trouvés à la relecture et corrigés** :
   - un dossier relu avant la demande faisait avancer le changement ;
   - la scène de `--scene` s'ouvrait dans un autre projet ;
