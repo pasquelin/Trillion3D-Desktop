@@ -135,6 +135,7 @@ buttons of every window, as under [Linux](#under-linux): the same row, zones, ge
 - **The places of the screen.** Windows 11 offers its menu of places over the maximise button, its own
   or that of the interface.
 - **The size.** Windows chooses the size of its buttons. The row says only how high the header is.
+  In a window of a fixed size, its maximise button is inactive.
 - **Around the header.** The window keeps the shadow and the round corners of the system, and has no
   title bar. `Alt`+`Space` and the second button open the menu of the window.
 

@@ -239,6 +239,7 @@ Windows dessine ses boutons sous l'image. L'image doit être transparente à leu
 4. Notre bouton « agrandir » répond à Windows qu'il est « agrandir ». Windows 11 y offre donc aussi son menu d'ancrage.
 5. La fenêtre garde l'ombre et les coins ronds du système. Une bande d'un pixel en bas demande l'ombre.
 6. `system_ui.status` dit `buttons: per_window` : chaque fenêtre a sa réponse.
+7. Dans une fenêtre de taille fixe, « agrandir » de Windows est inactif. Les nôtres n'y ont pas ce bouton.
 
 | Réglage | Type | Défaut | Lecteur |
 |---------|------|--------|---------|
@@ -273,6 +274,7 @@ L'aide aux essais emploie aussi `FindWindowW`, `SendMessageTimeoutW`, `SendInput
 | Étape | Ce qui est vérifié |
 |-------|--------------------|
 | Nos boutons | survol, appui, relâchement ailleurs, agrandir et retour ; Windows reçoit « agrandir » sur ce bouton seul |
+| Changement sous le pointeur | Windows prend les boutons, puis les rend ; le départ du pointeur est encore dit |
 | L'en-tête, sous les deux sortes de boutons | déplacer, tirer un coin, double-clic, menu de la fenêtre |
 | Les boutons de Windows | place, parts, signe dessiné, agrandir et retour, réduire, fermer |
 | Plein écran | les nôtres, puis ceux de Windows au retour |

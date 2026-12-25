@@ -332,14 +332,35 @@ extern "system" fn procedure(
         let _removed = unsafe { RemoveWindowSubclass(window, Some(procedure), PROCEDURE_ID) };
         return next(window, message, wide, long);
     }
-    let answer = match asked(window).map(|asked| asked.form) {
-        Some(CaptionForm::System { .. }) => by_system(window, message, wide, long),
-        Some(CaptionForm::Drawn { maximize_px }) => {
-            by_ours(window, message, (wide, long), maximize_px)
-        }
-        None => None,
+    let Some(Asked {
+        form,
+        over_maximize,
+        ..
+    }) = asked(window)
+    else {
+        return next(window, message, wide, long);
+    };
+    if over_maximize && leaves_ours(form, message, long) {
+        let _there = change(window, |one| one.over_maximize = false);
+        let _done = next(window, WM_MOUSELEAVE, WPARAM(0), LPARAM(0));
+    }
+    let answer = match form {
+        CaptionForm::System { .. } => by_system(window, message, wide, long),
+        CaptionForm::Drawn { maximize_px } => by_ours(window, message, (wide, long), maximize_px),
     };
     answer.unwrap_or_else(|| next(window, message, wide, long))
+}
+
+/// Whether `message` says that the pointer, over our button that maximises until then, is there no more:
+/// `winit` hears it then, whoever draws the buttons since, for it asks to be told of the next leave only
+/// as the pointer enters.
+fn leaves_ours(form: CaptionForm, message: u32, long: LPARAM) -> bool {
+    match (message, form) {
+        // Back on the content. With the button held down, the moves over our button come here too.
+        (WM_MOUSEMOVE, CaptionForm::Drawn { maximize_px }) => !holds(maximize_px, point_of(long)),
+        (WM_MOUSEMOVE, CaptionForm::System { .. }) | (WM_NCMOUSELEAVE, _) => true,
+        _ => false,
+    }
 }
 
 /// What the compositor answers of its own buttons: it reads each message first. Over those of a window
@@ -370,7 +391,6 @@ fn by_ours(
 ) -> Option<LRESULT> {
     /// Fixed (format): the answer of a message handled.
     const DONE: LRESULT = LRESULT(0);
-    let over = asked(window).is_some_and(|asked| asked.over_maximize);
     let on_button = wide.0 == HTMAXBUTTON as usize;
     let as_content = |message| {
         let at = word_of(in_content(window, point_of(long)));
@@ -382,27 +402,18 @@ fn by_ours(
             .then_some(LRESULT(HTMAXBUTTON as isize)),
         WM_NCMOUSEMOVE if on_button => {
             let _there = change(window, |one| one.over_maximize = true);
+            let done = as_content(WM_MOUSEMOVE);
+            // After it: as the pointer enters, `winit` asks to be told of a leave of the content, which
+            // replaces what was asked before.
             tell_leave(window);
-            as_content(WM_MOUSEMOVE)
+            done
         }
         WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if on_button => as_content(WM_LBUTTONDOWN),
         WM_NCLBUTTONUP if on_button => as_content(WM_LBUTTONUP),
         WM_NCRBUTTONDOWN | WM_NCRBUTTONDBLCLK if on_button => as_content(WM_RBUTTONDOWN),
         WM_NCRBUTTONUP if on_button => as_content(WM_RBUTTONUP),
         // The pointer left what the system takes for the content: it is over our button all the same.
-        WM_MOUSELEAVE if over => Some(DONE),
-        WM_NCMOUSELEAVE if over => {
-            let _there = change(window, |one| one.over_maximize = false);
-            let _done = next(window, WM_MOUSELEAVE, WPARAM(0), LPARAM(0));
-            None
-        }
-        // Back on the content: `winit` asks to be told of the next leave only as the pointer enters.
-        // With the button held down, the moves over our button come here too.
-        WM_MOUSEMOVE if over && !holds(maximize_px, point_of(long)) => {
-            let _there = change(window, |one| one.over_maximize = false);
-            let _done = next(window, WM_MOUSELEAVE, WPARAM(0), LPARAM(0));
-            None
-        }
+        WM_MOUSELEAVE if asked(window).is_some_and(|asked| asked.over_maximize) => Some(DONE),
         _ => None,
     }
 }

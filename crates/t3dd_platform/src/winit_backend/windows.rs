@@ -3,7 +3,7 @@
 use t3dd_math::PAIR_PARTS;
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopBuilder};
 use winit::monitor::MonitorHandle;
-use winit::window::{Window, WindowAttributes};
+use winit::window::{Window, WindowAttributes, WindowButtons};
 
 use crate::backend::WindowError;
 use crate::client::ChildRole;
@@ -81,9 +81,13 @@ pub(super) fn window_menu(window: &Window, at_px: [f64; PAIR_PARTS]) -> Result<(
 }
 
 /// The attributes of a window whose header is the interface's: no title bar of the system, and the round
-/// corners of its other windows, which Windows 11 leaves square without a frame.
-pub(super) fn under_own_header(attributes: WindowAttributes) -> WindowAttributes {
+/// corners of its other windows, which Windows 11 leaves square without a frame. One of a fixed size is
+/// not maximised by the button of Windows either, which `winit` leaves alive.
+pub(super) fn under_own_header(mut attributes: WindowAttributes) -> WindowAttributes {
     use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows as _};
+    if !attributes.resizable {
+        attributes.enabled_buttons.remove(WindowButtons::MAXIMIZE);
+    }
     attributes
         .with_decorations(false)
         .with_corner_preference(CornerPreference::Round)
@@ -92,4 +96,20 @@ pub(super) fn under_own_header(attributes: WindowAttributes) -> WindowAttributes
 /// Not asked here: the system says the pointer again once a window moved under it.
 pub(super) fn pointer_px(_window: &Window) -> Option<[f64; PAIR_PARTS]> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fault posed: the size not looked at → the window of a fixed size is red.
+    #[test]
+    fn a_window_of_a_fixed_size_has_no_button_that_maximises() {
+        for resizable in [true, false] {
+            let asked = WindowAttributes::default().with_resizable(resizable);
+            let buttons = under_own_header(asked).enabled_buttons;
+            assert_eq!(buttons.contains(WindowButtons::MAXIMIZE), resizable);
+            assert!(buttons.contains(WindowButtons::CLOSE | WindowButtons::MINIMIZE));
+        }
+    }
 }

@@ -130,7 +130,8 @@ pub enum InterfaceBecause {
     ImageOpaque,
     /// The window is in full screen, where the system draws none.
     FullScreen,
-    /// The system was asked, and draws none yet: it is asked again at the next change.
+    /// The system was asked, and draws none yet: it is asked again each time the loop
+    /// serves the headers.
     SystemRefused,
 }
 
