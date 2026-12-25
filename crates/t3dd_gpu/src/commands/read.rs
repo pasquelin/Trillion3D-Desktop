@@ -32,6 +32,7 @@ use crate::model::handles::{BufferId, TextureId};
 use crate::queue::QueueRole;
 use crate::queue::timeline::TimelinePoint;
 use crate::readback::{ReadOutcome, ReadSource, ReadTicket, ReadbackRing};
+use crate::retire::widen;
 use crate::submit::{BackgroundState, BackgroundSubmit};
 use crate::tape::format::{BufferRange, BufferRef, EXTENT_AXES, TextureRegion};
 use crate::tape::recorder::{CommandTape, PassHeader, PassRegion};
@@ -664,6 +665,30 @@ pub(crate) fn texture_png(
     part: ReadPart,
     until: Instant,
 ) -> Result<(Vec<u8>, [u32; EXTENT_AXES], u64), CommandError> {
+    let (rgba, extent, clamped) = texture_rgba(device, texture, part, until)?;
+    Ok((png_of(extent, &rgba)?, extent, clamped))
+}
+
+/// [`png_file`], its refusal said as the answer of a command.
+pub(crate) fn png_of(extent: [u32; EXTENT_AXES], rgba: &[u8]) -> Result<Vec<u8>, CommandError> {
+    png_file(extent, rgba)
+        .map_err(|error| refusal_said(t3dd_command::codes::INTERNAL, error.to_string()))
+}
+
+/// The texels of `part` of `texture` on `device`, read back tight, waiting at most until `until`,
+/// as rows of red, green, blue and alpha of eight bits; their width and height; the texels bounded
+/// between 0 and 1 (`rgba_of`).
+///
+/// # Errors
+///
+/// Those of `read_of` and of `read_tight`; `gpu.invalid_description` for a format eight bits do
+/// not hold, before anything is made.
+pub(crate) fn texture_rgba(
+    device: &GpuDevice,
+    texture: TextureId,
+    part: ReadPart,
+    until: Instant,
+) -> Result<(Vec<u8>, [u32; EXTENT_AXES], u64), CommandError> {
     let what = read_of(
         device,
         DeviceObject::Texture(texture),
@@ -680,9 +705,42 @@ pub(crate) fn texture_png(
     png_holds(format).map_err(|error| gpu_refusal(&error))?;
     let tight = read_tight(device, what, until)?;
     let (rgba, clamped) = rgba_of(format, tight);
-    let png = png_file(extent, &rgba)
-        .map_err(|error| refusal_said(t3dd_command::codes::INTERNAL, error.to_string()))?;
-    Ok((png, extent, clamped))
+    Ok((rgba, extent, clamped))
+}
+
+/// `rgba`, rows of `extent[0]` texels, `extent[1]` of them, made smaller by the least whole step
+/// that brings its longest side to `side_most` at most: each texel the mean of a square of
+/// `step` by `step`, cut at the edges. Given back as it is when it holds already.
+pub(crate) fn reduced(
+    rgba: Vec<u8>,
+    extent: [u32; EXTENT_AXES],
+    side_most: u32,
+) -> (Vec<u8>, [u32; EXTENT_AXES]) {
+    let step = extent[0].max(extent[1]).div_ceil(side_most.max(1)).max(1);
+    if step == 1 {
+        return (rgba, extent);
+    }
+    let made = extent.map(|side| side.div_ceil(step));
+    let texels = rgba.as_chunks::<PNG_TEXEL_BYTES>().0;
+    let mut out = Vec::with_capacity(widen(made[0]) * widen(made[1]) * PNG_TEXEL_BYTES);
+    for top in (0..extent[1]).step_by(widen(step)) {
+        for left in (0..extent[0]).step_by(widen(step)) {
+            let (mut sums, mut count) = ([0u64; PNG_TEXEL_BYTES], 0u64);
+            for y in top..extent[1].min(top + step) {
+                let row = widen(y) * widen(extent[0]);
+                let from = row + widen(left);
+                let to = row + widen(extent[0].min(left + step));
+                for texel in texels.get(from..to).unwrap_or_default() {
+                    for (sum, channel) in sums.iter_mut().zip(texel) {
+                        *sum += u64::from(*channel);
+                    }
+                    count += 1;
+                }
+            }
+            out.extend(sums.map(|sum| (sum / count.max(1)) as u8));
+        }
+    }
+    (out, made)
 }
 
 /// `rgba`, rows of `extent[0]` texels, `extent[1]` of them, as a PNG file of eight bits.

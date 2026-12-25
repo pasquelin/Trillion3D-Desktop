@@ -5,8 +5,8 @@ use t3dd_controls::canvas::{Canvas, Pixel, rgb_word};
 use t3dd_controls::icons::Icon;
 use t3dd_controls::text::Text;
 use t3dd_controls::widgets::{
-    ButtonState, ChartLay, ChartLegend, ChartSpec, Look, MeasureLine, MeasurePill, PillParts, Rect,
-    Shadow, ToolHost, holds,
+    ButtonState, ChartLay, ChartLegend, ChartScale, ChartSpec, GRADUATIONS, Look, MeasureLine,
+    MeasurePill, PillParts, Rect, Shadow, ToolHost, holds,
 };
 
 use super::rows::{ROWS, Row, RowSpec, Section};
@@ -67,6 +67,11 @@ impl DebugHit {
             Self::Chart(_) | Self::Step(_) => return None,
         };
         Some((name, None, Some(says)))
+    }
+
+    /// Whether it lies in the panel, not over the view.
+    pub(crate) const fn in_panel(self) -> bool {
+        !matches!(self, Self::Pill | Self::PillClose)
     }
 }
 
@@ -315,8 +320,8 @@ fn steps(
     paint.inputs.debug_time = time;
 }
 
-/// The chart `chart` across the panel, the names of its series over it, the words of the sample
-/// pointed under it.
+/// The chart `chart` across the panel, the names of its series over it, its scale beside it, the words
+/// of the sample pointed under it.
 fn draw_chart(
     paint: &mut Paint<'_>,
     lines: &mut Lines<'_>,
@@ -337,10 +342,8 @@ fn draw_chart(
         ChartLegend::draw(paint.canvas, (paint.text, &look), rect, &series);
     }
     if let Some((rect, seen)) = lines.part(look.control * CHART_CONTROLS) {
-        paint.note(seen, Hit::Debug(DebugHit::Chart(chart)));
         let image = [inks.image];
-        let limit = debug.budget().map(|budget| (budget as f32, look.warning));
-        let spec = ChartSpec {
+        let mut spec = ChartSpec {
             lay: match chart {
                 Chart::Steps => ChartLay::Stacked,
                 Chart::Images | Chart::Work | Chart::Memory => ChartLay::Lines,
@@ -350,18 +353,29 @@ fn draw_chart(
                 Chart::Work | Chart::Memory => &inks.work,
                 Chart::Steps => &inks.steps,
             },
-            limit: match chart {
-                Chart::Images | Chart::Work => limit,
-                Chart::Steps | Chart::Memory => None,
-            },
+            limit: debug.limit(chart).map(|limit| (limit, look.warning)),
+            least_worst: debug.is_rate(chart),
+            graduations: [None; GRADUATIONS],
             marked: debug
                 .pointed
                 .filter(|(on, _)| *on == chart)
                 .map(|(_, sample)| sample),
             ground: look.surface,
         };
+        spec.graduations = debug.graduate(chart, &spec);
+        let setup = (paint.text, &look);
+        let (band, plot) = ChartScale::parts(setup, rect, debug.scale());
+        // The curve alone is pointed, never the words of its scale.
+        let pointed = Rect {
+            x: plot.x,
+            w: plot.w,
+            ..seen
+        };
+        paint.note(pointed, Hit::Debug(DebugHit::Chart(chart)));
         let whole = paint.canvas.clip_to((seen.x, seen.y, seen.w, seen.h));
-        debug.chart(chart).draw(paint.canvas, &look, rect, &spec);
+        let shown = (debug.chart(chart), &spec);
+        ChartScale::draw(paint.canvas, setup, band, shown, debug.scale());
+        debug.chart(chart).draw(paint.canvas, &look, plot, &spec);
         paint.canvas.restore(whole);
     }
     let captions = debug.captions(chart);
@@ -413,7 +427,12 @@ impl Pill {
                 ChartSpec {
                     lay: ChartLay::Lines,
                     inks: std::slice::from_ref(&inks.image),
-                    limit: debug.budget().map(|budget| (budget as f32, look.warning)),
+                    limit: debug
+                        .limit(Chart::Images)
+                        .map(|limit| (limit, look.warning)),
+                    least_worst: debug.is_rate(Chart::Images),
+                    // Its values are read beside it: too low for a scale in words.
+                    graduations: [None; GRADUATIONS],
                     marked: None,
                     ground: look.surface,
                 },

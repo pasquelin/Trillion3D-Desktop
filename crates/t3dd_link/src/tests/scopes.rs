@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use t3dd_base::Nanos;
 use t3dd_base::test_support::Outcome;
 use t3dd_command::test_support::TestServiceLot;
+use t3dd_command::{Effect, Grants};
 use t3dd_settings::commands::SettingsCatalog;
 
 use super::module::{Hosted, world_reading_link};
@@ -230,4 +231,100 @@ fn a_scope_change_written_with_admin_reaches_the_next_greeting() -> Outcome {
     assert_eq!(code(&controlled), "command.not_found", "{controlled}");
     drop((open, person, next));
     hosted.end()
+}
+
+/// A client that asks to be held to its scopes is judged by them, never wider than those of the
+/// host; its call that waits for a person is answered once she answers, when the host shows her
+/// the requests, and at once otherwise. Faults seen: the scopes asked taken for those given; the
+/// request answered before the person. Faults this test is made to see: the call accepted answered to
+/// nobody; the request of a client that gave up kept before the person.
+#[test]
+fn a_call_waits_for_the_person_in_front_of_the_host() -> Outcome {
+    let (mut hosted, mut lot) = scoped_host()?;
+    let asked = Grants::NONE
+        .grant(Effect::Observe)
+        .under_confirmation(Effect::Destroy);
+    let agent = ClientIdentity {
+        scopes: Some(asked),
+        session: Some(t3dd_command::ClientSession { key: "one".into() }),
+        ..ClientIdentity::default()
+    };
+    let remove = ClientCall::new("probe.text.remove", r#"{"bytes":1}"#);
+    // Nobody in front of the host: answered at once.
+    let mut alone = hosted.attach(&agent)?;
+    assert_eq!(alone.person_wait(), None);
+    let answered = said(&alone.call(&remove)?)?;
+    assert_eq!(code(&answered), "command.needs_confirmation");
+    // One that asks for more than the host gives has what the host gives.
+    let greedy = ClientIdentity {
+        scopes: Some(Grants::NONE.grant(Effect::Destroy)),
+        ..ClientIdentity::default()
+    };
+    let mut greedy = hosted.attach(&greedy)?;
+    let answered = said(&greedy.call(&remove)?)?;
+    assert_eq!(code(&answered), "command.needs_confirmation");
+    let mut person = attach(&hosted, true)?;
+    let answer_all = |person: &mut LinkClient, answer: &str| -> Outcome<u32> {
+        let listed = said(&person.call(&ClientCall::new(t3dd_command::CONFIRMATION_LIST, "{}"))?)?;
+        let waiting = listed["result"]["confirmations"]
+            .as_array()
+            .ok_or("a list")?;
+        let mut given = 0;
+        for request in waiting {
+            let args = json!({ "token": request["token"] }).to_string();
+            let call = ClientCall::new(answer, &args);
+            assert_eq!(code(&said(&person.call(&call)?)?), "");
+            given += 1;
+        }
+        Ok(given)
+    };
+    let refuse = t3dd_command::CONFIRMATION_REJECT;
+    assert_eq!(answer_all(&mut person, refuse)?, 2);
+    hosted.commands.show_confirmations(Box::new(|| {}));
+    let mut held = hosted.attach(&agent)?;
+    assert!(held.person_wait().is_some());
+    // A class the client did not ask is refused, though the host grants it.
+    let edit = said(&held.call(&ClientCall::new("setting.set", "{}"))?)?;
+    assert_eq!(code(&edit), "command.permission_denied");
+    let id = held.send(&ClientCall {
+        client: Some("claude"),
+        ..remove
+    })?;
+    wait_while(
+        || !matches!(answer_all(&mut person, refuse), Ok(1)),
+        "the request never reached the person",
+    )?;
+    let answer = held.receive()?;
+    assert_eq!(answer.id, Some(id));
+    assert_eq!(code(&said(&answer.outcome?)?), "command.cancelled");
+    // Accepted, it is played, and its result answers the call that waited.
+    let id = held.send(&remove)?;
+    let approve = t3dd_command::CONFIRMATION_APPROVE;
+    wait_while(
+        || !matches!(answer_all(&mut person, approve), Ok(1)),
+        "the request never reached the person",
+    )?;
+    lot.until_applied(&mut hosted, 1)?;
+    let answer = held.receive()?;
+    assert_eq!(answer.id, Some(id));
+    assert_eq!(said(&answer.outcome?)?["status"], "done");
+    // Cut while she reads it, as a client that gives its call up does, its request leaves her: she
+    // accepts nothing for nobody.
+    let mut asked = || -> Outcome<usize> {
+        let listed = said(&person.call(&ClientCall::new(t3dd_command::CONFIRMATION_LIST, "{}"))?)?;
+        let waiting = listed["result"]["confirmations"].as_array();
+        Ok(waiting.ok_or("a list")?.len())
+    };
+    let cutter = held.cutter()?;
+    let _id = held.send(&remove)?;
+    wait_while(
+        || !matches!(asked(), Ok(1)),
+        "the request never reached the person",
+    )?;
+    cutter.cut();
+    wait_while(
+        || !matches!(asked(), Ok(0)),
+        "the request of a client gone stays before the person",
+    )?;
+    Ok(())
 }

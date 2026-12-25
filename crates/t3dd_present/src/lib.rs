@@ -43,7 +43,7 @@ mod stage_tests;
 mod tests;
 
 pub use counters::{LostReason, OutputCounters};
-pub use events::{FollowerTurn, ImageEvent, ImageEvents};
+pub use events::{FollowerTurn, ImageEvent, ImageEvents, Lead};
 pub use final_pass::{DRAWN_OUTPUT, FinalProfile, OutputContent, SDR_FORMATS};
 pub use follow::OutputFollow;
 pub use module::{

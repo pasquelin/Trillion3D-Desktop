@@ -531,3 +531,20 @@ fn a_read_waits_for_its_fresh_ring() {
     assert_eq!(read.len(), 16, "read whole");
     assert_eq!(unready.load(Ordering::SeqCst), 0, "asked twice, then ready");
 }
+
+/// An image made smaller holds the mean of each square, the last ones cut at the edges, under
+/// the side asked; one that holds already comes back as it is. Faults this test is made to see: a
+/// square read past the end of its row, a side longer than asked, a mean of the whole square at a
+/// cut edge.
+#[test]
+fn an_image_made_smaller_is_the_mean_of_its_squares() {
+    let texel = |value: u8| [value, value, value, 255];
+    let rows: Vec<u8> = [0, 10, 20, 30, 40, 40, 40, 50, 100]
+        .into_iter()
+        .flat_map(texel)
+        .collect();
+    let (small, extent) = reduced(rows.clone(), [3, 3], 2);
+    assert_eq!(extent, [2, 2]);
+    assert_eq!(small, [20, 30, 45, 100].map(texel).concat());
+    assert_eq!(reduced(rows.clone(), [3, 3], 3), (rows, [3, 3]));
+}

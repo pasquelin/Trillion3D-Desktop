@@ -13,12 +13,14 @@
 
 use core::num::{NonZeroU32, NonZeroUsize};
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
+use std::sync::Arc;
 
+use arc_swap::ArcSwapOption;
 use t3dd_base::{Nanos, RawHandle, pair_of_word, word_of_pair};
 use t3dd_math::PAIR_PARTS;
 
-use crate::backend::NativeWindowId;
-use crate::client::{WindowId, WindowMode, WindowView};
+use crate::backend::{NativeWindowId, WindowError};
+use crate::client::{WindowId, WindowMode, WindowSpec, WindowView};
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::{DisplayInfo, DisplayKey};
 use crate::header::WindowHeader;
@@ -74,6 +76,13 @@ pub(crate) mod flag {
     pub(crate) const ON_DISPLAY: u32 = 1 << 8;
     /// Fixed (format): its header is the interface's.
     pub(crate) const OWN_HEADER: u32 = 1 << 9;
+    /// Fixed (format): its program draws in it by a surface of its own.
+    pub(crate) const OWN_SURFACE: u32 = 1 << 10;
+    /// Fixed (format): its program alone closes it.
+    pub(crate) const OWN_CLOSE: u32 = 1 << 11;
+    /// Fixed (format): what is read of a window from the moment it is asked, before the main thread
+    /// makes it.
+    pub(crate) const ASKED: u32 = OWN_HEADER | OWN_CLOSE;
 
     /// Whether a window of these flags is hidden from sight: the system says it, or it is
     /// minimised, or not shown. The last two are known without the system, which says no change
@@ -122,6 +131,19 @@ struct BoardSlot {
     /// The creations and changes asked of its window and not applied yet, by index, whatever
     /// the generation: raised by a client before it posts, lowered by the loop once applied.
     pending: AtomicU32,
+    /// The changes of its window last refused, the same one never taken since; none of a window
+    /// nothing was refused to. Written by the main thread alone, off the steady state.
+    refused: ArcSwapOption<Vec<ChangeRefused>>,
+}
+
+/// A change of a window refused, by the system or by the program that holds the window.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct ChangeRefused {
+    /// The change (`WindowChange::name`).
+    pub(crate) change: &'static str,
+    /// The code of the refusal, and why.
+    pub(crate) code: t3dd_base::ErrorCode,
+    pub(crate) message: String,
 }
 
 impl BoardSlot {
@@ -145,6 +167,7 @@ impl BoardSlot {
             holders: AtomicU32::new(0),
             surface: AtomicU8::new(0),
             pending: AtomicU32::new(0),
+            refused: ArcSwapOption::empty(),
         }
     }
 }
@@ -259,12 +282,68 @@ impl WindowBoard {
         None
     }
 
-    /// Notes that the header of `id`, just claimed, is the interface's: read from now on, before the
-    /// main thread makes the window. The caller alone holds the slot until its request is posted.
-    pub(crate) fn ask_own_header(&self, id: WindowId) {
-        if let Some((_, slot)) = self.slot_of(id) {
-            slot.flags.fetch_or(flag::OWN_HEADER, Ordering::Release);
+    /// Notes what `spec` says of `id`, just claimed, that is read from now on, before the main thread
+    /// makes the window (`flag::ASKED`): that its header is the interface's, that its program alone
+    /// closes it. The caller alone holds the slot until its request is posted.
+    pub(crate) fn ask_flags(&self, id: WindowId, spec: &WindowSpec) {
+        let mut asked = 0;
+        if spec.header == WindowHeader::Own {
+            asked |= flag::OWN_HEADER;
         }
+        if spec.placement.own_close {
+            asked |= flag::OWN_CLOSE;
+        }
+        if asked != 0
+            && let Some((_, slot)) = self.slot_of(id)
+        {
+            slot.flags.fetch_or(asked, Ordering::Release);
+        }
+    }
+
+    /// Notes that the change `change` of `id` was refused with `error`, in place of its refusal
+    /// before: on the main thread, its one writer.
+    pub(crate) fn refuse(&self, id: WindowId, change: &'static str, error: &WindowError) {
+        let Some((_, slot)) = self.slot_of(id) else {
+            return;
+        };
+        let mut refused = slot.refused.load().as_deref().cloned().unwrap_or_default();
+        refused.retain(|kept| kept.change != change);
+        refused.push(ChangeRefused {
+            change,
+            code: error.code(),
+            message: error.0.message.to_string(),
+        });
+        slot.refused.store(Some(Arc::new(refused)));
+    }
+
+    /// Notes that the change `change` of `id` was taken: its refusal before is no longer said. On the
+    /// main thread; one load, nothing written nor allocated, when it had none.
+    pub(crate) fn took(&self, id: WindowId, change: &'static str) {
+        let Some((_, slot)) = self.slot_of(id) else {
+            return;
+        };
+        let kept = slot.refused.load();
+        let Some(refused) = kept
+            .as_deref()
+            .filter(|refused| refused.iter().any(|kept| kept.change == change))
+        else {
+            return;
+        };
+        let left: Vec<_> = refused
+            .iter()
+            .filter(|kept| kept.change != change)
+            .cloned()
+            .collect();
+        slot.refused
+            .store((!left.is_empty()).then(|| Arc::new(left)));
+    }
+
+    /// The changes of `id` last refused, the same one not taken since; none for a window gone.
+    pub(crate) fn refusals(&self, id: WindowId) -> Option<Arc<Vec<ChangeRefused>>> {
+        let (_, slot) = self.slot_of(id)?;
+        let refused = slot.refused.load_full();
+        // Its generation read again: those of the next window of the slot are not its own.
+        self.slot_of(id).and(refused)
     }
 
     /// Whether `slot` holds a window asked or open: its state only, no description read.
@@ -306,7 +385,7 @@ impl WindowBoard {
     /// Gives back a slot reserved whose request did not enter the queue: no handle was given out.
     pub(crate) fn unclaim(&self, id: WindowId) {
         if let Some((_, slot)) = self.slot_of(id) {
-            slot.flags.fetch_and(!flag::OWN_HEADER, Ordering::Release);
+            slot.flags.fetch_and(!flag::ASKED, Ordering::Release);
             slot.state.store(SlotState::Free.byte(), Ordering::Release);
         }
     }
@@ -332,6 +411,7 @@ impl WindowBoard {
     pub(crate) fn free(&self, id: WindowId) {
         if let Some((at, slot)) = self.slot_of(id) {
             self.describe(at, &Described::default(), Some(""));
+            slot.refused.store(None);
             let next = NonZeroU32::new(id.raw().generation().get().wrapping_add(1))
                 .unwrap_or(FIRST_GENERATION);
             slot.generation.store(next.get(), Ordering::Release);
@@ -467,7 +547,10 @@ impl WindowBoard {
     /// `Busy`.
     pub(crate) fn view_slot(&self, slot: usize, tries: u32) -> BoardRead {
         let mut title = Vec::new();
+        let mut waiting = false;
         let read = self.read_slot(slot, tries, |cell| {
+            // First: a request applied as the rest is read leaves the rest newer, never older.
+            waiting = cell.pending.load(Ordering::Acquire) > 0;
             title.clear();
             let length = usize::try_from(cell.title_len.load(Ordering::Relaxed))
                 .unwrap_or(0)
@@ -531,6 +614,9 @@ impl WindowBoard {
             },
             holders: raw.holders,
             surface: SurfaceState::from_byte(raw.surface).unwrap_or_default(),
+            own_surface: flags & flag::OWN_SURFACE != 0,
+            own_close: flags & flag::OWN_CLOSE != 0,
+            waiting,
         })
     }
 
@@ -894,7 +980,7 @@ mod tests {
         BoardRead, Described, SlotState, WindowBoard, WindowTable, bounded_title, compact, flag,
     };
     use crate::backend::NativeWindowId;
-    use crate::client::WindowMode;
+    use crate::client::{WindowMode, WindowSpec};
     use crate::display::DisplayKey;
     use crate::header::WindowHeader;
 
@@ -936,7 +1022,9 @@ mod tests {
         assert!(matches!(board.view(id, 1), BoardRead::Read(view) if !view.created));
         // The header asked is read before the window is made, and never by the next window.
         let own = || matches!(board.view(id, 1), BoardRead::Read(view) if view.header == WindowHeader::Own);
-        board.ask_own_header(id);
+        let mut asked = WindowSpec::windowed_for_tests("a", None);
+        asked.header = WindowHeader::Own;
+        board.ask_flags(id, &asked);
         assert!(own());
         board.unclaim(id);
         assert_eq!(board.claim(), Some(id));

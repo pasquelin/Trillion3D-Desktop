@@ -13,12 +13,13 @@ use t3dd_reflect::Reflect;
 use crate::backend::WindowError;
 use crate::client::{
     AttentionKind, WindowChange, WindowClient, WindowId, WindowMode, WindowPlacement, WindowSpec,
-    WindowView,
+    WindowView, header_conflict, unknown_display,
 };
 use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::DisplayKey;
 use crate::header::WindowHeader;
 use crate::settings::{TITLE_MAX_BYTES_MOST, WindowBaseSettings, WindowModeKind};
+use crate::window::ChangeRefused;
 
 /// The name of the state of the module, as its installation registers it: its stable name.
 pub(crate) const STATE_RESOURCE: &str = <WindowState as Resource>::DECL.desc.stable_name;
@@ -66,26 +67,17 @@ pub(crate) const ID_ARG_MAX_BYTES: u32 =
 /// Fixed (format): what `window.status` says of a class of the main thread nothing reads back.
 const CLASS_NOT_READABLE: &str = "not_readable";
 
-/// The refusal of a display no display of the list has.
-pub(crate) fn unknown_display() -> CommandError {
-    CommandError::new(
-        crate::codes::UNKNOWN_DISPLAY,
-        t3dd_base::message!("no display has this key; window.display.list says which exist";
-            hint_command = "window.display.list"),
-    )
-}
-
 /// The refusal of a command, from a refusal of the client.
 pub(crate) fn refused(error: WindowError) -> CommandError {
     CommandError(error.0)
 }
 
-/// The refusal of a frame of the system given to a window whose header is the interface's.
-fn header_conflict() -> CommandError {
+/// The refusal of the destruction, by a command, of a window its program alone closes.
+fn program_closes() -> CommandError {
     CommandError::new(
-        crate::codes::HEADER_CONFLICT,
-        t3dd_base::message!("a window whose header is own has no frame drawn by the system";
-            hint = "give header own without decorations, or header system"),
+        crate::codes::PROGRAM_CLOSES,
+        t3dd_base::message!("the program that opened this window alone closes it";
+            hint = "a menu or a tooltip closes with the window under it; the main window of a program, by the command that closes that program"),
     )
 }
 
@@ -177,6 +169,33 @@ pub(crate) struct WindowEntry {
     /// Why the safe area is absent.
     #[reflect(trusted)]
     pub safe_area_absent: Option<String>,
+    /// Whether its program draws in it by a surface of its own: the engine presents nothing there.
+    pub own_surface: bool,
+    /// Whether its program alone closes it, as a menu or a tooltip: `window.destroy` is refused for
+    /// it.
+    pub own_close: bool,
+    /// Whether its creation, or a change asked of it, still waits for the main thread. False: what
+    /// `window.set` asked before this read is done, or is among `refused`.
+    pub waiting: bool,
+    /// The changes last refused, each with its reason; one leaves the list once it is taken.
+    pub refused: Vec<RefusedChange>,
+}
+
+/// A change `window.set` asked that was not done, by the system or by the program that holds the
+/// window.
+#[t3dd_command::command_result]
+#[reflect(name = "window.refused_change", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct RefusedChange {
+    /// The change, by the name of its argument of `window.set`.
+    #[reflect(trusted)]
+    pub change: String,
+    /// The code of the refusal, `window.system_refused` for one.
+    #[reflect(trusted)]
+    pub code: String,
+    /// Why, in words.
+    #[reflect(untrusted)]
+    pub message: String,
 }
 
 /// Fixed (format): why the safe area of a window is absent, until the native path of the systems
@@ -184,8 +203,8 @@ pub(crate) struct WindowEntry {
 pub(crate) const SAFE_AREA_UNREAD: &str = "no path of this system reads the safe area yet";
 
 impl WindowEntry {
-    /// The entry of `view`, its title moved in.
-    pub(crate) fn of(view: WindowView) -> Self {
+    /// The entry of `view`, its title moved in, with the changes `refused` to its window.
+    pub(crate) fn of(view: WindowView, refused: &[ChangeRefused]) -> Self {
         Self {
             id: id_text(view.id),
             state: if view.created { "open" } else { "asked" }.to_owned(),
@@ -210,6 +229,17 @@ impl WindowEntry {
             on_display: view.on_display.map(|key| key.0),
             safe_area_px: None,
             safe_area_absent: Some(SAFE_AREA_UNREAD.to_owned()),
+            own_surface: view.own_surface,
+            own_close: view.own_close,
+            waiting: view.waiting,
+            refused: refused
+                .iter()
+                .map(|refused| RefusedChange {
+                    change: refused.change.to_owned(),
+                    code: refused.code.as_str().to_owned(),
+                    message: refused.message.clone(),
+                })
+                .collect(),
         }
     }
 }
@@ -292,12 +322,12 @@ pub(crate) struct WindowCreated {
 #[reflect(name = "window.set_result", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct WindowSetResult {
-    /// The changes asked, in one request the main thread applies at its next turn; `window.get`
-    /// says what the system did.
+    /// The changes asked, in one request the main thread serves at its next turn; `window.get`
+    /// says what was done, and what was `refused` with its reason, once `waiting` is false.
     pub asked: u32,
-    /// The values the main thread applies, field by field; the system may adjust them (the size
-    /// it gives), which `window.get` says after the turn.
-    pub applied: SetValues,
+    /// The values asked, field by field, not done yet: the system may adjust one (the size it
+    /// gives) or refuse it.
+    pub asked_values: SetValues,
     /// The values of the same fields before the call.
     pub before: SetValues,
 }
@@ -525,9 +555,27 @@ impl WindowState {
         });
         let next = self.client.windows_from(from, most, &mut views);
         Ok(WindowList {
-            windows: views.into_iter().map(WindowEntry::of).collect(),
+            windows: views.into_iter().map(|view| self.entry(view)).collect(),
             next_cursor: next.and_then(|slot| u32::try_from(slot).ok()),
         })
+    }
+
+    /// The entry of `view`, with what was refused to its window: read after the view, so that a
+    /// view that waits for nothing has the refusals of all it no longer waits for.
+    pub(crate) fn entry(&self, view: WindowView) -> WindowEntry {
+        let refused = self.client.shared.board.refusals(view.id);
+        WindowEntry::of(view, refused.as_deref().map_or(&[], Vec::as_slice))
+    }
+
+    /// The checks of `window.destroy`, its command and its plan alike, in their order: the loop
+    /// serves, the window exists, a command may close it.
+    pub(crate) fn checked_destroy(&self, id: &str) -> Result<WindowView, CommandError> {
+        self.serving()?;
+        let view = self.client.window(window_of(id)?).map_err(refused)?;
+        if view.own_close {
+            return Err(program_closes());
+        }
+        Ok(view)
     }
 
     /// What `window.display.reread` answers: the reads so far, and what the last one found.
@@ -597,7 +645,7 @@ impl WindowState {
                 .iter()
                 .any(|change| matches!(change, WindowChange::Decorations(true)))
         {
-            return Err(header_conflict());
+            return Err(refused(header_conflict()));
         }
         if !view.created {
             return Ok(SetValues::default());
@@ -621,7 +669,7 @@ impl WindowState {
         if mode.names_one_of(&displays) {
             return Ok(());
         }
-        Err(unknown_display())
+        Err(refused(unknown_display()))
     }
 
     /// The mode a new window takes when none is given.
@@ -683,7 +731,7 @@ pub(crate) fn spec_of(
     };
     let own = header == WindowHeader::Own;
     if own && decorations == Some(true) {
-        return Err(header_conflict());
+        return Err(refused(header_conflict()));
     }
     Ok(WindowSpec {
         title: state.title(title.unwrap_or_default())?,
@@ -843,6 +891,9 @@ mod tests {
             header: WindowHeader::System,
             holders: 1,
             surface: SurfaceState::None,
+            own_surface: false,
+            own_close: false,
+            waiting: false,
         }
     }
 
@@ -876,18 +927,18 @@ mod tests {
     }
 
     #[test]
-    fn a_set_answers_the_values_applied_and_those_of_before() {
+    fn a_set_answers_the_values_asked_and_those_of_before() {
         let changes = [
             WindowChange::Size([800, 600]),
             WindowChange::CursorIcon(CursorIcon::Text),
             WindowChange::Visible(false),
             WindowChange::Focus,
         ];
-        let applied = SetValues::of(&changes, None);
-        assert_eq!(applied.size_px, Some(vec![800, 600]));
-        assert_eq!(applied.cursor_icon.as_deref(), Some("text"));
-        assert_eq!(applied.visible, Some(false));
-        assert_eq!(applied.title, None);
+        let asked = SetValues::of(&changes, None);
+        assert_eq!(asked.size_px, Some(vec![800, 600]));
+        assert_eq!(asked.cursor_icon.as_deref(), Some("text"));
+        assert_eq!(asked.visible, Some(false));
+        assert_eq!(asked.title, None);
         let before = SetValues::of(&changes, Some(&view()));
         assert_eq!(before.size_px, Some(vec![640, 480]));
         assert_eq!(before.cursor_icon.as_deref(), Some("default"));
@@ -977,6 +1028,34 @@ mod tests {
         );
     }
 
+    /// A window its program alone closes is refused to `window.destroy` from the moment it is asked,
+    /// and said so; any other is not. Fault posed: the flag not noted as the window is asked → the
+    /// destruction is accepted.
+    #[test]
+    fn a_window_its_program_closes_is_refused_to_a_command() {
+        let state = state();
+        let mut spec = spec_asked();
+        let Ok(any) = state.client.request_create(&spec) else {
+            panic!("a window is asked");
+        };
+        assert!(state.checked_destroy(&super::id_text(any)).is_ok());
+        // Its slot and its place in the queue given back, as the loop does.
+        state.client.shared.board.free(any);
+        while state.client.shared.requests.pop().is_some() {}
+        spec.placement.own_close = true;
+        let Ok(own) = state.client.request_create(&spec) else {
+            panic!("a window its program closes is asked");
+        };
+        assert_eq!(
+            state
+                .checked_destroy(&super::id_text(own))
+                .map(drop)
+                .map_err(|error| error.0.code),
+            Err(crate::codes::PROGRAM_CLOSES)
+        );
+        assert!(state.client.window(own).is_ok_and(|view| view.own_close));
+    }
+
     #[test]
     fn a_focus_asked_of_a_window_the_loop_has_not_settled_is_left_to_the_loop() {
         let state = state();
@@ -1041,7 +1120,7 @@ mod tests {
 
     #[test]
     fn an_entry_says_its_display_and_why_its_safe_area_is_absent() {
-        let entry = WindowEntry::of(view());
+        let entry = WindowEntry::of(view(), &[]);
         assert_eq!(entry.on_display, Some(1));
         assert_eq!(entry.display, None);
         assert_eq!(entry.safe_area_px, None);
@@ -1132,8 +1211,11 @@ mod tests {
             header: WindowHeader::System,
             holders: 1,
             surface: SurfaceState::None,
+            own_surface: false,
+            own_close: false,
+            waiting: false,
         };
-        let entry = WindowEntry::of(view.clone());
+        let entry = WindowEntry::of(view.clone(), &[]);
         let mode = mode_arg(Some(&entry.mode), entry.display).ok().flatten();
         let Ok(spec) = spec_of(
             &state,

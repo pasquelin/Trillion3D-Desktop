@@ -4,10 +4,9 @@
 //! The conductor of the engine runs on a thread of its own; the main thread goes to the loop the
 //! module `window` asks of its realisation ([`WINDOW`]): that of `t3dd_platform`, between which and
 //! the module the editor stands ([`Hosted`]). It hears the events of its windows, makes its windows
-//! and serves its turn after the requests of the module, to which it tells the state of its main
-//! window. That one is the editor's, lent to the module, so that the modules that present make their
-//! surface on it, on this thread; its palettes, its menus and its bubbles are children the editor
-//! asks of the same loop.
+//! and serves its turn after the requests of the module, to which it tells the state of its
+//! windows. They are the editor's, lent to the module ([`LentWindows`]), so that the modules that
+//! present make their surface on the main one, on this thread, and that `window.list` says them all.
 //!
 //! The editor outlives its engine: the module asks its loop to leave once the engine stopped, and
 //! the editor goes on without it, as when its host does not start, on its own registry of commands
@@ -23,12 +22,11 @@ use t3dd_engine::MainThreadEngine;
 use t3dd_math::PAIR_PARTS;
 use t3dd_platform::winit_backend::WinitBackend;
 use t3dd_platform::{
-    DisplayKey, DisplaySource, HeaderMoment, HeaderWindow, LoopWaker, NativeCreated,
-    NativeWindowId, NativeWindows, PlatformEvent, PumpHost, WindowBackend, WindowChange,
-    WindowEdge, WindowError, WindowFrame, WindowKeepAlive, WindowMode, WindowModule, WindowPlace,
-    WindowSpec,
+    HeaderMoment, LoopWaker, NativeWindowId, NativeWindows, PlatformEvent, PumpHost, WindowBackend,
+    WindowError, WindowModule,
 };
 
+use super::lent_windows::{Lending, LentWindows, refused};
 use super::{App, EngineWindow, JoinedHost, Wake, Woke};
 use crate::desk::{Desk, LoopTurn, Pace};
 use crate::input;
@@ -138,14 +136,6 @@ fn editor_loop() -> Result<Box<dyn WindowBackend>, WindowError> {
     Ok(Box::new(editor))
 }
 
-/// The refusal of the editor of what is asked of its windows.
-fn refused(why: &str) -> WindowError {
-    WindowError::new(
-        t3dd_platform::codes::SYSTEM_REFUSED,
-        t3dd_base::message!("the editor holds its windows: {why}", why = why.to_owned()),
-    )
-}
-
 /// The loop of the editor, as the module `window` runs it.
 struct EditorLoop {
     backend: WinitBackend,
@@ -158,10 +148,8 @@ impl WindowBackend for EditorLoop {
         self.backend.waker()
     }
 
-    /// Not through the module, to which the editor lends its main window alone: it asks its
-    /// palettes, its menus and its bubbles of the loop itself.
     fn floats_children(&self) -> bool {
-        false
+        self.backend.floats_children()
     }
 
     fn run(self: Box<Self>, host: &mut dyn PumpHost) -> Result<(), WindowError> {
@@ -175,7 +163,7 @@ impl WindowBackend for EditorLoop {
             host,
             desk: Desk::default(),
             wakes,
-            lent: None,
+            windows: LentWindows::default(),
             engine_gone: false,
             opens: false,
             leaves: false,
@@ -254,8 +242,8 @@ struct Hosted<'a> {
     /// The windows of the system the editor holds.
     desk: Desk,
     wakes: Receiver<Wake>,
-    /// The main window of the editor, once the module holds it.
-    lent: Option<NativeWindowId>,
+    /// Those windows, as the module `window` holds them.
+    windows: LentWindows,
     /// Whether the engine was seen stopped.
     engine_gone: bool,
     /// Whether the system said the windows can be made: the editor opens at the end of the turn.
@@ -298,6 +286,31 @@ impl Hosted<'_> {
             self.pace = pace;
         }
     }
+
+    /// The module, and the windows of the editor lent to it over those of the system `out`.
+    fn lending<'a>(
+        &'a mut self,
+        out: &'a mut dyn NativeWindows,
+    ) -> (&'a mut dyn PumpHost, Lending<'a>) {
+        // Kept once the editor closed: the module lets go of its window after.
+        if let Some(running) = self.app.running.as_ref() {
+            self.windows.set_main(running.window.id());
+        }
+        (&mut *self.host, self.windows.lending(&self.desk, out))
+    }
+
+    /// Tells the module the windows of the editor as this turn left them.
+    fn lend(&mut self) {
+        if self.engine_gone {
+            return;
+        }
+        let (Some(client), Some(running)) = (self.host.client(), self.app.running.as_mut()) else {
+            return;
+        };
+        let main = running.engine_window.as_ref().and_then(EngineWindow::id);
+        let refused = self.windows.follow(&self.desk, &client, main);
+        running.note_not_lent(refused);
+    }
 }
 
 impl PumpHost for Hosted<'_> {
@@ -313,7 +326,7 @@ impl PumpHost for Hosted<'_> {
             }
             return;
         };
-        if self.lent == Some(window) && says_the_state(event) {
+        if self.windows.holds(window) && says_the_state(event) {
             self.host.on_event(event, received);
         }
         self.turn(None, |app, turn| app.window_event(turn, window, event));
@@ -345,13 +358,25 @@ impl PumpHost for Hosted<'_> {
             .as_ref()
             .and_then(|running| running.engine_window.as_ref())
             .is_some_and(|window| window.id().is_some());
-        self.host.take_requests(&mut Lending {
-            natives: &mut *out,
-            app: &mut *self.app,
-            lent: &mut self.lent,
-        });
+        let (host, mut lending) = self.lending(&mut *out);
+        host.take_requests(&mut lending);
+        self.windows.tell_focus(&self.desk, &mut *self.host);
+        let refused = self.windows.served();
         if let Some(running) = self.app.running.as_mut() {
-            running.follow_lent(held, self.lent.is_some());
+            running.note_not_lent(refused);
+            if self.windows.take_main_let_go()
+                && let Some(window) = running.engine_window.as_mut()
+            {
+                window.let_go();
+            }
+            running.follow_lent(held, self.windows.main_is_lent());
+        }
+        // A window a program destroyed closes as by its button: the editor may keep it open.
+        for window in self.windows.take_destroyed(&self.desk) {
+            let asked = PlatformEvent::CloseRequested { window };
+            self.turn(Some(&mut *out), |app, turn| {
+                app.window_event(turn, window, &asked);
+            });
         }
         // Its track closes first, and its loop is asked to leave once all is stopped, a disk read
         // under way comprised: the editor waits for neither.
@@ -370,6 +395,7 @@ impl PumpHost for Hosted<'_> {
             self.turn(Some(&mut *out), App::about_to_wait);
         }
         self.desk.apply(out);
+        self.lend();
         self.wait = wait_of(
             self.pace,
             self.desk.redraws(),
@@ -386,17 +412,10 @@ impl PumpHost for Hosted<'_> {
         window: NativeWindowId,
         moment: HeaderMoment,
     ) {
-        if self.lent == Some(window) {
+        if self.windows.is_main(window) {
             self.app.ask_header_row();
-            self.host.header_moment(
-                &mut Lending {
-                    natives: out,
-                    app: &mut *self.app,
-                    lent: &mut self.lent,
-                },
-                window,
-                moment,
-            );
+            let (host, mut lending) = self.lending(out);
+            host.header_moment(&mut lending, window, moment);
         }
     }
 
@@ -406,16 +425,9 @@ impl PumpHost for Hosted<'_> {
         window: NativeWindowId,
         at_px: Option<[f64; PAIR_PARTS]>,
     ) {
-        if self.lent == Some(window) && self.app.header_hears_pointer() {
-            self.host.header_pointer(
-                &mut Lending {
-                    natives: out,
-                    app: &mut *self.app,
-                    lent: &mut self.lent,
-                },
-                window,
-                at_px,
-            );
+        if self.windows.is_main(window) && self.app.header_hears_pointer() {
+            let (host, mut lending) = self.lending(out);
+            host.header_pointer(&mut lending, window, at_px);
         }
     }
 
@@ -424,16 +436,10 @@ impl PumpHost for Hosted<'_> {
     fn header_pressed(&mut self, out: &mut dyn NativeWindows, window: NativeWindowId) -> bool {
         self.begin();
         let hears = self.app.header_hears_press();
-        let served = hears
-            && self.lent == Some(window)
-            && self.host.header_pressed(
-                &mut Lending {
-                    natives: &mut *out,
-                    app: &mut *self.app,
-                    lent: &mut self.lent,
-                },
-                window,
-            );
+        let served = hears && self.windows.is_main(window) && {
+            let (host, mut lending) = self.lending(&mut *out);
+            host.header_pressed(&mut lending, window)
+        };
         let taken = served || (hears && self.app.drag_by_header(out, window));
         if taken {
             for event in click_on(window) {
@@ -444,15 +450,9 @@ impl PumpHost for Hosted<'_> {
     }
 
     fn header_released(&mut self, out: &mut dyn NativeWindows, window: NativeWindowId) {
-        if self.lent == Some(window) {
-            self.host.header_released(
-                &mut Lending {
-                    natives: out,
-                    app: &mut *self.app,
-                    lent: &mut self.lent,
-                },
-                window,
-            );
+        if self.windows.is_main(window) {
+            let (host, mut lending) = self.lending(out);
+            host.header_released(&mut lending, window);
         }
     }
 
@@ -462,16 +462,10 @@ impl PumpHost for Hosted<'_> {
         window: NativeWindowId,
         down: bool,
     ) -> bool {
-        self.lent == Some(window)
-            && self.host.header_second(
-                &mut Lending {
-                    natives: out,
-                    app: &mut *self.app,
-                    lent: &mut self.lent,
-                },
-                window,
-                down,
-            )
+        self.windows.is_main(window) && {
+            let (host, mut lending) = self.lending(out);
+            host.header_second(&mut lending, window, down)
+        }
     }
 
     fn displays_notified(&mut self) {
@@ -506,11 +500,8 @@ impl PumpHost for Hosted<'_> {
             });
             LAST_WAIT.set(end_within(bound));
         }
-        self.host.exiting(&mut Lending {
-            natives: &mut *out,
-            app: &mut *self.app,
-            lent: &mut self.lent,
-        });
+        let (host, mut lending) = self.lending(&mut *out);
+        host.exiting(&mut lending);
         self.desk.apply(out);
     }
 }
@@ -566,123 +557,6 @@ fn click_on(window: NativeWindowId) -> [PlatformEvent<'static>; PAIR_PARTS] {
     })
 }
 
-/// The windows of the system lent to the module for the length of a call: the main window of the
-/// editor alone.
-struct Lending<'a> {
-    natives: &'a mut dyn NativeWindows,
-    app: &'a mut App,
-    lent: &'a mut Option<NativeWindowId>,
-}
-
-impl Lending<'_> {
-    /// The main window, when it is the one the module knows by `id`.
-    fn lent(&self, id: NativeWindowId) -> Option<NativeWindowId> {
-        self.lent.filter(|lent| *lent == id)
-    }
-}
-
-impl NativeWindows for Lending<'_> {
-    /// The main window of the editor, which it asks once open ([`super::engine_window`]); it holds
-    /// it at one place at a time.
-    fn create(
-        &mut self,
-        spec: &WindowSpec,
-        _: Option<NativeWindowId>,
-    ) -> Result<NativeCreated, WindowError> {
-        if self.lent.is_some() || !EngineWindow::asks_it(spec) {
-            return Err(refused("it lends its main window alone"));
-        }
-        let created = self
-            .app
-            .running
-            .as_ref()
-            .map(|running| running.window.created())
-            .ok_or_else(|| refused("its main window is not open"))?;
-        *self.lent = Some(created.id);
-        Ok(created)
-    }
-
-    /// What its header asks: the full screen, the size of the screen, the window put away. The rest
-    /// (its title, its size, its place) is the editor's own.
-    fn change(&mut self, id: NativeWindowId, change: &WindowChange) -> Result<(), WindowError> {
-        let id = self.lent(id).ok_or_else(|| refused("this is not one"))?;
-        match change {
-            WindowChange::Mode(WindowMode::Windowed | WindowMode::Borderless { display: None })
-            | WindowChange::Maximized(_)
-            | WindowChange::Minimized(_) => self.natives.change(id, change),
-            _ => Err(refused("its own commands change them")),
-        }
-    }
-
-    /// The module lets go of the window, which stays open: the editor alone closes it.
-    fn destroy(&mut self, id: NativeWindowId) {
-        if self.lent(id).is_none() {
-            return;
-        }
-        *self.lent = None;
-        if let Some(window) = self
-            .app
-            .running
-            .as_mut()
-            .and_then(|running| running.engine_window.as_mut())
-        {
-            window.let_go();
-        }
-    }
-
-    fn keep_alive(&mut self, id: NativeWindowId) -> Option<WindowKeepAlive> {
-        let id = self.lent(id)?;
-        self.natives.keep_alive(id)
-    }
-
-    fn display_of(&mut self, id: NativeWindowId) -> Option<DisplayKey> {
-        let id = self.lent(id)?;
-        self.natives.display_of(id)
-    }
-
-    fn header_window(&mut self, id: NativeWindowId) -> Option<&dyn HeaderWindow> {
-        let id = self.lent(id)?;
-        self.natives.header_window(id)
-    }
-
-    fn frame_of(&mut self, id: NativeWindowId) -> Option<WindowFrame> {
-        let id = self.lent(id)?;
-        self.natives.frame_of(id)
-    }
-
-    fn place_of(&mut self, id: NativeWindowId) -> Option<WindowPlace> {
-        let id = self.lent(id)?;
-        self.natives.place_of(id)
-    }
-
-    fn drag(&mut self, id: NativeWindowId) -> Result<(), WindowError> {
-        let id = self.lent(id).ok_or_else(|| refused("this is not one"))?;
-        self.natives.drag(id)
-    }
-
-    fn drag_edge(&mut self, id: NativeWindowId, edge: WindowEdge) -> Result<(), WindowError> {
-        let id = self.lent(id).ok_or_else(|| refused("this is not one"))?;
-        self.natives.drag_edge(id, edge)
-    }
-
-    fn window_menu(
-        &mut self,
-        id: NativeWindowId,
-        at_px: [f64; PAIR_PARTS],
-    ) -> Result<(), WindowError> {
-        let id = self.lent(id).ok_or_else(|| refused("this is not one"))?;
-        self.natives.window_menu(id, at_px)
-    }
-
-    fn window_menu_on_release(&self) -> bool {
-        self.natives.window_menu_on_release()
-    }
-
-    fn displays(&mut self) -> &mut dyn DisplaySource {
-        self.natives.displays()
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -726,6 +600,17 @@ pub(crate) mod tests {
         more: &[&str],
         act: impl FnOnce(&mut EngineHostLink, t3dd_platform::WindowId) -> T + Send + 'static,
     ) -> T {
+        let (backend, _events, _passages) =
+            ReferenceBackend::new(NativeLog::default(), vec![one_display()]);
+        beside_the_conductor_on(Box::new(backend), more, act)
+    }
+
+    /// As [`beside_the_conductor`], on the loop `backend`, made on this thread.
+    pub(crate) fn beside_the_conductor_on<T: Send + 'static>(
+        backend: Box<dyn WindowBackend>,
+        more: &[&str],
+        act: impl FnOnce(&mut EngineHostLink, t3dd_platform::WindowId) -> T + Send + 'static,
+    ) -> T {
         let mut turn = host_turn();
         let folder = turn.alone();
         let (mut link, mut served) = beside(&folder, more);
@@ -737,9 +622,7 @@ pub(crate) mod tests {
             .track
             .take()
             .unwrap_or_else(|| panic!("the editor opens its track"));
-        let (backend, _events, _passages) =
-            ReferenceBackend::new(NativeLog::default(), vec![one_display()]);
-        GIVEN_LOOP.set(Some(Box::new(backend)));
+        GIVEN_LOOP.set(Some(backend));
         let editor = std::thread::spawn(move || {
             let limits = crate::session::track_limits_of_any_rate()?;
             let (registry, held) = opener.open(&limits, link.wake())?;
@@ -787,6 +670,26 @@ pub(crate) mod tests {
         }
     }
 
+    /// What the command `name` answers `args`, called beside the source of `link`, as JSON; null when
+    /// nothing came.
+    pub(crate) fn answered(link: &EngineHostLink, name: &str, args: &str) -> serde_json::Value {
+        let (commands, mut source) = link.source_beside().unwrap_or_else(|why| panic!("{why}"));
+        let ticket = source.call(&commands, t3dd_command::CallRequest::json(name, args));
+        let mut answer = match ticket {
+            t3dd_command::CallTicket::Ready(envelope) => Some(envelope),
+            t3dd_command::CallTicket::Queued(_) => None,
+        };
+        let _came = until(|| {
+            if answer.is_none() {
+                answer = source.next_answer(&commands);
+            }
+            answer.is_some()
+        });
+        let answer = answer.map_or(serde_json::Value::Null, |it| it.json_value(&commands));
+        let _closed = source.close(&commands);
+        answer
+    }
+
     /// The editor and the conductor in one host: the main thread runs the loop the module `window`
     /// was given, the module holds the main window the editor asks, and the editor holds its own
     /// track meanwhile; the stop leaves no thread. The commands of the header answer for that
@@ -797,35 +700,16 @@ pub(crate) mod tests {
     fn the_module_window_holds_the_main_window_beside_the_conductor() {
         let answers = beside_the_conductor(&[], |link, window| {
             let of_window = format!(r#"{{"window":"{window}"}}"#);
-            let (commands, mut source) = link.source_beside()?;
-            let answers = [
+            [
                 ("system_ui.status", "{}"),
                 ("system_ui.buttons.get", of_window.as_str()),
                 ("system_ui.buttons.set", of_window.as_str()),
                 ("system_ui.header.get", of_window.as_str()),
             ]
-            .map(|(name, args)| {
-                let ticket = source.call(&commands, t3dd_command::CallRequest::json(name, args));
-                let mut answer = match ticket {
-                    t3dd_command::CallTicket::Ready(envelope) => Some(envelope),
-                    t3dd_command::CallTicket::Queued(_) => None,
-                };
-                let _came = until(|| {
-                    if answer.is_none() {
-                        answer = source.next_answer(&commands);
-                    }
-                    answer.is_some()
-                });
-                (
-                    name,
-                    answer.map(|envelope| envelope.error.map(|why| why.to_string())),
-                )
-            });
-            let _closed = source.close(&commands);
-            Ok::<_, String>(answers)
+            .map(|(name, args)| (name, answered(link, name, args)))
         });
-        for (name, answer) in answers.unwrap_or_else(|why| panic!("{why}")) {
-            assert_eq!(answer, Some(None), "{name} answers");
+        for (name, answer) in answers {
+            assert!(answer["result"].is_object(), "{name} answers: {answer}");
         }
     }
 

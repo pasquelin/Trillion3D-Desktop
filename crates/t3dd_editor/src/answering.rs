@@ -33,6 +33,12 @@ pub(crate) fn run_on(tasks: TaskOpener) {
     TASKS.set(Some(tasks));
 }
 
+/// Gives `act` what opens the tasks of the scheduler of the host, on the thread of the loop; none
+/// without a host.
+pub(crate) fn with_tasks<R>(act: impl FnOnce(Option<&TaskOpener>) -> R) -> R {
+    TASKS.with_borrow(|tasks| act(tasks.as_ref()))
+}
+
 /// A work that answers once. Dropped before it ran (the scheduler stops), it wakes the loop too,
 /// once its way is gone: its fields are dropped in their order.
 struct Work<T, F, W: FnMut()> {

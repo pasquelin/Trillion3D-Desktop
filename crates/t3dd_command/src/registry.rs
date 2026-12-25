@@ -1080,6 +1080,8 @@ pub struct Registry {
     pub(crate) opening_harvest: crate::jobs::OpeningHarvest,
     pub(crate) events: EventHub,
     pub(crate) confirmations: Confirmations,
+    /// The accords a person gave for the session, and who shows her the confirmations.
+    pub(crate) accords: crate::consent::Accords,
     pub(crate) counters: Counters,
     pub(crate) scripts: crate::scripts::ScriptInboxes,
     /// The one source of identities of the session: each track takes a range of it at its
@@ -1730,6 +1732,7 @@ impl RegistryBuilder {
             opening_harvest: crate::jobs::OpeningHarvest::default(),
             events: EventHub::new(self.sets.iter().flat_map(|set| set.topics.iter().copied())),
             confirmations: Confirmations::new(self.settings.confirmation_max_pending),
+            accords: crate::consent::Accords::default(),
             counters: Counters::default(),
             scripts: crate::scripts::ScriptInboxes::default(),
             session_ids: std::sync::Mutex::new(
@@ -2577,6 +2580,25 @@ impl Registry {
             return Ok(CatalogBytes::today(today, rank));
         }
         Err(self.unknown(name))
+    }
+
+    /// `args`, the arguments of the command `id` as JSON, its places written as the objects the
+    /// client gave (the arguments of each step of a batch), as the journal keeps them: what a
+    /// person reads before she accepts.
+    pub(crate) fn args_with_objects(&self, id: CommandId, args: String) -> String {
+        let Some(command) = self.commands.get(id.index()) else {
+            return args;
+        };
+        if command.places.is_empty() {
+            return args;
+        }
+        match serde_json::from_str::<serde_json::Value>(&args) {
+            Ok(mut value) => {
+                command.places.as_objects(&mut value);
+                value.to_string()
+            }
+            Err(_) => args,
+        }
     }
 
     /// The name of the command `id`: a command of the host or, under the option `federation`,

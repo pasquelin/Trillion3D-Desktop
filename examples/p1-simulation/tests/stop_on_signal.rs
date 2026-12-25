@@ -21,6 +21,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use t3dd_command::Registry;
+use t3dd_engine::settings::foundation::StopSettings;
 use t3dd_module::PresentModule;
 
 use self::common::{Folder, Served, ask_stop, nothing_at_stop, present, run_to_its_stop, started};
@@ -91,6 +92,13 @@ static SAYING_ENTRY: PresentModule = present(&SAYING_MODULE);
 /// The modules of the child that says its stop.
 static SAYING_PRESENT: [&PresentModule; 1] = [&SAYING_ENTRY];
 
+/// The module of the child that outlives its engine, which it stops itself.
+static STOPPING_MODULE: Served = Served(ask_the_stop, nothing_at_stop);
+/// Its entry.
+static STOPPING_ENTRY: PresentModule = present(&STOPPING_MODULE);
+/// The modules of the child that outlives its engine.
+static STOPPING_PRESENT: [&PresentModule; 1] = [&STOPPING_ENTRY];
+
 /// The module of the child whose stop hangs.
 static HANGING_MODULE: Served = Served(ask_the_stop, say_ready_then_hang);
 /// Its entry.
@@ -122,6 +130,25 @@ fn child_that_stops_on_a_signal() {
 #[ignore = "a child of a_signal_during_a_stop_that_hangs_forces_the_exit: it waits for a signal"]
 fn child_whose_stop_hangs() {
     run_child(&HANGING_PRESENT, &[FORCE_AFTER_MS]);
+}
+
+#[test]
+#[ignore = "a child of a_program_that_outlives_its_engine_closes_on_a_signal: it waits for a signal"]
+fn child_that_outlives_its_engine() {
+    let (told, tells) = mpsc::channel();
+    let tell = Box::new(move || {
+        let _sent = told.send(());
+    });
+    let watch = t3dd_engine::ProgramStopWatch::start(&StopSettings::default(), tell);
+    assert!(watch.is_some(), "the signals are listened to");
+    let folder = Folder::new();
+    let (engine, _commands) = started(&folder, &STOPPING_PRESENT, &[]);
+    run_to_its_stop(engine);
+    // Its engine stopped by `engine.stop`: the program goes on, until the system asks its end.
+    println!("{READY}");
+    if tells.recv_timeout(TEST_WAIT_LIMIT).is_ok() {
+        println!("{STOPPED}");
+    }
 }
 
 /// This test binary, which its children run again.
@@ -293,6 +320,23 @@ fn a_stop_signal_stops_the_engine_in_order() {
     assert!(
         seen.iter().any(|line| line.contains(STOPPED)),
         "the engine stopped in order: {seen:?}"
+    );
+}
+
+/// A program whose engine stopped goes on; one `SIGTERM` then has it close in order. Fault to see
+/// failing: no watch of its own, the system ends it at once, with what it did not save.
+#[test]
+fn a_program_that_outlives_its_engine_closes_on_a_signal() {
+    let mut spawned = Spawned::new("child_that_outlives_its_engine");
+    let (status, seen) = spawned.terminated_when_ready();
+    assert_eq!(
+        (status.signal(), status.code()),
+        (None, Some(0)),
+        "{seen:?}"
+    );
+    assert!(
+        seen.iter().any(|line| line.contains(STOPPED)),
+        "the program closed in order: {seen:?}"
     );
 }
 

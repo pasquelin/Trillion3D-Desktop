@@ -29,6 +29,13 @@ pub struct ClientIdentity {
     pub terminal: bool,
     /// The number of a source it held before a cut, to take its keys of request back.
     pub resume: Option<u32>,
+    /// What tells it from another client, the same on each of its connections: the accord a person
+    /// gives it for the session follows it.
+    pub session: Option<t3dd_command::ClientSession>,
+    /// The scopes it asks the host to hold it to: never wider than those the host gives. A host
+    /// that shows a person its confirmations then holds a call that waits for her until she
+    /// answers ([`LinkClient::person_wait`]).
+    pub scopes: Option<t3dd_command::Grants>,
     /// How long the attach waits for the host — to connect over the loopback of TCP, to send
     /// the greeting, to read the welcome —; `None`: for ever. Past it, a host that does not
     /// answer (stopped in a debugger, for one) gives [`LinkError::NotWelcomed`]; a connection
@@ -52,6 +59,9 @@ pub struct ClientCall<'a> {
     pub wait_ms: u32,
     /// The key of request.
     pub request_key: Option<&'a str>,
+    /// The name of the program the call comes from, for the person asked to confirm it; never an
+    /// identity. That of the greeting when absent.
+    pub client: Option<&'a str>,
 }
 
 impl<'a> ClientCall<'a> {
@@ -64,6 +74,7 @@ impl<'a> ClientCall<'a> {
             dry_run: false,
             wait_ms: 0,
             request_key: None,
+            client: None,
         }
     }
 }
@@ -196,6 +207,8 @@ pub struct LinkClient {
     source: u32,
     resumed: bool,
     generation: u64,
+    /// As its welcome said it ([`LinkClient::person_wait`]).
+    person_wait: Option<Duration>,
 }
 
 impl std::fmt::Debug for LinkClient {
@@ -247,6 +260,11 @@ impl LinkClient {
             client: identity.client.clone(),
             terminal: identity.terminal,
             resume: identity.resume,
+            session: identity
+                .session
+                .as_ref()
+                .map(|session| session.key.to_string()),
+            scopes: identity.scopes,
         };
         if !wire::write_hello(&mut hello, &greeting, u64::MAX) {
             return Err(LinkError::Malformed {
@@ -282,6 +300,7 @@ impl LinkClient {
             source: 0,
             resumed: false,
             generation: 0,
+            person_wait: None,
         };
         // A socket its host closed already: what the host said before closing is all in the
         // socket, read without waiting. Any other refusal of the bound is an error.
@@ -311,6 +330,7 @@ impl LinkClient {
                 source,
                 resumed,
                 generation,
+                confirm_ms,
             }) => {
                 if identity.wait.is_some() {
                     client
@@ -320,6 +340,7 @@ impl LinkClient {
                 client.source = source;
                 client.resumed = resumed;
                 client.generation = generation;
+                client.person_wait = confirm_ms.map(|wait| Duration::from_millis(u64::from(wait)));
                 match identity.resume {
                     Some(asked) if !resumed => Err(LinkError::ResumeRefused {
                         asked,
@@ -360,6 +381,13 @@ impl LinkClient {
     /// The generation of the catalogue of the host when it welcomed the client.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// How long a call may wait for the person in front of the host, when the host holds the
+    /// client to the scopes it asked and shows a person its confirmations; `None`: such a call is
+    /// answered `command.needs_confirmation` at once.
+    pub fn person_wait(&self) -> Option<Duration> {
+        self.person_wait
     }
 
     /// Whether the connection sends at once on the loopback of TCP, for the tests that read it.
