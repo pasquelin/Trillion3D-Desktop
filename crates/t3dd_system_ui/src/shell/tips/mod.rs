@@ -3,7 +3,7 @@
 //! leaves it. Where the pointer is is asked of the system, so a program that keeps the events of its windows
 //! to itself has its bubbles all the same: each of them turns the loop.
 //!
-//! With no bubble asked, an event and a turn each read one flag: no call to the system, no allocation, no
+//! With no bubble asked, an event and a turn each read one flag at most: no call to the system, no allocation, no
 //! wake asked.
 
 #[cfg(target_os = "macos")]
@@ -88,13 +88,8 @@ impl TipsLine {
 }
 
 impl SystemPart for TipsLine {
-    fn opened(&mut self, _window: WindowId) {}
-
     /// Allocates nothing.
     fn event(&mut self, _window: Option<WindowId>, event: &PlatformEvent<'_>) {
-        if !self.tips.any() {
-            return;
-        }
         let puts_away = match *event {
             PlatformEvent::Key {
                 down: true,
@@ -111,15 +106,11 @@ impl SystemPart for TipsLine {
     }
 
     fn pressed(&mut self, _window: WindowId) {
-        if self.tips.any() {
-            self.tips.put_away();
-        }
+        self.tips.put_away();
     }
 
-    fn closing(&mut self, _window: WindowId) {}
-
     /// The window may outlive this call, in a program that lends it: its view keeps no text of ours.
-    fn let_go(&mut self, id: WindowId, window: &dyn HeaderWindow) {
+    fn closing(&mut self, id: WindowId, window: &dyn HeaderWindow) {
         self.tips.let_go(|tip| {
             let gone = tip.window == id;
             if gone {

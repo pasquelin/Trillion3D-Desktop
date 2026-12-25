@@ -27,6 +27,7 @@
 use std::borrow::Cow;
 
 use t3dd_settings::{SettingKey, SettingValue};
+use t3dd_system_ui::TipPath;
 
 use crate::command::{self, Action, Combination, Held, KeyContext, SLOTS};
 use crate::engine_settings::{EngineSettings, Given, LineKind, LineNote};
@@ -35,9 +36,7 @@ use crate::navigation_profile::{self, NavigationProfile, Scheme};
 use crate::panels::write_colour;
 use crate::sample_data::{self, Choice, Initial, Kind, PageId, RENDER_GROUPS, Samples, Value};
 use crate::session::Session;
-use crate::settings::{
-    BoostKey, SettingsWindowSettings, TooltipHost, TooltipSettings, WindowTarget,
-};
+use crate::settings::{BoostKey, SettingsWindowSettings, TooltipSettings, WindowTarget};
 use crate::settings_origin::{
     self, Effect, StateAct, StateNote, level_mark, level_words, source_words,
 };
@@ -103,17 +102,21 @@ const FALLBACK: PageId = PageId::Debug;
 /// memory », not among the sizes and the families (`009-editeur`).
 const TEXT_MEMORY: &str = "text_memory";
 
-/// Fixed (structure): the choices of a setting the engine does not have yet, each written with
+/// Fixed (structure): the choices of a setting the engine does not have here, each written with
 /// its reason on the line (the capability blocked and said, DEC-142) and listed by
 /// `editor.unbuilt.list`: the setting, the choice, the words that say it.
-pub(crate) const BLOCKED_CHOICES: &[(&str, &str, Label)] = if TooltipHost::SYSTEM_READY {
-    &[]
-} else {
-    &[(
+pub(crate) const BLOCKED_CHOICES: &[(&str, &str, Label)] = match TipPath::HERE {
+    TipPath::System => &[],
+    TipPath::Blocked => &[(
         TooltipSettings::HOST_NAME,
         "system",
         Label::SystemBubblesNotYet,
-    )]
+    )],
+    TipPath::Interface => &[(
+        TooltipSettings::HOST_NAME,
+        "system",
+        Label::SystemBubblesNone,
+    )],
 };
 
 /// Fixed (structure): the lines of example greyed though their setting is read, with the reason
@@ -7959,10 +7962,12 @@ mod tests {
 
     /// Where the engine does not ask the bubbles of the system, it is said on the choice of
     /// `editor.tooltip.host`, and listed with the reduced motion by `editor.unbuilt.list` (M5).
-    /// Fault seen failing: said on macOS, which has them.
+    /// « Not yet » is said under Windows alone: Linux has none. Fault seen failing: said on macOS, which
+    /// has them.
     #[test]
-    fn the_bubbles_of_the_system_are_said_not_yet_only_where_they_are_not() {
-        let not_yet = !TooltipHost::SYSTEM_READY;
+    fn the_bubbles_of_the_system_are_said_missing_only_where_they_are() {
+        let missing = !cfg!(target_os = "macos");
+        let not_yet = cfg!(target_os = "windows");
         let (mut host, mut session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
@@ -7971,14 +7976,16 @@ mod tests {
         let Control::Choice(_, options, _) = &row.control else {
             panic!("a choice");
         };
-        assert_eq!(
-            options.contains(&Label::SystemBubblesNotYet.text(Language::French)),
-            not_yet,
-            "{options:?}"
-        );
+        for (label, said) in [
+            (Label::SystemBubblesNotYet, not_yet),
+            (Label::SystemBubblesNone, missing && !not_yet),
+        ] {
+            let text = label.text(Language::French);
+            assert_eq!(options.contains(&text), said, "{options:?}");
+        }
         let list = unbuilt_list(&mut host, &mut session);
         for (setting, listed) in [
-            (TooltipSettings::HOST_NAME, not_yet),
+            (TooltipSettings::HOST_NAME, missing),
             (LookSettings::REDUCE_MOTION_NAME, true),
         ] {
             assert_eq!(

@@ -287,11 +287,10 @@ pub(crate) enum TooltipHost {
 }
 
 impl TooltipHost {
-    /// Whether the engine asks the bubbles of this system: on macOS; on Windows once it does; never
-    /// under Linux, which has none.
-    pub(crate) const SYSTEM_READY: bool = cfg!(target_os = "macos");
+    /// Whether the engine asks the bubbles of this system.
+    pub(crate) const SYSTEM_READY: bool = t3dd_system_ui::TipPath::HERE.is_system();
 
-    /// Those of the system where the engine asks them (the answer of the maintainer of 2026-12-03).
+    /// Those of the system where the engine asks them (DEC-276 (2), the step 8b of the editor).
     pub(crate) const HERE: Self = if Self::SYSTEM_READY {
         Self::System
     } else {
@@ -316,7 +315,7 @@ pub(crate) struct TooltipSettings {
     /// the editor's.
     #[reflect(editor(title = "Bubbles of help", category = "general"))]
     #[setting(default = TooltipHost::HERE, machine = none,
-              origin = "reasoning: the answer of the maintainer of 2026-12-03, « system » on macOS and Windows once the engine asks them",
+              origin = "reasoning: DEC-276 (2), the bubbles of the system on macOS and Windows, each once the engine asks them (the step 8b of the editor, docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/013-editeur-decoupage-en-lots.md)",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) host: TooltipHost,
 }

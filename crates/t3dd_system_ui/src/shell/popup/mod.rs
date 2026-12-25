@@ -366,8 +366,6 @@ impl SystemPart for PopupsLine {
         self.popups.lost(window);
     }
 
-    fn closing(&mut self, _window: WindowId) {}
-
     fn show_raised(&mut self, window: &dyn HeaderWindow) -> bool {
         self.desk.show(window)
     }

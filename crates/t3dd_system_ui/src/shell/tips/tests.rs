@@ -161,8 +161,7 @@ fn system_tip_released_with_its_window() {
     let window = bench.window;
     let _ = bench.tips.set(window, SAVE, "Save");
     assert_eq!(bench.at(ON_SAVE), [text("Save")]);
-    bench.line.closing(window);
-    bench.line.let_go(window, &StillWindow);
+    bench.line.closing(window, &StillWindow);
     bench.line.closed(window);
     assert_eq!(bench.given(), [None]);
     assert!(!bench.tips.any());

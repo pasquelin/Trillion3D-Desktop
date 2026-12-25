@@ -184,9 +184,9 @@ holds the queue of the graphics card, the longest a window sleeps waiting for th
 tries again, the window that holds it waking it sooner, and the end of the device) and
 `editor.view.bands`, `threads_most` and `bands_per_thread` (how the view the processor draws is cut and shared among the workers of the engine). Some lines
 are greyed, and say why: the lines of a set the engine declares but the editor does not apply
-yet, those the build fixes, and those only a platform or a scene sets; « Reduce motion », since the editor has no animation to reduce yet. On Windows and Linux,
-the choice `system` of `editor.tooltip.host` says that the engine has not the system's bubbles yet: with
-it, no bubble shows but the readout's. `editor.unbuilt.list` lists all of them, each with what its line says,
+yet, those the build fixes, and those only a platform or a scene sets; « Reduce motion », since the editor has no animation to reduce yet. The choice `system` of
+`editor.tooltip.host` says why it shows none: on Windows, the engine does not ask the system's bubbles yet; Linux
+has none. With it, no bubble shows there but the readout's. `editor.unbuilt.list` lists all of them, each with what its line says,
 answered at the next image. The history goes back to a step at a
 click, and is forgotten once the person agreed.
 

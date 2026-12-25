@@ -571,7 +571,7 @@ fn a_surface_answers_on_every_system() {
 }
 
 /// Where the system is served, a bubble of help is asked, listed and taken back by commands. Elsewhere it is
-/// refused, and the status says who draws them.
+/// refused with its reason, and the status says who draws them.
 #[test]
 fn a_bubble_of_help_answers_on_every_system() {
     let mut hosted = Hosted::new();
@@ -580,12 +580,12 @@ fn a_bubble_of_help_answers_on_every_system() {
     let asked = |parts: &str, text: &str| {
         format!("{{\"window\":\"{window}\",\"rect_px\":[{parts}],\"text\":\"{text}\"}}")
     };
-    let (path, served) = if cfg!(target_os = "macos") {
-        ("system", true)
+    let (path, served, why) = if cfg!(target_os = "macos") {
+        ("system", true, "")
     } else if cfg!(target_os = "windows") {
-        ("blocked", false)
+        ("blocked", false, "to be written")
     } else {
-        ("interface", false)
+        ("interface", false, "this system has no bubble of help")
     };
     let said = format!("\"tooltip\":\"{path}\"");
     let status = hosted.call("system_ui.status", "{}");
@@ -617,7 +617,7 @@ fn a_bubble_of_help_answers_on_every_system() {
         assert!(status.contains("\"tooltips\":1"), "{status}");
     } else {
         let code = crate::codes::UNAVAILABLE.as_str();
-        assert!(answer.contains(code), "{answer}");
+        assert!(answer.contains(code) && answer.contains(why), "{answer}");
     }
     let of = format!("{{\"window\":\"{window}\"}}");
     let cleared = hosted.call("system_ui.tooltip.clear", &of);

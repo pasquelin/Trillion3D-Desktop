@@ -178,7 +178,7 @@ mod set {
                 popup_pool_windows: t3dd_base::saturated_u32(popups.pool.len()),
                 popup_pool_bytes: popups.pool_bytes(),
                 popups_created_beyond_pool: popups.beyond_pool,
-                tooltip: state.ui.tips_path().to_owned(),
+                tooltip: crate::TipPath::HERE.name().to_owned(),
                 tooltips: t3dd_base::saturated_u32(state.ui.tips.count()),
                 buttons_unplaced: count(&counts.unplaced),
                 full_screen_unheld: count(&counts.unheld),

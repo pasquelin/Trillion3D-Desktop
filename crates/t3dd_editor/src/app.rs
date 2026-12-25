@@ -14906,7 +14906,7 @@ mod tests {
     }
 
     /// The bubbles of the system by default where the engine asks them, the editor's own elsewhere
-    /// (`editor.tooltip.host`; the answer of the maintainer of 2026-12-03). With the module that asks them
+    /// (`editor.tooltip.host`; DEC-276 (2), the step 8b of the editor). With the module that asks them
     /// off, the editor draws them: a person has their help, nothing set. Fault seen failing: none shown.
     #[test]
     fn the_bubbles_are_the_systems_by_default_where_the_engine_asks_them() {

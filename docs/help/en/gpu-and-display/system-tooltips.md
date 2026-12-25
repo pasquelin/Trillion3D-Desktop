@@ -6,11 +6,11 @@ A bubble of help is a short text over a control, shown while the pointer rests o
 | System | Who draws the bubbles (`path` of `system_ui.tooltip.list`) |
 |--------|------------------------------------------------------------|
 | macOS | `system` |
-| Linux | `interface`: the system has none, your interface draws its own |
-| Windows and the others | `blocked`: the engine does not ask them yet; your interface draws its own |
+| Windows | `blocked`: it has some, the engine does not ask them yet; your interface draws its own |
+| Linux and the others | `interface`: the system has none, your interface draws its own |
 
-Where the answer is not `system`, `system_ui.tooltip.set` refuses with `system_ui.unavailable`. To draw a
-bubble yourself, raise a surface with `passes_pointer`: [lists and bubbles over a
+Where the answer is not `system`, `system_ui.tooltip.set` refuses with `system_ui.unavailable`, and
+its message says which of the two reasons. To draw a bubble yourself, raise a surface with `passes_pointer`: [lists and bubbles over a
 window](system-popups.md).
 
 ## Ask one

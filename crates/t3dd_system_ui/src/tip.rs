@@ -20,6 +20,59 @@ use crate::state::SystemUi;
 /// (the hint of `checked` says it).
 pub(crate) const TEXT_MAX_BYTES: u32 = 4096;
 
+/// Who draws the bubbles of help.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TipPath {
+    /// The system, which the engine asks.
+    System,
+    /// Nobody of the system yet: it has bubbles, and the part of the engine that asks them is to be
+    /// written.
+    Blocked,
+    /// The interface: the system has none.
+    Interface,
+}
+
+impl TipPath {
+    /// On this system.
+    pub const HERE: Self = if cfg!(target_os = "macos") {
+        Self::System
+    } else if cfg!(target_os = "windows") {
+        Self::Blocked
+    } else {
+        Self::Interface
+    };
+
+    /// Whether the engine asks them of the system.
+    pub const fn is_system(self) -> bool {
+        matches!(self, Self::System)
+    }
+
+    /// Fixed (format): its name in a command.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Blocked => "blocked",
+            Self::Interface => "interface",
+        }
+    }
+
+    /// Refuses a bubble where the system draws none, with the reason.
+    fn served(self) -> Result<(), EngineError> {
+        let why = match self {
+            Self::System => return Ok(()),
+            Self::Blocked => {
+                t3dd_base::message!("the engine does not ask this system its bubbles of help yet: that part is to be written";
+                    hint = "the interface draws its own meanwhile: system_ui.popup.create with passes_pointer, or the bubbles of the editor")
+            }
+            Self::Interface => {
+                t3dd_base::message!("this system has no bubble of help";
+                    hint = "the interface draws its own: system_ui.popup.create with passes_pointer, or the bubbles of the editor")
+            }
+        };
+        Err(EngineError::new(codes::UNAVAILABLE, why))
+    }
+}
+
 /// Where a bubble of the system is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TipState {
@@ -138,9 +191,14 @@ impl TipShared {
         true
     }
 
+    /// Whether a bubble is asked: one load.
+    pub(crate) fn any(&self) -> bool {
+        self.any.load(Ordering::Acquire)
+    }
+
     /// Takes back the bubble of `window`: whether there was one.
     pub(crate) fn clear(&self, window: WindowId) -> bool {
-        if !self.any.load(Ordering::Acquire) {
+        if !self.any() {
             return false;
         }
         let mut tips = self.tips();
@@ -182,13 +240,11 @@ impl TipShared {
 /// What the main thread tells and asks of the bubbles.
 #[cfg(any(target_os = "macos", test))]
 impl TipShared {
-    /// Whether a bubble is asked: one load.
-    pub(crate) fn any(&self) -> bool {
-        self.any.load(Ordering::Acquire)
-    }
-
-    /// Puts every bubble away: a press, the wheel or a key.
+    /// Puts every bubble away: a press, the wheel or a key. With none asked, one load.
     pub(crate) fn put_away(&self) {
+        if !self.any() {
+            return;
+        }
         for tip in self.tips().iter_mut() {
             tip.put_away = true;
         }
@@ -220,19 +276,7 @@ fn checked(rect_px: &Rect, text: &str) -> Result<(), EngineError> {
 impl SystemUi {
     /// Whether the system draws the bubbles of help here; elsewhere the interface draws its own.
     pub const fn tips_available(&self) -> bool {
-        cfg!(target_os = "macos")
-    }
-
-    /// Fixed (format): who draws the bubbles of help, in a command: `system`; `interface` where the
-    /// system has none; `blocked` where it has, and the engine does not ask them yet.
-    pub(crate) const fn tips_path(&self) -> &'static str {
-        if self.tips_available() {
-            "system"
-        } else if cfg!(target_os = "windows") {
-            "blocked"
-        } else {
-            "interface"
-        }
+        TipPath::HERE.is_system()
     }
 
     /// Asks the system the bubble `text` for the part `rect_px` of `window`, in place of the one this
@@ -261,13 +305,7 @@ impl SystemUi {
         text: &str,
     ) -> Result<(), EngineError> {
         checked(rect_px, text)?;
-        if !self.tips_available() {
-            return Err(EngineError::new(
-                codes::UNAVAILABLE,
-                t3dd_base::message!("the engine asks no bubble of the system here";
-                    hint = "the interface draws its own: system_ui.popup.create with passes_pointer, or the bubbles of the editor"),
-            ));
-        }
+        TipPath::HERE.served()?;
         self.running()?;
         self.known(window)
     }

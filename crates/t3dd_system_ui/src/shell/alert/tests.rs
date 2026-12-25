@@ -229,7 +229,7 @@ fn an_alert_never_outlives_its_window() {
     let window = tried.alerts.view(other).and_then(|view| view.parent);
     tried
         .line
-        .closing(window.unwrap_or_else(|| panic!("a window")));
+        .closing(window.unwrap_or_else(|| panic!("a window")), &StillWindow);
     assert_eq!(tried.state(other), answered(1, AlertOrigin::System));
     assert!(tried.shown().is_empty());
 }

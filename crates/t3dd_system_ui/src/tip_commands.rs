@@ -13,7 +13,7 @@ mod set {
     use crate::codes::{TOOLTIP_INVALID, UNAVAILABLE};
     use crate::commands::{WINDOW_MAX_BYTES, WindowArgs, planned, window_of};
     use crate::module::SystemUiState;
-    use crate::tip::TEXT_MAX_BYTES;
+    use crate::tip::{TEXT_MAX_BYTES, TipPath};
 
     /// Read from `t3dd_math::RECT_PARTS`: the numbers of a part of a window.
     const RECT_NUMBERS: u32 = t3dd_base::exact_u32_of_usize(RECT_PARTS);
@@ -170,7 +170,7 @@ mod set {
         ctx: &ObserveCtx<'_>,
     ) -> Result<TooltipList, CommandError> {
         ctx.with_module_state::<SystemUiState, _>(|state| TooltipList {
-            path: state.ui.tips_path().to_owned(),
+            path: TipPath::HERE.name().to_owned(),
             tooltips: state
                 .ui
                 .tips()

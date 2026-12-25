@@ -95,7 +95,7 @@ pub use settings::{
     HeaderSettings, NotificationSettings, OsDialogSettings, PopupSettings,
 };
 pub use state::{ButtonsPlace, DrawnButtons, FullScreenBar, SystemButtonsState, SystemUi};
-pub use tip::{TipState, TipView};
+pub use tip::{TipPath, TipState, TipView};
 
 /// Fixed (format): the topic of an exit from the full screen given up; its words: the slot and the
 /// generation of the window, then how many times it was sent.
