@@ -8,7 +8,7 @@ their clicks.
 | System | State |
 |--------|-------|
 | macOS | served, with the buttons of the system |
-| Linux (X11, Wayland) | served, with buttons the interface draws: see [Under Linux](#under-linux) |
+| Linux (X11, Wayland) | served, with buttons the interface draws; tried under X11 only, with a portal the test plays itself, on no real KDE or GNOME desktop: see [Under Linux](#under-linux) |
 | Windows and the others | not available yet: the module runs, `system_ui.status` says `available: false`, and `window.create` refuses `header: own` (`window.header_unavailable`) |
 
 A new project does not take the module: a window keeps the title bar of the system. The module

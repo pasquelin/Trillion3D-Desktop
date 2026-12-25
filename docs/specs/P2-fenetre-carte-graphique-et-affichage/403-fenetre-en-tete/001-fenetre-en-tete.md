@@ -1,7 +1,7 @@
 # 403 — `fenetre-en-tete`
 
 - **Famille** : P2
-- **État** : PAS FAIT
+- **État** : EN COURS. Les parts macOS et Linux sont faites. La part Windows n'est pas faite. La ligne 405 du plan reste ouverte.
 - **Ce que c'est** : le lot de la fenêtre qui porte les trois boutons du système dans notre en-tête (contenu non décrit dans le découpage)
 
 ## La ligne du plan, telle qu'écrite
@@ -122,6 +122,40 @@ Choix du mainteneur (question 19) : « Les nôtres (Recommandé) ». Nous dessin
 16. **Une fenêtre à taille fixe** n'a ni bord actif, ni bouton d'agrandissement. Le double-clic ne l'agrandit pas.
 17. **Le module éteint pendant qu'une fenêtre `own` est ouverte.** La fenêtre reprend le cadre du système : la personne peut la déplacer et la fermer. Le module rallumé retire ce cadre. Quand la fermeture d'une fenêtre arrête le programme, le cadre ne revient pas. `window.get` dit toujours `decorations: false`.
 
+### Les réglages, la commande et les champs neufs
+
+Les dix réglages ont la portée utilisateur, sauf `system_ui.header.desktop_answer_ms`, global. Seule l'interface qui dessine les boutons les emploie, aujourd'hui sous Linux.
+
+| Réglage | Type | Défaut | Bornes ou choix | Prise d'effet |
+|---------|------|--------|-----------------|---------------|
+| `system_ui.buttons.layout` | texte | vide : le bureau décide | 0 à 64 octets | tout de suite |
+| `system_ui.buttons.fallback_layout` | texte | `:minimize,maximize,close` | 0 à 64 octets | tout de suite |
+| `system_ui.buttons.drawn_size_pt` | nombre à virgule, en points | 24 | 12 à 64 | tout de suite |
+| `system_ui.buttons.drawn_gap_pt` | nombre à virgule, en points | 6 | 0 à 32 | tout de suite |
+| `system_ui.header.second_click` | choix | `system` | `system`, `window_menu`, `none` | tout de suite |
+| `system_ui.header.double_click_ms` | entier, en millisecondes | 400 | 100 à 2000 | tout de suite |
+| `system_ui.header.double_click_distance_pt` | nombre à virgule, en points | 5 | 0 à 32 | tout de suite |
+| `system_ui.header.resize_border_pt` | nombre à virgule, en points | 6 | 1 à 32 | tout de suite |
+| `system_ui.header.resize_corner_pt` | nombre à virgule, en points | 16 | 1 à 64 | tout de suite |
+| `system_ui.header.desktop_answer_ms` | entier, en millisecondes | 5000 | 100 à 60000 | au prochain démarrage du module |
+
+La présentation 14.8 dit pour `resize_border_pt` : « `auto` ou entier », 1 à 32. Le code prend un nombre à virgule de 1 à 32, défaut 6, sans `auto`. Aucun commentaire du code ne donne la raison de cet écart.
+
+- **Commande** `system_ui.desktop.get` : elle dit la source (`not_asked`, `followed`, `refused`) et la raison d'un refus. Elle dit aussi l'ordre lu et employé, le double-clic et le clic droit employés, et le thème sombre.
+- **Événement** `system_ui.desktop.changed` : il dit que le choix du bureau a changé.
+- **Champs de `system_ui.status`** : `header_presses_refused` compte les appuis refusés par le système. `header_press_refusal` donne le code du dernier refus.
+
+### Les deux paquets
+
+| Paquet | Version | Licence | Alternative |
+|--------|---------|---------|-------------|
+| `zbus` (Linux) | 6.5.0, fixée | MIT | `ashpd`, non pris (précision 10) |
+| `x11rb` (Linux et BSD) | 0.13.2 | MIT ou Apache-2.0 | aucune dans `winit`, qui n'a pas cet appel sous X11 (précision 11) |
+
+- `Cargo.lock` gagne 13 paquets, tous avec `zbus`. Huit sont sous MIT, cinq sous « MIT ou Apache-2.0 ».
+- `x11rb` n'ajoute aucun paquet : `winit` le tire déjà.
+- **Le temps de compilation en plus n'est pas mesuré.**
+
 ### Ce qui n'est pas tenu
 
 - Le doigt et le stylet sur l'en-tête : la bibliothèque des fenêtres ne donne pas de déplacement au toucher.
@@ -129,8 +163,13 @@ Choix du mainteneur (question 19) : « Les nôtres (Recommandé) ». Nous dessin
 - L'échange des deux bouts dans une langue de droite à gauche.
 - Les boutons que le compositeur Wayland ne sait pas servir : winit ne donne pas cette liste. Ils restent dessinés.
 - L'ombre d'une fenêtre sans cadre.
-- L'emploi par l'éditeur : il ne tourne pas encore sous Linux (specs 242 et 357).
+- L'emploi par l'éditeur : sous Linux, il garde l'en-tête du système (#388). Quatre points sont à régler avant (#388) :
+  - La question d'enregistrement : le bouton « fermer » ne la pose pas. La fermeture va au module seul.
+  - Le clic droit : il ne suit pas les mêmes gardes que le clic gauche.
+  - La fenêtre prêtée : elle refuse le curseur d'un bord et le retour du cadre du système.
+  - La règle des bords : elle est écrite deux fois, avec deux largeurs (voir aussi #329).
 - **Wayland n'est pas essayé dans une vraie fenêtre.** Une fenêtre sans image n'y est pas montrée, et le compositeur sans écran n'a pas de pointeur.
+- **Aucun vrai bureau KDE ou GNOME n'a servi.** L'essai joue lui-même le portail.
 - Les BSD : le module y répond « non disponible ».
 
 ### L'essai en vraie fenêtre
@@ -198,4 +237,25 @@ La relecture complète a fait trois tours. Elle a corrigé surtout :
 - un service gardé après l'arrêt du module, qui ne disait rien ;
 - les états de la partie 16.17 qui manquaient à `system_ui.status`, et l'événement d'abandon.
 
-**Reste** : la part Windows ; les manques de la part Linux ; l'emploi par l'éditeur (spec 357).
+### La relecture de la part Linux
+
+La relecture porte sur la tête `3e39549aa`.
+
+| Contrôle | Résultat |
+|----------|----------|
+| Passage GitHub 51755880831 | vert sous macOS et sous Linux ; `drawn_header` passe avec `xfwm4` puis avec `openbox` |
+| Passage GitHub 51755880883 | tâche Windows verte ; le passage entier dit « annulé », car sa tâche macOS l'a été |
+| Fautes posées | 17 vues rouges, dont 11 dans une vraie fenêtre (voir « L'essai en vraie fenêtre ») |
+
+### Ce qui reste
+
+- La part Windows.
+- Les manques de la part Linux (« Ce qui n'est pas tenu »).
+- L'emploi par l'éditeur sous Linux (#388).
+
+La ligne 405 du plan reste ouverte. Elle porte aussi ces promesses des parties 14.3 et 14.8, non tenues :
+
+- **Bords inactifs pendant qu'une surgissante est ouverte** (14.3). Le module n'ouvre aucune surgissante sous Linux.
+- **Capacité `[window_menu]`** dans `system_ui.status` et `system_ui.header.get` (14.8). Aujourd'hui, la personne lit un refus seulement après un appui.
+- **État du fil de `zbus`** dans `system_ui.status` (14.8).
+- **Choix `auto` de `system_ui.header.resize_border_pt`** (14.8) : la largeur lue du système, là où il la donne.

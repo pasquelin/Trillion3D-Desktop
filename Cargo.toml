@@ -233,10 +233,13 @@ unicode-normalization = { version = "0.1.26", default-features = false }
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 # The client of X11 `winit` pulls in already, for the one request winit does not make: the menu of a
 # window (docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md).
+# MIT OR Apache-2.0; no new package in Cargo.lock.
 x11rb = { version = "0.13.2", default-features = false }
 # The bus of the session of Linux, by which the desktop says its choices (the same spec). Pinned: its
 # thread and its runtime are part of what the spec allows. Its runtime on the calling thread and its
-# proxies alone: no service, no tracing.
+# proxies alone: no service, no tracing. MIT; the 13 packages it adds to Cargo.lock are MIT or
+# "MIT OR Apache-2.0". `ashpd` is not taken: it depends on zbus, and one portal is read. Time of
+# compilation not measured.
 zbus = { version = "=6.5.0", default-features = false, features = ["default-rt", "proxy"] }
 # Tests only: the harness of the test programs without the standard one, which run their tests
 # on the main thread (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md amendment 55, docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md amendment 32).
