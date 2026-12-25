@@ -223,7 +223,7 @@ fn a_capture_takes_the_view_or_the_window_and_nothing_old() {
         view,
         side_most: 1_600,
     };
-    let code = |shape, what| captured(shape, what).map_err(|error| error.0.code);
+    let code = |shape, what| captured(shape, what).map_err(|error| error.code());
     let front = Some(shape(Some(pane)));
     assert_eq!(code(front, CaptureWhat::default()), Ok((Some(pane), 1_600)));
     assert_eq!(code(front, CaptureWhat::Window), Ok((None, 1_600)));
