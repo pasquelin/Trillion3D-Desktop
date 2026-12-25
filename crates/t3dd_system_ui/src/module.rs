@@ -19,7 +19,6 @@ use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue, fact_names};
 use crate::alert::AlertShared;
 use crate::file_dialog::FileDialogShared;
 use crate::menu::{MenuCloser, MenuFrom, MenuShared, MenuTold};
-
 use crate::notification::NotificationShared;
 use crate::popup::{PopupShared, PopupTold};
 use crate::settings::{

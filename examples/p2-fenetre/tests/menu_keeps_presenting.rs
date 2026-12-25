@@ -8,9 +8,9 @@
 //! it is open.
 //!
 //! On a Mac whose card meets the floor of the engine, the images reach the screen by Metal. On
-//! another one, as the machines of the check, and under Windows, the reference backend takes them: the conductor, the
-//! graph and the thread that presents are the same, but nothing reaches the screen. The test says
-//! which one ran.
+//! another one, as the machines of the check, and under Windows, the reference backend takes them:
+//! the conductor, the graph and the thread that presents are the same, but nothing reaches the
+//! screen. The test says which one ran.
 //!
 //! **Run only when asked**: it opens a window, and a menu it closes itself. Leave the mouse and the
 //! keyboard alone meanwhile. To run it, on a machine with a screen:

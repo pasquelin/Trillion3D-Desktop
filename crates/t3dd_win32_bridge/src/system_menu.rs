@@ -44,8 +44,7 @@ impl MenuOwner {
 /// names. The system moves it to stay on the screen.
 ///
 /// Called on the thread of the window, which it holds until then; a paint asked of a window of this
-/// thread meanwhile comes after it. A handle of another kind than
-/// Win32 opens nothing.
+/// thread meanwhile comes after it. A handle of another kind than Win32 opens nothing.
 pub fn pop_up_menu(window: &WindowHandle<'_>, menu: &muda::Menu, at_px: [f64; PAIR_PARTS]) -> bool {
     let Some(MenuOwner(owner)) = MenuOwner::of(window) else {
         return false;
