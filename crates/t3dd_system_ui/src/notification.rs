@@ -6,8 +6,6 @@
 //! draws one. The reasons are read in the order a person can act on them, and nothing of the system is
 //! called once one holds. The main thread hands the others to the system (`shell::notification`).
 
-#[cfg(any(target_os = "macos", test))]
-use core::sync::atomic::AtomicU32;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
@@ -210,9 +208,6 @@ pub(crate) struct NotificationShared {
     authorization: AtomicU8,
     /// What the person said is to be read again.
     read: AtomicBool,
-    /// The questions the system did not answer yet: a person may never answer one.
-    #[cfg(any(target_os = "macos", test))]
-    asking: AtomicU32,
     refused: RefusalTell,
     /// Asks another turn of the main thread.
     wake: Box<dyn Fn() + Send + Sync>,
@@ -238,8 +233,6 @@ impl NotificationShared {
             asked: Arc::new(AskedShared::new(ended)),
             authorization: AtomicU8::new(0),
             read: AtomicBool::new(false),
-            #[cfg(any(target_os = "macos", test))]
-            asking: AtomicU32::new(0),
             refused,
             wake,
         }
@@ -294,9 +287,15 @@ impl NotificationShared {
         for (_, oldest) in (0..over).zip(standing) {
             self.asked
                 .answer(oldest.request, None, AnswerOrigin::System);
-            // It was to take the place of another, whose words are old: both go.
-            if let Some(replaced) = oldest.asked.replaces {
-                self.asked.answer(replaced, None, AnswerOrigin::System);
+            // It was to take the place of another, whose words are old: both go, unless one more is to
+            // take that place.
+            if let Some(old) = oldest.asked.replaces
+                && notification.replaces != Some(old)
+                && !pending
+                    .iter()
+                    .any(|one| one.request != oldest.request && one.asked.replaces == Some(old))
+            {
+                self.asked.answer(old, None, AnswerOrigin::System);
             }
         }
         let request = self
@@ -315,24 +314,9 @@ impl NotificationShared {
         self.read.load(Ordering::Acquire) && self.read.swap(false, Ordering::AcqRel)
     }
 
-    /// Writes what the person said; news of it may free those that wait for their question.
+    /// Writes what the person said.
     pub(crate) fn say_authorization(&self, said: NotificationAuthorization) {
-        if self.authorization.swap(said as u8, Ordering::AcqRel) != said as u8 {
-            self.asked.note_changed();
-            (self.wake)();
-        }
-    }
-
-    /// Whether one more question may be asked: at most `kept` wait for the system, which holds each of
-    /// them until the person answers. The others are asked as an answer comes, or once the person is known
-    /// to allow them: the system then answers at once.
-    pub(crate) fn may_ask(&self, kept: u32) -> bool {
-        let free = self.asking.load(Ordering::Acquire) < kept.max(1)
-            || self.authorization() == NotificationAuthorization::Granted;
-        if free {
-            self.asking.fetch_add(1, Ordering::AcqRel);
-        }
-        free
+        self.authorization.store(said as u8, Ordering::Release);
     }
 
     /// The system took `request`: the one it replaces goes away.
@@ -349,18 +333,17 @@ impl NotificationShared {
 
     /// The person allows `request`, or not: the main thread hands it to the system, or it is refused.
     pub(crate) fn say_allowed(&self, request: u64, allowed: bool) {
-        self.asking.fetch_sub(1, Ordering::AcqRel);
         if allowed {
             self.say_authorization(NotificationAuthorization::Granted);
-            self.asked.say(request, NotificationState::Allowed);
+            if self.asked.say(request, NotificationState::Allowed) {
+                self.asked.note_changed();
+                (self.wake)();
+            }
         } else {
             self.refuse(request, NotificationRefusal::Denied);
             // The system says a refusal of the person and its own alike: only the reading tells them apart.
-            self.read.store(true, Ordering::Release);
+            self.ask_read();
         }
-        // Even when `request` ended meanwhile: another may wait for its question.
-        self.asked.note_changed();
-        (self.wake)();
     }
 
     /// The system does not show `request`.
@@ -589,6 +572,18 @@ pub(crate) mod tests {
         let third = ask(&shared, None, 1);
         let waiting: Vec<u64> = shared.asked.pending().iter().map(|k| k.request).collect();
         assert_eq!(waiting, [third]);
+    }
+
+    /// Two are to take the same place: the one on the screen waits for the last.
+    #[test]
+    fn a_notification_pushed_out_leaves_the_place_another_takes() {
+        let (shared, _) = shared();
+        let first = ask(&shared, None, 1);
+        shared.say_shown(first);
+        let _ = ask(&shared, Some(first), 1);
+        let third = ask(&shared, Some(first), 1);
+        let waiting: Vec<u64> = shared.asked.pending().iter().map(|k| k.request).collect();
+        assert_eq!(waiting, [first, third]);
     }
 
     /// The one on the screen goes only for one that comes: replaced by one never shown, then by another,

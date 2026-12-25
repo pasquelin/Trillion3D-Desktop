@@ -182,7 +182,7 @@ one back in front.
 | `system_ui.notification.enabled` | true, false | true | whether the system may be asked to show a notification |
 | `system_ui.notification.sound` | true, false | false | whether a notification plays the sound of the system |
 | `system_ui.notification.while_in_front` | true, false | true | whether one shows on the screen while the program is in front too; off, it goes in silence to the centre of notifications |
-| `system_ui.notification.kept` | 1 to 256 | 16 | the most notifications that wait for a person, the ones replaced left out; past it, the oldest goes. Also the most questions macOS holds before the person answers |
+| `system_ui.notification.kept` | 1 to 256 | 16 | the most notifications that wait for a person, the ones replaced left out; past it, the oldest goes |
 
 ## Cost
 

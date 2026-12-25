@@ -15,8 +15,7 @@ use t3dd_platform::{HeaderWindows, WindowId};
 
 use super::SystemPart;
 use crate::notification::{
-    NotificationAuthorization, NotificationRefusal, NotificationRequest, NotificationShared,
-    NotificationState,
+    NotificationRefusal, NotificationRequest, NotificationShared, NotificationState,
 };
 use crate::settings::NotificationSettings;
 use crate::state::Shared;
@@ -117,7 +116,6 @@ impl SystemPart for NotificationsLine {
             self.bridge.read_authorization();
         }
         let settings = self.shared.values.load().notification.clone();
-        let mut unasked = false;
         for kept in pending {
             let request = kept.request;
             match kept.state {
@@ -129,16 +127,8 @@ impl SystemPart for NotificationsLine {
                         .refuse(request, NotificationRefusal::Disabled);
                 }
                 NotificationState::Asked if !self.asked.contains(&request) => {
-                    if self.notifications.may_ask(settings.kept) {
-                        self.asked.push(request);
-                        self.bridge.ask(request);
-                    } else {
-                        unasked = true;
-                        if self.notifications.authorization() == NotificationAuthorization::Denied {
-                            self.notifications
-                                .refuse(request, NotificationRefusal::Denied);
-                        }
-                    }
+                    self.asked.push(request);
+                    self.bridge.ask(request);
                 }
                 NotificationState::Allowed if !self.posted.contains(&request) => {
                     self.posted.push(request);
@@ -146,10 +136,6 @@ impl SystemPart for NotificationsLine {
                 }
                 _ => {}
             }
-        }
-        // The person may have answered elsewhere, in the settings of the system.
-        if unasked {
-            self.bridge.read_authorization();
         }
     }
 
