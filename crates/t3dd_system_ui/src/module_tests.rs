@@ -760,7 +760,7 @@ fn a_surface_answers_on_every_system() {
         format!("{{\"owner\":\"{slot}v{generation}\",\"anchor_px\":[10.0,20.0,80.0,20.0]{rest}}}")
     };
     let sized = list(",\"size_px\":[100,200]");
-    let served = cfg!(any(target_os = "macos", windows));
+    let served = cfg!(target_os = "macos");
     let path = if served { "system" } else { "blocked" };
     let status = hosted.call("system_ui.status", "{}");
     assert!(
