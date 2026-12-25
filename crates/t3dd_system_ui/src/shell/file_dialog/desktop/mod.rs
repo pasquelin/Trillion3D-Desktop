@@ -1,0 +1,225 @@
+//! The boxes of files of the desktop of Linux: its portal shows them (`portal`), or the program `zenity`
+//! (`zenity`), by the choice of `system_ui.os_dialog.linux_file_box`.
+//!
+//! Each box open has a thread of its own, which asks the desktop, sleeps until the person answers, and
+//! ends with the box: the main thread starts it and closes it, and waits for it never. It holds the
+//! window meanwhile, whose handle the desktop attaches the box to.
+
+mod portal;
+#[cfg(test)]
+mod tests;
+mod zenity;
+
+use core::sync::atomic::{AtomicBool, Ordering};
+use core::time::Duration;
+use std::path::PathBuf;
+use std::process::Child;
+use std::sync::{Arc, Mutex};
+
+use t3dd_base::ErrorCode;
+use t3dd_base::sync::MutexThroughPoison;
+use t3dd_module::ModuleOpener;
+use t3dd_platform::{HeaderWindow, WindowKeepAlive};
+use t3dd_tasks::{DedicatedContext, DedicatedSpec};
+
+use crate::asked::AnswerOrigin;
+use crate::codes;
+use crate::file_dialog::FileDialogRequest;
+use crate::settings::{LinuxFileBox, OsDialogSettings};
+use crate::shell::sheet::{Chosen, Opening, SheetsBridge};
+use crate::sleeper::Sleeper;
+use crate::state::Shared;
+
+/// Fixed (format): the name of the thread of a box, in the list of the threads, before its number.
+const THREAD_NAME: &str = "system_ui.file_dialog";
+
+/// How a box the desktop showed ended.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Ended {
+    /// The person chose these paths, whole.
+    Chosen(Vec<PathBuf>),
+    /// The person closed the box, and chose nothing.
+    GivenUp,
+    /// The desktop ended it itself: why.
+    Lost(ErrorCode),
+}
+
+/// What a way to show a box came to; an error where it showed none, and another way may.
+type Shown = Result<Ended, ErrorCode>;
+
+/// What closes a box from the main thread.
+#[derive(Debug, Default)]
+struct Closing {
+    closed: AtomicBool,
+    /// The thread of the box, asleep on the portal.
+    sleeper: Sleeper,
+    /// The program that shows the box, on whose end its thread waits.
+    program: Mutex<Option<Child>>,
+}
+
+impl Closing {
+    fn closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    /// Takes the box off the screen. Returns at once.
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.sleeper.wake();
+        self.end_program();
+    }
+
+    /// `program` shows the box from now on.
+    fn holds(&self, program: Child) {
+        *self.program.locked() = Some(program);
+        // Closed before the program was held: nothing else would end it.
+        if self.closed() {
+            self.end_program();
+        }
+    }
+
+    fn end_program(&self) {
+        if let Some(program) = self.program.locked().as_mut() {
+            // One that ended already has nothing to end.
+            let _ended = program.kill();
+        }
+    }
+
+    /// The program back, to wait for its end without holding the main thread.
+    fn gives_back(&self) -> Option<Child> {
+        self.program.locked().take()
+    }
+}
+
+/// What hands the answer to the line of the boxes: always, even when its thread never ran.
+struct Answering(Chosen<FileDialogRequest>);
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        // Nothing, once the box is answered.
+        let why = codes::FILE_DIALOG_NOT_STARTED;
+        (self.0)(Some(Err(why)), AnswerOrigin::System);
+    }
+}
+
+impl Answering {
+    fn says(&self, ended: Ended) {
+        match ended {
+            Ended::Chosen(paths) => (self.0)(Some(Ok(paths)), AnswerOrigin::Person),
+            Ended::GivenUp => (self.0)(None, AnswerOrigin::Person),
+            Ended::Lost(why) => (self.0)(Some(Err(why)), AnswerOrigin::System),
+        }
+    }
+}
+
+/// What a box is asked of by the choice `chosen`, in the order it is.
+const fn ways(chosen: LinuxFileBox) -> &'static [LinuxFileBox] {
+    match chosen {
+        LinuxFileBox::Auto => &[LinuxFileBox::Portal, LinuxFileBox::Zenity],
+        LinuxFileBox::Portal => &[LinuxFileBox::Portal],
+        LinuxFileBox::Zenity => &[LinuxFileBox::Zenity],
+    }
+}
+
+/// Asks `dialog` of the desktop over the window `hold`, and waits for its end, by each way `rules` let
+/// it take; none once the box is closed.
+fn asked(
+    dialog: &FileDialogRequest,
+    hold: &WindowKeepAlive,
+    closing: &Closing,
+    rules: &OsDialogSettings,
+    shared: &Shared,
+) -> Option<Ended> {
+    let mut why = codes::FILE_DIALOG_NO_DESKTOP_BOX;
+    for &way in ways(rules.linux_file_box) {
+        if closing.closed() {
+            return None;
+        }
+        if way == LinuxFileBox::Zenity {
+            // One that is not here says less than the portal did.
+            if let Some(program) = zenity::started(dialog, hold) {
+                shared.say_file_box_way(way.name());
+                return zenity::ended(program, dialog.many, closing);
+            }
+            continue;
+        }
+        shared.say_file_box_way(way.name());
+        let within = Duration::from_millis(u64::from(rules.portal_answer_ms));
+        match zbus::block_on(portal::ask(dialog, hold, closing, within))? {
+            Ok(ended) => return Some(ended),
+            Err(refusal) => why = refusal,
+        }
+    }
+    Some(Ended::Lost(why))
+}
+
+/// The boxes of files of the desktop, on the main thread.
+pub(crate) struct DesktopBoxes {
+    shared: Arc<Shared>,
+    opener: ModuleOpener,
+    /// The boxes open, by the number of their requests.
+    open: Vec<(u64, Arc<Closing>)>,
+}
+
+impl DesktopBoxes {
+    pub(crate) fn new(shared: Arc<Shared>, opener: ModuleOpener) -> Self {
+        Self {
+            shared,
+            opener,
+            open: Vec::new(),
+        }
+    }
+}
+
+impl SheetsBridge<FileDialogRequest> for DesktopBoxes {
+    fn open(
+        &mut self,
+        request: u64,
+        window: &dyn HeaderWindow,
+        asked_for: &FileDialogRequest,
+        chosen: Chosen<FileDialogRequest>,
+    ) -> Opening {
+        let Some(hold) = window.keep_alive() else {
+            return Opening::Absent;
+        };
+        let answering = Answering(chosen);
+        let closing = Arc::new(Closing::default());
+        let (dialog, shared) = (asked_for.clone(), Arc::clone(&self.shared));
+        let rules = self.shared.values.load().os_dialog.clone();
+        let closes = Arc::clone(&closing);
+        let body = Box::new(move |_: &DedicatedContext| {
+            let ended = asked(&dialog, &hold, &closes, &rules, &shared);
+            // The window may close once its box is answered.
+            drop(hold);
+            if let Some(ended) = ended {
+                answering.says(ended);
+            }
+        });
+        let spec = DedicatedSpec::sleeping_service(THREAD_NAME);
+        let number = t3dd_base::saturated_u32(usize::try_from(request).unwrap_or(usize::MAX));
+        // A thread refused lets its body go, which answers the box.
+        if self
+            .opener
+            .spawn_dedicated_indexed(spec, number, body)
+            .is_err()
+        {
+            return Opening::Absent;
+        }
+        self.open.push((request, closing));
+        Opening::Open
+    }
+
+    fn close(&mut self, request: u64) {
+        self.open.retain(|(of, closing)| {
+            if *of == request {
+                closing.close();
+            }
+            *of != request
+        });
+    }
+
+    /// A box of files loses nothing: it opens though a button is held.
+    fn mouse_held(&self) -> bool {
+        false
+    }
+}

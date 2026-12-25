@@ -219,6 +219,8 @@ pub(crate) struct Shared {
     pub(crate) desktop: DesktopShared,
     /// Why the system refused the last press a header gave it.
     press_refused: ArcSwapOption<ErrorCode>,
+    /// What the last box of files was asked of, where the system has several ways.
+    file_box_way: ArcSwapOption<&'static str>,
 }
 
 impl Shared {
@@ -230,6 +232,7 @@ impl Shared {
             stopping: AtomicBool::new(false),
             desktop: DesktopShared::default(),
             press_refused: ArcSwapOption::empty(),
+            file_box_way: ArcSwapOption::empty(),
         }
     }
 
@@ -287,6 +290,12 @@ impl Shared {
         self.press_refused.load().as_deref().copied()
     }
 
+    /// The name in a command of what the last box of files was asked of; none before the first one,
+    /// and where the system has one way alone.
+    pub(crate) fn file_box_way(&self) -> Option<&'static str> {
+        self.file_box_way.load().as_deref().copied()
+    }
+
     /// Whether close and zoom of `window` show their signs, in full screen.
     pub(crate) fn signs(&self, window: WindowId) -> bool {
         self.slot(window)
@@ -325,6 +334,14 @@ impl Shared {
     pub(crate) fn say_press_refused(&self, code: ErrorCode) {
         self.counts.presses_refused.fetch_add(1, Ordering::Relaxed);
         self.press_refused.store(Some(Arc::new(code)));
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Shared {
+    /// Writes that a box of files is asked of `way`.
+    pub(crate) fn say_file_box_way(&self, way: &'static str) {
+        self.file_box_way.store(Some(Arc::new(way)));
     }
 }
 

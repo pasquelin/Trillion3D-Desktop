@@ -1,0 +1,242 @@
+//! A box of files asked of the portal of the desktop, by `ashpd` over the connection of this box alone.
+//!
+//! `ashpd` gives the request, which has a call to close it, only once the person answered. The portal
+//! takes a box off the screen as soon as the one that asked it leaves the bus: closing the connection of
+//! the box closes the box.
+
+use core::future::poll_fn;
+use core::pin::pin;
+use core::task::Poll;
+use core::time::Duration;
+use std::ffi::OsString;
+use std::io::ErrorKind;
+use std::os::unix::ffi::OsStringExt as _;
+use std::path::{Path, PathBuf};
+
+use ashpd::desktop::ResponseError;
+use ashpd::desktop::file_chooser::{
+    FileChooserProxy, FileFilter as ShownFilter, OpenFileOptions, SaveFileOptions, SelectedFiles,
+};
+use ashpd::{Error, FilePath, PortalError, WindowIdentifier};
+use raw_window_handle::{HasDisplayHandle as _, HasWindowHandle as _};
+use t3dd_base::ErrorCode;
+use t3dd_platform::WindowKeepAlive;
+use zbus::Connection;
+use zbus::connection::Builder;
+use zbus::export::futures_core::Stream as _;
+use zbus::fdo::{self, DBusProxy};
+use zbus::names::WellKnownName;
+
+use super::{Closing, Ended, Shown};
+use crate::codes;
+use crate::drawn::portal::SERVICE;
+use crate::file_dialog::{FileDialogKind, FileDialogRequest, FileFilter};
+
+/// Fixed (format): the first version of the portal that lets a person choose a folder.
+const FOLDERS_SINCE: u32 = 3;
+
+/// Asks `dialog` of the portal over the window `hold`, each question answered `within`, and waits for
+/// the person; none once the box is closed.
+pub(super) async fn ask(
+    dialog: &FileDialogRequest,
+    hold: &WindowKeepAlive,
+    closing: &Closing,
+    within: Duration,
+) -> Option<Shown> {
+    let closed = || closing.closed();
+    let connecting = Builder::session().method_timeout(within).build();
+    let Ok(connection) = closing.sleeper.unless(closed, connecting).await? else {
+        // No bus of the session: no desktop to ask.
+        return Some(Err(codes::FILE_DIALOG_NO_DESKTOP_BOX));
+    };
+    // Never given up half way: under Wayland, `ashpd` asks the handle on a short thread of its own, which
+    // ends the program when nobody takes its answer.
+    let parent = parent_of(hold).await;
+    let shown = shown(dialog, parent.as_ref(), &connection);
+    let ended = closing.sleeper.unless(closed, shown).await;
+    // Closed already, or the bus is gone: the box went with it.
+    let _closed = connection.close().await;
+    ended
+}
+
+/// The window `hold` as the portal names it; none where the desktop cannot say it, and the box is
+/// attached to no window.
+async fn parent_of(hold: &WindowKeepAlive) -> Option<WindowIdentifier> {
+    let window = hold.window_handle().ok()?.as_raw();
+    let display = hold.display_handle().ok().map(|display| display.as_raw());
+    WindowIdentifier::from_raw_handle(&window, display.as_ref()).await
+}
+
+/// Shows `dialog` and waits for its end, or for the end of the portal.
+async fn shown(
+    dialog: &FileDialogRequest,
+    parent: Option<&WindowIdentifier>,
+    connection: &Connection,
+) -> Shown {
+    let of_bus = |error: zbus::Error| refusal_of_bus(&error);
+    let of_answer = |error: fdo::Error| refusal_of_bus(&zbus::Error::FDO(Box::new(error)));
+    let bus = DBusProxy::new(connection).await.map_err(of_bus)?;
+    let name = WellKnownName::try_from(SERVICE).map_err(of_bus)?;
+    // The desktop starts its portal at the first question; one that runs already is left as it is.
+    bus.start_service_by_name(name.clone(), 0)
+        .await
+        .map_err(of_answer)?;
+    let chooser = FileChooserProxy::with_connection(connection.clone())
+        .await
+        .map_err(|error| refusal_of(&error))?;
+    let mut owners = pin!(chooser.receive_owner_changed().await.map_err(of_bus)?);
+    let owner = bus.get_name_owner(name.into()).await.map_err(of_answer)?;
+    if dialog.kind == FileDialogKind::Folder && chooser.version() < FOLDERS_SINCE {
+        // It would let the person choose a file in its place.
+        return Err(codes::FILE_DIALOG_PORTAL_REFUSED);
+    }
+    let mut chosen = pin!(chosen(&chooser, parent, dialog));
+    let ended = poll_fn(|context| {
+        if let Poll::Ready(chosen) = chosen.as_mut().poll(context) {
+            return Poll::Ready(Some(chosen));
+        }
+        while let Poll::Ready(change) = owners.as_mut().poll_next(context) {
+            if change
+                .flatten()
+                .is_none_or(|now| now.as_str() != owner.as_str())
+            {
+                return Poll::Ready(None);
+            }
+        }
+        Poll::Pending
+    })
+    .await;
+    match ended {
+        // The portal left with the box.
+        None => Ok(Ended::Lost(codes::FILE_DIALOG_PORTAL_ENDED)),
+        Some(Ok(files)) => Ok(
+            paths_of(files.uris().iter().map(ashpd::Uri::as_str)).map_or(
+                Ended::Lost(codes::FILE_DIALOG_PORTAL_REFUSED),
+                Ended::Chosen,
+            ),
+        ),
+        Some(Err(Error::Response(ResponseError::Cancelled))) => Ok(Ended::GivenUp),
+        Some(Err(Error::Response(ResponseError::Other))) => {
+            Ok(Ended::Lost(codes::FILE_DIALOG_PORTAL_ENDED))
+        }
+        Some(Err(error)) => Err(refusal_of(&error)),
+    }
+}
+
+/// The files the person chooses in the box `dialog` asks of `chooser`.
+async fn chosen(
+    chooser: &FileChooserProxy,
+    parent: Option<&WindowIdentifier>,
+    dialog: &FileDialogRequest,
+) -> Result<SelectedFiles, Error> {
+    let filters = dialog.filters.iter().map(shown_filter);
+    let folder = dialog.start_dir.as_deref().map(FilePath::new).transpose()?;
+    let request = if dialog.kind == FileDialogKind::Save {
+        let name = Some(dialog.name.as_str()).filter(|name| !name.is_empty());
+        let options = SaveFileOptions::default()
+            .set_filters(filters)
+            .set_current_folder(folder)
+            .set_current_name(name);
+        chooser.save_file(parent, &dialog.title, options).await
+    } else {
+        let options = OpenFileOptions::default()
+            .set_filters(filters)
+            .set_current_folder(folder)
+            .set_multiple(dialog.many)
+            .set_directory(dialog.kind == FileDialogKind::Folder);
+        chooser.open_file(parent, &dialog.title, options).await
+    };
+    request?.response()
+}
+
+/// `filter` as the portal shows it.
+fn shown_filter(filter: &FileFilter) -> ShownFilter {
+    let ends = filter.extensions.iter();
+    ends.fold(ShownFilter::new(&filter.name), |shown, end| {
+        shown.glob(&pattern_of(end))
+    })
+}
+
+/// The pattern of the files that end by `extension`, in small letters or in capitals: the desktop tells
+/// them apart, and a person does not.
+pub(super) fn pattern_of(extension: &str) -> String {
+    let mut pattern = "*.".to_owned();
+    for letter in extension.chars() {
+        let (small, capital) = (letter.to_ascii_lowercase(), letter.to_ascii_uppercase());
+        if small != capital {
+            pattern.extend(['[', small, capital, ']']);
+        } else if letter == '[' {
+            pattern.push_str("[[]");
+        } else {
+            pattern.push(letter);
+        }
+    }
+    pattern
+}
+
+/// The paths `files` name, whole; none when there is no file, or one is not a path of this machine.
+pub(super) fn paths_of<'a>(files: impl Iterator<Item = &'a str>) -> Option<Vec<PathBuf>> {
+    let paths = files.map(path_of).collect::<Option<Vec<_>>>()?;
+    (!paths.is_empty()).then_some(paths)
+}
+
+/// The path the address `file` names (RFC 8089); none for one that is no file of this machine.
+fn path_of(file: &str) -> Option<PathBuf> {
+    /// Fixed (format): the start of the address of a file, and the name of this machine in one.
+    const SCHEME: &str = "file://";
+    const THIS_MACHINE: &str = "localhost";
+    let place = file.strip_prefix(SCHEME)?;
+    let coded = place.strip_prefix(THIS_MACHINE).unwrap_or(place);
+    let mut bytes = Vec::with_capacity(coded.len());
+    let mut rest = coded.bytes();
+    while let Some(byte) = rest.next() {
+        if byte != b'%' {
+            bytes.push(byte);
+            continue;
+        }
+        let digits = [rest.next()?, rest.next()?];
+        let digits = core::str::from_utf8(&digits).ok()?;
+        /// Fixed (format): a byte is written by two digits of base sixteen.
+        const BASE: u32 = 16;
+        bytes.push(u8::from_str_radix(digits, BASE).ok()?);
+    }
+    let path = PathBuf::from(OsString::from_vec(bytes));
+    Path::is_absolute(&path).then_some(path)
+}
+
+/// Why the portal showed no box, by its name.
+fn refusal_of(error: &Error) -> ErrorCode {
+    match error {
+        Error::PortalNotFound(_) => codes::FILE_DIALOG_NO_DESKTOP_BOX,
+        Error::Zbus(error) | Error::Portal(PortalError::ZBus(error)) => refusal_of_bus(error),
+        _ => codes::FILE_DIALOG_PORTAL_REFUSED,
+    }
+}
+
+/// As [`refusal_of`], for a refusal of the bus.
+pub(super) fn refusal_of_bus(error: &zbus::Error) -> ErrorCode {
+    match error {
+        zbus::Error::InputOutput(error) if error.kind() == ErrorKind::TimedOut => {
+            codes::FILE_DIALOG_PORTAL_SILENT
+        }
+        zbus::Error::FDO(error) => match **error {
+            fdo::Error::ZBus(ref error) => refusal_of_bus(error),
+            fdo::Error::NoReply(_) | fdo::Error::Timeout(_) | fdo::Error::TimedOut(_) => {
+                codes::FILE_DIALOG_PORTAL_SILENT
+            }
+            // Nobody serves the portal, it could not start, or it has no part for the files.
+            fdo::Error::ServiceUnknown(_)
+            | fdo::Error::NameHasNoOwner(_)
+            | fdo::Error::UnknownObject(_)
+            | fdo::Error::UnknownInterface(_)
+            | fdo::Error::UnknownMethod(_)
+            | fdo::Error::SpawnExecFailed(_)
+            | fdo::Error::SpawnChildExited(_)
+            | fdo::Error::SpawnChildSignaled(_)
+            | fdo::Error::SpawnFailed(_)
+            | fdo::Error::SpawnServiceNotFound(_) => codes::FILE_DIALOG_NO_DESKTOP_BOX,
+            _ => codes::FILE_DIALOG_PORTAL_REFUSED,
+        },
+        _ => codes::FILE_DIALOG_PORTAL_REFUSED,
+    }
+}

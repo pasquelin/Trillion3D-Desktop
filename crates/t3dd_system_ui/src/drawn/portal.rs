@@ -2,7 +2,7 @@
 //! the bus of the session, then waits for each change. It sleeps the rest of the time, and ends when
 //! the module stops.
 
-use core::future::{Future, poll_fn};
+use core::future::poll_fn;
 use core::pin::{Pin, pin};
 use core::sync::atomic::Ordering;
 use core::task::Poll;
@@ -16,7 +16,7 @@ use crate::desktop::{DesktopChoices, DesktopKey, DesktopSource, DesktopValue};
 use crate::state::Shared;
 
 /// Fixed (format): the service, the object and the interface of the portal of the settings.
-const SERVICE: &str = "org.freedesktop.portal.Desktop";
+pub(crate) const SERVICE: &str = "org.freedesktop.portal.Desktop";
 const OBJECT: &str = "/org/freedesktop/portal/desktop";
 const INTERFACE: &str = "org.freedesktop.portal.Settings";
 
@@ -29,7 +29,9 @@ const NOT_SAID: &str = "org.freedesktop.portal.Error.NotFound";
 
 /// Follows the desktop until the module stops; `changed` is called after each change written.
 pub(crate) fn follow(shared: &Shared, answer_within: Duration, changed: &dyn Fn()) {
-    let said = zbus::block_on(until_stopped(shared, watch(shared, answer_within, changed)));
+    let stopped = || shared.stopping.load(Ordering::SeqCst);
+    let watch = watch(shared, answer_within, changed);
+    let said = zbus::block_on(shared.desktop.follower.unless(stopped, watch));
     // The desktop left, or there is no bus: what it said last does not hold any more.
     if let Some(why) = said {
         shared.desktop.say(DesktopChoices {
@@ -38,19 +40,6 @@ pub(crate) fn follow(shared: &Shared, answer_within: Duration, changed: &dyn Fn(
         });
         changed();
     }
-}
-
-/// What `work` ends with; none when the module stopped before.
-async fn until_stopped<T>(shared: &Shared, work: impl Future<Output = T>) -> Option<T> {
-    let mut work = pin!(work);
-    poll_fn(|context| {
-        shared.desktop.follower_waits(context.waker());
-        if shared.stopping.load(Ordering::SeqCst) {
-            return Poll::Ready(None);
-        }
-        work.as_mut().poll(context).map(Some)
-    })
-    .await
 }
 
 /// Reads every choice, then each change: why it ended.

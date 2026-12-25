@@ -444,7 +444,7 @@ fn the_list_says_where_a_box_of_files_starts() {
 fn a_box_of_files_answers_on_every_system() {
     let mut hosted = Hosted::new();
     let _window = hosted.window(WindowHeader::System);
-    let served = cfg!(target_os = "macos");
+    let served = cfg!(any(target_os = "macos", target_os = "linux"));
     let path = if served { "system" } else { "blocked" };
     let status = hosted.call("system_ui.status", "{}");
     assert!(

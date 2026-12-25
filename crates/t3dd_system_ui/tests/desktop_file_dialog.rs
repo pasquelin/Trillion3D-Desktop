@@ -1,0 +1,512 @@
+//! The boxes of files of the desktop of Linux over a real window, X11 or Wayland, without the harness:
+//! the test plays the portal of the desktop on the bus of the session, and the program `zenity`
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers/001-fenetre-boites-de-fichiers.md`).
+//!
+//! **Run only when asked**: it opens windows, and takes the name of the portal on the bus. To run it
+//! without a screen, with a manager of windows:
+//!
+//! ```text
+//! T3DD_WINDOW_LOOP_TESTS=1 dbus-run-session -- xvfb-run --auto-servernum \
+//!     sh -c 'xfwm4 & cargo test -p t3dd_system_ui --test desktop_file_dialog'
+//! ```
+
+/// The `main` of a program of one test of a window, shared by such programs.
+#[macro_use]
+#[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
+mod one_test_on_main;
+
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[path = "common/hosted.rs"]
+mod hosted;
+
+/// The name of the one test of the binary.
+const NAME: &str = "desktop_file_dialog";
+
+#[cfg(all(debug_assertions, target_os = "linux"))]
+mod desktop {
+    use core::sync::atomic::{AtomicBool, Ordering};
+    use std::collections::HashMap;
+    use std::error::Error;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::sync::{Arc, Mutex};
+
+    use t3dd_base::sync::MutexThroughPoison as _;
+    use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+    use t3dd_base::{ErrorCode, HostKind, HostSet};
+    use t3dd_module::{PresentModule, Switch, SwitchSense};
+    use t3dd_platform::test_support::outcome::Ran;
+    use t3dd_platform::test_support::{WINDOW_LOOP_NOT_ASKED, window_loop_tests_asked};
+    use t3dd_platform::winit_backend::WinitBackend;
+    use t3dd_platform::{WindowClient, WindowHeader, WindowId};
+    use t3dd_system_ui::codes;
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
+    use zbus::message::Header;
+    use zbus::{OwnedObjectPath, OwnedVariant, Variant, fdo};
+
+    use crate::hosted::{Hosted, client, run_loop};
+
+    type Done<T> = Result<T, Box<dyn Error + Send + Sync>>;
+
+    static SYSTEM_UI: PresentModule = PresentModule::new(
+        t3dd_system_ui::MODULE_NAME,
+        &[],
+        HostSet::of(&[HostKind::Game]),
+        &t3dd_system_ui::MODULE,
+    );
+
+    /// Fixed (test): the names of the portal.
+    const SERVICE: &str = "org.freedesktop.portal.Desktop";
+    const OBJECT: &str = "/org/freedesktop/portal/desktop";
+    const REQUEST: &str = "org.freedesktop.portal.Request";
+
+    /// Fixed (test): how the portal says an answer ended: chosen, given up, or something else.
+    const CHOSEN: u32 = 0;
+    const GIVEN_UP: u32 = 1;
+    const OTHER: u32 = 2;
+
+    /// Fixed (test): the variable that says where the programs of the test are, in the program run again
+    /// with these programs alone.
+    const PROGRAMS: &str = "T3DD_FILE_BOX_PROGRAMS";
+
+    /// A box asked of the portal.
+    struct Asked {
+        method: &'static str,
+        /// Who asked it, on the bus, and the request it waits on.
+        sender: String,
+        request: OwnedObjectPath,
+        parent: String,
+        title: String,
+        options: HashMap<String, OwnedVariant>,
+    }
+
+    /// The portal of the files, played.
+    #[derive(Clone, Default)]
+    struct Portal {
+        asked: Arc<Mutex<Vec<Asked>>>,
+        /// Whether it takes a question and never answers.
+        silent: Arc<AtomicBool>,
+    }
+
+    impl Portal {
+        async fn take(
+            &self,
+            method: &'static str,
+            header: &Header<'_>,
+            [parent, title]: [&str; 2],
+            options: HashMap<String, OwnedVariant>,
+        ) -> fdo::Result<OwnedObjectPath> {
+            if self.silent.load(Ordering::Relaxed) {
+                core::future::pending::<()>().await;
+            }
+            let failed = |why: &str| fdo::Error::Failed(why.to_owned());
+            let sender = header.sender().ok_or_else(|| failed("no sender"))?;
+            let token = match options.get("handle_token").map(|token| &**token) {
+                Some(Variant::Str(token)) => token.as_str(),
+                _ => return Err(failed("no token")),
+            };
+            let of = sender.as_str().trim_start_matches(':').replace('.', "_");
+            let request = OwnedObjectPath::try_from(format!("{OBJECT}/request/{of}/{token}"))
+                .map_err(|error| failed(&error.to_string()))?;
+            self.asked.locked().push(Asked {
+                method,
+                sender: sender.to_string(),
+                request: request.clone(),
+                parent: parent.to_owned(),
+                title: title.to_owned(),
+                options,
+            });
+            Ok(request)
+        }
+
+        /// The next box asked.
+        fn next(&self) -> Done<Asked> {
+            let mut next = None;
+            until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                next = self.asked.locked().pop();
+                next.is_some()
+            });
+            next.ok_or_else(|| "the portal is asked nothing".into())
+        }
+    }
+
+    #[zbus::interface(name = "org.freedesktop.portal.FileChooser")]
+    impl Portal {
+        #[zbus(property, name = "version")]
+        fn version(&self) -> u32 {
+            4
+        }
+
+        async fn open_file(
+            &self,
+            #[zbus(header)] header: Header<'_>,
+            parent: &str,
+            title: &str,
+            options: HashMap<String, OwnedVariant>,
+        ) -> fdo::Result<OwnedObjectPath> {
+            self.take("open", &header, [parent, title], options).await
+        }
+
+        async fn save_file(
+            &self,
+            #[zbus(header)] header: Header<'_>,
+            parent: &str,
+            title: &str,
+            options: HashMap<String, OwnedVariant>,
+        ) -> fdo::Result<OwnedObjectPath> {
+            self.take("save", &header, [parent, title], options).await
+        }
+    }
+
+    /// `portal` on the bus of the session; served while the connection is held.
+    fn served(portal: &Portal) -> Done<zbus::Connection> {
+        let made = zbus::connection::Builder::session()
+            .name(SERVICE)
+            .serve_at(OBJECT, portal.clone())
+            .build();
+        Ok(zbus::block_on(made)?)
+    }
+
+    /// Ends the box `asked` by `code`, with `files` chosen.
+    fn answers(bus: &zbus::Connection, asked: &Asked, code: u32, files: &[&str]) -> Done<()> {
+        let mut chosen = HashMap::new();
+        if !files.is_empty() {
+            chosen.insert("uris", Variant::from(files.to_vec()));
+        }
+        let (to, on) = (Some(asked.sender.as_str()), asked.request.as_str());
+        zbus::block_on(bus.emit_signal(to, on, REQUEST, "Response", &(code, chosen)))?;
+        Ok(())
+    }
+
+    /// Waits until the one that asked `asked` left the bus: the portal then takes its box away.
+    fn asker_leaves(bus: &zbus::Connection, asked: &Asked) -> Done<()> {
+        let proxy = zbus::block_on(fdo::DBusProxy::new(bus))?;
+        until("the box of the desktop closed", || {
+            let name = asked.sender.as_str().try_into();
+            name.is_ok_and(|name| {
+                zbus::block_on(proxy.name_has_owner(name)).is_ok_and(|here| !here)
+            })
+        })
+    }
+
+    fn until(what: &str, mut held: impl FnMut() -> bool) -> Done<()> {
+        if until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut held) {
+            eprintln!("{what}");
+            Ok(())
+        } else {
+            Err(what.into())
+        }
+    }
+
+    /// Fails with `said` unless it has each of `words`.
+    fn has(said: &str, words: &[&str]) -> Done<()> {
+        for word in words {
+            if !said.contains(word) {
+                return Err(format!("{word}: {said}").into());
+            }
+        }
+        Ok(())
+    }
+
+    /// The program `zenity` of the test: it writes what it was asked, then does `body`.
+    fn zenity(programs: &Path, body: &str) -> Done<()> {
+        let (new, asked) = (programs.join("new"), programs.join("asked"));
+        let asks = format!("printf '%s\\n' \"$@\" > '{}'", asked.display());
+        std::fs::write(&new, format!("#!/bin/sh\n{asks}\n{body}\n"))?;
+        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))?;
+        std::fs::rename(new, programs.join("zenity"))?;
+        Ok(())
+    }
+
+    /// The boxes asked of the module, over one window.
+    struct Boxes {
+        hosted: Hosted,
+        window: WindowId,
+    }
+
+    impl Boxes {
+        /// Asks the box of `fields` by the command: the number of its request.
+        fn asks(&mut self, fields: &str) -> Done<u64> {
+            let said = self.hosted.call(
+                "system_ui.file_dialog.create",
+                &format!("{{\"parent\":\"{}\"{fields}}}", self.window),
+            );
+            has(&said, &["\"path\":\"system\""])?;
+            let number = said.split("\"request\":\"").nth(1);
+            let number = number.and_then(|rest| rest.split('"').next());
+            Ok(number.ok_or("no request")?.parse()?)
+        }
+
+        /// How the box `request` ended, by the command, which has each of `words`.
+        fn ends(&mut self, request: u64, words: &[&str]) -> Done<()> {
+            let args = format!("{{\"request\":\"{request}\",\"timeout_ms\":1000}}");
+            let mut said = String::new();
+            until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                said = self.hosted.call("system_ui.file_dialog.wait", &args);
+                !said.contains("\"pending\"")
+            });
+            eprintln!("{said}");
+            has(&said, words)
+        }
+
+        /// The box `request` ended without a choice, by the system: `why`.
+        fn lost(&mut self, request: u64, why: ErrorCode) -> Done<()> {
+            let reason = format!("\"reason\":\"{}\"", why.as_str());
+            self.ends(
+                request,
+                &["\"cancelled\"", "\"origin\":\"system\"", &reason],
+            )
+        }
+
+        fn closes(&mut self, request: u64) {
+            self.hosted.call(
+                "system_ui.file_dialog.destroy",
+                &format!("{{\"request\":\"{request}\"}}"),
+            );
+        }
+
+        fn status_has(&mut self, words: &str) -> Done<()> {
+            has(&self.hosted.call("system_ui.status", "{}"), &[words])
+        }
+
+        /// The loop of the windows goes on: another window opens, and closes.
+        fn loop_goes_on(&mut self) -> Done<()> {
+            let other = self.hosted.window(WindowHeader::System);
+            self.hosted
+                .client
+                .request_destroy(other)
+                .map_err(|error| error.to_string())?;
+            Ok(())
+        }
+    }
+
+    /// Whether `parent` is the window the manager of X11 lists.
+    fn named_by_x11(parent: &str) -> Done<()> {
+        let number = parent.strip_prefix("x11:").ok_or("no window of X11")?;
+        let number = u32::from_str_radix(number, 16)?;
+        let (x11, screen) = x11rb::connect(None)?;
+        let root = x11.setup().roots[screen].root;
+        let list = x11.intern_atom(false, b"_NET_CLIENT_LIST")?.reply()?.atom;
+        until("the box is over the window", || {
+            let read = x11.get_property(false, root, list, AtomEnum::ANY, 0, 1024);
+            let read = read.ok().and_then(|asked| asked.reply().ok());
+            read.is_some_and(|read| {
+                read.value32()
+                    .is_some_and(|mut listed| listed.any(|one| one == number))
+            })
+        })
+    }
+
+    /// Without a portal: nothing at all, then the program.
+    fn without_a_portal(boxes: &mut Boxes, programs: &Path) -> Done<()> {
+        let request = boxes.asks("")?;
+        boxes.lost(request, codes::FILE_DIALOG_NO_DESKTOP_BOX)?;
+
+        zenity(programs, "printf '/a b/1.png///c/2.png\\n'")?;
+        let request = boxes.asks(",\"many\":true,\"title\":\"Images\"")?;
+        boxes.ends(
+            request,
+            &["\"answered\"", "/a b/1.png", "\"/c/2.png", "\"person\""],
+        )?;
+        boxes.status_has("\"file_dialog_way\":\"zenity\"")?;
+        let asked = std::fs::read_to_string(programs.join("asked"))?;
+        has(
+            &asked,
+            &["--file-selection\n", "--multiple\n", "--title=Images\n"],
+        )?;
+        if asked.contains("--attach=") == wayland() {
+            return Err(format!("the window of the box: {asked}").into());
+        }
+
+        zenity(programs, "exit \"$ZENITY_CANCEL\"")?;
+        let request = boxes.asks("")?;
+        boxes.ends(request, &["\"cancelled\"", "\"origin\":\"person\""])?;
+
+        zenity(programs, "exit 3")?;
+        let request = boxes.asks("")?;
+        boxes.lost(request, codes::FILE_DIALOG_ZENITY_FAILED)?;
+
+        // Closed by a command: the program ends.
+        let pid = programs.join("pid");
+        let writes = format!("echo $$ > '{}'; exec /bin/sleep 600", pid.display());
+        zenity(programs, &writes)?;
+        let request = boxes.asks("")?;
+        let mut runs = String::new();
+        until("the program runs", || {
+            runs = std::fs::read_to_string(&pid).unwrap_or_default();
+            runs.ends_with('\n')
+        })?;
+        boxes.loop_goes_on()?;
+        boxes.closes(request);
+        boxes.ends(request, &["\"cancelled\"", "\"origin\":\"command\""])?;
+        let runs = PathBuf::from(format!("/proc/{}", runs.trim()));
+        until("the program ended", || !runs.exists())?;
+        std::fs::remove_file(programs.join("zenity"))?;
+        Ok(())
+    }
+
+    /// Whether the session of the test is one of Wayland.
+    fn wayland() -> bool {
+        std::env::var_os("WAYLAND_DISPLAY").is_some()
+    }
+
+    /// What the portal is asked, and each way it ends a box.
+    fn by_the_portal(boxes: &mut Boxes, portal: &Portal, bus: &zbus::Connection) -> Done<()> {
+        let request = boxes.asks(
+            ",\"many\":true,\"title\":\"Images\",\"start_dir\":\"/levels\",\
+             \"filters\":[{\"name\":\"Images\",\"extensions\":[\"png\"]}]",
+        )?;
+        let asked = portal.next()?;
+        let options = format!("{:?}", asked.options);
+        eprintln!("{} over {}: {options}", asked.method, asked.parent);
+        has(&options, &["multiple", "*.[pP][nN][gG]", "current_folder"])?;
+        if (asked.method, asked.title.as_str()) != ("open", "Images") {
+            return Err(format!("{}: {}", asked.method, asked.title).into());
+        }
+        if !wayland() {
+            named_by_x11(&asked.parent)?;
+        } else if asked.parent.len() <= "wayland:".len() || !asked.parent.starts_with("wayland:") {
+            return Err(format!("no window of Wayland: {:?}", asked.parent).into());
+        }
+        boxes.status_has("\"file_dialog_way\":\"portal\"")?;
+        answers(
+            bus,
+            &asked,
+            CHOSEN,
+            &["file:///a%20b/1.png", "file:///c/2.png"],
+        )?;
+        boxes.ends(
+            request,
+            &["\"answered\"", "/a b/1.png", "\"/c/2.png", "\"person\""],
+        )?;
+
+        let request = boxes.asks(",\"kind\":\"save\",\"name\":\"Forest.t3dd\"")?;
+        let asked = portal.next()?;
+        has(&format!("{:?}", asked.options), &["Forest.t3dd"])?;
+        has(asked.method, &["save"])?;
+        answers(bus, &asked, GIVEN_UP, &[])?;
+        boxes.ends(request, &["\"cancelled\"", "\"origin\":\"person\""])?;
+
+        let request = boxes.asks(",\"kind\":\"folder\"")?;
+        let asked = portal.next()?;
+        has(&format!("{:?}", asked.options), &["directory"])?;
+        answers(bus, &asked, OTHER, &[])?;
+        boxes.lost(request, codes::FILE_DIALOG_PORTAL_ENDED)?;
+
+        // Closed by a command, the loop at work meanwhile.
+        let request = boxes.asks("")?;
+        let asked = portal.next()?;
+        boxes.loop_goes_on()?;
+        boxes.closes(request);
+        boxes.ends(request, &["\"cancelled\"", "\"origin\":\"command\""])?;
+        asker_leaves(bus, &asked)
+    }
+
+    fn drive(client: WindowClient, programs: &Path) -> Done<()> {
+        let mut hosted = Hosted::new(&SYSTEM_UI, client.clone());
+        let window = hosted.window(WindowHeader::System);
+        let mut boxes = Boxes { hosted, window };
+        without_a_portal(&mut boxes, programs)?;
+
+        let portal = Portal::default();
+        let bus = served(&portal)?;
+        by_the_portal(&mut boxes, &portal, &bus)?;
+
+        // Its window closes: the box goes with it.
+        let first = boxes.window;
+        boxes.window = boxes.hosted.window(WindowHeader::Own);
+        let request = boxes.asks("")?;
+        let asked = portal.next()?;
+        client
+            .request_destroy(boxes.window)
+            .map_err(|error| error.to_string())?;
+        boxes.ends(request, &["\"cancelled\"", "\"origin\":\"system\""])?;
+        asker_leaves(&bus, &asked)?;
+        let gone = boxes.window;
+        until("the window closed", || client.window(gone).is_err())?;
+        boxes.window = first;
+
+        // The portal takes the question and never answers it: the loop goes on, the box is lost.
+        portal.silent.store(true, Ordering::Relaxed);
+        let request = boxes.asks("")?;
+        boxes.loop_goes_on()?;
+        boxes.lost(request, codes::FILE_DIALOG_PORTAL_SILENT)?;
+        // Silent still, and the program is here: it shows the box.
+        zenity(programs, "printf '/z\\n'")?;
+        let request = boxes.asks("")?;
+        boxes.ends(request, &["\"answered\"", "\"/z\""])?;
+        std::fs::remove_file(programs.join("zenity"))?;
+        portal.silent.store(false, Ordering::Relaxed);
+
+        // The portal leaves while the box is open.
+        let request = boxes.asks("")?;
+        let _asked = portal.next()?;
+        zbus::block_on(bus.close())?;
+        boxes.lost(request, codes::FILE_DIALOG_PORTAL_ENDED)?;
+
+        // The module off: the box it had open goes.
+        let bus = served(&portal)?;
+        let _request = boxes.asks("")?;
+        let asked = portal.next()?;
+        let switch = Switch {
+            sense: SwitchSense::Off { cascade: false },
+            admin: true,
+            invocation: 0,
+        };
+        let board = boxes.hosted.host.board();
+        let _asked_off = board
+            .request(t3dd_system_ui::MODULE_NAME.0, switch)
+            .map_err(|error| error.to_string())?;
+        boxes.hosted.serves_until("the module off", |hosted| {
+            t3dd_system_ui::system_ui(&hosted.world).is_none()
+        });
+        asker_leaves(&bus, &asked)
+    }
+
+    /// Runs this program again, whose programs are those of `programs` alone.
+    fn again(programs: &Path) -> Ran {
+        let failed = |error: std::io::Error| error.to_string();
+        std::fs::create_dir_all(programs).map_err(failed)?;
+        let ended = Command::new(std::env::current_exe().map_err(failed)?)
+            .env("PATH", programs)
+            .env(PROGRAMS, programs)
+            .status();
+        std::fs::remove_dir_all(programs).map_err(failed)?;
+        let ended = ended.map_err(failed)?;
+        if ended.success() {
+            Ok(None)
+        } else {
+            Err(format!("the boxes of files: {ended}"))
+        }
+    }
+
+    pub(crate) fn run() -> Ran {
+        if !window_loop_tests_asked() {
+            return Ok(Some(WINDOW_LOOP_NOT_ASKED));
+        }
+        let Some(programs) = std::env::var_os(PROGRAMS).map(PathBuf::from) else {
+            let name = format!("t3dd-file-box-{}", std::process::id());
+            return again(&std::env::temp_dir().join(name));
+        };
+        let backend = WinitBackend::new()
+            .map_err(|refused| format!("the loop of winit is refused: {refused}"))?;
+        let client = client();
+        let driven = client.clone();
+        // `Hosted` asks the loop to leave as it drops, a panic included.
+        let driver =
+            std::thread::spawn(move || drive(driven, &programs).map_err(|error| error.to_string()));
+        run_loop(&client, Box::new(backend));
+        driver
+            .join()
+            .unwrap_or_else(|_| Err("the driver panicked".to_owned()))
+            .map(|()| None)
+    }
+}
+
+one_test_on_main!(
+    NAME,
+    all(debug_assertions, target_os = "linux"),
+    desktop::run
+);

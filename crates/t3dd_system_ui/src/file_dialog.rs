@@ -11,7 +11,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use t3dd_base::{EngineError, ErrorMessage};
+use t3dd_base::{EngineError, ErrorCode, ErrorMessage};
 use t3dd_platform::WindowId;
 
 use crate::asked::{AnswerOrigin, Asked, AskedShared, Kept};
@@ -53,6 +53,7 @@ impl FileDialogKind {
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct FileFilter {
     /// Its words, already in the language of the person. macOS shows none: it greys the other files.
+    /// Linux lists them, and the person takes one filter at a time.
     pub name: String,
     /// The ends of its files, without the point: `png`.
     pub extensions: Vec<String>,
@@ -145,6 +146,8 @@ pub struct FileDialogAnswer {
     pub paths: Vec<PathBuf>,
     /// Who gave it. Paths come from a person alone.
     pub origin: AnswerOrigin,
+    /// Why the system showed no box, or ended it itself, where it says so (Linux).
+    pub refusal: Option<ErrorCode>,
 }
 
 impl FileDialogAnswer {
@@ -199,14 +202,21 @@ pub struct FileDialogView {
 }
 
 impl Asked for FileDialogRequest {
-    type Choice = Vec<PathBuf>;
+    /// The paths; or why there is no box to choose in.
+    type Choice = Result<Vec<PathBuf>, ErrorCode>;
     type Answer = FileDialogAnswer;
     type State = FileDialogState;
 
-    fn answer(&self, paths: Option<Vec<PathBuf>>, origin: AnswerOrigin) -> FileDialogAnswer {
+    fn answer(&self, choice: Option<Self::Choice>, origin: AnswerOrigin) -> FileDialogAnswer {
+        let (paths, refusal) = match choice {
+            Some(Ok(paths)) => (paths, None),
+            Some(Err(refusal)) => (Vec::new(), Some(refusal)),
+            None => (Vec::new(), None),
+        };
         FileDialogAnswer {
-            paths: paths.unwrap_or_default(),
+            paths,
             origin,
+            refusal,
         }
     }
 
@@ -232,6 +242,12 @@ pub(crate) fn unknown_file_dialog() -> EngineError {
 }
 
 impl SystemUi {
+    /// Whether the system shows a box of files here: a sheet under macOS, the box of the desktop under
+    /// Linux.
+    pub fn file_dialogs_available(&self) -> bool {
+        self.available || cfg!(target_os = "linux")
+    }
+
     /// Asks a box of files and returns at once: the number of the request. The system shows it over
     /// its window at a next turn of the main thread, one at a time for a window, the others after it.
     ///
@@ -240,12 +256,12 @@ impl SystemUi {
     ///
     /// # Errors
     ///
-    /// `system_ui.unavailable` where the system shows none ([`SystemUi::available`]), and once the
-    /// module is off; `system_ui.file_dialog.invalid`; `system_ui.busy`; the refusals of
+    /// `system_ui.unavailable` where the system shows none ([`SystemUi::file_dialogs_available`]), and
+    /// once the module is off; `system_ui.file_dialog.invalid`; `system_ui.busy`; the refusals of
     /// `WindowClient::window`.
     pub fn open_file_dialog(&self, dialog: FileDialogRequest) -> Result<u64, EngineError> {
         let parent = self.checked_file_dialog(&dialog)?;
-        if !self.available {
+        if !self.file_dialogs_available() {
             return Err(EngineError::new(
                 codes::UNAVAILABLE,
                 t3dd_base::message!("the engine does not show the boxes of files of this system yet";
@@ -272,7 +288,7 @@ impl SystemUi {
         let queue = self.shared.values.load().os_dialog.queue;
         self.file_dialogs.has_room(queue)?;
         let parent = self.parent_of(dialog.parent)?;
-        if parent.is_none() && self.available {
+        if parent.is_none() && self.file_dialogs_available() {
             return Err(EngineError::new(
                 codes::FILE_DIALOG_INVALID,
                 t3dd_base::message!("no window is open to attach the box of files to";
@@ -396,7 +412,7 @@ mod tests {
     fn file_dialog_answer_carries_its_origin() {
         let asked = FileDialogRequest::default();
         let path = PathBuf::from("level.t3dd");
-        let chosen = asked.answer(Some(vec![path.clone()]), AnswerOrigin::Person);
+        let chosen = asked.answer(Some(Ok(vec![path.clone()])), AnswerOrigin::Person);
         assert_eq!(
             (chosen.paths.as_slice(), chosen.origin),
             ([path].as_slice(), AnswerOrigin::Person)
@@ -408,5 +424,9 @@ mod tests {
             assert_eq!(closed.origin, origin);
             assert_eq!(FileDialogState::Answered(closed).name(), "cancelled");
         }
+        // A box the desktop could not show says why, and is cancelled as the others.
+        let why = codes::FILE_DIALOG_NO_DESKTOP_BOX;
+        let refused = asked.answer(Some(Err(why)), AnswerOrigin::System);
+        assert_eq!((refused.cancelled(), refused.refusal), (true, Some(why)));
     }
 }

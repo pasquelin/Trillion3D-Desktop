@@ -7,7 +7,8 @@ draws a box of files.
 | System | Boxes of files |
 |--------|----------------|
 | macOS | served: a sheet attached to the window |
-| Windows, Linux and the others | not available yet: nothing opens, and the answer says `blocked` |
+| Linux | served: the box of the desktop, asked of its portal; without a portal, the box of the program `zenity` |
+| Windows and the others | not available yet: nothing opens, and the answer says `blocked` |
 
 A new project does not take the module; it requires `window`. The editor does not use these boxes yet: it
 opens its own.
@@ -35,7 +36,7 @@ No field is needed: the first line asks for one file to open. The usual cases:
 | `kind` | `open` (the default), `save`, or `folder` |
 | `many` | several files may be chosen; with `open` alone |
 | `title` | what the choice is for, in a few words |
-| `filters` | the files that may be chosen: each has a `name` and its `extensions`, without the point; none for every file. macOS greys the other files and shows no name. It reads an extension as a kind of file: `jpg` lets `jpeg` through too |
+| `filters` | the files that may be chosen: each has a `name` and its `extensions`, without the point; none for every file. macOS greys the other files and shows no name. It reads an extension as a kind of file: `jpg` lets `jpeg` through too. Linux lists the names, and the person takes one at a time |
 | `start_dir` | the folder shown first, by its whole path; absent, the last one the person used |
 | `name` | the name written first; with `save` alone |
 | `parent` | the window the box is attached to; absent, the window in use, else that of the last alert that waits, else of the last box of files, else the first one a person sees |
@@ -43,6 +44,7 @@ No field is needed: the first line asks for one file to open. The usual cases:
 `create` answers at once: the number of the request, and `path`.
 
 - `system`: the system shows the box.
+  Under Linux the desktop may still have none: `wait` then says `cancelled`, with its `reason`.
 - `blocked`: the engine shows none on this system yet. There is no request, and `reason` says why.
 
 `wait` answers one of three states.
@@ -50,11 +52,27 @@ No field is needed: the first line asks for one file to open. The usual cases:
 | `state` | Meaning |
 |---------|---------|
 | `answered` | `paths` holds the whole paths chosen |
-| `cancelled` | nothing was chosen; `origin` says who closed the box: `person`, `command` or `system` |
+| `cancelled` | nothing was chosen; `origin` says who closed the box: `person`, `command` or `system`; under Linux, `reason` says why the desktop showed or kept no box |
 | `pending` | the delay passed: ask again |
 
 Boxes of one window show one after the other, and after an alert of the same window. A box holds nothing:
 the images, the simulation and the main thread go on.
+
+## Under Linux
+
+The engine asks the portal of the desktop (`xdg-desktop-portal`), which shows the box of GNOME, of KDE or
+of another. It asks `zenity` when the portal shows none. The box is attached to the window, under X11 as
+under Wayland; under Wayland, that of `zenity` stands alone. `system_ui.status` says the way of the last
+box in `file_dialog_way`: `portal` or `zenity`.
+
+| `reason` | Meaning | What to do |
+|----------|---------|------------|
+| `system_ui.file_dialog.no_desktop_box` | no portal, and no `zenity` | install `xdg-desktop-portal` with its part for the desktop, or `zenity` |
+| `system_ui.file_dialog.portal_silent` | the portal did not answer in time | raise `system_ui.os_dialog.portal_answer_ms`, or restart the portal |
+| `system_ui.file_dialog.portal_refused` | the portal refused the box, is too old to choose a folder, or gave a file that has no path | install `zenity`, or update the portal |
+| `system_ui.file_dialog.portal_ended` | the portal ended the box without a word of the person, or stopped | ask again |
+| `system_ui.file_dialog.zenity_failed` | `zenity` failed | run `zenity --file-selection` in a terminal: it says why |
+| `system_ui.file_dialog.not_started` | the engine has no thread left for the box | raise `task.max_dedicated_threads` |
 
 ## What the box does not do
 
@@ -64,7 +82,8 @@ the images, the simulation and the main thread go on.
 - **A name taken**: the system itself asks the person before a file that exists is chosen to save to.
 
 A box whose window closes, whose module is switched off, or that the system takes away itself, is
-cancelled and says `system`.
+cancelled and says `system`. Some desktops do not tell the cross of the box from their own refusal: that
+box says `system` too.
 
 ## From Rust
 
@@ -87,7 +106,7 @@ An answer wakes the loop: read it at each turn, and wait for nothing.
 |---------|--------|
 | `system_ui.file_dialog.create`, `.wait`, `.destroy` | ask a box, await its answer, close it with nothing chosen |
 | `system_ui.file_dialog.list` | the boxes that wait: what they ask, the first folder (`start_dir`) and the first name (`name`) included, and where they stand |
-| `system_ui.status` | `file_dialog`: `system` or `blocked`; `file_dialogs_waiting` |
+| `system_ui.status` | `file_dialog`: `system` or `blocked`; `file_dialog_way` under Linux; `file_dialogs_waiting` |
 
 | Event | Its words |
 |-------|-----------|
@@ -106,11 +125,17 @@ An answer wakes the loop: read it at each turn, and wait for nothing.
 The boxes of files follow the four settings `system_ui.os_dialog.*` of
 [the alerts](system-alerts.md#settings): how many wait, how many answers are kept, the longest wait, and
 how often a box that cannot show yet is tried again. The bounds count the alerts and the boxes of files
-apart.
+apart. Two more serve Linux; the next box takes them.
+
+| Setting | Values | Default | Effect |
+|---------|--------|---------|--------|
+| `system_ui.os_dialog.linux_file_box` | `auto`, `portal`, `zenity` | `auto` | what shows the box: the portal, then `zenity`; or one of them alone |
+| `system_ui.os_dialog.portal_answer_ms` | 100 to 60000 | 5000 | how long the portal has to answer before it shows the box; the person then has all their time |
 
 ## Cost
 
 Nothing at rest: no thread, no timer, no allocation. A turn of the main thread reads one flag.
+Under Linux, a box open has one thread, asleep until the answer.
 
 ## The test that shows boxes
 
@@ -121,9 +146,16 @@ mouse and the keyboard alone meanwhile. On a Mac with a screen:
 T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test window_file_dialog
 ```
 
+Under Linux, without a screen; the test plays the portal and `zenity`:
+
+```
+T3DD_WINDOW_LOOP_TESTS=1 dbus-run-session -- xvfb-run --auto-servernum \
+    sh -c 'xfwm4 & cargo test -p t3dd_system_ui --test desktop_file_dialog'
+```
+
 ## For the developers of the engine
 
 `crates/t3dd_system_ui/src/file_dialog.rs` (the request, its checks, the answers), `src/asked.rs` (the
 requests kept, shared with the alerts), `src/shell/sheet.rs` (one box at a time over a window),
-`src/shell/file_dialog/` (AppKit), `crates/t3dd_metal_bridge/src/system_sheet.rs` (the box attached to a
+`src/shell/file_dialog/` (AppKit; `desktop/` for Linux), `crates/t3dd_metal_bridge/src/system_sheet.rs` (the box attached to a
 window).

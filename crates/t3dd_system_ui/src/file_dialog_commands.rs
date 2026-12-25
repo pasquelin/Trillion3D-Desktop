@@ -35,7 +35,7 @@ mod set {
     #[reflect(name = "system_ui.file_filter", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct FilterArg {
-        /// Its words, already in the language of the person; macOS shows none.
+        /// Its words, already in the language of the person; macOS shows none, Linux lists them.
         #[reflect(length(0..=TITLE_MAX_BYTES))]
         pub name: String,
         /// The ends of its files, without the point.
@@ -139,7 +139,7 @@ mod set {
     ) -> HandlerResult {
         let dialog = args.dialog()?;
         *result = ctx.with_module_state::<SystemUiState, _>(|state| {
-            let available = state.ui.available();
+            let available = state.ui.file_dialogs_available();
             let request = if available {
                 state.ui.open_file_dialog(dialog).map(Some)
             } else {
@@ -167,7 +167,7 @@ mod set {
             state
                 .ui
                 .checked_file_dialog(&dialog)
-                .map(|_| state.ui.available())
+                .map(|_| state.ui.file_dialogs_available())
                 .map_err(CommandError)
         })??;
         Ok(planned(if shows {
@@ -293,6 +293,9 @@ mod set {
         /// window closed, the module stopped, or the system took it away.
         #[reflect(trusted)]
         pub origin: Option<String>,
+        /// Why the system showed no box, or ended it itself, where it says so (Linux).
+        #[reflect(trusted)]
+        pub reason: Option<String>,
     }
 
     /// Wait until a box of files is answered, at most a delay; answers the paths and who chose them.
@@ -322,6 +325,7 @@ mod set {
         let name = if let FileDialogState::Answered(answer) = &state {
             result.paths = answer.paths.iter().map(|path| text(path)).collect();
             result.origin = Some(answer.origin.name().to_owned());
+            result.reason = answer.refusal.map(|code| code.as_str().to_owned());
             state.name()
         } else {
             PENDING

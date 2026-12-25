@@ -58,13 +58,13 @@ impl AnswerOrigin {
 }
 
 /// A box a person answers: an alert, a box of files.
-pub(crate) trait Asked: 'static {
+pub(crate) trait Asked: Send + Sync + 'static {
     /// What a person chooses in it.
     type Choice: 'static;
     /// Its answer, with who gave it.
     type Answer: Clone;
     /// Where it stands.
-    type State: Clone + PartialEq;
+    type State: Clone + PartialEq + Send;
 
     /// The answer `choice` makes; with none, the one that chooses nothing and loses nothing.
     fn answer(&self, choice: Option<Self::Choice>, origin: AnswerOrigin) -> Self::Answer;
@@ -288,7 +288,7 @@ impl<R: Asked> AskedShared<R> {
 }
 
 /// What the main thread reads and writes.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 impl<R: Asked> AskedShared<R> {
     /// Whether the module stopped.
     pub(crate) fn ended(&self) -> bool {

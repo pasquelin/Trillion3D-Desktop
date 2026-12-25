@@ -1,7 +1,7 @@
 # 406 — `fenetre-boites-fichiers`
 
 - **Famille** : P2
-- **État** : PAS FAIT ; la part macOS est faite (fusionnée le 2026-12-24)
+- **État** : PAS FAIT ; la part macOS est faite (fusionnée le 2026-12-24), et la part Linux aussi (2026-12-25)
 - **Ce que c'est** : le temps de la fenêtre pour le service « boîtes de fichiers » de `system_ui` (contenu écrit ci-dessous)
 
 ## La ligne du plan, telle qu'écrite
@@ -34,12 +34,12 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 | Partie | Ce que ce lot en fait |
 |--------|------------------------|
 | 14.1 | Le service vit dans le module `system_ui`. Éteint, il ne coûte rien. |
-| 14.6 | macOS : la boîte du système pour ouvrir, enregistrer ou choisir un dossier, en feuille de la fenêtre. Ailleurs : `blocked`, avec sa raison. Le moteur ne dessine jamais la sienne. |
+| 14.6 | macOS : la boîte du système pour ouvrir, enregistrer ou choisir un dossier, en feuille de la fenêtre. Linux : la boîte du portail du bureau, sinon celle de `zenity`. Ailleurs : `blocked`, avec sa raison. Le moteur ne dessine jamais la sienne. |
 | 14.7 | Une boîte ouverte ne tient pas le fil principal. Une seule par fenêtre, les autres en file bornée. |
 | 14.8 | Commandes `system_ui.file_dialog.create`, `.wait` et `.destroy` ; leurs deux événements ; `system_ui.status` dit le chemin pris. |
 | 14.16 | Chaque réponse porte son origine. |
 
-**Fichiers** : `crates/t3dd_system_ui/` (`src/file_dialog.rs`, `src/file_dialog_commands.rs`, `src/test_support.rs`, `src/asked.rs`, `src/shell/sheet.rs`, `src/shell/appkit.rs`, `src/shell/file_dialog/`, `tests/system_file_dialogs.rs`, `tests/window_file_dialog.rs`) ; `crates/t3dd_metal_bridge/src/system_sheet.rs` ; `docs/help/en/gpu-and-display/system-file-dialogs.md` ; `tools/crates.tsv` et la carte des crates ; `crates/t3dd_editor/src/engine_settings.rs` (l'éditeur suit les réglages communs aux boîtes, page « Général ») ; dans `crates/t3dd_platform/src/`, `header.rs` et `pump.rs` (la ligne du module apprend la fin de chaque fenêtre, même à en-tête du système, et sait si une fenêtre demandée n'est pas encore faite : une feuille part ainsi avant sa fenêtre), et `conformance.rs` (l'essai de cette fin).
+**Fichiers** : `crates/t3dd_system_ui/` (`src/file_dialog.rs`, `src/file_dialog_commands.rs`, `src/test_support.rs`, `src/asked.rs`, `src/shell/sheet.rs`, `src/shell/appkit.rs`, `src/shell/file_dialog/`, `tests/system_file_dialogs.rs`, `tests/window_file_dialog.rs`) ; `crates/t3dd_metal_bridge/src/system_sheet.rs` ; `docs/help/en/gpu-and-display/system-file-dialogs.md` ; `tools/crates.tsv` et la carte des crates ; `crates/t3dd_editor/src/engine_settings.rs` (l'éditeur suit les réglages communs aux boîtes, page « Général ») ; dans `crates/t3dd_platform/src/`, `header.rs` et `pump.rs` (la ligne du module apprend la fin de chaque fenêtre, même à en-tête du système, et sait si une fenêtre demandée n'est pas encore faite : une feuille part ainsi avant sa fenêtre), et `conformance.rs` (l'essai de cette fin). Part Linux : `src/shell/file_dialog/desktop/` (le portail, `zenity`), `src/sleeper.rs` (ce qui réveille un fil en attente du bureau), `tests/desktop_file_dialog.rs`, et `HeaderWindow::keep_alive` dans `crates/t3dd_platform/src/header.rs`.
 
 **Dépend de** : `fenetre-alertes-notifications` (spec 405) : les réglages communs, la ligne du fil principal, la file des demandes.
 
@@ -51,7 +51,8 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 2. Chaque essai nommé est vert, et sa faute a été vue rouge.
 3. Au repos, le service n'alloue rien et ne demande aucun réveil.
 4. Aucun `unsafe` neuf.
-5. Sous Windows et Linux, tout compile. Le service répond `blocked` et sa raison.
+5. Sous Windows, tout compile. Le service répond `blocked` et sa raison.
+6. Sous Linux, la boîte du bureau s'ouvre pour chacune des trois sortes, sur une fenêtre X11 et sur une fenêtre Wayland. Chaque fin sans choix dit son nom (précision 20).
 
 ## Précisions écrites par ce lot
 
@@ -71,6 +72,33 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 14. **Une boîte attend la fin d'une alerte de la même fenêtre** : elle s'essaie de nouveau toutes les `look_every_ms`. La boucle ne se réveille pour cela que pendant cette attente.
 15. **La réponse se lit par le numéro de la demande** (`SystemUi::file_dialog`), et un événement la dit. L'anneau de texte de l'interface (`FilesChosen`, 14.6) n'existe pas encore : les chemins y passeront quand il existera.
 
+### La part Linux
+
+16. **Une boîte, un fil, une connexion au bureau.** Le fil principal lance la boîte et la ferme. Il ne l'attend jamais. Le fil de la boîte dort jusqu'à la réponse, puis finit. Il garde la fenêtre en vie pendant ce temps, car le bureau lit son identifiant.
+17. **L'ordre : le portail, puis `zenity`.** Le réglage `system_ui.os_dialog.linux_file_box` vaut `auto` (cet ordre), `portal` ou `zenity`. Le moteur passe au second seulement si le premier n'a montré aucune boîte. Une boîte déjà montrée n'est jamais demandée deux fois.
+18. **Le portail a un délai pour chaque question avant la boîte** : `system_ui.os_dialog.portal_answer_ms`, 5 000 ms par défaut. La personne a ensuite tout son temps.
+19. **Fermer une boîte du portail, c'est quitter le bus.** `ashpd` 0.14.3 ne donne la demande, et son appel `Close`, qu'après la réponse de la personne. Le portail retire les boîtes d'un programme qui quitte le bus : chaque boîte a donc sa connexion. Une boîte de `zenity` se ferme par la fin de son programme.
+20. **Chaque fin a son nom**, dans le champ `reason` de `system_ui.file_dialog.wait` :
+
+    | Cas | Origine | `reason` |
+    |-----|---------|----------|
+    | La personne ferme la boîte | personne | aucune |
+    | Une commande ferme la boîte | commande | aucune |
+    | La fenêtre se ferme, ou le module s'éteint | système | aucune |
+    | Ni portail, ni `zenity` | système | `system_ui.file_dialog.no_desktop_box` |
+    | Le portail ne répond pas à temps | système | `system_ui.file_dialog.portal_silent` |
+    | Le portail refuse, ou rend autre chose qu'un chemin | système | `system_ui.file_dialog.portal_refused` |
+    | Le portail finit la boîte sans le dire, ou s'arrête | système | `system_ui.file_dialog.portal_ended` |
+    | `zenity` échoue | système | `system_ui.file_dialog.zenity_failed` |
+    | Le fil de la boîte ne peut pas partir | système | `system_ui.file_dialog.not_started` |
+
+21. **`create` répond toujours `system` sous Linux.** Le moteur sait seulement après la demande si le bureau a une boîte : le savoir avant bloquerait le fil principal. `system_ui.status` dit ensuite la voie de la dernière boîte (`file_dialog_way` : `portal` ou `zenity`). La réponse `blocked` de 14.8 devient donc une boîte annulée, avec sa raison.
+22. **La fenêtre parente** se nomme par son numéro sous X11, et par un nom que Wayland donne (`xdg-foreign`). Si le bureau ne sait pas la nommer, la boîte s'ouvre sans parente. `zenity` ne reçoit de parente que sous X11 ; sa version 4 l'ignore.
+23. **Un dossier demande la version 3 du portail.** Un portail plus ancien ferait choisir un fichier : le moteur passe alors à `zenity`.
+24. **Les filtres se choisissent un à la fois sous Linux**, par leur nom. Une extension vaut en minuscules et en majuscules.
+25. **Le nom `zenity` n'est pas un réglage** : une commande qui l'écrirait lancerait n'importe quel programme. Le système le trouve comme tout programme de la personne.
+26. **`ashpd` gardé à côté de `zbus`.** Il accepte la version 6.5.0 déjà là, avec le même moteur d'attente, sans `tokio`. Il ajoute un seul paquet (MIT, 136 Ko). L'appel direct suffirait sous X11. Sous Wayland, il demanderait un `unsafe` à nous pour nommer la fenêtre.
+
 ## Sources (macOS, API publiques seulement ; lues le 2026-12-24)
 
 1. La feuille : [`beginSheetModal(for:completionHandler:)`](https://developer.apple.com/documentation/appkit/nssavepanel/beginsheetmodal(for:completionhandler:)). « The completion handler block runs after the user dismisses the panel ».
@@ -79,18 +107,32 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 4. Les sortes de fichiers : [`allowedContentTypes`](https://developer.apple.com/documentation/appkit/nssavepanel/allowedcontenttypes) (macOS 11 et plus).
 5. La fermer : [`endSheet(_:returnCode:)`](https://developer.apple.com/documentation/appkit/nswindow/endsheet(_:returncode:)).
 
+## Sources (Linux ; lues le 2026-12-25)
+
+1. Le portail : [`org.freedesktop.portal.FileChooser`](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html), [`Request`](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Request.html) et [les noms de fenêtre](https://flatpak.github.io/xdg-desktop-portal/docs/window-identifiers.html).
+2. La fermeture par le départ du bus : source de `xdg-desktop-portal` 1.14.4, 1.18.4 et 1.20.0, `close_requests_for_sender`.
+3. [`ashpd` 0.14.3](https://docs.rs/ashpd/0.14.3/ashpd/) : `WindowIdentifier::from_raw_handle` et `FileChooserProxy`, lus dans la source.
+4. `zenity` 3 et 4 : leurs options `--file-selection`, lues dans la source.
+
 ## Attend
 
-La ligne du plan reste ouverte pour Windows et pour Linux : leurs boîtes natives sont à écrire.
+La ligne du plan reste ouverte pour Windows : ses boîtes natives sont à écrire.
 
 - **Windows**, à écrire dans un lot suivant ; la question 12 est tranchée (boutons de Windows, spec 403) et ne retient plus rien ici. Il faut d'abord la ligne du fil principal : sans elle, une boîte n'a pas de fenêtre parente. Le fil `t3dd-os-dialog`, le réglage `system_ui.os_dialog_class` et le refus `system_ui.os_box_not_closable` (14.7, 14.8) arrivent avec cette part.
-- **Linux**, à écrire dans un lot suivant : le portail du bureau par `ashpd` 0.14.3 et `zbus` 6.5.0 (choix 2), puis `zenity` sans portail. `cargo deny` contrôle d'abord les licences ; une licence hors de la liste blanche arrête le lot et revient au mainteneur.
+- **Linux** : un essai à la main sur un vrai bureau GNOME et un vrai bureau KDE. Les essais jouent le portail et `zenity`.
 - L'événement `system_ui.os_box_opened` (14.6, demande 26 (g)) appartient à `fenetre-surfaces`.
 
 ## Rapport
 
-**Les boîtes de fichiers sont faites sous macOS. Les parts Windows et Linux ne sont pas faites** : la ligne du plan reste ouverte pour elles.
+**Les boîtes de fichiers sont faites sous macOS et sous Linux. La part Windows n'est pas faite** : la ligne du plan reste ouverte pour elle.
+
+Part macOS :
 
 - **Relecture complète** : faite par un agent neuf. Ses défauts sont corrigés : une attente recréée sans fin, un arrêt du moteur retardé, une boîte posée sur la mauvaise fenêtre.
 - **Conformité** : aucun écart bloquant. Les écarts relevés sont corrigés, ou écrits dans les précisions.
 - **Contrôles sur GitHub** : 51602292248 (macOS et Linux) ; 51584922165 (macOS, Linux et Windows) ; 51580516317 (essais en vraie fenêtre sous macOS, et six fautes vues rouges).
+
+Part Linux :
+
+- **Licences** : `cargo deny` passe. Un seul paquet neuf : `ashpd` 0.14.3 (MIT).
+- **Essai sur une vraie fenêtre**, sous X11 puis sous Wayland : `desktop_file_dialog`. Il joue le portail et `zenity`, et passe sur GitHub à chaque lot qui touche ces boîtes.

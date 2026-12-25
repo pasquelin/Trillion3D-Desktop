@@ -30,16 +30,20 @@
 //! ([`SystemButtonsState::drawn`]), as the desktop chose them ([`SystemUi::desktop`]), and answers
 //! their clicks, the edges that resize the window and the menu of the window.
 //!
+//! The boxes of files are the desktop's there: its portal shows them, or the program `zenity`
+//! ([`SystemUi::file_dialogs_available`]).
+//!
 //! The rest is served under macOS alone. On another system the module runs and says it is not
 //! available ([`SystemUi::available`]); a window that asks `header: own` is refused by its name where
 //! no header is served ([`SystemUi::header_available`]), an alert is left to the dialog of the
-//! interface; a box of files and a surface are refused.
+//! interface; a surface is refused, and a box of files too where none is served.
 //!
 //! The module serves the windows of the module `window`. A program whose interface draws outside of
 //! the world takes the service by `SystemUiModule::new`.
 //!
 //! At rest it costs nothing: no timer, no point of service; under Linux, from the first window whose
-//! buttons are drawn, one thread that sleeps until the desktop says a change; the loop of the windows
+//! buttons are drawn, one thread that sleeps until the desktop says a change, and one more for each box
+//! of files open; the loop of the windows
 //! wakes for it only while a change of the full screen settles, while a box cannot show yet, or once to
 //! take back what draws a window hidden for long.
 
@@ -61,8 +65,9 @@ pub(crate) mod notification_commands;
 pub mod popup;
 pub(crate) mod popup_commands;
 pub mod settings;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 pub(crate) mod shell;
+pub(crate) mod sleeper;
 pub mod state;
 #[cfg(all(
     target_os = "macos",
@@ -85,7 +90,7 @@ pub use notification::{NotificationAnswer, NotificationRefusal, NotificationRequ
 pub use popup::{CloseCause, RaisedWindowPlaced, RaisedWindowRequest};
 pub use settings::{
     BandFill, ButtonsSettings, FullScreenSettings, HeaderDoubleClick, HeaderSecondClick,
-    HeaderSettings, NotificationSettings, OsDialogSettings, PopupSettings,
+    HeaderSettings, LinuxFileBox, NotificationSettings, OsDialogSettings, PopupSettings,
 };
 pub use state::{ButtonsPlace, DrawnButtons, FullScreenBar, SystemButtonsState, SystemUi};
 
@@ -116,6 +121,21 @@ pub mod codes {
         pub FILE_DIALOG_INVALID = "system_ui.file_dialog.invalid";
         /// No box of files of this request is kept.
         pub FILE_DIALOG_UNKNOWN = "system_ui.file_dialog.unknown";
+        /// The desktop has no portal that shows boxes of files, and no program `zenity` either:
+        /// install `xdg-desktop-portal` with its part for the desktop, or `zenity`.
+        pub FILE_DIALOG_NO_DESKTOP_BOX = "system_ui.file_dialog.no_desktop_box";
+        /// The portal of the desktop did not answer in the time of
+        /// `system_ui.os_dialog.portal_answer_ms`, and no other way showed the box.
+        pub FILE_DIALOG_PORTAL_SILENT = "system_ui.file_dialog.portal_silent";
+        /// The portal of the desktop refused to show the box, or answered what is not a path.
+        pub FILE_DIALOG_PORTAL_REFUSED = "system_ui.file_dialog.portal_refused";
+        /// The portal of the desktop ended the box without a choice nor a word of the person, or left
+        /// while the box was open.
+        pub FILE_DIALOG_PORTAL_ENDED = "system_ui.file_dialog.portal_ended";
+        /// The program `zenity` ended by a failure.
+        pub FILE_DIALOG_ZENITY_FAILED = "system_ui.file_dialog.zenity_failed";
+        /// The thread that waits for the box could not start: raise `task.max_dedicated_threads`.
+        pub FILE_DIALOG_NOT_STARTED = "system_ui.file_dialog.not_started";
         /// Too many boxes of the system wait for an answer: answer or close one.
         pub BUSY = "system_ui.busy";
         /// The request does not make a notification.
