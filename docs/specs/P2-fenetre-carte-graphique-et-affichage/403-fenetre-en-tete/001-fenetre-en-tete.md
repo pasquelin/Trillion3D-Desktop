@@ -42,7 +42,7 @@ Les renvois 14.x, 15.x et 16.x nomment des parties validées de la présentation
 1. Chaque essai nommé en 14.3, 15.9 et 16.10 pour `fenetre-en-tete` est vert, et sa faute a été vue rouge.
 2. La carte des zones et le mouvement du pointeur n'allouent rien en régime établi (14.3).
 3. Aucun `unsafe` neuf (15.6).
-4. Sous Windows et Linux, tout compile. Le service répond « non disponible » et une fenêtre `own` est refusée par son nom.
+4. Sous Windows, tout compile (Linux a sa part, plus bas). Le service répond « non disponible » et une fenêtre `own` est refusée par son nom.
 5. Une passe en fenêtre vraie sous macOS place les boutons, change la taille et ferme.
 
 ## Précisions écrites par ce lot
@@ -50,7 +50,7 @@ Les renvois 14.x, 15.x et 16.x nomment des parties validées de la présentation
 1. **Le crochet du fil principal.** Le lot `fenetre-systeme`, qui devait l'écrire (14.1), n'existe pas encore. Ce lot en écrit la seule part de l'en-tête : `HeaderLine`, inscrite par `WindowClient::serve_headers`. Une fenêtre au cadre du système ne coûte qu'un test.
 2. **La ligne est faite sur le fil principal**, par une fabrique que le module envoie. La place gardée d'AppKit ne change donc jamais de fil (15.5).
 3. **`header` absent vaut `system`**, dans tous les hôtes. Le rôle `role` d'une fenêtre (14.2) n'existe pas encore : l'éditeur demande `own` lui-même.
-4. **Zones** : `content` et `drag` seulement. Les zones des boutons, du menu et des bords servent Windows et Linux ; elles arrivent avec la part Windows et Linux. Là où deux zones se couvrent, la dernière publiée gagne. Hors de toute zone, c'est du contenu.
+4. **Zones** : `content` et `drag` seulement. La part Linux ajoute `window_menu`, et calcule elle-même les boutons et les bords (« La part Linux », précision 6). Là où deux zones se couvrent, la dernière publiée gagne. Hors de toute zone, c'est du contenu.
 5. **Double-clic.** Le compte des clics est celui du système (`NSEvent.clickCount`). La clé `AppleActionOnDoubleClick` vaut `Fill`, `Maximize`, `Minimize` ou `None`. `Fill` agrandit : AppKit n'a pas de fonction publique propre à « Remplir », et l'agrandissement « remplit presque l'écran » (source 2). Une clé absente agrandit. En plein écran, un double-clic ne fait rien.
 6. **Deux réglages de la prise d'effet**, `system_ui.header.zones_max` et `.map_slots`, valent à la publication suivante d'un écrivain neuf.
 7. **Les règles d'attente du plein écran** (`pointer_recalls`, `settle_looks`, `settle_every_ms`) sont des réglages de `system_ui.full_screen.*` : aucune valeur n'est en dur. L'éditeur les tient aujourd'hui sous `editor.system_buttons.*` ; la spec 357 les retire.
@@ -88,6 +88,72 @@ L'essai `window_header` a ouvert deux vraies fenêtres, une fois, sous macOS. Il
 - **Non essayé dans une vraie fenêtre** : le clic qui déplace, le double-clic, la langue de droite à gauche, le plein écran exclusif, le changement d'écran et d'échelle, le mode sombre, le lecteur d'écran, le module éteint en marche.
 - **À regarder à la souris** : AppKit pourrait aussi traiter un clic dans la bande du haut, sur une zone `content`.
 
+## La part Linux (2026-12-25)
+
+Choix du mainteneur (question 19) : « Les nôtres (Recommandé) ». Nous dessinons les boutons, à l'ordre et à la place que règle le bureau.
+
+### Ce qui est partagé
+
+| Morceau | Où | Qui l'emploie |
+|---------|----|---------------|
+| Contrats : zones, appuis, moments | `t3dd_platform/src/header.rs` | macOS, Linux |
+| Plan pur : boutons, places, bords | `t3dd_platform/src/drawn_buttons.rs` | Linux ; Vulkan sous Windows, plus tard |
+| Ligne des boutons dessinés, sans appel au système | `t3dd_system_ui/src/drawn/line.rs` | Linux ; Vulkan sous Windows, plus tard |
+| Dessin d'un bouton | `WindowButton::draw` de `t3dd_controls` | toute interface qui dessine l'en-tête |
+| Choix du bureau, lus par le portail | `t3dd_system_ui/src/drawn/portal.rs` | Linux seulement |
+
+### Précisions
+
+1. **Le module dit, l'interface dessine.** `system_ui.buttons.get` donne chaque bouton : côté, place, survol, appui, focus, « rend sa taille ». L'événement `system_ui.buttons.changed` dit chacun de ces changements.
+2. **Un bouton agit au relâcher**, si le pointeur est encore dessus. L'appui finit avec le focus.
+3. **Un bord ou une zone `drag` agit à l'appui.** Le gestionnaire de fenêtres prend alors le pointeur, et le relâcher ne revient pas toujours.
+4. **Priorité** : un bouton, puis un bord, puis les zones. Une fenêtre agrandie ou en plein écran n'a pas de bord.
+5. **Plein écran.** Les boutons restent sur leur ligne. Le bouton d'agrandissement quitte le plein écran.
+6. **Zone neuve `window_menu`** : un appui y ouvre le menu de la fenêtre. Les boutons et les bords ne sont pas des zones publiées : le module les calcule, et l'interface ne peut pas se tromper de place.
+7. **Double-clic.** winit ne compte pas les clics. Le module les compte, par deux réglages : temps et distance. Le temps du bureau n'est pas lu.
+8. **Clé lue d'abord** : `button-placement` du portail, commune aux bureaux (source 7). Ensuite `button-layout`. Un réglage de la personne passe avant les deux. Sans réponse, `system_ui.buttons.fallback_layout` vaut.
+9. **Un fil de service**, `system_ui.desktop`. L'ordonnanceur le crée à la première fenêtre `own`. Il dort sur le bus de la session et finit avec le module.
+10. **`zbus` seul, sans `ashpd`** : `ashpd` dépend de `zbus`, et nous lisons un seul portail.
+11. **Menu de la fenêtre.** Sous Wayland, winit le demande au compositeur. Sous X11, winit n'a pas cet appel : le module envoie `_GTK_SHOW_WINDOW_MENU` par `x11rb`, au relâcher. Si le gestionnaire n'annonce pas ce message, le refus est `window.menu_unavailable`. `system_ui.status` le compte et le nomme.
+12. **`system_ui.status.available`** dit maintenant qu'une fenêtre `own` est possible. Le champ `buttons` dit qui dessine : `system`, `interface` ou `absent`. Les alertes, les boîtes et les surfaces gardent leurs champs.
+13. **Le curseur d'un bord** passe avant celui que l'interface demande. Le module rend ce dernier dès que le pointeur quitte le bord.
+
+### Ce qui n'est pas tenu
+
+- Le doigt et le stylet sur l'en-tête : la bibliothèque des fenêtres ne donne pas de déplacement au toucher.
+- Le clic du milieu, et l'action « mettre derrière » (`lower`).
+- L'échange des deux bouts dans une langue de droite à gauche.
+- Les boutons que le compositeur Wayland ne sait pas servir : winit ne donne pas cette liste. Ils restent dessinés.
+- L'ombre d'une fenêtre sans cadre.
+- Un clic fait juste après un changement de taille, sans bouger le pointeur : le module agit sur la dernière place que le système a dite.
+- Le module éteint pendant qu'une fenêtre `own` est ouverte : elle garde son contenu, mais perd ses boutons et ses bords. Le gestionnaire de fenêtres peut encore la fermer.
+- L'emploi par l'éditeur : il ne tourne pas encore sous Linux (specs 242 et 357).
+- **Wayland n'est pas essayé dans une vraie fenêtre.** Une fenêtre sans image n'y est pas montrée, et le compositeur sans écran n'a pas de pointeur.
+- Les BSD : le module y répond « non disponible ».
+
+### L'essai en vraie fenêtre
+
+`drawn_header` ouvre une vraie fenêtre sous un serveur X11 sans écran, sur la machine de GitHub. Le serveur lui-même bouge et presse le pointeur. Un portail joué par l'essai répond sur le bus. Le contrôle du lot le lance deux fois : avec `xfwm4`, qui a un menu de fenêtre, puis avec `openbox`, qui n'en a pas.
+
+Résultat du 2026-12-25 : l'essai passe avec les deux gestionnaires. Il voit, sur la vraie fenêtre :
+
+- les boutons à l'ordre du portail, puis leur échange quand le portail dit un changement ;
+- le survol et l'appui, l'agrandissement, puis la taille et la place rendues ;
+- la fenêtre déplacée de 60 pixels par son en-tête, et agrandie de 60 pixels par son coin ;
+- le menu ouvert par `xfwm4` ; le refus `window.menu_unavailable` compté sous `openbox` ;
+- la demande de fermeture par le bouton.
+
+Un fait reste sans explication. Une seule fois, sous `openbox`, un appui fait avant la fin du retour de taille a redimensionné la fenêtre au lieu de la déplacer. Huit lancements suivants, sans attente, ne l'ont pas refait. L'essai attend maintenant que le module suive de nouveau le pointeur.
+
+### Sources (Linux ; lues le 2026-12-25)
+
+7. Portail des réglages : [`org.freedesktop.portal.Settings`](https://raw.githubusercontent.com/flatpak/xdg-desktop-portal/main/data/org.freedesktop.portal.Settings.xml), clés `button-placement` et `color-scheme`.
+8. Le bureau KDE sert `button-placement` et dit ses changements : [source du portail de KDE](https://github.com/KDE/xdg-desktop-portal-kde), dossier `src`, fichier des réglages.
+9. Le bureau GNOME la tire de `button-layout` : [`settings.c`](https://raw.githubusercontent.com/GNOME/xdg-desktop-portal-gnome/main/src/settings.c).
+10. Clés du bureau GNOME : [`org.gnome.desktop.wm.preferences`](https://gitlab.gnome.org/GNOME/gsettings-desktop-schemas/-/raw/master/schemas/org.gnome.desktop.wm.preferences.gschema.xml.in).
+11. Déplacer et redimensionner : source de winit 0.30.13 (`_NET_WM_MOVERESIZE` sous X11, `xdg_toplevel` sous Wayland).
+12. `zbus` 6.5.0 : [documentation de la version](https://docs.rs/zbus/6.5.0/zbus/), `block_on` fait tourner la connexion sur le fil appelant.
+
 ## Sources (macOS, API publiques seulement ; lues le 2026-12-22)
 
 1. Déplacer : [`performDrag(with:)`](https://developer.apple.com/documentation/appkit/nswindow/performdrag(with:)). La vue passe l'appui au serveur de fenêtres, qui garde les espaces et l'ancrage. winit 0.30.13 l'appelle dans `drag_window`.
@@ -104,14 +170,14 @@ L'essai `window_header` a ouvert deux vraies fenêtres, une fois, sous macOS. Il
 
 ## Rapport
 
-**La part macOS est faite. Les parts Windows et Linux ne sont pas faites** : leurs questions ont une réponse depuis le 2026-12-24. Windows attend la mesure du retard. Là, le service répond « non disponible » et une fenêtre `own` est refusée par son nom.
+**La part macOS est faite. La part Linux est écrite, avec les manques dits plus haut. La part Windows n'est pas faite** : elle attend la mesure du retard. Là, le service répond « non disponible » et une fenêtre `own` est refusée par son nom.
 
 | Critère de fin | Résultat (macOS) |
 |----------------|------------------|
 | 1. Essais nommés | verts ; dix fautes posées par la relecture ont fait rougir onze essais |
 | 2. Aucune allocation au passage de la souris | tenu, par un essai |
 | 3. Aucun `unsafe` neuf | tenu |
-| 4. Windows et Linux | refus écrits ; Linux est contrôlé par GitHub à chaque envoi ; Windows n'est pas compilé |
+| 4. Windows | refus écrit ; Windows n'est pas compilé |
 | 5. Passe en fenêtre vraie | verte, voir plus haut |
 
 La relecture complète a fait trois tours. Elle a corrigé surtout :
@@ -123,4 +189,4 @@ La relecture complète a fait trois tours. Elle a corrigé surtout :
 - un service gardé après l'arrêt du module, qui ne disait rien ;
 - les états de la partie 16.17 qui manquaient à `system_ui.status`, et l'événement d'abandon.
 
-**Reste** : les parts Windows et Linux ; l'emploi par l'éditeur (spec 357).
+**Reste** : la part Windows ; les manques de la part Linux ; l'emploi par l'éditeur (spec 357).
