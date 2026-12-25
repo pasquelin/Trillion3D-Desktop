@@ -45,7 +45,7 @@ t3dd call system_ui.app_menu.set --args '{"rows":[
 - The top of the bar holds menus alone. The first one is the menu of the application: the system shows
   it under the name of the application.
 - In a `window_menu` the system lists the windows; in a `help_menu` it puts its search.
-- Give the whole table at each change. The same rows in the same order, with the same
+- Give the whole table at each change. The same rows in the same order, under the same menus, with the same
   shortcuts, the same words of the headings and pictures on the same rows, are written in place;
   another table makes the bar again.
 - The tick shown is always the one of your table: the system changes none by itself.

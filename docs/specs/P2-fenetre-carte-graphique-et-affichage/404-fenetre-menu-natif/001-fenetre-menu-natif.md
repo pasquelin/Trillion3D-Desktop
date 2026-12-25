@@ -129,7 +129,7 @@ Ce lot n'écrit aucun code pour Windows ni pour Linux. Sa ligne du plan reste ou
 
 **Contrôle par GitHub avant la relecture** (2026-12-24, tête `53cdc0eef`, `develop` compris) : Linux et macOS verts (passage 51547008726) ; Linux, macOS et Windows verts (passage 51547015447).
 
-**Contrôle après la réunion avec les specs 405, 406 et 407** (2026-12-24) : macOS et Linux verts à la tête `bf6fceeee`, avant la réunion avec la spec 407 (passage 51657422671). Après elle, Linux vert à la tête `28ac51f1f` (passage 51663368540). Le contrôle de la tête finale est celui de la branche.
+**Contrôle après la réunion avec les specs 405, 406 et 407** (2026-12-24) : macOS et Linux verts à la tête `bf6fceeee`, avant la réunion avec la spec 407 (passage 51657422671). Après elle, Linux vert à la tête `28ac51f1f` (passage 51663368540). Le contrôle de la tête finale est celui de la branche. Après la relecture, les trois systèmes sont verts à la tête `b7a882441` : macOS et Linux (passage 51682923079), Windows (passage 51682929187).
 
 **Vraies fenêtres, GitHub macOS** (passage 51663375140, branche de mesure jamais fusionnée) : `context_menu`, `window_alert`, `window_file_dialog`, `window_header`, `window_popup` et `menu_keeps_presenting` verts. Dans le dernier, sur la réalisation de référence :
 
@@ -152,6 +152,8 @@ Ces nombres montrent que le menu ne retient pas les images. Ils ne mesurent pas 
 | un choix perdu n'est pas compté | `menu_choice_arrives_as_a_record` | 51663375140 |
 | un menu laisse les surfaces ouvertes ; il va à la fenêtre de la surface ; il change de place | `a_change_of_the_owner_or_a_box_of_the_system_closes_its_surfaces` | 51665687096 |
 | un menu s'ouvre avant que les surfaces soient cachées | `a_menu_opens_once_the_surfaces_it_closes_are_hidden` | 51665687096 |
+| une alerte ou une boîte de fichiers laisse le menu ouvert | `a_box_of_the_system_closes_the_menu_of_the_right_click` | 51694087488 |
+| les menus faits sont gardés en mémoire (2 menus et 8 lignes restent) | `system_menus` | 51694087488 |
 
 **Fautes vues rouges avant ces corrections** (passages 51531873573 et 51547023893, branche jamais fusionnée) : les dix-huit essais neufs qui tournent sans fenêtre, et `system_ui_off_costs_nothing`, étendu aux menus. Les fautes des corrections de la relecture aussi, dans `tests/system_menus.rs` et les essais de la crate (passages 51568406029 et 51577724672). L'attente se prouve maintenant sans dépendre du rythme des fils, par `a_wait_ends_with_the_menu_and_says_pending_at_its_end` et `a_command_waits_until_the_menu_closes`. Le second est neuf et tourne sur tous les systèmes. `a_menu_of_the_right_click_is_awaited_by_a_command` garde le chemin complet, de la demande à la réponse.
 

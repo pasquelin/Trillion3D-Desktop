@@ -672,9 +672,9 @@ impl SystemUi {
     /// with none, gives back the bar that was there before. The rows before.
     ///
     /// The menus are the rows at the top, the first one under the name of the application. A new
-    /// table of the same shape (the same numbers, in the same order, of the same kinds, with the same
-    /// shortcuts, the same words of the headings and pictures on the same rows) writes only the rows that changed; another one
-    /// makes the bar again.
+    /// table of the same shape (the same numbers, in the same order, of the same kinds, under the same
+    /// menus, with the same shortcuts, the same words of the headings and pictures on the same rows)
+    /// writes only the rows that changed; another one makes the bar again.
     ///
     /// # Errors
     ///
