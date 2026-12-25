@@ -606,6 +606,12 @@ fn note_frame_worker(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
         .is_some_and(|name| name.contains("frame"));
     if on_worker {
         ON_FRAME_WORKER.fetch_add(1, Ordering::AcqRel);
+    } else {
+        // The waiter, or the worker of service, holds its task until a frame worker ran one: on a
+        // loaded machine it could run the whole burst before a worker woken got a core.
+        let _ = poll::until_within(TEST_INNER_WAIT_LIMIT, || {
+            ON_FRAME_WORKER.load(Ordering::Acquire) > 0
+        });
     }
     BURST_RAN.fetch_add(1, Ordering::AcqRel);
 }
