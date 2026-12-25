@@ -165,6 +165,9 @@ pub enum PlatformEvent<'a> {
         /// Whether it is minimised, where the system says it; `None` elsewhere, where a size of
         /// nothing says it.
         minimized: Option<bool>,
+        /// Whether it is maximised, where the system says it with the size; `None` elsewhere, where the
+        /// last state asked stays.
+        maximized: Option<bool>,
     },
     /// The scale of a window changed (it moved to another display, or the display's changed).
     ScaleChanged {

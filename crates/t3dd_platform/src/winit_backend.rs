@@ -809,18 +809,24 @@ impl ApplicationHandler for App<'_> {
                 self.header(event_loop, window, moment);
             }
             WindowEvent::Resized(size) => {
+                let mut maximized = None;
                 let minimized = self.windows.get_mut(&id).map(|entry| {
                     entry.minimized =
                         minimized_after_resize(entry.size, size, entry.minimized, || {
                             entry.window.is_minimized()
                         });
                     entry.size = size;
+                    // One minimised is maximised again, or not, as it comes back: only then said.
+                    if cfg!(windows) && !entry.minimized {
+                        maximized = Some(system::maximized(&entry.window));
+                    }
                     entry.minimized
                 });
                 self.hand(&PlatformEvent::Resized {
                     window,
                     size_px: [size.width, size.height],
                     minimized,
+                    maximized,
                 });
                 self.header(event_loop, window, HeaderMoment::Changed);
             }
