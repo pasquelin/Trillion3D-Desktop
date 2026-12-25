@@ -34,9 +34,8 @@ struct System {
     names_late: bool,
     clicks: Vec<(MenuFrom, u32)>,
     no_window: bool,
-    /// Whether the motions of the mouse are not heard, and what was so at each menu opened.
+    /// Whether the motions of the mouse are not heard.
     deaf: bool,
-    deaf_open: Vec<bool>,
     /// The window that is not there is asked, and not made yet.
     unmade: bool,
 }
@@ -58,8 +57,7 @@ impl MenusBridge for Double {
     ) -> bool {
         let mut system = self.0.borrow_mut();
         system.opened.push(at_px);
-        let deaf = system.deaf;
-        system.deaf_open.push(deaf);
+        assert!(system.deaf, "no motion is heard under a menu");
         if system.chooses && !system.names_late {
             system.clicks.push((MenuFrom::Context(request), rows[0].id));
         }
@@ -192,7 +190,7 @@ fn the_motions_of_the_mouse_are_not_heard_under_a_menu_alone() {
         ask(&tried.menus);
         tried.serve();
         let system = tried.system.0.borrow();
-        assert!(system.deaf_open.iter().all(|deaf| *deaf), "the menu open");
+        assert_eq!(system.opened.is_empty(), no_window);
         assert!(!system.deaf, "heard again");
     }
 }

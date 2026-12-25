@@ -607,6 +607,10 @@ impl NativeWindows for Lending<'_> {
         self.natives.header_window(id)
     }
 
+    fn hear_motions(&mut self, on: bool) {
+        self.natives.hear_motions(on);
+    }
+
     fn frame_of(&mut self, id: NativeWindowId) -> Option<WindowFrame> {
         let id = self.lent(id)?;
         self.natives.frame_of(id)

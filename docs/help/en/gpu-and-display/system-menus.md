@@ -79,7 +79,7 @@ still down.
 
 The menu holds the main thread while it is open. The images, the simulation and the sound go on. What
 asks the main thread waits: a new size, a new title, the bar. `system_ui.status` counts that time
-(`context_menu_held_ms`).
+(`context_menu_held_ms`). The motions of the mouse made in the menu never reach the game.
 
 From Rust, at your point of service:
 
@@ -137,6 +137,8 @@ none: `ui.context_menu(request)` says `Dismissed`.
 - Under Windows a shortcut is only shown in the menu of the right click: it chooses nothing by itself. A
   heading is a greyed row. The left button of the mouse chooses a row, the right one does not. The menu
   always opens to the right of its point, even if the person set the other side in Windows.
+- A program that draws on the main thread shows no image while the menu is open. Under Windows, an image it
+  asks meanwhile is lost: ask it again once the menu is closed.
 - On macOS `Meta+KeyA` is the shortcut of the letter `a`, wherever the keyboard has it: the system knows
   no place of a key.
 - `app_menu_shown` does not see a bar that another owner puts over yours. Give a table again to show it.
@@ -154,7 +156,7 @@ two pointers and, while a menu of yours lives, looks at the queue of the clicks,
 
 Two tests open a menu over a real window and close it. The second one runs a game that presents its
 images, on the graphics card where it meets the floor of the engine, and measures that they go on while the menu is open. They never run in the
-daily check; the check of a lot runs them under Windows when the lot touches the windows. Leave the mouse
+daily check; the check of a branch `lot/windows-…` runs them when it touches the windows. Leave the mouse
 and the keyboard alone meanwhile: under Windows the first one presses two keys itself. On a Mac or a
 Windows machine with a screen:
 

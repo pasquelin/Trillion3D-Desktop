@@ -413,7 +413,7 @@ pub trait NativeWindows {
 
     /// Hears the raw motions of the mouse, or no more: nothing where the system does not let it be
     /// chosen, or where they are not heard.
-    fn hear_motions(&mut self, _on: bool) {}
+    fn hear_motions(&mut self, on: bool);
 
     /// The displays of the system, read on the main thread.
     fn displays(&mut self) -> &mut dyn DisplaySource;

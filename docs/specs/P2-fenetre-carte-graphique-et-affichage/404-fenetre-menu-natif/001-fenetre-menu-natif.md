@@ -39,8 +39,9 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 | `crates/t3dd_system_ui/`, partagés avec les specs 403, 405, 406 et 407 | `Cargo.toml`, `src/lib.rs`, `src/module.rs`, `src/module_tests.rs`, `src/state.rs`, `src/settings.rs`, `src/commands.rs`, `src/test_support.rs`, `src/shell/mod.rs`, `src/shell/line.rs` ; pour l'attente commune : `src/asked.rs`, `src/alert_commands.rs`, `src/file_dialog_commands.rs`, `src/shell/sheet.rs` ; pour fermer les surfaces : `src/popup.rs`, `src/popup_commands.rs`, `src/alert.rs`, `src/file_dialog.rs`, `src/shell/popup/tests.rs` |
 | `crates/t3dd_metal_bridge/` | `src/system_menu.rs`, sa ligne dans `src/lib.rs`, les options de `Cargo.toml` |
 | `crates/t3dd_win32_bridge/` (part Windows) | crate de frontière neuve : `Cargo.toml`, `src/lib.rs`, `src/system_menu.rs` |
+| `crates/t3dd_platform/` (part Windows, précision 38) | `src/header.rs`, `src/backend.rs`, `src/pump.rs`, `src/winit_backend.rs`, `src/conformance.rs` ; pour la limite des essais : `src/test_support.rs` |
 | `examples/p2-fenetre/` | `tests/menu_keeps_presenting.rs`, `Cargo.toml` (dépendances d'essai) |
-| Éditeur, la section des réglages seulement | `src/engine_settings.rs`, `tests/fixtures/declared-names.txt`, `tests/fixtures/engine-sets.txt` |
+| Éditeur, la section des réglages et la fenêtre prêtée au module (précision 38) | `src/engine_settings.rs`, `src/app/hosted.rs`, `tests/fixtures/declared-names.txt`, `tests/fixtures/engine-sets.txt` |
 | Aide | `docs/help/en/README.md`, `gpu-and-display/system-menus.md`, `gpu-and-display/system-popups.md`, `gpu-and-display/window-header.md`, `editor/editor.md` |
 | Outils | `tools/crates.tsv` et la carte des crates (`docs/regles/16-decoupage-en-crates.md`), `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/lot.yml` (précisions 23 et 37) |
 | Specs | celle-ci ; l'audit de la carte graphique (spec 010, ligne F37) ; les surfaces (spec 407, précision 14) ; l'outillage de P1 (spec 008, contrôle d'une branche Windows) |
@@ -102,7 +103,8 @@ Cette part sert `system_ui.context_menu.*` sous Windows. Elle ne sert ni la barr
 34. **Limites, dues à `muda`** : seul le bouton gauche choisit une ligne. Le menu s'ouvre toujours à droite du point, même si la personne a choisi l'autre côté dans Windows.
 35. **La crate de frontière est `t3dd_win32_bridge`**, le nom prévu par la présentation (spec 011, 14.10, marque FW11). Elle naît ici, avec un seul fichier. `win32-pont-L1` y ajoutera les siens.
 36. **La ligne du plan reste ouverte.** Restent dus : sous Windows, le menu de l'application derrière l'icône à gauche de l'en-tête (il attend la forme de l'en-tête, spec 403) et `system_ui.app_menu.layout` ; sous Linux, les menus que nous dessinons ; sous les deux, les alertes et les notifications (leurs specs).
-37. **Le contrôle d'un lot ouvre de vrais menus sous Windows.** Une étape de `lot.yml` lance les deux essais en vraie fenêtre, seulement quand le lot touche les fenêtres. Dans le premier, Windows reçoit deux touches, comme d'une personne : la ligne choisie revient avec l'origine « personne ».
+37. **Le contrôle d'une branche `lot/windows-<nom>` ouvre de vrais menus sous Windows.** Une étape de `lot.yml` lance les deux essais en vraie fenêtre. Elle tourne seulement quand le lot touche les fenêtres, ou `Cargo.lock`. Une branche `lot/<nom>` ne tourne pas sous Windows (précision 23). Dans le premier essai, Windows reçoit deux touches, comme d'une personne : la ligne choisie revient avec l'origine « personne ». Un essai qui dure plus de 90 s s'arrête et dit pourquoi : un menu que rien n'a fermé tient le fil principal.
+38. **Les mouvements bruts de la souris ne sont pas écoutés pendant un menu.** `winit` les garderait sans borne jusqu'à la fermeture, puis les donnerait tous au jeu d'un coup : la vue sauterait. L'écoute est coupée avant l'ouverture et rendue après, par `listen_device_events` de `winit` (source 11), sans `unsafe`. Sous macOS, cet appel ne fait rien.
 
 ### Frontière non Rust de la part Windows (règle 07, DEC-083)
 
@@ -242,7 +244,20 @@ La boucle présente encore des images pendant qu'un menu est ouvert (`an_open_me
 
 **Le menu ouvert ne prend presque pas de processeur.** Le total du programme passe de 0,06 s à 0,09 s pendant la seconde où le menu est ouvert (`context_menu_keeps_presenting`, même passage).
 
-**Fautes vues rouges sous Windows**, toutes au passage 51737508224 :
+**La peinture pendant un menu ne prend pas le processeur.** À la lecture, `winit` 0.30.13 redemande une peinture chaque fois qu'il ne peut pas la rendre (`event_loop.rs`, `WM_PAINT`). On pouvait craindre une boucle sans fin. L'essai le dément sur Windows Server 2025 (passage 51750948240, branche de mesure) :
+
+| Pendant une seconde, menu ouvert, peinture demandée | Mesure |
+|------------------------------------------------------|--------|
+| peintures rendues à la fenêtre | 1 |
+| demandes de `winit` retirées par la boucle du menu, sans suite | 1 |
+| processeur pris par le programme | 0 ms |
+| témoin : un fil qui tourne sans repos exprès | 1219 ms |
+
+La boucle du menu regarde la file avant de retirer un message. Ce regard suffit à effacer une demande sans zone à peindre. Aucun remède n'est donc écrit. L'essai `context_menu_keeps_presenting` garde ce fait : il échoue au-dessus de 500 ms.
+
+**Les mouvements bruts de la souris** (précision 38), passage 51752133576. L'essai envoie 100 mouvements pendant chaque menu. Écoutés, 100 arrivent au moteur dès la fermeture du premier menu. Non écoutés, aucun n'arrive ; ceux faits hors des menus arrivent encore.
+
+**Fautes vues rouges sous Windows**, au passage 51737508224, sauf si la ligne en dit un autre ou un essai de la relecture (passages 51750948240 et 51752133576) :
 
 | Faute posée | Essai |
 |-------------|-------|
@@ -252,14 +267,16 @@ La boucle présente encore des images pendant qu'un menu est ouvert (`an_open_me
 | le service se dit absent sous Windows | `menus_answer_on_every_system` |
 | un en-tête à nous est accepté | `a_header_of_ours_is_said_unavailable` |
 | la lecture de la fenêtre attend le menu (717 ms sans image) | `context_menu_keeps_presenting` |
-| la fermeture ne poste rien | `context_menu_keeps_presenting` : il reste bloqué, la limite de 400 s l'arrête |
+| la fermeture ne poste rien (passage 51747408999) | `context_menu_keeps_presenting` et `an_open_menu_keeps_the_images_presented` : chacun s'arrête à 90 s et dit que le menu tient le fil principal |
+| une fermeture en retard efface la plus récente | `a_menu_closed_before_it_opens_never_shows` |
+| l'écoute de la souris n'est pas rendue après le menu | `the_motions_of_the_mouse_are_not_heard_under_a_menu_alone` |
+| le fil principal ne se repose pas (1219 ms) | `context_menu_keeps_presenting` |
 | le choix de la personne n'est pas rendu | `context_menu_keeps_presenting` |
 | le fil qui présente attend le menu (0 image en 2 s) | `an_open_menu_keeps_the_images_presented` |
 
 **Limites connues** :
 
-- Si Windows demande de repeindre la fenêtre pendant un menu, `winit` 0.30.13 redemande la peinture en boucle jusqu'à la fermeture (`event_loop.rs`, `WM_PAINT`). Le fil principal prendrait alors un cœur du processeur. C'est une lecture du code : aucun essai ne l'a produit. Un jeu ne demande pas de peinture : ses images viennent d'un autre fil.
-- **L'éditeur n'est pas essayé avec un menu de Windows.** Il dessine sur le fil principal, à la demande (`request_redraw`). Ses images attendent donc la fermeture du menu, et la limite d'avant peut le toucher. Remède : dessiner l'éditeur hors du fil principal, ou corriger `winit`.
+- **L'éditeur n'est pas essayé avec un menu de Windows, et cette part est due.** Aucun geste de l'éditeur n'ouvre ce menu : seule la commande y mène. L'éditeur dessine sur le fil principal, à la demande. Ses images attendent donc la fermeture du menu. Une peinture demandée par Windows pendant le menu peut même se perdre (« La peinture pendant un menu »). Il faut dessiner l'éditeur hors du fil principal, et redemander une image de chaque fenêtre après le menu.
 - Si un menu se termine à l'instant où une commande le ferme, `WM_CANCELMODE` arrive après lui. Hors d'un menu, ce message arrête seulement une capture de la souris en cours.
 - Les limites de `muda` sont en précision 34.
 

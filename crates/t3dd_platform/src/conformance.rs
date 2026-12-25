@@ -319,6 +319,9 @@ impl NativeWindows for ReferenceNatives {
             .map(|place| place as &dyn HeaderWindow)
     }
 
+    /// No motion is heard of a system here.
+    fn hear_motions(&mut self, _on: bool) {}
+
     /// A window without a frame: its two corners are one.
     fn frame_of(&mut self, id: NativeWindowId) -> Option<WindowFrame> {
         self.places
