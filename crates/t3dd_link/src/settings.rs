@@ -214,6 +214,14 @@ impl ScopeWord {
     }
 }
 
+/// The ranks of the choices of `list`.
+fn ranks<T: SettingType>(list: &SettingList<T>) -> impl Iterator<Item = usize> + '_ {
+    list.iter().filter_map(|choice| match choice.to_value() {
+        SettingValue::Choice(rank) => Some(usize::from(rank)),
+        _ => None,
+    })
+}
+
 /// The list of the choices of `T` whose rank `takes` admits.
 fn listed<T: SettingType>(takes: impl Fn(usize) -> bool) -> SettingList<T> {
     let taken: Vec<T> = (0..LIST_BITS)
@@ -439,8 +447,13 @@ impl LinkSettings {
                 Some(effect) => both.grants(effect),
                 None => rank == Effect::ALL.len() && both.admin(),
             }),
+            // One list for every connection: a class granted here still waits for a person there.
             confirm_classes: listed(|rank| {
-                Effect::from_rank(rank).is_some_and(|effect| both.confirms(effect))
+                Effect::from_rank(rank).is_some_and(|effect| {
+                    both.confirms(effect)
+                        || (both.grants(effect)
+                            && ranks(&self.confirm_classes).any(|at| at == rank))
+                })
             }),
             ..self
         }
@@ -449,7 +462,9 @@ impl LinkSettings {
     /// The settings that say what a connection out of a terminal is allowed, each with its value as
     /// a command writes it (`setting.set`).
     pub fn agents_said(&self) -> [(&'static str, String); 2] {
-        let (granted, confirmed) = self.grants_of(false).words();
+        let word = |rank| Effect::from_rank(rank).map_or(Grants::ADMIN_SCOPE, Effect::as_str);
+        let granted: Vec<_> = ranks(&self.grants).map(word).collect();
+        let confirmed: Vec<_> = ranks(&self.confirm_classes).map(word).collect();
         [
             (Self::GRANTS_NAME, format!("{granted:?}")),
             (Self::CONFIRM_CLASSES_NAME, format!("{confirmed:?}")),

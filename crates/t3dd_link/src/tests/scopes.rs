@@ -363,4 +363,16 @@ fn the_agents_of_the_next_host_are_allowed_what_both_allow() {
         ("link.confirm_classes", r#"["edit", "destroy"]"#.to_owned()),
     ];
     assert_eq!(next.agents_said(), said);
+    // Granted to the agents, a class still waits for a person on a terminal.
+    let own = LinkSettings {
+        grants: SettingList::of(&[LinkScope::Edit, LinkScope::External]),
+        ..LinkSettings::default()
+    };
+    let next = own.agents_within(Grants::NONE.grant(Effect::External));
+    let said = [
+        ("link.grants", r#"["external"]"#.to_owned()),
+        ("link.confirm_classes", r#"["external"]"#.to_owned()),
+    ];
+    assert_eq!(next.agents_said(), said);
+    assert_eq!(next.grants_of(true).admits(Effect::External), Some(true));
 }
