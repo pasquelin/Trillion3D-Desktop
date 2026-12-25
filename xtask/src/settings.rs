@@ -941,8 +941,9 @@ pub struct ChangedCratesSettings {
     /// The files outside a crate that the tests of a crate read at run time, each entry
     /// `<path> <member>`: a change under the path, or matching it when it holds a `*` (`*` within
     /// a part, `**` for any number of parts), touches that member too, and no crate that depends on
-    /// it. What a crate compiles or embeds from elsewhere by a literal path is read in its code,
-    /// never listed here. A member that no longer exists is refused, so that the list keeps nothing
+    /// it. A file the tests of a crate read through another crate, which embeds it, is listed too.
+    /// What a crate compiles or embeds from elsewhere by a literal path is read in its code, never
+    /// listed here. A member that no longer exists is refused, so that the list keeps nothing
     /// dead.
     #[reflect(length(0..=256))]
     #[setting(default = SettingList::of(&[
@@ -954,8 +955,10 @@ pub struct ChangedCratesSettings {
                   String::from("tools/crates.tsv conformity-check"),
                   String::from("docs/regles/16-decoupage-en-crates.md conformity-check"),
                   String::from("tools xtask"),
+                  String::from("crates/t3dd_command/data xtask"),
+                  String::from("crates/t3dd_command/data/synonyms_of_the_editor.tsv t3dd_editor"),
               ]), machine = none,
-              origin = "reasoning: read in the code on 2026-12-21: the tests of t3dd_settings read their page of the manual and every file of settings of the repository (git ls-files of **/settings/**/*.toml and *.json); those of t3dd_frame look for the readers of its settings in the facade and in the example of P1; those of conformity-check compare the map of the crates with tools/crates.tsv; those of xtask read the script of the checks and the tables of tools/. Left to the full check, by the rule of the maintainer (AGENTS.md, « Contrôle à trois niveaux »): the tests that read the whole repository (the rest of xtask, the longest pattern of t3dd_reflect_macros), which any change would run, and those that read the sources of a crate they depend on (t3dd_editor, t3dd_engine), which the check of a lot compiles only",
+              origin = "reasoning: read in the code on 2026-12-21: the tests of t3dd_settings read their page of the manual and every file of settings of the repository (git ls-files of **/settings/**/*.toml and *.json); those of t3dd_frame look for the readers of its settings in the facade and in the example of P1; those of conformity-check compare the map of the crates with tools/crates.tsv; those of xtask read the script of the checks and the tables of tools/. Read on 2026-12-25: those of xtask search each synonym of t3dd_command/data in the catalogue of the tool, those of t3dd_editor each synonym that catalogue lacks, through t3dd_command, which embeds them. Left to the full check, by the rule of the maintainer (AGENTS.md, « Contrôle à trois niveaux »): the tests that read the whole repository (the rest of xtask, the longest pattern of t3dd_reflect_macros), which any change would run, and those that read the sources of a crate they depend on (t3dd_editor, t3dd_engine), which the check of a lot compiles only",
               sources = "project, session", writer = author)]
     pub read_by: SettingList<String>,
 
