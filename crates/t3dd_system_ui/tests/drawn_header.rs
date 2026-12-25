@@ -71,6 +71,8 @@ mod x11 {
     const INTERFACE: &str = "org.freedesktop.portal.Settings";
     const SHARED: &str = "org.freedesktop.appearance";
     const PLACEMENT: &str = "button-placement";
+    const GNOME: &str = "org.gnome.desktop.wm.preferences";
+    const DOUBLE_CLICK: &str = "action-double-click-titlebar";
 
     /// Fixed (test): the buttons of the pointer, and the key Escape of the keyboard of the server.
     const MAIN_BUTTON: u8 = 1;
@@ -100,12 +102,8 @@ mod x11 {
                     zbus::Variant::from(ends(&["close"], &["minimize", "maximize"]))
                 }
                 (SHARED, "color-scheme") => zbus::Variant::from(1_u32),
-                ("org.gnome.desktop.wm.preferences", "action-double-click-titlebar") => {
-                    zbus::Variant::from("minimize")
-                }
-                ("org.gnome.desktop.wm.preferences", "action-right-click-titlebar") => {
-                    zbus::Variant::from("menu")
-                }
+                (GNOME, DOUBLE_CLICK) => zbus::Variant::from("minimize"),
+                (GNOME, "action-right-click-titlebar") => zbus::Variant::from("menu"),
                 _ => zbus::Variant::from("appmenu:close"),
             };
             zbus::OwnedVariant::try_from(value)
@@ -120,6 +118,19 @@ mod x11 {
             .serve_at(OBJECT, Portal)
             .build();
         Ok(zbus::block_on(made)?)
+    }
+
+    /// Says that the choice `key` of `group` is now `value`.
+    fn says(
+        portal: &zbus::Connection,
+        group: &str,
+        key: &str,
+        value: zbus::Variant<'_>,
+    ) -> Done<()> {
+        let none: Option<&str> = None;
+        let changed = (group, key, value);
+        zbus::block_on(portal.emit_signal(none, OBJECT, INTERFACE, "SettingChanged", &changed))?;
+        Ok(())
     }
 
     /// The server, as the hand of a person.
@@ -241,6 +252,16 @@ mod x11 {
             self.button(MAIN_BUTTON, false)
         }
 
+        /// Clicks twice where the pointer rests; the manager has the time to take the pointer and to
+        /// give it back.
+        fn double_clicks(&self) -> Done<()> {
+            for down in [true, false, true, false] {
+                self.button(MAIN_BUTTON, down)?;
+                std::thread::sleep(core::time::Duration::from_millis(60));
+            }
+            Ok(())
+        }
+
         /// How thick the frame of the system is around the window: left, right, top, bottom.
         fn system_frame(&self) -> Done<Option<Vec<u32>>> {
             let name = b"_NET_FRAME_EXTENTS";
@@ -336,7 +357,6 @@ mod x11 {
     }
 
     fn drive(client: WindowClient) -> Done<()> {
-        let portal = portal()?;
         let mut hosted = Hosted::new(&SYSTEM_UI, client.clone());
         let window = hosted.window(WindowHeader::Own);
         let ui = system_ui(&hosted.world).ok_or("the module runs")?;
@@ -355,19 +375,20 @@ mod x11 {
         let hand = Hand::new()?;
         let drawn = || ui.buttons(window).drawn;
 
-        // The desktop, then a change of it.
+        // The desktop, whose portal comes after the program, then a change of it.
+        waits(
+            "no portal yet",
+            || hosted.call("system_ui.desktop.get", "{}"),
+            |said| said.contains("\"source\":\"refused\""),
+        )?;
+        let portal = portal()?;
         waits("the layout of the desktop", drawn, |drawn| {
             drawn.is_some_and(|drawn| {
                 layout(&drawn) == "close:minimize,maximize" && drawn.dark == Some(true)
             })
         })?;
-        let changed = (
-            SHARED,
-            PLACEMENT,
-            zbus::Variant::from(ends(&[], &["minimize", "maximize", "close"])),
-        );
-        let none: Option<&str> = None;
-        zbus::block_on(portal.emit_signal(none, OBJECT, INTERFACE, "SettingChanged", &changed))?;
+        let placed = ends(&[], &["minimize", "maximize", "close"]);
+        says(&portal, SHARED, PLACEMENT, zbus::Variant::from(placed))?;
         waits("the layout changed", drawn, |drawn| {
             drawn.is_some_and(|drawn| layout(&drawn) == ":minimize,maximize,close")
         })?;
@@ -408,8 +429,31 @@ mod x11 {
             |frame| *frame == Some((from, small)),
         )?;
 
-        // Moved by its header, resized by its corner: the manager of the windows does both.
+        // Clicked twice: the first press starts a move, for which the manager takes the pointer, and
+        // often the focus.
         let head = [200.0 * scale, 22.0 * scale];
+        let maximise = zbus::Variant::from("toggle-maximize");
+        says(&portal, GNOME, DOUBLE_CLICK, maximise)?;
+        waits(
+            "the double click of the desktop",
+            || hosted.call("system_ui.desktop.get", "{}"),
+            |said| said.contains("\"double_click_used\":\"maximize\""),
+        )?;
+        for wanted in [true, false] {
+            hand.rests_at(&ui, window, head)?;
+            hand.double_clicks()?;
+            waits("clicked twice", maximized, |now| *now == wanted)?;
+            waits("its buttons after two clicks", drawn, |drawn| {
+                drawn.is_some_and(|drawn| drawn.restores == wanted)
+            })?;
+        }
+        waits(
+            "given back by two clicks",
+            || hand.frame().ok(),
+            |frame| *frame == Some((from, small)),
+        )?;
+
+        // Moved by its header, resized by its corner: the manager of the windows does both.
         hand.rests_at(&ui, window, head)?;
         hand.drags(head)?;
         waits(

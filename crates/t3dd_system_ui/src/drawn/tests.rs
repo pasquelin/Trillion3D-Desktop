@@ -10,8 +10,8 @@ use t3dd_base::Nanos;
 use t3dd_math::{PAIR_PARTS, Rect};
 use t3dd_platform::{
     CursorIcon, DisplayKey, HeaderLine, HeaderMoment, HeaderPress, HeaderSide, HeaderWindow,
-    HeaderWindows, SystemButtonsRow, WindowButton, WindowEdge, WindowError, WindowId, WindowPart,
-    WindowPartWriter, WindowPartZone,
+    HeaderWindows, NativeWindowId, PlatformEvent, SystemButtonsRow, WindowButton, WindowEdge,
+    WindowError, WindowId, WindowPart, WindowPartWriter, WindowPartZone,
 };
 
 use super::line::DrawnLine;
@@ -389,11 +389,42 @@ fn a_window_of_a_fixed_size_is_neither_resized_nor_maximised() {
 fn in_full_screen_the_buttons_stay_and_the_second_one_leaves_it() {
     let mut held = Held::new();
     held.window.full_screen.set(true);
-    held.turn();
+    held.changed();
     assert_eq!(held.state().place, ButtonsPlace::FullScreen);
     assert!(held.drawn().restores);
     assert_eq!(held.click(MAXIMIZE), HeaderPress::LeaveFullScreen);
     assert_eq!(held.press(DRAG), HeaderPress::Taken, "it does not move");
+}
+
+/// Under X11, the manager that starts to move the window takes the focus. Fault posed: the first press
+/// forgotten with the focus → no double click maximises any more.
+#[test]
+fn a_double_click_outlives_the_focus_the_manager_takes() {
+    let mut held = Held::new();
+    assert_eq!(held.press(DRAG), HeaderPress::Drag);
+    held.line
+        .moment(held.id, HeaderMoment::FocusLost, &held.window, Nanos(0));
+    assert_eq!(held.press(DRAG), HeaderPress::ToggleMaximized);
+}
+
+/// The window follows the pointer, which stays at the same place of it. Fault posed: the place of the
+/// window not read → one thrown aside, then taken again, is maximised.
+#[test]
+fn a_window_thrown_aside_between_two_presses_is_moved_again() {
+    let mut held = Held::new();
+    let goes_to = |held: &mut Held, left: i32| {
+        let moved = PlatformEvent::Moved {
+            window: NativeWindowId(1),
+            position_px: [left, 0],
+        };
+        held.line.event(Some(held.id), &moved);
+    };
+    goes_to(&mut held, 100);
+    assert_eq!(held.press(DRAG), HeaderPress::Drag);
+    goes_to(&mut held, 300);
+    assert_eq!(held.press(DRAG), HeaderPress::Drag);
+    goes_to(&mut held, 302);
+    assert_eq!(held.press(DRAG), HeaderPress::ToggleMaximized, "a tremor");
 }
 
 /// Fault posed: the time between the presses not read → two slow presses maximise.

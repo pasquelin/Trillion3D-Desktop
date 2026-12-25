@@ -12,8 +12,8 @@ use t3dd_base::{NanoDuration, Nanos};
 use t3dd_math::PAIR_PARTS;
 use t3dd_platform::{
     CursorIcon, DrawnButtonSize, EdgeBand, HeaderLine, HeaderMoment, HeaderPress, HeaderWindow,
-    HeaderWindows, WindowButton, WindowEdge, WindowError, WindowId, WindowPart, edge_at,
-    placed_buttons,
+    HeaderWindows, PlatformEvent, WindowButton, WindowEdge, WindowError, WindowId, WindowPart,
+    edge_at, placed_buttons,
 };
 
 use crate::settings::{HeaderDoubleClick, HeaderSecondClick, Values};
@@ -41,14 +41,34 @@ struct Served {
     /// Whether the window is maximised, as last read: under X11 each read waits for the server, so a
     /// move of the pointer reads it only as it comes to a button or to an edge.
     maximized: bool,
+    /// Whether the window is in full screen, read at the same time: each read copies the description
+    /// of the display.
+    full_screen: bool,
     /// The size of the window as last told, in pixels.
     size_px: Option<[u32; PAIR_PARTS]>,
-    /// The last press on a part that drags, while a second may follow: when, and where in points.
-    first_press: Option<(Nanos, [f64; PAIR_PARTS])>,
+    /// The place of the window on the screen as last told, in pixels; a system may never tell it.
+    place_px: Option<[i32; PAIR_PARTS]>,
+    /// The last press on a part that drags, while a second may follow.
+    first_press: Option<FirstPress>,
     said: Option<SystemButtonsState>,
 }
 
+/// A press on a part that drags.
+struct FirstPress {
+    at: Nanos,
+    /// In points of the window.
+    place_pt: [f64; PAIR_PARTS],
+    /// Where the window was: it follows the pointer from there on.
+    window_px: Option<[i32; PAIR_PARTS]>,
+}
+
 impl Served {
+    /// Reads again what a question to the system says.
+    fn read(&mut self, window: &dyn HeaderWindow) {
+        self.maximized = window.maximized();
+        self.full_screen = window.full_screen();
+    }
+
     /// The buttons of `window` now.
     fn buttons(
         &self,
@@ -80,13 +100,13 @@ impl Served {
             hovered: None,
             pressed: self.pressed,
             focused: window.focused(),
-            restores: self.maximized || window.full_screen(),
+            restores: self.maximized || self.full_screen,
             dark: desktop.dark,
         };
         drawn.hovered = self
             .pointer_px
             .and_then(|at| drawn.button_at(points(at, scale)));
-        let place = match (drawn.buttons[0], window.full_screen()) {
+        let place = match (drawn.buttons[0], self.full_screen) {
             (None, _) => return bare,
             (Some(_), true) => ButtonsPlace::FullScreen,
             (Some(_), false) => ButtonsPlace::Placed,
@@ -128,7 +148,7 @@ impl Served {
 
     /// The edge a press would pull: none where the window takes the screen, or its size is fixed.
     fn pulled_edge(&self, window: &dyn HeaderWindow) -> Option<WindowEdge> {
-        let free = !self.maximized && !window.full_screen() && window.resizable();
+        let free = !self.maximized && !self.full_screen && window.resizable();
         self.near_edge.filter(|_| free)
     }
 
@@ -138,13 +158,28 @@ impl Served {
             return false;
         };
         let within = NanoDuration::from_millis(u64::from(values.header.double_click_ms));
-        let second = self.first_press.take().is_some_and(|(then, there)| {
-            now.0.saturating_sub(then.0) <= within.0
-                && (at[0] - there[0]).hypot(at[1] - there[1])
-                    <= values.header.double_click_distance_pt
+        let near = |[x, y]: [f64; PAIR_PARTS]| x.hypot(y) <= values.header.double_click_distance_pt;
+        let window_px = self.place_px;
+        let second = self.first_press.take().is_some_and(|first| {
+            // Thrown aside between the two, the window kept the pointer at the same place of itself.
+            let stayed = match (first.window_px, window_px) {
+                (Some(then), Some(now)) => {
+                    let moved = [now[0] - then[0], now[1] - then[1]];
+                    near(points(moved.map(f64::from), scale))
+                }
+                (then, now) => then == now,
+            };
+            let there = first.place_pt;
+            stayed
+                && now.0.saturating_sub(first.at.0) <= within.0
+                && near([at[0] - there[0], at[1] - there[1]])
         });
         if !second {
-            self.first_press = Some((now, at));
+            self.first_press = Some(FirstPress {
+                at: now,
+                place_pt: at,
+                window_px,
+            });
         }
         second
     }
@@ -226,6 +261,14 @@ impl HeaderLine for DrawnLine {
         true
     }
 
+    fn event(&mut self, id: Option<WindowId>, event: &PlatformEvent<'_>) {
+        if let PlatformEvent::Moved { position_px, .. } = event
+            && let Some(one) = self.windows.iter_mut().find(|one| Some(one.id) == id)
+        {
+            one.place_px = Some(*position_px);
+        }
+    }
+
     fn moment(
         &mut self,
         id: WindowId,
@@ -246,7 +289,9 @@ impl HeaderLine for DrawnLine {
                     near_edge: None,
                     edge: None,
                     maximized: false,
+                    full_screen: false,
                     size_px: None,
+                    place_px: None,
                     first_press: None,
                     said: None,
                 });
@@ -259,7 +304,7 @@ impl HeaderLine for DrawnLine {
             _ => {}
         }
         self.with(id, window, |one, _, _| {
-            one.maximized = window.maximized();
+            one.read(window);
             let size_px = window.size_px();
             if core::mem::replace(&mut one.size_px, size_px) != size_px {
                 // The place last said is one of the window as it was: nothing is under the pointer
@@ -267,8 +312,9 @@ impl HeaderLine for DrawnLine {
                 one.pointer_px = None;
             }
             if moment == HeaderMoment::FocusLost {
+                // The first press of a double click stays: under X11, the manager that starts to move
+                // the window takes the focus for as long as the button is down.
                 one.pressed = None;
-                one.first_press = None;
             }
         });
     }
@@ -283,7 +329,7 @@ impl HeaderLine for DrawnLine {
         self.with(id, window, |one, _, _| one.pointer_px = at_px);
         let over = self.under_pointer(id);
         if over != before && over.is_some_and(|(button, edge)| button.is_some() || edge.is_some()) {
-            self.with(id, window, |one, _, _| one.maximized = window.maximized());
+            self.with(id, window, |one, _, _| one.read(window));
         }
     }
 
@@ -295,7 +341,7 @@ impl HeaderLine for DrawnLine {
                 return HeaderPress::Taken;
             }
             if one.near_edge.is_some() {
-                one.maximized = window.maximized();
+                one.read(window);
             }
             if let Some(edge) = one.pulled_edge(window) {
                 return HeaderPress::Resize(edge);
@@ -304,7 +350,7 @@ impl HeaderLine for DrawnLine {
                 WindowPart::Content => HeaderPress::Passed,
                 WindowPart::WindowMenu => HeaderPress::WindowMenu,
                 // Its place and its size are the screen's.
-                WindowPart::Drag if window.full_screen() => HeaderPress::Taken,
+                WindowPart::Drag if one.full_screen => HeaderPress::Taken,
                 WindowPart::Drag => {
                     if !one.second_press(now, window.scale(), values) {
                         return HeaderPress::Drag;
@@ -337,9 +383,7 @@ impl HeaderLine for DrawnLine {
                     one.pointer_px = None;
                     HeaderPress::Minimize
                 }
-                Some(WindowButton::Maximize) if window.full_screen() => {
-                    HeaderPress::LeaveFullScreen
-                }
+                Some(WindowButton::Maximize) if one.full_screen => HeaderPress::LeaveFullScreen,
                 Some(WindowButton::Maximize) => HeaderPress::ToggleMaximized,
                 None => HeaderPress::Taken,
             }

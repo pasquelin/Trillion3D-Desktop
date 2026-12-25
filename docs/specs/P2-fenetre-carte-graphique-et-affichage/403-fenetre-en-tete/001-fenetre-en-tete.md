@@ -105,22 +105,22 @@ Choix du mainteneur (question 19) : « Les nôtres (Recommandé) ». Nous dessin
 ### Précisions
 
 1. **Le module dit, l'interface dessine.** `system_ui.buttons.get` donne chaque bouton : côté, place, survol, appui, focus, « rend sa taille ». L'événement `system_ui.buttons.changed` dit chacun de ces changements.
-2. **Un bouton agit au relâcher**, si le pointeur est encore dessus. L'appui finit avec le focus.
+2. **Un bouton agit au relâcher**, si le pointeur est encore dessus. L'appui finit avec le focus. Le premier appui d'un double-clic lui survit : sous X11, le gestionnaire prend le focus pendant qu'il déplace la fenêtre.
 3. **Un bord ou une zone `drag` agit à l'appui.** Le gestionnaire de fenêtres prend alors le pointeur, et le relâcher ne revient pas toujours.
 4. **Priorité** : un bouton, puis un bord, puis les zones. Une fenêtre agrandie ou en plein écran n'a pas de bord.
 5. **Plein écran.** Les boutons restent sur leur ligne. Le bouton d'agrandissement quitte le plein écran.
 6. **Zone neuve `window_menu`** : un appui y ouvre le menu de la fenêtre. Les boutons et les bords ne sont pas des zones publiées : le module les calcule, et l'interface ne peut pas se tromper de place.
-7. **Double-clic.** winit ne compte pas les clics. Le module les compte, par deux réglages : temps et distance. Le temps du bureau n'est pas lu.
-8. **Clé lue d'abord** : `button-placement` du portail, commune aux bureaux (source 7). Ensuite `button-layout`. Un réglage de la personne passe avant les deux. Sans réponse, `system_ui.buttons.fallback_layout` vaut.
+7. **Double-clic.** winit ne compte pas les clics. Le module les compte, par deux réglages : temps et distance. La distance se mesure sur l'écran : la fenêtre suit le pointeur pendant un déplacement. Wayland ne dit pas la place d'une fenêtre : là, une fenêtre lancée puis reprise au même endroit en moins de 400 ms s'agrandit. Le temps du bureau n'est pas lu.
+8. **Clé lue d'abord** : `button-placement` du portail, commune aux bureaux (source 7). Ensuite `button-layout`. Un réglage de la personne passe avant les deux. Sans réponse, `system_ui.buttons.fallback_layout` vaut. Un portail qui vient plus tard est lu dès son arrivée sur le bus.
 9. **Un fil de service**, `system_ui.desktop`. L'ordonnanceur le crée à la première fenêtre `own`. Il dort sur le bus de la session et finit avec le module.
 10. **`zbus` seul, sans `ashpd`** : `ashpd` dépend de `zbus`, et nous lisons un seul portail.
 11. **Menu de la fenêtre.** Sous Wayland, winit le demande au compositeur. Sous X11, winit n'a pas cet appel : le module envoie `_GTK_SHOW_WINDOW_MENU` par `x11rb`, au relâcher. Si le gestionnaire n'annonce pas ce message, le refus est `window.menu_unavailable`. `system_ui.status` le compte et le nomme.
 12. **`system_ui.status.available`** dit maintenant qu'une fenêtre `own` est possible. Le champ `buttons` dit qui dessine : `system`, `interface` ou `absent`. Les alertes, les boîtes et les surfaces gardent leurs champs.
 13. **Le curseur d'un bord** passe avant celui que l'interface demande. Le module rend ce dernier dès que le pointeur quitte le bord.
 14. **Un pointeur au repos sous une fenêtre qui bouge.** Sous X11, le système ne dit rien quand la fenêtre change de place ou de taille sous le pointeur. Au clic suivant, le module demande donc la place du pointeur au serveur. Après un changement de taille, aucun bouton n'est survolé avant le prochain mouvement.
-15. **« Agrandie » se lit seulement quand il le faut.** Sous X11, chaque lecture attend le serveur. Le module lit cet état aux moments de la fenêtre, à l'arrivée du pointeur sur un bouton ou un bord, et à l'appui sur un bord.
+15. **« Agrandie » et « plein écran » se lisent seulement quand il le faut.** Sous X11, la première lecture attend le serveur, et la seconde copie la description de l'écran. Le module lit ces états aux moments de la fenêtre, à l'arrivée du pointeur sur un bouton ou un bord, et à l'appui sur un bord.
 16. **Une fenêtre à taille fixe** n'a ni bord actif, ni bouton d'agrandissement. Le double-clic ne l'agrandit pas.
-17. **Le module éteint pendant qu'une fenêtre `own` est ouverte.** La fenêtre reprend le cadre du système : la personne peut la déplacer et la fermer. Le module rallumé retire ce cadre. `window.get` dit toujours `decorations: false`.
+17. **Le module éteint pendant qu'une fenêtre `own` est ouverte.** La fenêtre reprend le cadre du système : la personne peut la déplacer et la fermer. Le module rallumé retire ce cadre. Quand la fermeture d'une fenêtre arrête le programme, le cadre ne revient pas. `window.get` dit toujours `decorations: false`.
 
 ### Ce qui n'est pas tenu
 
@@ -139,11 +139,14 @@ Choix du mainteneur (question 19) : « Les nôtres (Recommandé) ». Nous dessin
 
 Résultat du 2026-12-25 : l'essai passe avec les deux gestionnaires. Il voit, sur la vraie fenêtre :
 
-- les boutons à l'ordre du portail, puis leur échange quand le portail dit un changement ;
+- un portail absent au démarrage, puis les boutons à son ordre dès qu'il vient, puis leur échange quand le portail dit un changement ;
 - le survol et l'appui, l'agrandissement, puis la taille et la place rendues ;
+- l'agrandissement par un double-clic, puis la taille rendue par un second ;
 - la fenêtre déplacée de 60 pixels par son en-tête, et agrandie de 60 pixels par son coin ;
+- la fenêtre placée par le programme sous un pointeur immobile, puis déplacée par un appui ;
 - le menu ouvert par `xfwm4` ; le refus `window.menu_unavailable` compté sous `openbox` ;
-- la demande de fermeture par le bouton.
+- la demande de fermeture par le bouton ;
+- le cadre du système rendu quand le module s'éteint.
 
 Un fait reste sans explication. Une seule fois, sous `openbox`, un appui fait avant la fin du retour de taille a redimensionné la fenêtre au lieu de la déplacer. Huit lancements suivants, sans attente, ne l'ont pas refait. L'essai attend maintenant que le module suive de nouveau le pointeur.
 

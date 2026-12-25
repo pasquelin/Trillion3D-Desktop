@@ -1365,6 +1365,52 @@ mod tests {
         assert_eq!(frames(&driven), [(window, true), (window, false)]);
     }
 
+    /// Fault posed: the frame given back whatever ended the line → a window shows it as it closes.
+    #[test]
+    fn a_window_shows_no_frame_of_the_system_as_the_engine_ends() {
+        let (mut driven, _own, told) = with_headers();
+        told.locked().draws = true;
+        let window = Driven::native(1);
+        driven.event(&PlatformEvent::CloseRequested { window });
+        assert_eq!(driven.end.asked.load(Ordering::Relaxed), 1);
+        told.locked().ends = true;
+        driven.turn();
+        let frames = ops_of(&driven, |op| {
+            matches!(op, NativeOp::Changed(_, WindowChange::Decorations(_))).then_some(())
+        });
+        assert!(frames.is_empty(), "{frames:?}");
+    }
+
+    /// Fault posed: the cursor of an edge kept as its window goes → the next window that is given the
+    /// same number refuses its own cursor.
+    #[test]
+    fn a_window_closed_gives_back_the_cursor_of_its_edge() {
+        let (mut driven, own, told) = with_headers();
+        let window = Driven::native(1);
+        told.locked().cursor = Some(CursorIcon::EwResize);
+        RunningHost {
+            core: &mut driven.core,
+            end: &driven.end,
+        }
+        .header_pointer(&mut driven.natives, window, Some([1.0, 90.0]));
+        assert!(driven.client.request_destroy(own).is_ok());
+        driven.turn();
+        assert!(driven.client.window(own).is_err());
+        driven.natives.next = window.0;
+        let Ok(next) = driven.client.request_create(&spec()) else {
+            panic!("a second window is asked");
+        };
+        driven.turn();
+        let text = WindowChange::CursorIcon(CursorIcon::Text);
+        assert!(driven.client.request_changes(next, &[text]).is_ok());
+        driven.turn();
+        let icons = ops_of(&driven, |op| match op {
+            NativeOp::Changed(_, WindowChange::CursorIcon(icon)) => Some(*icon),
+            _ => None,
+        });
+        assert_eq!(icons, [CursorIcon::EwResize, CursorIcon::Text]);
+    }
+
     #[test]
     fn the_line_of_the_headers_leaves_the_full_screen_itself() {
         let (mut driven, own, told) = with_headers();

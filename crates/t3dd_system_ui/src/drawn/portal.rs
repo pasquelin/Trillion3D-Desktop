@@ -3,13 +3,14 @@
 //! the module stops.
 
 use core::future::{Future, poll_fn};
-use core::pin::pin;
+use core::pin::{Pin, pin};
 use core::sync::atomic::Ordering;
 use core::task::Poll;
 use core::time::Duration;
 
 use zbus::export::futures_core::Stream;
-use zbus::{Error, OwnedVariant, Proxy, Variant, connection::Builder, fdo};
+use zbus::proxy::{OwnerChangedStream, SignalStream};
+use zbus::{Error, Message, OwnedVariant, Proxy, Variant, connection::Builder, fdo};
 
 use crate::desktop::{DesktopChoices, DesktopKey, DesktopSource, DesktopValue};
 use crate::state::Shared;
@@ -72,30 +73,62 @@ async fn watched(
         .await?;
     let portal = Proxy::new(&connection, SERVICE, OBJECT, INTERFACE).await?;
     // Heard before the first read, so that no change is lost between the two.
+    let mut services = pin!(portal.receive_owner_changed().await?);
     let mut changes = pin!(portal.receive_signal(CHANGED).await?);
     let mut said = read_all(&portal).await;
     shared.desktop.say(said.clone());
     changed();
-    while let Some(message) = poll_fn(|context| changes.as_mut().poll_next(context)).await {
-        let body = message.body();
-        let Ok((group, name, value)) = body.deserialize::<(String, String, OwnedVariant)>() else {
-            continue;
-        };
-        let Some(key) = DesktopKey::of_names(&group, &name) else {
-            continue;
-        };
+    while let Some(heard) = heard(services.as_mut(), changes.as_mut()).await {
         let before = said.clone();
-        if matches!(said.source, DesktopSource::Refused(_)) {
-            // The portal came after its first silence.
+        // A portal that came after its first silence, or another one: what it says is read whole.
+        if matches!(heard, Heard::Service) || matches!(said.source, DesktopSource::Refused(_)) {
             said = read_all(&portal).await;
         }
-        said.take(key, value_of(&value).as_ref());
+        if let Heard::Change(message) = heard
+            && let Ok((group, name, value)) = message
+                .body()
+                .deserialize::<(String, String, OwnedVariant)>()
+            && let Some(key) = DesktopKey::of_names(&group, &name)
+        {
+            said.take(key, value_of(&value).as_ref());
+        }
         if said != before {
             shared.desktop.say(said.clone());
             changed();
         }
     }
     Ok(())
+}
+
+/// What the bus says after the first read.
+enum Heard {
+    /// The portal came, or came back.
+    Service,
+    /// A choice changed: the message that says it.
+    Change(Message),
+}
+
+/// The next word of the bus: from `services` who serves the portal, from `changes` what it says; none
+/// once the connection ended.
+async fn heard(
+    mut services: Pin<&mut OwnerChangedStream<'_>>,
+    mut changes: Pin<&mut SignalStream<'_>>,
+) -> Option<Heard> {
+    poll_fn(|context| {
+        while let Poll::Ready(owner) = services.as_mut().poll_next(context) {
+            match owner {
+                Some(Some(_)) => return Poll::Ready(Some(Heard::Service)),
+                // Gone: what it said last holds until another one comes.
+                Some(None) => {}
+                None => return Poll::Ready(None),
+            }
+        }
+        changes
+            .as_mut()
+            .poll_next(context)
+            .map(|message| message.map(Heard::Change))
+    })
+    .await
 }
 
 /// Every choice followed, as the desktop says it now.

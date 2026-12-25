@@ -10,9 +10,11 @@ use t3dd_base::{EngineError, ErrorCode, Nanos};
 use t3dd_math::{PAIR_PARTS, Rect};
 use t3dd_platform::{
     BandSource, DrawnButton, HeaderSide, ReservedBand, SystemButtonsRow, WINDOW_BUTTONS,
-    WindowButton, WindowClient, WindowHeader, WindowId, WindowPart, WindowPartCell,
-    WindowPartWriter,
+    WindowButton, WindowClient, WindowHeader, WindowId, WindowPartCell, WindowPartWriter,
 };
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+use t3dd_platform::WindowPart;
 
 use crate::alert::AlertShared;
 use crate::codes;

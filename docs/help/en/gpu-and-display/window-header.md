@@ -96,7 +96,7 @@ fixed size has no maximise button.
 read, and what is used. The key `button-placement` comes first, then the older `button-layout`. The
 clicks come from `org.gnome.desktop.wm.preferences`: a desktop without that group keeps the defaults.
 When no portal answers, the source is `refused`, its reason is said, and
-`system_ui.buttons.fallback_layout` holds.
+`system_ui.buttons.fallback_layout` holds. A portal that comes later is read as soon as it comes.
 
 **The menu of the window.** The desktop draws it. Under X11, the manager of the windows must list
 `_GTK_SHOW_WINDOW_MENU`; otherwise the press does nothing, and `system_ui.status` says
@@ -174,8 +174,8 @@ system until you ask a new row.
 ## Cost
 
 Nothing at rest: no timer, no thread; under Linux, from the first window with your header, one thread
-that sleeps until the desktop says a change. A move of the pointer and a publication allocate nothing once
-warm. The loop of the windows wakes for the header only while a full screen settles or an exit waits
+that sleeps until the desktop says a change. A move of the pointer and a publication allocate nothing
+once warm. The loop of the windows wakes for the header only while a full screen settles or an exit waits
 for its answer.
 
 ## The test that opens a window

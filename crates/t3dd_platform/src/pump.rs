@@ -75,6 +75,16 @@ impl OverHeader {
         }
     }
 
+    /// Nothing is held any more of `window`, which goes.
+    fn forget(&mut self, window: NativeWindowId) {
+        if self.at_px.is_some_and(|(of, _)| of == window) {
+            self.at_px = None;
+        }
+        self.cursor = self.cursor.filter(|(of, _)| *of != window);
+        self.menu_due = self.menu_due.filter(|of| *of != window);
+        self.second_taken = self.second_taken.filter(|of| *of != window);
+    }
+
     /// Where the pointer is in `window`; its corner when that was never said.
     fn at_in(&self, window: NativeWindowId) -> [f64; PAIR_PARTS] {
         self.at_px
@@ -374,6 +384,8 @@ pub(crate) struct PumpCore {
     header: Option<Box<dyn HeaderLine>>,
     /// What the header under the pointer holds of it.
     over_header: OverHeader,
+    /// Whether the close of a window asked the engine to stop.
+    stop_asked: bool,
     /// The line of the events, kept from one life to the next; none, and an event costs a test.
     events: Option<Box<dyn EventLine>>,
     /// The parent of the window of each slot, when it is a child: closed after it. One place per
@@ -426,6 +438,7 @@ impl PumpCore {
             lines: Vec::with_capacity(LINES_HELD),
             header: None,
             over_header: OverHeader::default(),
+            stop_asked: false,
             events: None,
             parents: vec![None; settings.max.get()],
             taken_back: vec![false; settings.max.get()],
@@ -919,7 +932,8 @@ impl PumpCore {
             self.follow_header_cursor(out, native, None);
         }
         self.over_header = OverHeader::default();
-        if drew {
+        // The engine that ends closes these windows next: no frame shown for that instant.
+        if drew && !self.stop_asked {
             self.frame_own_windows(out, true);
         }
     }
@@ -1141,6 +1155,7 @@ impl PumpCore {
                 // The engine stops in order while the loop goes on serving: its windows close by
                 // the stop of the module, through this loop; never a wait here.
                 if self.shared.close_stops.load(Ordering::Relaxed) {
+                    self.stop_asked = true;
                     end.ask_stop();
                 }
             }
@@ -1866,6 +1881,8 @@ impl PumpCore {
             }
         }
         if let Some(native) = self.table.close(id) {
+            // The system may give its number to the next window.
+            self.over_header.forget(native);
             out.destroy(native);
         }
         self.shared.board.free(id);
