@@ -44,31 +44,40 @@ pub(super) struct SystemTips {
     pub(super) asked: Option<(NativeWindowId, Rect)>,
     /// The window that has a bubble of ours.
     held: Option<WindowId>,
+    /// Whether the bubble of the control under the pointer could not be asked (the module does not hold
+    /// its window): the editor draws it, until the pointer leaves the control or a press.
+    refused: bool,
 }
 
 impl SystemTips {
+    /// Whether the module `ui` asks the system the bubble of the control under the pointer. Not in a run
+    /// nobody attends (`quiet`): it never comes to the front, where alone the system shows its bubbles.
+    pub(super) fn served(&self, quiet: bool, ui: Option<&SystemUi>) -> bool {
+        !quiet && !self.refused && ui.is_some_and(SystemUi::tips_available)
+    }
+
     /// Asks of `ui` the bubble `tooltip` says, or takes back the one asked before; `known` names a window
-    /// for the module. A window the module does not know yet is asked at the next turn. Nothing asked and
-    /// nothing held costs nothing.
+    /// for the module. Whether it could not be asked: the editor draws it from its next turn. Nothing
+    /// asked and nothing held costs nothing.
     pub(super) fn serve(
         &mut self,
         ui: impl FnOnce() -> Option<std::sync::Arc<SystemUi>>,
         tooltip: &Tooltip,
         known: impl FnOnce(NativeWindowId) -> Option<WindowId>,
-    ) {
-        let asked = self.asked.filter(|_| tooltip.waits());
+    ) -> bool {
+        let waits = tooltip.waits();
+        self.refused &= waits;
+        let asked = self.asked.filter(|_| waits && !tooltip.words().is_empty());
         if asked.is_none() && self.held.is_none() {
-            return;
+            return false;
         }
+        let wanted = asked.is_some();
         let asked = asked.and_then(|(window, place)| Some((known(window)?, place)));
         let Some(ui) = ui() else {
             self.held = None;
-            return;
+            return false;
         };
         let before = self.held.take();
-        if let Some(before) = before.filter(|before| asked.is_none_or(|(now, _)| now != *before)) {
-            let _ = ui.clear_tip(before);
-        }
         if let Some((window, place)) = asked {
             let place = [place.x, place.y, place.w, place.h].map(|part| part as f64);
             let place = t3dd_math::Rect::of(place);
@@ -77,6 +86,12 @@ impl SystemTips {
                 .is_ok()
                 .then_some(window);
         }
+        // One refused leaves in the module the one asked before over the same window: it goes too.
+        if let Some(before) = before.filter(|before| self.held != Some(*before)) {
+            let _ = ui.clear_tip(before);
+        }
+        self.refused = wanted && self.held.is_none();
+        self.refused
     }
 }
 
@@ -121,25 +136,60 @@ mod tests {
             };
             let mut tips = SystemTips::default();
             let mut tooltip = on_save("Save");
-            tips.serve(service, &tooltip, |_| Some(window));
+            let _ = tips.serve(service, &tooltip, |_| Some(window));
             assert_eq!(said(), [], "no control asked");
             tips.asked = Some((NATIVE, SAVE));
-            tips.serve(service, &tooltip, |_| Some(window));
+            let _ = tips.serve(service, &tooltip, |_| Some(window));
             assert!(said().into_iter().eq(held("Save")), "{:?}", said());
-            tips.serve(service, &on_save("Saved"), |_| Some(window));
+            let _ = tips.serve(service, &on_save("Saved"), |_| Some(window));
             assert!(said().into_iter().eq(held("Saved")), "{:?}", said());
             tooltip.put_away();
-            tips.serve(service, &tooltip, |_| Some(window));
+            let _ = tips.serve(service, &tooltip, |_| Some(window));
             assert_eq!(said(), [], "a press");
             let tooltip = on_save("Save");
             for leaves in [true, false] {
                 tips.asked = Some((NATIVE, SAVE));
-                tips.serve(service, &tooltip, |_| Some(window));
+                let _ = tips.serve(service, &tooltip, |_| Some(window));
                 assert!(said().into_iter().eq(held("Save")), "{:?}", said());
                 tips.asked = tips.asked.filter(|_| !leaves);
-                tips.serve(service, &tooltip, |_| None);
+                let _ = tips.serve(service, &tooltip, |_| None);
                 assert_eq!(said(), [], "the pointer leaves: {leaves}");
             }
+        });
+    }
+
+    /// The editor draws the bubble the system will not: over a window the module does not hold, until the
+    /// pointer leaves the control; in a run nobody attends. One refused takes the one before with it.
+    /// Faults seen failing: the one refused left to the system, the run nobody attends too, the one before
+    /// left in the module.
+    #[test]
+    fn the_editor_draws_what_the_system_will_not() {
+        beside_the_conductor(&[], |_, window| {
+            let service = crate::own_header::service;
+            let ready = TooltipHost::SYSTEM_READY;
+            let served = |tips: &SystemTips, quiet| tips.served(quiet, service().as_deref());
+            let mut tips = SystemTips::default();
+            assert_eq!((served(&tips, false), served(&tips, true)), (ready, false));
+            assert!(!tips.served(false, None), "the module off");
+            tips.asked = Some((NATIVE, SAVE));
+            assert!(tips.serve(service, &on_save("Save"), |_| None));
+            assert!(!served(&tips, false), "its window is not held");
+            tips.asked = None;
+            assert!(!tips.serve(service, &on_save("Save"), |_| None));
+            assert!(!served(&tips, false), "the pointer is on it still");
+            assert!(!tips.serve(service, &Tooltip::new(), |_| None));
+            assert_eq!(served(&tips, false), ready, "the pointer left");
+            tips.asked = Some((NATIVE, SAVE));
+            assert_eq!(
+                tips.serve(service, &on_save("Save"), |_| Some(window)),
+                !ready
+            );
+            let long = "a".repeat(5000);
+            assert!(tips.serve(service, &on_save(&long), |_| Some(window)));
+            let left = service().map(|ui| ui.tips().len());
+            assert_eq!(left, Some(0), "the one before");
+            tips.asked = Some((NATIVE, SAVE));
+            assert!(!tips.serve(service, &on_save(""), |_| Some(window)));
         });
     }
 }

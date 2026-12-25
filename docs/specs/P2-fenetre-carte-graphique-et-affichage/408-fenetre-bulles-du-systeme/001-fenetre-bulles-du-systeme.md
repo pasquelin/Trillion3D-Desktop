@@ -11,7 +11,7 @@ Le texte est celui des parties 14.6, 14.8, 14.10, 14.12, 14.16 et 14.18 de la pr
 | Partie | Ce que ce lot tient |
 |--------|---------------------|
 | 14.6 | La bulle d'aide est celle du système sous macOS et Windows, et la nôtre sous Linux (question 19). |
-| 14.8 | `system_ui.status` dit la capacité `[tooltip]` : le chemin pris, ou pourquoi elle est bloquée. |
+| 14.8 | `system_ui.status` dit la capacité `[tooltip]` : le chemin pris, ou bloquée et sa raison (précision 7). |
 | 14.10 | Une bulle a un rectangle et un texte. Le texte est copié avant l'appel. Une seule fin rend tout. |
 | 14.12 | Une bulle du système se pose et se retire sous macOS, à la place de la nôtre, sans fuite. |
 | 14.16 | La capacité est à `system_ui`. Le choix (`editor.tooltip.host`) et le contenu sont à l'interface. |
@@ -41,10 +41,10 @@ Le texte est celui des parties 14.6, 14.8, 14.10, 14.12, 14.16 et 14.18 de la pr
 3. **Le contrat est `SystemUi::set_tip(window, rect_px, text)` et `clear_tip(window)`**, à la place d'un objet `SystemTips` à tenir. Une bulle par fenêtre suffit : une personne n'a qu'un pointeur. La fin de la fenêtre et l'arrêt du module retirent la bulle.
 4. **Le service lit la place du pointeur**, à chaque tour de la boucle, tant qu'une bulle est demandée. Un programme qui garde pour lui les événements de ses fenêtres a donc ses bulles aussi. L'éditeur est dans ce cas.
 5. **Un clic, la molette ou une touche mettent la bulle de côté** jusqu'à ce que le pointeur quitte le contrôle. C'est la règle de la bulle de l'éditeur.
-6. **Le délai est celui du système** : environ une seconde et demie, mesuré sur macOS 26.7. `controls.look.tooltip_delay_ms` ne règle que la bulle de l'éditeur. Pour régler le délai, on choisit `own`.
-7. **La capacité a trois réponses** dans `system_ui.status` : `system` sous macOS ; `interface` sous Linux, où le système n'a pas de bulle ; `blocked` ailleurs, la part étant à écrire.
+6. **Le délai est celui du système** : environ une seconde et demie, mesuré sur macOS 26.7. `controls.look.tooltip_delay_ms` ne règle que la bulle de l'éditeur. Pour régler le délai, on choisit `own`. L'aide des deux réglages le dit à la personne (REG-14).
+7. **La capacité a trois réponses** dans `system_ui.status` : `system` sous macOS ; `interface` sous Linux, où le système n'a pas de bulle ; `blocked` ailleurs, la part étant à écrire. Le mot suit celui des autres capacités. La raison est dans le refus de `system_ui.tooltip.set` et dans la page d'aide.
 8. **Le défaut de `editor.tooltip.host` est `system` là où le moteur le sert** : macOS aujourd'hui. Windows garde `own` jusqu'à sa part : passer avant ôterait ses bulles à la personne.
-9. **Module `system_ui` éteint : l'éditeur dessine sa bulle**, même avec `system`. Un débutant garde ses bulles sans rien régler. Il la dessine aussi dans une exécution sans personne (essai automatique, image demandée) : le système ne montre ses bulles que dans l'application au premier plan.
+9. **Module `system_ui` éteint : l'éditeur dessine sa bulle**, même avec `system`. Un débutant garde ses bulles sans rien régler. Il la dessine aussi dans une exécution sans personne (essai automatique, image demandée) : le système ne montre ses bulles que dans l'application au premier plan. Il la dessine enfin sur une fenêtre que le module `window` ne tient pas : chaque fenêtre garde ses bulles.
 10. **Commandes** : `system_ui.tooltip.set`, `.clear` et `.list`. La liste dit le texte et l'état de chaque bulle : `waiting`, `given`, `put_away` ou `refused`.
 
 ## Ce qui reste

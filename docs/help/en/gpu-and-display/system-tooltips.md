@@ -77,5 +77,10 @@ The same bubble asked again does nothing. With no bubble asked, the module asks 
 
 `editor.tooltip.host` chooses who draws the bubbles: `system`, the default on macOS, or `own`, the default
 elsewhere. Choose `own` to set the delay (`controls.look.tooltip_delay_ms`) and to have the look of the
-editor. The bubble of the readout has curves: the editor always draws it. The editor also draws its own
-while the module `system_ui` is off.
+editor. The bubble of the readout has curves: the editor always draws it.
+
+With `system` on macOS, the editor still draws its own where the system would show none:
+
+- while the module `system_ui` is off;
+- over a window the module `window` does not hold;
+- in a run nobody attends, which never comes to the front (`--seconds`, `--snapshot`, the self-test).

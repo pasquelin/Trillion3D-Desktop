@@ -5390,8 +5390,9 @@ impl Running {
         let mut tooltip = std::mem::replace(&mut self.tooltip, widgets::Tooltip::ASIDE);
         // Who draws the bubbles (`editor.tooltip.host`): the editor, or the system.
         let host = self.session.settings.followed().tooltip.now().host;
-        // A run nobody attends never comes to the front, where alone the system shows its own.
-        let served = !self.quiet && own_header::service().is_some_and(|ui| ui.tips_available());
+        let served = self
+            .system_tips
+            .served(self.quiet, own_header::service().as_deref());
         let of_controls = tip_drawer(host, false, served);
         self.system_tips.asked = None;
         // A window of the editor under the pointer says its own, beside it.
@@ -5520,10 +5521,11 @@ impl Running {
         (due > self.now_ms()).then(|| self.started + Duration::from_millis(due))
     }
 
-    /// Asks the system the bubble it draws, its window named by `known` for the module.
-    fn serve_system_tip(&mut self, known: impl FnOnce(NativeWindowId) -> Option<WindowId>) {
+    /// Asks the system the bubble it draws, its window named by `known` for the module; whether it could
+    /// not be asked, and the editor draws it from its next turn.
+    fn serve_system_tip(&mut self, known: impl FnOnce(NativeWindowId) -> Option<WindowId>) -> bool {
         self.system_tips
-            .serve(own_header::service, &self.tooltip, known);
+            .serve(own_header::service, &self.tooltip, known)
     }
 
     /// Draws the bubble of help shown into its window, at the density of the window it opened

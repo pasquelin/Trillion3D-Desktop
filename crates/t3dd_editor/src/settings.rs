@@ -311,8 +311,9 @@ impl TooltipHost {
 #[settings(domain = "editor.tooltip", group = none)]
 pub(crate) struct TooltipSettings {
     /// Who shows the bubbles of help: `system`, the default where the engine asks those of the
-    /// system, which shows them after its own delay; `own`, the editor's, the default elsewhere. The
-    /// readout's is always the editor's.
+    /// system, which shows them after its own delay, about a second and a half on macOS; `own`, the
+    /// editor's, the default elsewhere, after `controls.look.tooltip_delay_ms`. The readout's is always
+    /// the editor's.
     #[reflect(editor(title = "Bubbles of help", category = "general"))]
     #[setting(default = TooltipHost::HERE, machine = none,
               origin = "reasoning: the answer of the maintainer of 2026-12-03, « system » on macOS and Windows once the engine asks them",
