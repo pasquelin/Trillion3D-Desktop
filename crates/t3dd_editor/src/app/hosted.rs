@@ -199,6 +199,12 @@ impl PumpHost for Alone {
         false
     }
 
+    fn header_released(&mut self, _: &mut dyn NativeWindows, _: NativeWindowId) {}
+
+    fn header_second(&mut self, _: &mut dyn NativeWindows, _: NativeWindowId, _: bool) -> bool {
+        false
+    }
+
     fn displays_notified(&mut self) {}
 
     fn next_turn_due(&self) -> Option<Nanos> {
@@ -441,6 +447,25 @@ impl PumpHost for Hosted<'_> {
             }
         }
         taken
+    }
+
+    fn header_released(&mut self, out: &mut dyn NativeWindows, window: NativeWindowId) {
+        if self.windows.is_main(window) {
+            let (host, mut lending) = self.lending(out);
+            host.header_released(&mut lending, window);
+        }
+    }
+
+    fn header_second(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        window: NativeWindowId,
+        down: bool,
+    ) -> bool {
+        self.windows.is_main(window) && {
+            let (host, mut lending) = self.lending(out);
+            host.header_second(&mut lending, window, down)
+        }
     }
 
     fn displays_notified(&mut self) {

@@ -239,7 +239,7 @@ pub use toolbar::{Lay, Tool, ToolIntent, ToolItem, ToolList, Toolbar, ToolbarFac
 pub use tooltip::{Placement, Tip, Tooltip};
 pub use tree::{Branches, RowIntent, ScrolledTree, TreeIntent, TreeRow, TreeSpec};
 pub use vector::{VectorField, VectorIntent};
-pub use window::{WindowButton, WindowHead, WindowPart};
+pub use window::{WindowButton, WindowButtonLook, WindowHead, WindowPart};
 
 use crate::canvas::{Canvas, Pixel, rgb, rgb_word, with_alpha};
 use crate::numbers::{AXES, HALVES, PERMILLE_F64, SPAN_ENDS, TWICE, centred_in};

@@ -25,7 +25,7 @@ use t3dd_collections::{BoundedQueue, FixedRecord, RingRead, RingReader, Sequence
 use t3dd_gpu::{
     BindIndex, CommandTape, GpuDevice, ImageAccess, ImageTape, ImageTapes, ImageTapesSlot,
     KeptTape, LendTapesTask, NativeEncodeTask, OutputLastWrite, PassHeader, PassKind, PassRegion,
-    QueueRole, RenderPassDesc, SubmitTask, TakeBackTapesTask, TimingLabel, UploadSpan,
+    QueueRole, RenderPassDesc, RingLook, SubmitTask, TakeBackTapesTask, TimingLabel, UploadSpan,
 };
 use t3dd_tasks::{
     BlockOutput, BoundGraph, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphCompiler, GraphSpec,
@@ -169,6 +169,9 @@ struct ImageState {
     /// The tape of the head of the image: the first layouts of the textures of the form, the slice of
     /// the image blocks, submitted first.
     head: Option<CommandTape>,
+    /// The look of the service point for a larger upload ring at the first of the images lost in a
+    /// row to a refusal of the ring; `None` once an image left.
+    refused_since: Option<RingLook>,
     /// The times of the last images, a ring of `render_graph.stats.history_images` places,
     /// written by the gathering alone.
     timings: SequencedRing<ImageTiming>,
@@ -425,6 +428,7 @@ impl OutputImage {
             images: 0,
             planned: false,
             head: None,
+            refused_since: None,
             timings: ring,
         }));
         let units = parts
@@ -1310,7 +1314,6 @@ impl OutputImage {
             lost_uses: self.lost_uses.get(pass.uses.clone()).unwrap_or(&[]),
             uses: self.form.uses_at(position),
             current: &self.current,
-            service: self.service.get(),
         };
         // The items of the unit: an even share of the items of the pass, contiguous.
         let items = u64::from(pass.items.max(1));
@@ -1377,16 +1380,61 @@ impl OutputImage {
     }
 
     /// Why an image is lost once a pass on which it depends failed: the device that ends; its
-    /// passes, when one of its faults `blames` them; what they read, replaced or not there yet,
-    /// otherwise.
-    fn fault_loss(&self, blames: bool) -> ImageLoss {
+    /// passes, when one of its faults `blames` them; the upload ring, when one `waits` for it to
+    /// grow; what they read, replaced or not there yet, otherwise.
+    fn fault_loss(&self, blames: bool, waits: bool) -> ImageLoss {
         if self.access.enter().is_none() {
             ImageLoss::DeviceEnded
         } else if blames {
             ImageLoss::PassFault
+        } else if waits {
+            ImageLoss::NoReserve
         } else {
             ImageLoss::Retaken
         }
+    }
+
+    /// What the upload ring has left in `region` for the pushed data of the tapes of this image, its
+    /// passes ended. Once per image: a few loads.
+    fn room_for_pushed(&self, region: u32) -> u64 {
+        self.access
+            .enter()
+            .map_or(u64::MAX, |device| device.upload_room(region))
+    }
+
+    /// Asks the point of service that grows the upload ring when `region` refused anything to an image
+    /// that leaves, to a pass that went on without its bytes included: no pass has to. An image lost
+    /// asks it as it gives its region back. Once per image: a few atomic operations.
+    fn ask_for_room(&self, region: u32) {
+        if self
+            .access
+            .enter()
+            .is_some_and(|device| device.upload_ring().has_refused(region))
+            && let Some(service) = self.service.get()
+        {
+            service.request();
+        }
+    }
+
+    /// Refuses the tape of a pass whose pushed data `region` has no room for: encoded, its commands
+    /// would be skipped and the image shown without them. The ring grows for `bytes`, those of the tape
+    /// and those the tapes before it are to take, of which the ring knows nothing yet.
+    fn refuse_pushed(&self, region: u32, bytes: u64) -> ErrorCode {
+        if let Some(device) = self.access.enter() {
+            device.refuse_pushed(region, bytes);
+        }
+        t3dd_gpu::codes::UPLOAD_FULL
+    }
+
+    /// Whether a pass that failed by `code` was refused room in `region` while the upload ring is to
+    /// grow: it is not at fault, whatever pass it is. `since`, the look for a larger ring at the first
+    /// such fault in a row, is written by it. Asked of a fault only.
+    fn waits_for_room(&self, region: u32, code: ErrorCode, since: &mut Option<RingLook>) -> bool {
+        code == t3dd_gpu::codes::UPLOAD_FULL
+            && self.access.enter().is_some_and(|device| {
+                let ring = device.upload_ring();
+                ring.makes_room(region, *since.get_or_insert_with(|| ring.look()))
+            })
     }
 
     /// Whether the pass at `position` failed by `code` for a texture replaced during the image
@@ -1503,13 +1551,17 @@ impl OutputImage {
         if let Some(head) = state.head.take()
             && list.push(ImageTape::Recorded(head)).is_err()
         {
-            return self.lose(self.fault_loss(true));
+            return self.lose(self.fault_loss(true, false));
         }
         let facts = self.facts();
         let kept_on = self.kept.load(Ordering::Relaxed);
         let mut block = 0u32;
         let mut lost = false;
         let mut blames = false;
+        let mut room = self.room_for_pushed(facts.region);
+        // The pushed data the tapes gathered are to take, which no refusal counted yet.
+        let mut promised = 0u64;
+        let mut waits = false;
         for position in 0..self.form.passes.len() {
             let Some(pass) = self.form.pass_at(position) else {
                 continue;
@@ -1548,13 +1600,28 @@ impl OutputImage {
                         .and_then(Option::take)
                         .map(Gathered::Kept)
                 };
-                let Some(tape) = tape.filter(|_| !broken) else {
+                // Its pushed data are taken from what the uploads of the image left.
+                let tape = tape.filter(|_| !broken).filter(|tape| {
+                    let bytes = tape.pushed_bytes();
+                    promised = promised.saturating_add(bytes);
+                    if let Some(left) = room.checked_sub(bytes) {
+                        room = left;
+                        return true;
+                    }
+                    refused = self.refuse_pushed(facts.region, core::mem::take(&mut promised));
+                    false
+                });
+                let Some(tape) = tape else {
                     // A fault, or a pass that reads one: skipped with what reads it, recorded
                     // again at the next image.
                     if !broken {
                         self.note_fault(pass.name, refused);
-                        blames |= pass.record.blames(refused)
-                            && !self.failed_for_a_replacement(position, refused);
+                        if self.waits_for_room(facts.region, refused, &mut state.refused_since) {
+                            waits = true;
+                        } else {
+                            blames |= pass.record.blames(refused)
+                                && !self.failed_for_a_replacement(position, refused);
+                        }
                     }
                     state.plan.forget(&self.form, position);
                     if let Some(flag) = state.broken.get_mut(position) {
@@ -1615,8 +1682,10 @@ impl OutputImage {
             }
         }
         if lost {
-            return self.lose(self.fault_loss(blames));
+            return self.lose(self.fault_loss(blames, waits));
         }
+        state.refused_since = None;
+        self.ask_for_room(facts.region);
         self.current.note_entries(self.outcome.image(), |position| {
             Self::submitted(state, position)
         });
@@ -1704,6 +1773,16 @@ fn put_back<T, R>(mut held: T, work: impl FnOnce(&mut T) -> R, back: impl FnOnce
 enum Gathered {
     Recorded(CommandTape),
     Kept(KeptTape),
+}
+
+impl Gathered {
+    /// What its pushed data take of the upload ring at the encoding.
+    fn pushed_bytes(&self) -> u64 {
+        match self {
+            Self::Recorded(tape) => tape.pushed_bytes(),
+            Self::Kept(kept) => kept.tape().pushed_bytes(),
+        }
+    }
 }
 
 /// The node of the plan.

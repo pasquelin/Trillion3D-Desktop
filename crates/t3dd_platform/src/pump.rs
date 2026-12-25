@@ -31,7 +31,7 @@ use crate::client::{
     LINES_AT_ONCE, PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowMode,
     WindowPlace, WindowSpec, header_conflict, unknown_display,
 };
-use crate::cursor::CursorMode;
+use crate::cursor::{CursorIcon, CursorMode};
 use crate::display::{DisplayChanges, DisplayKeeper, DisplayKey};
 use crate::event_line::{EventLine, EventWindows, WindowFrame};
 use crate::facts;
@@ -43,6 +43,53 @@ use crate::line::{LineWindows, ReleaseWait, SurfaceLine, SurfaceState, WindowNot
 use crate::settings::{ClosePolicy, WindowModeKind};
 use crate::translate::Translator;
 use crate::window::{Described, SlotState, WindowBoard, WindowTable, compact, flag, index_of};
+
+/// What the header under the pointer holds of it: there is one pointer.
+#[derive(Clone, Copy, Debug, Default)]
+struct OverHeader {
+    /// Where it was last said, and in which window.
+    at_px: Option<(NativeWindowId, [f64; PAIR_PARTS])>,
+    /// Whether that window moved or changed its size since: the pointer that rests is elsewhere in it,
+    /// and the system does not say so.
+    window_moved: bool,
+    /// The window whose cursor its header holds, and which.
+    cursor: Option<(NativeWindowId, CursorIcon)>,
+    /// The window whose menu opens as the button comes up.
+    menu_due: Option<NativeWindowId>,
+    /// The window whose header took the press of the second button.
+    second_taken: Option<NativeWindowId>,
+}
+
+impl OverHeader {
+    /// The cursor the header of `window` holds.
+    fn cursor_of(&self, window: NativeWindowId) -> Option<CursorIcon> {
+        self.cursor
+            .filter(|(of, _)| *of == window)
+            .map(|(_, icon)| icon)
+    }
+
+    /// Takes note of `event`, when it moves or resizes the window under the pointer.
+    fn note(&mut self, event: &PlatformEvent<'_>) {
+        if let PlatformEvent::Resized { window, .. } | PlatformEvent::Moved { window, .. } = event {
+            self.window_moved |= self.at_px.is_some_and(|(of, _)| of == *window);
+        }
+    }
+
+    /// Nothing is held any more of `window`, which goes.
+    fn forget(&mut self, window: NativeWindowId) {
+        self.at_px = self.at_px.filter(|(of, _)| *of != window);
+        self.cursor = self.cursor.filter(|(of, _)| *of != window);
+        self.menu_due = self.menu_due.filter(|of| *of != window);
+        self.second_taken = self.second_taken.filter(|of| *of != window);
+    }
+
+    /// Where the pointer is in `window`; its corner when that was never said.
+    fn at_in(&self, window: NativeWindowId) -> [f64; PAIR_PARTS] {
+        self.at_px
+            .filter(|(of, _)| *of == window)
+            .map_or([0.0; PAIR_PARTS], |(_, at)| at)
+    }
+}
 
 /// The values of the settings the loop is made with (§9).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -333,6 +380,10 @@ pub(crate) struct PumpCore {
     /// The line that serves the headers the interface draws, kept from one life to the next; none,
     /// and a window costs a test.
     header: Option<Box<dyn HeaderLine>>,
+    /// What the header under the pointer holds of it.
+    over_header: OverHeader,
+    /// Whether the close of a window asked the engine to stop.
+    stop_asked: bool,
     /// The line of the events, kept from one life to the next; none, and an event costs a test.
     events: Option<Box<dyn EventLine>>,
     /// The parent of the window of each slot, when it is a child: closed after it. One place per
@@ -384,6 +435,8 @@ impl PumpCore {
             fault: None,
             lines: Vec::with_capacity(LINES_HELD),
             header: None,
+            over_header: OverHeader::default(),
+            stop_asked: false,
             events: None,
             parents: vec![None; settings.max.get()],
             taken_back: vec![false; settings.max.get()],
@@ -643,8 +696,18 @@ impl PumpCore {
         moment: HeaderMoment,
     ) {
         let clock = self.clock;
-        if let Some((id, line, window)) = self.header_of(out, native) {
-            line.moment(id, moment, window, clock.now());
+        let Some((id, line, window)) = self.header_of(out, native) else {
+            return;
+        };
+        line.moment(id, moment, window, clock.now());
+        // An edge may have gone from under a pointer that rests.
+        let cursor = line.cursor(id);
+        self.follow_header_cursor(out, native, cursor);
+        if moment == HeaderMoment::Opened
+            && let Some((slot, _)) = self.table.find(native)
+            && let Some(position_px) = self.table.described(slot).map(|window| window.position_px)
+        {
+            self.with_header(|line| line.placed(id, position_px));
         }
     }
 
@@ -656,39 +719,169 @@ impl PumpCore {
         native: NativeWindowId,
         at_px: Option<[f64; PAIR_PARTS]>,
     ) {
-        if let Some((id, line, window)) = self.header_of(out, native) {
-            line.pointer(id, at_px, window);
+        let Some((id, line, window)) = self.header_of(out, native) else {
+            return;
+        };
+        line.pointer(id, at_px, window);
+        let cursor = line.cursor(id);
+        self.over_header.at_px = at_px.map(|at| (native, at));
+        self.over_header.window_moved = false;
+        self.follow_header_cursor(out, native, cursor);
+    }
+
+    /// Tells the header of the window `native` where the pointer is now, when that window moved under
+    /// it since it was last said: a button used then would act on what was there before.
+    fn find_pointer(&mut self, out: &mut dyn NativeWindows, native: NativeWindowId) {
+        let Some((of, said)) = self.over_header.at_px else {
+            return;
+        };
+        if of != native || !self.over_header.window_moved {
+            return;
+        }
+        let now = out
+            .header_window(native)
+            .and_then(|window| window.pointer_px());
+        self.header_pointer(out, native, Some(now.unwrap_or(said)));
+    }
+
+    /// Gives the window `native` the cursor its header wants, `wanted`, or the one the interface
+    /// asked once the header wants none; nothing asked of the system while it is the same.
+    fn follow_header_cursor(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        native: NativeWindowId,
+        wanted: Option<CursorIcon>,
+    ) {
+        if self.over_header.cursor_of(native) == wanted {
+            return;
+        }
+        let asked = self
+            .table
+            .find(native)
+            .and_then(|(slot, _)| self.table.described(slot))
+            .map_or(CursorIcon::Default, |window| window.cursor_icon);
+        let icon = WindowChange::CursorIcon(wanted.unwrap_or(asked));
+        // Refused, the cursor stays as it was: asked again at the next move.
+        if out.change(native, &icon).is_ok() {
+            self.over_header.cursor = wanted.map(|icon| (native, icon));
         }
     }
 
-    /// The press of the main button in the window `native`: what its header asks, done; whether
-    /// the header took it.
-    fn header_pressed(&mut self, out: &mut dyn NativeWindows, native: NativeWindowId) -> bool {
+    /// What `ask` says a button asks of the header of the window `native`, then done
+    /// ([`Self::header_does`]).
+    fn header_asked(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        native: NativeWindowId,
+        ask: impl FnOnce(&mut dyn HeaderLine, WindowId, &dyn HeaderWindow) -> HeaderPress,
+    ) -> HeaderPress {
         // A pointer held in place is nowhere over the header: its presses are the game's.
         if self.table.find(native).is_some_and(|(slot, _)| {
             self.table
                 .described(slot)
                 .is_some_and(|window| window.cursor == CursorMode::Locked)
         }) {
-            return false;
+            return HeaderPress::Passed;
         }
+        self.find_pointer(out, native);
         let Some((id, line, window)) = self.header_of(out, native) else {
-            return false;
+            return HeaderPress::Passed;
         };
-        let change = match line.pressed(id, window) {
-            HeaderPress::Passed => return false,
-            HeaderPress::Taken => return true,
-            HeaderPress::Drag => {
-                // A system that refuses leaves the window where it is: the press stays the
-                // header's.
-                let _refused = out.drag(native);
-                return true;
+        let asked = ask(line, id, window);
+        // Read for the one that needs it: under X11 each read waits for the server.
+        let maximized = asked == HeaderPress::ToggleMaximized && window.maximized();
+        self.header_does(out, (native, id), asked, maximized);
+        asked
+    }
+
+    /// Does what the header of a window asks; a refusal of the system told to the line, the press
+    /// staying the header's. A close is left to the caller, which holds the end of the engine.
+    fn header_does(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        (native, id): (NativeWindowId, WindowId),
+        asked: HeaderPress,
+        maximized: bool,
+    ) {
+        let done = match asked {
+            HeaderPress::Passed | HeaderPress::Taken | HeaderPress::Close => return,
+            HeaderPress::Drag => out.drag(native),
+            HeaderPress::Resize(edge) => out.drag_edge(native, edge),
+            HeaderPress::WindowMenu if out.window_menu_on_release() => {
+                self.over_header.menu_due = Some(native);
+                return;
             }
-            HeaderPress::ToggleMaximized => WindowChange::Maximized(!window.maximized()),
-            HeaderPress::Minimize => WindowChange::Minimized(true),
+            HeaderPress::WindowMenu => out.window_menu(native, self.over_header.at_in(native)),
+            HeaderPress::ToggleMaximized => {
+                self.change(id, &[WindowChange::Maximized(!maximized)], out);
+                return;
+            }
+            HeaderPress::Minimize => {
+                self.change(id, &[WindowChange::Minimized(true)], out);
+                return;
+            }
+            HeaderPress::LeaveFullScreen => {
+                self.change(id, &[WindowChange::Mode(WindowMode::Windowed)], out);
+                return;
+            }
         };
-        self.change(id, &[change], out);
-        true
+        self.tell_refused(id, asked, done);
+    }
+
+    /// Tells the line of the headers a refusal of what the header of `id` asked.
+    fn tell_refused(&mut self, id: WindowId, asked: HeaderPress, done: Result<(), WindowError>) {
+        if let Err(refusal) = done {
+            self.with_header(|line| line.refused(id, asked, &refusal));
+        }
+    }
+
+    /// Opens the menu of the window `native` that waited for its button to come up.
+    fn open_menu_due(&mut self, out: &mut dyn NativeWindows, native: NativeWindowId) {
+        if self.over_header.menu_due.take() != Some(native) {
+            return;
+        }
+        if let Some((_, id)) = self.table.find(native) {
+            let done = out.window_menu(native, self.over_header.at_in(native));
+            self.tell_refused(id, HeaderPress::WindowMenu, done);
+        }
+    }
+
+    /// The press of the main button in the window `native`: what its header asks of it.
+    fn header_pressed(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        native: NativeWindowId,
+    ) -> HeaderPress {
+        self.header_asked(out, native, |line, id, window| line.pressed(id, window))
+    }
+
+    /// The main button came up in the window `native`, whose header took its press.
+    fn header_released(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        native: NativeWindowId,
+    ) -> HeaderPress {
+        self.open_menu_due(out, native);
+        self.header_asked(out, native, |line, id, window| line.released(id, window))
+    }
+
+    /// The second button went down in the window `native`, or came up: whether its header has it.
+    fn header_second(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        native: NativeWindowId,
+        down: bool,
+    ) -> bool {
+        if !down {
+            self.open_menu_due(out, native);
+            return self.over_header.second_taken.take() == Some(native);
+        }
+        let asked = self.header_asked(out, native, |line, id, window| {
+            line.second_pressed(id, window)
+        });
+        let taken = asked != HeaderPress::Passed;
+        self.over_header.second_taken = taken.then_some(native);
+        taken
     }
 
     /// Takes the line of the headers registered since the last batch, if one: the one before
@@ -699,7 +892,11 @@ impl PumpCore {
             return;
         };
         self.serve_header(out);
-        self.header = Some(maker());
+        let line = maker();
+        if line.draws_buttons() {
+            self.frame_own_windows(out, false);
+        }
+        self.header = Some(line);
         for slot in 0..self.table.len() {
             if let Some((native, id)) = self.table.open_at(slot) {
                 self.with_header(|line| line.opened(id));
@@ -729,8 +926,34 @@ impl PumpCore {
             },
             now,
         );
-        if line.ended() {
-            self.header = None;
+        if !line.ended() {
+            return;
+        }
+        let drew = line.draws_buttons();
+        self.header = None;
+        // The cursor of an edge goes back to the one the interface asked.
+        if let Some((native, _)) = self.over_header.cursor {
+            self.follow_header_cursor(out, native, None);
+        }
+        self.over_header = OverHeader::default();
+        // The engine that ends closes these windows next: no frame shown for that instant.
+        if drew && !self.stop_asked {
+            self.frame_own_windows(out, true);
+        }
+    }
+
+    /// Gives the frame of the system to the windows whose header is the interface's, or takes it off:
+    /// with no line to answer their buttons, the person could neither move nor close them.
+    fn frame_own_windows(&self, out: &mut dyn NativeWindows, framed: bool) {
+        for slot in 0..self.table.len() {
+            let own = self
+                .table
+                .described(slot)
+                .is_some_and(|window| window.flags & flag::OWN_HEADER != 0);
+            if own && let Some((native, _)) = self.table.open_at(slot) {
+                // Refused, the window stays as it is: nothing else to ask.
+                let _refused = out.change(native, &WindowChange::Decorations(framed));
+            }
         }
     }
 
@@ -755,6 +978,7 @@ impl PumpCore {
             self.start();
         }
         self.apply(event, at, end);
+        self.over_header.note(event);
         if let Some(line) = self.header.as_deref_mut() {
             let window = event.window().and_then(|native| self.table.find(native));
             line.event(window.map(|(_, id)| id), event);
@@ -903,6 +1127,7 @@ impl PumpCore {
                         t3dd_base::word_of_pair(position_px.map(i32::cast_unsigned)),
                     );
                     self.note_place(slot);
+                    self.with_header(|line| line.placed(id, position_px));
                     self.notify_lines(WindowNotice::Moved { id });
                 }
             }
@@ -935,6 +1160,7 @@ impl PumpCore {
                 // The engine stops in order while the loop goes on serving: its windows close by
                 // the stop of the module, through this loop; never a wait here.
                 if self.shared.close_stops.load(Ordering::Relaxed) {
+                    self.stop_asked = true;
                     end.ask_stop();
                 }
             }
@@ -1423,10 +1649,12 @@ impl PumpCore {
                     out.header_window(native)
                         .is_some_and(|window| line.show_raised(id, window))
                 });
-            if !left_by_line
-                && !shown_by_line
-                && let Err(error) = out.change(native, change)
-            {
+            // Over an edge of the header, the cursor is the header's: the one asked now is given back
+            // once the pointer leaves it.
+            let kept_by_header = matches!(change, WindowChange::CursorIcon(_))
+                && self.over_header.cursor_of(native).is_some();
+            let done = left_by_line || shown_by_line || kept_by_header;
+            if !done && let Err(error) = out.change(native, change) {
                 refuse(change, &error);
                 continue;
             }
@@ -1674,6 +1902,8 @@ impl PumpCore {
             }
         }
         if let Some(native) = self.table.close(id) {
+            // The system may give its number to the next window.
+            self.over_header.forget(native);
             out.destroy(native);
         }
         self.shared.board.free(id);
@@ -1913,6 +2143,17 @@ pub(crate) struct RunningHost<'a> {
     pub(crate) end: &'a dyn EngineEnd,
 }
 
+impl RunningHost<'_> {
+    /// Asks the close of `window` when its header asked it: the event the button of a system makes.
+    fn closed_by_header(&mut self, window: NativeWindowId, asked: HeaderPress) {
+        if asked == HeaderPress::Close {
+            let now = self.core.clock.now();
+            self.core
+                .event(&PlatformEvent::CloseRequested { window }, now, self.end);
+        }
+    }
+}
+
 impl PumpHost for RunningHost<'_> {
     fn on_event(&mut self, event: &PlatformEvent<'_>, received: Nanos) {
         self.core.event(event, received, self.end);
@@ -1941,7 +2182,23 @@ impl PumpHost for RunningHost<'_> {
     }
 
     fn header_pressed(&mut self, out: &mut dyn NativeWindows, window: NativeWindowId) -> bool {
-        self.core.header_pressed(out, window)
+        let asked = self.core.header_pressed(out, window);
+        self.closed_by_header(window, asked);
+        asked != HeaderPress::Passed
+    }
+
+    fn header_released(&mut self, out: &mut dyn NativeWindows, window: NativeWindowId) {
+        let asked = self.core.header_released(out, window);
+        self.closed_by_header(window, asked);
+    }
+
+    fn header_second(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        window: NativeWindowId,
+        down: bool,
+    ) -> bool {
+        self.core.header_second(out, window, down)
     }
 
     fn displays_notified(&mut self) {
