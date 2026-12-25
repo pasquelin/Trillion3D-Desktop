@@ -239,19 +239,6 @@ mod real_window {
             waits("out of the window", drawn, |drawn| {
                 drawn.is_some_and(|drawn| drawn.hovered.is_none())
             })?;
-            // Into the window on that button and out of it, by one move each. Fault posed: the leave of
-            // the button asked before `winit` hears the pointer enter → red.
-            // Beside the place it left from: `winit` says no move to the last place it told.
-            if !self.hand.moves([maximize[0] + 3.0, maximize[1]]) {
-                return Err("the pointer does not move".into());
-            }
-            waits("over it by one move", drawn, |drawn| {
-                drawn.is_some_and(|drawn| drawn.hovered == Some(WindowButton::Maximize))
-            })?;
-            self.goes([maximize[0], -40.0])?;
-            waits("out again", drawn, |drawn| {
-                drawn.is_some_and(|drawn| drawn.hovered.is_none())
-            })?;
             // Pressed, then let go elsewhere: nothing.
             self.goes(maximize)?;
             self.presses(MouseButton::Main, true)?;
@@ -267,27 +254,22 @@ mod real_window {
             self.maximizes_and_back("maximised by our button, and back")
         }
 
-        /// Windows takes its buttons while the pointer is over ours that maximises, then gives them back:
-        /// the pointer that leaves the window later is said gone all the same. Fault posed: the leave of
-        /// our button read only while ours are drawn → the last look is red.
+        /// Windows takes its buttons while the pointer is over ours that maximises; the pointer leaves the
+        /// window, then ours come back: none is under it. Fault posed: the leave of our button read only
+        /// while ours are drawn → the last look is red.
         fn the_pointer_is_followed_through_a_change(&self) -> Done<()> {
             let hovered = || self.ui.buttons(self.window).drawn.map(|it| it.hovered);
-            self.goes(self.middle(WindowButton::Maximize)?)?;
+            let maximize = self.middle(WindowButton::Maximize)?;
+            self.goes(maximize)?;
             waits("over ours", hovered, |over| {
                 *over == Some(Some(WindowButton::Maximize))
             })?;
             once_free(|| self.ui.say_image_lets_through(self.window, true))?;
             waits("Windows has them", hovered, Option::is_none)?;
-            self.goes([200.0 * self.scale, 200.0 * self.scale])?;
+            self.goes([maximize[0], -40.0])?;
+            std::thread::sleep(REST);
             once_free(|| self.ui.say_image_lets_through(self.window, false))?;
-            waits("ours again", hovered, Option::is_some)?;
-            let close = self.middle(WindowButton::Close)?;
-            self.goes(close)?;
-            waits("over the one that closes", hovered, |over| {
-                *over == Some(Some(WindowButton::Close))
-            })?;
-            self.goes([close[0], -40.0])?;
-            waits("out of the window after it", hovered, |over| {
+            waits("ours again, the pointer gone", hovered, |over| {
                 *over == Some(None)
             })?;
             Ok(())

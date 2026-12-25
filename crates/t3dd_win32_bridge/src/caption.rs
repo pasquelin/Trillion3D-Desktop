@@ -403,8 +403,8 @@ fn by_ours(
         WM_NCMOUSEMOVE if on_button => {
             let _there = change(window, |one| one.over_maximize = true);
             let done = as_content(WM_MOUSEMOVE);
-            // After it: as the pointer enters, `winit` asks to be told of a leave of the content, which
-            // replaces what was asked before.
+            // After it: as the pointer enters, `winit` asks to be told of a leave of the content; ours is
+            // the last asked.
             tell_leave(window);
             done
         }
