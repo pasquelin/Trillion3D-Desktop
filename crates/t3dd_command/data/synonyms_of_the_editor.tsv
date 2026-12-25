@@ -1,0 +1,24 @@
+# The pairs of `search_synonyms.tsv` whose right word only commands of the editor hold, in the order of that table: the tests of the tooling refuse any other pair without a command, those of the editor find a command for each.
+actor	entity
+box	entity
+color	colour
+cube	entity
+drag	move
+hotkey	shortcut
+image	capture
+keybinding	shortcut
+keymap	navigation
+keymap	shortcut
+light	entity
+look	capture
+object	entity
+orbit	camera
+paint	colour
+photo	capture
+picture	capture
+recolor	colour
+screenshot	capture
+see	capture
+shape	entity
+translate	move
+zoom	camera
