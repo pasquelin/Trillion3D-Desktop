@@ -128,7 +128,7 @@ impl EntryValues {
 
     /// What the host is to be told, each setting with its value, for its own settings to say what
     /// these allow the agents; none when they say it already.
-    pub(crate) fn taken_back(&self) -> Option<[(&'static str, String); 2]> {
+    pub(crate) fn taken_back(&self) -> Option<Vec<(&'static str, String)>> {
         let kept = self.0.locked();
         (kept.settings.grants_of(false) != kept.started).then(|| kept.settings.agents_said())
     }

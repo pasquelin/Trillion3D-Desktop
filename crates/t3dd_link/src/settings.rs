@@ -461,11 +461,11 @@ impl LinkSettings {
 
     /// The settings that say what a connection out of a terminal is allowed, each with its value as
     /// a command writes it (`setting.set`).
-    pub fn agents_said(&self) -> [(&'static str, String); 2] {
+    pub fn agents_said(&self) -> Vec<(&'static str, String)> {
         let word = |rank| Effect::from_rank(rank).map_or(Grants::ADMIN_SCOPE, Effect::as_str);
         let granted: Vec<_> = ranks(&self.grants).map(word).collect();
         let confirmed: Vec<_> = ranks(&self.confirm_classes).map(word).collect();
-        [
+        vec![
             (Self::GRANTS_NAME, format!("{granted:?}")),
             (Self::CONFIRM_CLASSES_NAME, format!("{confirmed:?}")),
         ]
