@@ -158,3 +158,6 @@ La crate est déjà dans la liste des crates-frontière. L'agent qui conduit y a
 - **Relecture complète** : faite par un agent neuf. Ses défauts sont corrigés : une attente recréée sans fin, un arrêt du moteur retardé, une boîte posée sur la mauvaise fenêtre.
 - **Conformité** : aucun écart bloquant. Les écarts relevés sont corrigés, ou écrits dans les précisions.
 - **Contrôles sur GitHub** : 51602292248 (macOS et Linux) ; 51584922165 (macOS, Linux et Windows) ; 51580516317 (essais en vraie fenêtre sous macOS, et six fautes vues rouges).
+- **Notifications sous macOS, contrôles sur GitHub** : 51680496132 (macOS et Linux) ; 51680500173 (macOS, Linux et Windows) ; 51661964863 et 51664822061 (mesures de la précision 26, outil du paquet lancé sur l'éditeur, dix-sept fautes posées).
+- **Fautes** : quinze ont été vues rouges du premier coup ou après la correction de l'outil. Deux sont d'abord restées vertes : une notification remise avant l'accord, et la marche à suivre oubliée. Les deux essais ont été renforcés, puis vus rouges.
+- **Notifications, relecture complète et conformité** : pas encore faites.
