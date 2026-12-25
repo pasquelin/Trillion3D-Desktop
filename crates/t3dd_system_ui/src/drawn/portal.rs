@@ -75,17 +75,17 @@ async fn watched(
     // Heard before the first read, so that no change is lost between the two.
     let mut services = pin!(portal.receive_owner_changed().await?);
     let mut changes = pin!(portal.receive_signal(CHANGED).await?);
-    let (mut said, _) = read_all(&portal).await;
+    let (mut said, mut whole) = read_all(&portal).await;
     shared.desktop.say(said.clone());
     changed();
     while let Some(heard) = heard(services.as_mut(), changes.as_mut()).await {
         let before = said.clone();
-        // A portal that came after its first silence, or another one: what it says is read whole.
-        let silent = matches!(said.source, DesktopSource::Refused(_));
-        if silent || matches!(heard, Heard::Service) {
-            let (read, whole) = read_all(&portal).await;
+        // Another portal, or one that left a key without its answer: what it says is read again.
+        if !whole || matches!(heard, Heard::Service) {
+            let read;
+            (read, whole) = read_all(&portal).await;
             // One that comes back and cannot answer yet changes nothing of what was said.
-            if silent || whole {
+            if whole || matches!(said.source, DesktopSource::Refused(_)) {
                 said = read;
             }
         }

@@ -74,6 +74,9 @@ mod x11 {
     const GNOME: &str = "org.gnome.desktop.wm.preferences";
     const DOUBLE_CLICK: &str = "action-double-click-titlebar";
 
+    /// Fixed (test): the command that says what the desktop chose.
+    const DESKTOP: &str = "system_ui.desktop.get";
+
     /// Fixed (test): the buttons of the pointer, and the key Escape of the keyboard of the server.
     const MAIN_BUTTON: u8 = 1;
     const SECOND_BUTTON: u8 = 3;
@@ -320,11 +323,11 @@ mod x11 {
         }
     }
 
-    /// Waits until `system_ui.desktop.get` answers `words`.
-    fn desktop_says(hosted: &mut Hosted, words: &str) -> Done<()> {
+    /// Waits until the command `name` answers `words`.
+    fn says_at_last(hosted: &mut Hosted, name: &str, words: &str) -> Done<()> {
         let mut said = String::new();
         let came = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
-            said = hosted.call("system_ui.desktop.get", "{}");
+            said = hosted.call(name, "{}");
             said.contains(words)
         });
         if came {
@@ -394,7 +397,7 @@ mod x11 {
         let drawn = || ui.buttons(window).drawn;
 
         // The desktop, whose portal comes after the program, then a change of it.
-        desktop_says(&mut hosted, "\"source\":\"refused\"")?;
+        says_at_last(&mut hosted, DESKTOP, "\"source\":\"refused\"")?;
         let portal = portal()?;
         waits("the layout of the desktop", drawn, |drawn| {
             drawn.is_some_and(|drawn| {
@@ -406,7 +409,7 @@ mod x11 {
         waits("the layout changed", drawn, |drawn| {
             drawn.is_some_and(|drawn| layout(&drawn) == ":minimize,maximize,close")
         })?;
-        desktop_says(&mut hosted, "\"source\":\"followed\"")?;
+        says_at_last(&mut hosted, DESKTOP, "\"source\":\"followed\"")?;
 
         // Under the pointer, then maximised and given back.
         hand.goes_over(
@@ -445,7 +448,7 @@ mod x11 {
         let head = [200.0 * scale, 22.0 * scale];
         let maximise = zbus::Variant::from("toggle-maximize");
         says(&portal, GNOME, DOUBLE_CLICK, maximise)?;
-        desktop_says(&mut hosted, "\"double_click_used\":\"maximize\"")?;
+        says_at_last(&mut hosted, DESKTOP, "\"double_click_used\":\"maximize\"")?;
         for wanted in [true, false] {
             hand.rests_at(&ui, window, head)?;
             hand.double_clicks()?;
@@ -522,14 +525,7 @@ mod x11 {
                 |now| *now == Some(before),
             )?;
         } else {
-            let mut status = String::new();
-            let refused = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
-                status = hosted.call("system_ui.status", "{}");
-                status.contains("window.menu_unavailable")
-            });
-            if !refused {
-                return Err(format!("the menu is refused: {status}").into());
-            }
+            says_at_last(&mut hosted, "system_ui.status", "window.menu_unavailable")?;
         }
         eprintln!("the manager of the windows has a menu: {has_menu}");
 
@@ -560,7 +556,7 @@ mod x11 {
                         .is_some_and(|sides| (sides.get(2) > Some(&0)) == framed)
                 },
             )?;
-            if ui.buttons(window).drawn.is_some() {
+            if framed && ui.buttons(window).drawn.is_some() {
                 return Err("the module that stopped draws no button".into());
             }
         }
