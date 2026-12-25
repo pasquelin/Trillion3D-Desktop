@@ -1,0 +1,280 @@
+//! The notifications of Windows, by the safe projections of `windows`: on a thread of their own, for
+//! the service of the system answers each call, late at times, and the thread of the windows never
+//! waits.
+//!
+//! Windows shows the notifications of a program it knows by its identity, written in the registry of the
+//! person at the first need.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use t3dd_module::ModuleOpener;
+use t3dd_tasks::{DedicatedClass, DedicatedContext, DedicatedSpec};
+use windows::Data::Xml::Dom::XmlDocument;
+use windows::Foundation::TypedEventHandler;
+use windows::UI::Notifications::{
+    NotificationSetting, ToastActivatedEventArgs, ToastDismissalReason, ToastNotification,
+    ToastNotificationManager, ToastNotifier,
+};
+use windows::core::{HSTRING, Interface as _};
+
+use super::NotificationBridge;
+use super::names::Names;
+use super::toast::{BUTTON, registered_at, toast};
+use crate::asked::AnswerOrigin;
+use crate::notification::{
+    NotificationAuthorization, NotificationEnd, NotificationRefusal, NotificationRequest,
+    NotificationShared,
+};
+use crate::settings::NotificationSettings;
+
+/// Fixed (format): the name of the thread, in the list of the threads.
+const THREAD_NAME: &str = "t3dd-os-notifier";
+
+/// Fixed (format): the group of the notifications of the program, in the centre.
+const GROUP: &str = "t3dd";
+
+/// What the thread of the windows asks.
+enum Call {
+    Read,
+    Ask(u64),
+    Post {
+        request: u64,
+        /// The notification, as Windows reads it.
+        written: String,
+        /// Whether it goes to the centre without showing on the screen.
+        quiet: bool,
+    },
+    Withdraw(u64),
+}
+
+/// The notifications of Windows, asked of their thread, which ends with this value.
+pub(crate) struct Win32Center {
+    notifications: Arc<NotificationShared>,
+    opener: ModuleOpener,
+    class: DedicatedClass,
+    /// The name of the program, which each notification shows.
+    name: String,
+    /// Whether a window of the program is in front.
+    in_front: Box<dyn Fn() -> bool>,
+    calls: Option<Sender<Call>>,
+}
+
+impl Win32Center {
+    pub(crate) fn new(
+        notifications: Arc<NotificationShared>,
+        opener: ModuleOpener,
+        class: DedicatedClass,
+        name: String,
+        in_front: Box<dyn Fn() -> bool>,
+    ) -> Self {
+        Self {
+            notifications,
+            opener,
+            class,
+            name,
+            in_front,
+            calls: None,
+        }
+    }
+
+    /// Hands `call` to the thread: whether it lives.
+    fn call(&self, call: Call) -> bool {
+        let sent = self.calls.as_ref().map(|calls| calls.send(call));
+        matches!(sent, Some(Ok(())))
+    }
+}
+
+impl NotificationBridge for Win32Center {
+    fn open(&mut self) -> Result<(), NotificationRefusal> {
+        let Some(identity) = self.notifications.identity.clone() else {
+            return Err(NotificationRefusal::Failed);
+        };
+        let (calls, received) = channel();
+        let (notifications, name) = (Arc::clone(&self.notifications), self.name.clone());
+        let spec = DedicatedSpec {
+            class: Some(self.class.class()),
+            ..DedicatedSpec::sleeping_service(THREAD_NAME)
+        };
+        let body = move |_: &DedicatedContext| {
+            serve(&received, &notifications, &identity, &name);
+        };
+        self.opener
+            .spawn_dedicated(spec, Box::new(body))
+            .map_err(|_| NotificationRefusal::Failed)?;
+        self.calls = Some(calls);
+        Ok(())
+    }
+
+    fn read_authorization(&mut self) {
+        let _heard = self.call(Call::Read);
+    }
+
+    /// Windows asks the person nothing: it says what they chose in its settings.
+    fn ask(&mut self, request: u64) {
+        if !self.call(Call::Ask(request)) {
+            self.notifications
+                .refuse(request, NotificationRefusal::Failed);
+        }
+    }
+
+    fn post(
+        &mut self,
+        request: u64,
+        notification: &NotificationRequest,
+        settings: &NotificationSettings,
+    ) {
+        let quiet = !settings.while_in_front && (self.in_front)();
+        let written = toast(notification, settings.sound && !quiet);
+        let call = Call::Post {
+            request,
+            written,
+            quiet,
+        };
+        if !self.call(call) {
+            self.notifications
+                .refuse(request, NotificationRefusal::Failed);
+        }
+    }
+
+    fn withdraw(&mut self, request: u64) {
+        let _heard = self.call(Call::Withdraw(request));
+    }
+}
+
+/// Serves the calls until nobody asks any more. A program Windows did not register shows nothing: each
+/// notification is refused.
+fn serve(
+    calls: &Receiver<Call>,
+    notifications: &Arc<NotificationShared>,
+    identity: &str,
+    name: &str,
+) {
+    let mut toasts = Toasts::registered(identity, name).ok();
+    for call in calls {
+        let Some(toasts) = &mut toasts else {
+            if let Call::Ask(request) | Call::Post { request, .. } = call {
+                notifications.refuse(request, NotificationRefusal::Failed);
+            }
+            continue;
+        };
+        match call {
+            Call::Read => notifications.say_authorization(toasts.authorization()),
+            Call::Ask(request) => {
+                let said = toasts.authorization();
+                let allowed = said != NotificationAuthorization::Denied;
+                notifications.say_allowed(request, allowed);
+            }
+            Call::Post {
+                request,
+                written,
+                quiet,
+            } => match toasts.show(request, &written, quiet, notifications) {
+                Ok(()) => notifications.say_shown(request),
+                Err(_) => notifications.refuse(request, NotificationRefusal::Failed),
+            },
+            Call::Withdraw(request) => toasts.withdraw(request),
+        }
+    }
+}
+
+/// Writes in the registry of the person the name Windows shows for `identity`.
+fn register(identity: &str, name: &str) -> windows_registry::Result<()> {
+    windows_registry::CURRENT_USER
+        .create(registered_at(identity))?
+        .set_string("DisplayName", name)
+}
+
+/// The notifications of the program, on their thread.
+struct Toasts {
+    notifier: ToastNotifier,
+    identity: HSTRING,
+    names: Names,
+    /// Those the system took: it tells their ends as long as they are held.
+    shown: BTreeMap<u64, ToastNotification>,
+}
+
+impl Toasts {
+    /// Those of the program `identity`, once Windows knows it.
+    fn registered(identity: &str, name: &str) -> Result<Self, NotificationRefusal> {
+        register(identity, name).map_err(|_| NotificationRefusal::Failed)?;
+        let identity = HSTRING::from(identity);
+        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&identity)
+            .map_err(|_| NotificationRefusal::Failed)?;
+        Ok(Self {
+            notifier,
+            identity,
+            names: Names::of_this_run(),
+            shown: BTreeMap::new(),
+        })
+    }
+
+    /// What the person chose. Windows gives no answer for a program that never notified: nothing is
+    /// known then, and the first notification tells.
+    fn authorization(&self) -> NotificationAuthorization {
+        match self.notifier.Setting() {
+            Ok(NotificationSetting::Enabled) => NotificationAuthorization::Granted,
+            Ok(_) => NotificationAuthorization::Denied,
+            Err(_) => NotificationAuthorization::Unknown,
+        }
+    }
+
+    /// Hands `written` to the system; its end comes later, on a thread of the system.
+    fn show(
+        &mut self,
+        request: u64,
+        written: &str,
+        quiet: bool,
+        notifications: &Arc<NotificationShared>,
+    ) -> windows::core::Result<()> {
+        let document = XmlDocument::new()?;
+        document.LoadXml(&HSTRING::from(written))?;
+        let made = ToastNotification::CreateToastNotification(&document)?;
+        made.SetTag(&HSTRING::from(self.names.name(request)))?;
+        made.SetGroup(&HSTRING::from(GROUP))?;
+        made.SetSuppressPopup(quiet)?;
+        let end = move |notifications: &Arc<NotificationShared>, end| {
+            notifications
+                .asked
+                .answer(request, Some(end), AnswerOrigin::Person);
+        };
+        let told = Arc::clone(notifications);
+        made.Activated(&TypedEventHandler::new(move |_, pressed| {
+            let pressed: windows::core::Ref<'_, windows::core::IInspectable> = pressed;
+            let pressed = pressed.ok()?.cast::<ToastActivatedEventArgs>()?;
+            let by_action = pressed.Arguments()? == BUTTON;
+            end(&told, NotificationEnd::Activated { by_action });
+            Ok(())
+        }))?;
+        let told = Arc::clone(notifications);
+        made.Dismissed(&TypedEventHandler::new(move |_, why| {
+            let why: windows::core::Ref<'_, windows::UI::Notifications::ToastDismissedEventArgs> =
+                why;
+            // One whose time passed goes to the centre, where the person still finds it.
+            if why.ok()?.Reason()? == ToastDismissalReason::UserCanceled {
+                end(&told, NotificationEnd::Dismissed);
+            }
+            Ok(())
+        }))?;
+        let told = Arc::clone(notifications);
+        made.Failed(&TypedEventHandler::new(move |_, _| {
+            told.refuse(request, NotificationRefusal::Failed);
+            Ok(())
+        }))?;
+        self.notifier.Show(&made)?;
+        self.shown.insert(request, made);
+        Ok(())
+    }
+
+    /// Takes `request` off the screen and out of the centre. What the system refuses is gone already.
+    fn withdraw(&mut self, request: u64) {
+        if let Some(shown) = self.shown.remove(&request) {
+            let _gone = self.notifier.Hide(&shown);
+            let tag = HSTRING::from(self.names.name(request));
+            let _gone = ToastNotificationManager::History().and_then(|past| {
+                past.RemoveGroupedTagWithId(&tag, &HSTRING::from(GROUP), &self.identity)
+            });
+        }
+    }
+}

@@ -126,8 +126,9 @@ mod set {
     pub(crate) struct AlertCreateResult {
         /// The number of the request, which the other commands name.
         pub request: u64,
-        /// `system`: the system shows it; `absent`: this system shows none, and the interface shows
-        /// its own dialog for the same request.
+        /// `system`: the system shows it; `absent`: this system shows none, or not this one (under
+        /// Windows, an alert for a person alone), and the interface shows its own dialog for the same
+        /// request.
         #[reflect(trusted)]
         pub path: String,
         /// Why it is absent.
@@ -153,7 +154,7 @@ mod set {
     ) -> HandlerResult {
         let alert = args.alert()?;
         *result = ctx.with_module_state::<SystemUiState, _>(|state| {
-            let available = state.ui.available();
+            let available = state.ui.alert_available(alert.person_only);
             state
                 .ui
                 .open_alert(alert)
@@ -178,7 +179,7 @@ mod set {
             state
                 .ui
                 .checked_alert(&alert)
-                .map(|_| state.ui.available())
+                .map(|_| state.ui.alert_available(alert.person_only))
                 .map_err(CommandError)
         })??;
         Ok(planned(if shows {

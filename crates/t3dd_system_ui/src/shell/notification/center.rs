@@ -1,7 +1,6 @@
 //! The centre of notifications of macOS.
 
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use objc2::MainThreadMarker;
 use t3dd_metal_bridge::{
@@ -10,6 +9,7 @@ use t3dd_metal_bridge::{
 };
 
 use super::NotificationBridge;
+use super::names::Names;
 use crate::asked::AnswerOrigin;
 use crate::notification::{
     NotificationAuthorization, NotificationEnd, NotificationRefusal, NotificationRequest,
@@ -17,29 +17,6 @@ use crate::notification::{
 };
 use crate::settings::NotificationSettings;
 use crate::state::Shared;
-
-/// The names of the notifications of one run of the program: the centre keeps those of the runs
-/// before, whose numbers are the same.
-#[derive(Clone, Debug)]
-pub(crate) struct Names(String);
-
-impl Names {
-    /// Those of this run, by its process and the time of the clock.
-    pub(crate) fn of_this_run() -> Self {
-        let now = SystemTime::now().duration_since(UNIX_EPOCH);
-        let now = now.map_or(0, |now| now.as_nanos());
-        Self(format!("t3dd.{}.{now}.", std::process::id()))
-    }
-
-    pub(crate) fn name(&self, request: u64) -> String {
-        format!("{}{request}", self.0)
-    }
-
-    /// The request `name` names; none for one of another run.
-    pub(crate) fn request(&self, name: &str) -> Option<u64> {
-        name.strip_prefix(&self.0)?.parse().ok()
-    }
-}
 
 /// The end the act of a person gives.
 fn end_of(press: NotificationPress) -> NotificationEnd {
@@ -70,9 +47,9 @@ impl SystemCenter {
 }
 
 impl NotificationBridge for SystemCenter {
-    fn open(&mut self) -> bool {
+    fn open(&mut self) -> Result<(), NotificationRefusal> {
         let Some(main) = MainThreadMarker::new() else {
-            return false;
+            return Err(NotificationRefusal::Failed);
         };
         let (notifications, names) = (Arc::clone(&self.notifications), self.names.clone());
         let shared = Arc::clone(&self.shared);
@@ -94,7 +71,10 @@ impl NotificationBridge for SystemCenter {
                 }
             }),
         );
-        self.center.is_some()
+        match self.center {
+            Some(_) => Ok(()),
+            None => Err(NotificationRefusal::NoBundle),
+        }
     }
 
     fn read_authorization(&mut self) {

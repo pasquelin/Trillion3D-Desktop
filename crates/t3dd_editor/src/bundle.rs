@@ -11,7 +11,7 @@ use crate::labels::PROGRAM_NAME;
 const EXECUTABLE: &str = "trillion3d-editor";
 
 /// The identity of the application for the system, reverse domain.
-const IDENTIFIER: &str = "dev.trillion3d.editor";
+pub(crate) const IDENTIFIER: &str = "dev.trillion3d.editor";
 
 /// The facts the system reads from the bundle: its name, its program, its identity, its version,
 /// and that it draws at the density of the screen.

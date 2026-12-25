@@ -6,23 +6,23 @@ use std::sync::Arc;
 use muda::Menu;
 use t3dd_math::PAIR_PARTS;
 use t3dd_platform::HeaderWindow;
-use t3dd_win32_bridge::{MenuOwner, pop_up_menu};
+use t3dd_win32_bridge::{BoxOwner, pop_up_menu};
 
-use super::door::MenuDoor;
 use super::line::MenusBridge;
 use super::made::{made, next_click};
 use crate::menu::{MenuFrom, MenuRow, MenuRows};
+use crate::shell::door::ModalDoor;
 
 /// The menus of Windows.
 pub(crate) struct Win32Menus {
-    door: Arc<MenuDoor>,
+    door: Arc<ModalDoor>,
     /// The menu opened last, kept until its choice is named.
     open: Option<Menu>,
 }
 
 impl Win32Menus {
     /// Those `door` closes.
-    pub(crate) fn new(door: Arc<MenuDoor>) -> Self {
+    pub(crate) fn new(door: Arc<ModalDoor>) -> Self {
         Self { door, open: None }
     }
 }
@@ -42,7 +42,7 @@ impl MenusBridge for Win32Menus {
         let Some(handle) = window.handle() else {
             return false;
         };
-        let Some(owner) = MenuOwner::of(&handle) else {
+        let Some(owner) = BoxOwner::of(&handle) else {
             return false;
         };
         let Ok((menu, _)) = made(MenuFrom::Context(request), rows) else {

@@ -97,7 +97,8 @@ mod set {
         pub context_menu_held_ms: u64,
         /// The rows chosen that nobody read in time, gone past `system_ui.menu.choices_max`.
         pub menu_choices_lost: u64,
-        /// The way an alert takes: `system`, or `absent` where the interface shows its own dialog.
+        /// The way an alert takes: `system`, or `absent` where the interface shows its own dialog, as it
+        /// always does under Windows for one a person alone may answer.
         #[reflect(trusted)]
         pub alert: String,
         /// The alerts that wait for an answer.
@@ -194,7 +195,7 @@ mod set {
                 context_menu: path_name(state.ui.context_menu_available()).to_owned(),
                 context_menu_held_ms: state.ui.menus.held_ms(),
                 menu_choices_lost: state.ui.menus.choices_lost(),
-                alert: path.to_owned(),
+                alert: path_name(state.ui.alert_available(false)).to_owned(),
                 alerts_waiting: state.ui.alerts.waiting(),
                 file_dialog: file_dialog_path(available).to_owned(),
                 file_dialogs_waiting: state.ui.file_dialogs.waiting(),

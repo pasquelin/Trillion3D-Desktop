@@ -31,7 +31,7 @@ mod set {
     #[reflect(name = "system_ui.notification_create_args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct NotificationCreateArgs {
-        /// `info` (the default), `warning` or `error`. macOS shows the three alike.
+        /// `info` (the default), `warning` or `error`. The system shows the three alike.
         #[reflect(length(1..=NAME_MAX_BYTES))]
         pub level: Option<String>,
         /// What happened, in a few words.
@@ -249,7 +249,8 @@ mod set {
         result: &mut NotificationWaitResult,
         ctx: &mut JobCtx<'_>,
     ) -> Result<JobStep, CommandError> {
-        let step = WaitJob::<AskedShared<NotificationRequest>>::step(ctx, args.request, args.timeout_ms);
+        let step =
+            WaitJob::<AskedShared<NotificationRequest>>::step(ctx, args.request, args.timeout_ms);
         let state = match step {
             WaitStep::Again => return Ok(JobStep::Continue),
             WaitStep::Over(state) => state,
@@ -342,8 +343,9 @@ mod set {
         pub hint: Option<String>,
         /// Whether this system is served.
         pub served: bool,
-        /// The identifier of the bundle the program runs from, which macOS asks for; absent when it
-        /// runs bare, as in development.
+        /// The identity the system knows the program by: under macOS, that of the bundle it runs from,
+        /// absent when it runs bare, as in development; under Windows, `system_ui.app_id`,
+        /// registered at the first notification.
         pub bundle: Option<String>,
         /// What the person said, as last read: `granted`, `denied`, `not_asked`, or `unknown` until the
         /// system answers. This call has it read again: call once more for the fresh one.
@@ -365,8 +367,8 @@ mod set {
                 path: notification_path(refusal).to_owned(),
                 reason,
                 hint,
-                served: state.ui.available(),
-                bundle: state.ui.notifications.bundle.clone(),
+                served: state.ui.notifications_available(),
+                bundle: state.ui.notifications.identity.clone(),
                 authorization: authorization.name().to_owned(),
             }
         })

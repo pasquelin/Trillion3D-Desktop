@@ -23,7 +23,7 @@ use crate::notification::{NotificationEnd, NotificationShared};
 use crate::popup::{PopupShared, PopupTold};
 use crate::settings::{
     ButtonsSettings, FullScreenSettings, HeaderSettings, MenuSettings, NotificationSettings,
-    OsDialogSettings, PopupSettings, Values,
+    OsDialogSettings, PopupSettings, SystemUiSettings, Values,
 };
 use crate::state::{Shared, SystemUi};
 
@@ -69,13 +69,48 @@ pub static MODULE: SystemUiModule = SystemUiModule::new(|_| {});
 #[derive(Debug)]
 pub struct SystemUiModule {
     given: fn(&SystemUi),
+    program: Program,
 }
+
+/// What Windows knows a program by when its settings say nothing: its identity, then its name; none
+/// for those made of the name of its file.
+type Program = Option<(&'static str, &'static str)>;
 
 impl SystemUiModule {
     /// The module, whose service is handed to `given` at each start too: for a program whose
     /// interface draws outside of the world, where [`system_ui`] is not read.
     pub const fn new(given: fn(&SystemUi)) -> Self {
-        Self { given }
+        Self {
+            given,
+            program: None,
+        }
+    }
+
+    /// The same for a program Windows knows by the identity `app_id` and the name `app_name`, unless
+    /// the settings of the same names say others.
+    #[must_use]
+    pub const fn known_as(self, app_id: &'static str, app_name: &'static str) -> Self {
+        Self {
+            program: Some((app_id, app_name)),
+            ..self
+        }
+    }
+}
+
+impl SystemUiModule {
+    /// `chosen`, what it leaves empty given by the program.
+    pub(crate) fn known(&self, mut chosen: SystemUiSettings) -> SystemUiSettings {
+        if let Some((app_id, app_name)) = self.program {
+            for (value, own) in [
+                (&mut chosen.app_id, app_id),
+                (&mut chosen.app_name, app_name),
+            ] {
+                if value.is_empty() {
+                    own.clone_into(value);
+                }
+            }
+        }
+        chosen
     }
 }
 
@@ -90,6 +125,7 @@ impl ModuleDefinition for SystemUiModule {
             OsDialogSettings::DECL,
             NotificationSettings::DECL,
             PopupSettings::DECL,
+            SystemUiSettings::DECL,
         ] {
             declared.settings(set);
         }
@@ -120,6 +156,7 @@ impl ModuleDefinition for SystemUiModule {
                 os_dialog: context.settings_or_default(OsDialogSettings::DECL),
                 notification: context.settings_or_default(NotificationSettings::DECL),
                 popup: context.settings_or_default(PopupSettings::DECL),
+                system: self.known(context.settings_or_default(SystemUiSettings::DECL)),
             },
             events: Events {
                 buttons_changed: context.emitter(crate::commands::BUTTONS_CHANGED.name)?,
@@ -147,7 +184,7 @@ impl ModuleDefinition for SystemUiModule {
                 box_opened: context.emitter(crate::popup_commands::BOX_OPENED.name)?,
             },
             facts: context.facts_out().clone(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             opener: context.opener().clone(),
         }))
     }
@@ -165,8 +202,8 @@ struct Prepared {
     notifications: NotificationEvents,
     popups: PopupEvents,
     facts: FactOutbox,
-    /// What starts the thread that follows the desktop.
-    #[cfg(target_os = "linux")]
+    /// What starts the thread that follows the desktop, and those that wait for the system.
+    #[cfg(any(target_os = "linux", windows))]
     opener: t3dd_module::ModuleOpener,
 }
 
@@ -178,12 +215,12 @@ struct NotificationEvents {
 }
 
 impl NotificationEvents {
-    /// The notifications of a program that runs from `bundle`, whose ends these events tell.
-    fn shared(self, bundle: Option<String>, client: &WindowClient) -> NotificationShared {
+    /// The notifications of the program `identity`, whose ends these events tell.
+    fn shared(self, identity: Option<String>, client: &WindowClient) -> NotificationShared {
         let (ended, told) = (client.clone(), client.clone());
         let refused = self.refused.clone();
         NotificationShared::new(
-            bundle,
+            identity,
             Box::new(move |request, (end, origin)| {
                 match end {
                     NotificationEnd::Activated { by_action } => {
@@ -322,7 +359,7 @@ impl PreparedModule for Prepared {
         #[cfg(not(windows))]
         let close_menu = menu_closer();
         #[cfg(windows)]
-        let door = Arc::new(crate::shell::menu::door::MenuDoor::default());
+        let door = Arc::new(crate::shell::door::ModalDoor::default());
         #[cfg(windows)]
         let close_menu: MenuCloser = {
             let door = Arc::clone(&door);
@@ -334,6 +371,7 @@ impl PreparedModule for Prepared {
             Box::new(move |told| menu_events.tell(told)),
             close_menu,
         ));
+        let identity = identity(&self.values.system);
         let shared = Arc::new(Shared::new(client.slots(), self.values));
         let (answered, loop_client) = (self.alert_answered, client.clone());
         let alerts = Arc::new(AlertShared::new(Box::new(move |request, answer| {
@@ -353,7 +391,7 @@ impl PreparedModule for Prepared {
             }
             loop_client.wake_loop();
         })));
-        let notifications = Arc::new(self.notifications.shared(bundle_identifier(), &client));
+        let notifications = Arc::new(self.notifications.shared(identity, &client));
         let events = self.popups;
         let loop_client = client.clone();
         let popups = Arc::new(PopupShared::new(Box::new(move |told| {
@@ -378,7 +416,7 @@ impl PreparedModule for Prepared {
         #[cfg(target_os = "linux")]
         serve(&client, &ui, self.events, self.facts, self.opener)?;
         #[cfg(windows)]
-        serve(&client, &ui, self.events, self.facts, door)?;
+        serve(&client, &ui, self.events, self.facts, door, self.opener)?;
         #[cfg(not(any(target_os = "linux", windows)))]
         serve(&client, &ui, self.events, self.facts)?;
         (self.given)(&ui);
@@ -394,16 +432,31 @@ impl PreparedModule for Prepared {
     }
 }
 
-/// The identifier of the bundle the program runs from; none where the system has no bundle.
-fn bundle_identifier() -> Option<String> {
-    #[cfg(target_os = "macos")]
-    {
-        t3dd_metal_bridge::application_bundle()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        None
-    }
+/// The identity the system knows the program by: that of the bundle it runs from.
+#[cfg(target_os = "macos")]
+fn identity(_settings: &SystemUiSettings) -> Option<String> {
+    t3dd_metal_bridge::application_bundle()
+}
+
+/// The identity the system knows the program by: the one chosen, else that of its file.
+#[cfg(windows)]
+fn identity(settings: &SystemUiSettings) -> Option<String> {
+    crate::shell::notification::toast::identity(&settings.app_id, &program_file())
+}
+
+/// No system there knows a program by an identity of ours yet.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn identity(_settings: &SystemUiSettings) -> Option<String> {
+    None
+}
+
+/// The name of the file of the program, without its end; empty when the system does not say it.
+#[cfg(windows)]
+fn program_file() -> String {
+    let file = std::env::current_exe().unwrap_or_default();
+    file.file_stem()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// Hands the loop the line of the headers, of the alerts, of the boxes of files, of the
@@ -477,26 +530,57 @@ fn serve(
         .map_err(|error| error.0)
 }
 
-/// Hands the loop the line of the menu of the right click; nothing else is served: a window
-/// that asks `header: own` is refused by its name.
+/// Hands the loop the line of the alerts, of the notifications and of the menu of the right click;
+/// nothing else is served: a window that asks `header: own` is refused by its name.
 #[cfg(windows)]
 fn serve(
     client: &WindowClient,
     ui: &SystemUi,
     _events: Events,
     facts: FactOutbox,
-    door: Arc<crate::shell::menu::door::MenuDoor>,
+    door: Arc<crate::shell::door::ModalDoor>,
+    opener: t3dd_module::ModuleOpener,
 ) -> Result<(), EngineError> {
+    use crate::shell::alert::win32::Win32Alerts;
     use crate::shell::line::SystemLine;
     use crate::shell::menu::{line::MenusLine, win32::Win32Menus};
+    use crate::shell::notification::{NotificationsLine, win32::Win32Center};
+    use crate::shell::sheet::SheetsLine;
 
     let (shared, menus) = (Arc::clone(&ui.shared), Arc::clone(&ui.menus));
+    let (alerts, notifications) = (Arc::clone(&ui.alerts), Arc::clone(&ui.notifications));
+    let windows = client.clone();
+    let system = shared.values.load().system.clone();
+    let name = if system.app_name.is_empty() {
+        program_file()
+    } else {
+        system.app_name
+    };
+    let class = system.os_dialog_class;
     client
         .serve_line_without_headers(Box::new(move || {
+            let boxes = Win32Alerts::new(opener.clone(), class, &name);
+            let alerts = SheetsLine::new(alerts, Arc::clone(&shared), Box::new(boxes));
+            let in_front = move || {
+                let mut views = Vec::new();
+                // One the loop is writing is not counted: the notification then shows.
+                let _busy = windows.windows(&mut views);
+                views.iter().any(|window| window.focused)
+            };
+            let center = Win32Center::new(
+                Arc::clone(&notifications),
+                opener,
+                class,
+                name,
+                Box::new(in_front),
+            );
+            let notifications =
+                NotificationsLine::new(notifications, Arc::clone(&shared), Box::new(center));
             let menus = MenusLine::new(menus, shared, Box::new(Win32Menus::new(door)));
             Box::new(SystemLine {
                 header: None,
-                parts: vec![Box::new(menus)],
+                // The menus last: one that opens holds the main thread.
+                parts: vec![Box::new(alerts), Box::new(notifications), Box::new(menus)],
             })
         }))
         .map_err(|error| error.0)?;
@@ -620,6 +704,8 @@ impl RunningModule for Running {
             next.notification = notification.clone();
         } else if let Some(popup) = value_as::<PopupSettings>(values) {
             next.popup = popup.clone();
+        } else if let Some(system) = value_as::<SystemUiSettings>(values) {
+            next.system = system.clone();
         }
         self.shared.values.store(Arc::new(next));
         self.popups.note_changed();

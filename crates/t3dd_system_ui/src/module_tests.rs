@@ -808,3 +808,15 @@ fn a_surface_answers_on_every_system() {
         ui.popups.state().pool.len() == kept
     });
 }
+
+/// Windows shows the name of the program on its notifications: the one its settings say, else its own.
+#[test]
+fn a_program_gives_itself_the_identity_its_settings_leave_empty() {
+    let module = crate::SystemUiModule::new(|_| {}).known_as("a.b", "The program");
+    let chosen = crate::SystemUiSettings {
+        app_name: "Chosen".to_owned(),
+        ..crate::SystemUiSettings::default()
+    };
+    let known = module.known(chosen);
+    assert_eq!((&*known.app_id, &*known.app_name), ("a.b", "Chosen"));
+}

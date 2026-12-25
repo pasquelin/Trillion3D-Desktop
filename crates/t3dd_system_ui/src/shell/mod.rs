@@ -1,9 +1,11 @@
 //! What the module does with the windows of the system, on the main thread.
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) mod alert;
 #[cfg(target_os = "macos")]
 pub(crate) mod appkit;
+#[cfg(any(windows, test))]
+pub(crate) mod door;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod file_dialog;
 #[cfg(any(target_os = "macos", test))]
@@ -11,11 +13,11 @@ pub(crate) mod header;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) mod line;
 pub(crate) mod menu;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) mod notification;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod popup;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) mod sheet;
 
 use t3dd_base::Nanos;

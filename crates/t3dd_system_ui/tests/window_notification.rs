@@ -1,0 +1,176 @@
+//! The notifications of Windows, handed to the system by the module and read back in its centre, without
+//! the harness: the loop of the windows lives on the main thread
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md`).
+//!
+//! **Run only when asked**: it shows two notifications, and takes them away. To run it, on a Windows
+//! with a screen:
+//!
+//! ```text
+//! T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test window_notification
+//! ```
+
+/// The `main` of a program of one test of a window, shared by such programs.
+#[macro_use]
+#[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
+mod one_test_on_main;
+
+#[cfg(all(debug_assertions, windows))]
+#[path = "common/hosted.rs"]
+mod hosted;
+
+#[cfg(all(debug_assertions, windows))]
+#[path = "common/powershell.rs"]
+mod powershell;
+
+/// The name of the one test of the binary.
+const NAME: &str = "window_notification";
+
+#[cfg(all(debug_assertions, windows))]
+mod real_centre {
+    use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+    use t3dd_base::{HostKind, HostSet};
+    use t3dd_module::PresentModule;
+    use t3dd_platform::test_support::outcome::Ran;
+    use t3dd_platform::test_support::{WINDOW_LOOP_NOT_ASKED, window_loop_tests_asked};
+    use t3dd_platform::winit_backend::WinitBackend;
+    use t3dd_platform::{WindowClient, WindowHeader};
+    use t3dd_system_ui::{
+        AnswerOrigin, NotificationAnswer, NotificationEnd, NotificationRequest, NotificationState,
+        SystemUi, system_ui,
+    };
+
+    use crate::hosted::{Hosted, args, client, run_loop};
+    use crate::powershell::powershell;
+
+    static SYSTEM_UI: PresentModule = PresentModule::new(
+        t3dd_system_ui::MODULE_NAME,
+        &[],
+        HostSet::of(&[HostKind::Game]),
+        &t3dd_system_ui::MODULE,
+    );
+
+    /// The name of this program, which its identity ends with and its notifications show.
+    fn program() -> Result<String, String> {
+        let file = std::env::current_exe().map_err(|error| error.to_string())?;
+        let name = file.file_stem().ok_or("the program has a name")?;
+        Ok(name.to_string_lossy().into_owned())
+    }
+
+    /// The titles of the notifications of `program` in the centre of Windows, the newest first.
+    fn in_the_centre(program: &str) -> Result<String, String> {
+        powershell(&format!(
+            "$centre = [Windows.UI.Notifications.ToastNotificationManager, \
+             Windows.UI.Notifications, ContentType = WindowsRuntime]; \
+             ($centre::History.GetHistory('Trillion3D.{program}') | ForEach-Object {{ \
+             $_.Content.GetElementsByTagName('text').Item(0).InnerText }}) -join ','"
+        ))
+    }
+
+    fn notify(ui: &SystemUi, title: &str, replaces: Option<u64>) -> Result<u64, String> {
+        let notification = NotificationRequest {
+            title: title.to_owned(),
+            body: "The test of the notifications takes it away.".to_owned(),
+            action: Some("Show".to_owned()),
+            replaces,
+            ..NotificationRequest::default()
+        };
+        let request = match ui.notify(notification) {
+            Ok(NotificationAnswer::Asked(request)) => request,
+            other => return Err(format!("{title}: {other:?}")),
+        };
+        let state = || ui.notification(request);
+        let over = |state| {
+            !matches!(
+                state,
+                Some(NotificationState::Asked | NotificationState::Allowed)
+            )
+        };
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || over(state()));
+        if state() != Some(NotificationState::Shown) {
+            return Err(format!("{title}: {:?}", state()));
+        }
+        Ok(request)
+    }
+
+    /// Waits until the centre holds `wanted` alone.
+    fn holds(program: &str, wanted: &str) -> Result<(), String> {
+        let mut last = Ok(String::new());
+        let found = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            last = in_the_centre(program);
+            last.as_deref() == Ok(wanted)
+        });
+        eprintln!("the centre: {last:?}");
+        found
+            .then_some(())
+            .ok_or_else(|| format!("the centre holds {last:?} instead of {wanted:?}"))
+    }
+
+    fn lead(hosted: &mut Hosted, ui: &SystemUi, program: &str) -> Result<(), String> {
+        // The program is in front, where a notification shows all the same; the headers are not served
+        // yet, which refuses nothing here.
+        let window = hosted.window(WindowHeader::System);
+        let row = ",\"top_pt\":8.0,\"height_pt\":24.0,\"left_pt\":12.0";
+        let placed = hosted.call("system_ui.buttons.set", &args(window, row));
+        if !placed.contains("system_ui.unavailable") {
+            return Err(format!("the buttons of a window: {placed}"));
+        }
+        let first = notify(ui, "The import is done", None)?;
+        eprintln!("{}", hosted.call("system_ui.notification.status", "{}"));
+        let name = powershell(&format!(
+            "(Get-ItemProperty 'HKCU:\\Software\\Classes\\AppUserModelId\\Trillion3D.{program}').DisplayName"
+        ))?;
+        if name != program {
+            return Err(format!("registered under the name {name:?}"));
+        }
+        holds(program, "The import is done")?;
+
+        // The new one takes the place of the other, whose end is told.
+        let second = notify(ui, "A & B <are> \"done\"", Some(first))?;
+        holds(program, "A & B <are> \"done\"")?;
+        let gone = NotificationState::Ended(NotificationEnd::Dismissed, AnswerOrigin::Command);
+        if ui.notification(first) != Some(gone) {
+            return Err(format!("the one replaced: {:?}", ui.notification(first)));
+        }
+
+        hosted.call(
+            "system_ui.notification.destroy",
+            &format!("{{\"request\":\"{second}\"}}"),
+        );
+        if ui.notification(second) != Some(gone) {
+            return Err(format!("the one closed: {:?}", ui.notification(second)));
+        }
+        holds(program, "")
+    }
+
+    fn drive(client: WindowClient) -> Result<(), String> {
+        let mut hosted = Hosted::new(&SYSTEM_UI, client);
+        let ui = system_ui(&hosted.world).ok_or("the module runs")?;
+        let program = program()?;
+        let led = lead(&mut hosted, &ui, &program);
+        eprintln!("{}", hosted.call("system_ui.notification.status", "{}"));
+        // The registry of the machine keeps nothing of the test.
+        let cleaned = powershell(&format!(
+            "Remove-Item 'HKCU:\\Software\\Classes\\AppUserModelId\\Trillion3D.{program}'"
+        ));
+        led.and(cleaned.map(drop))
+    }
+
+    pub(crate) fn run() -> Ran {
+        if !window_loop_tests_asked() {
+            return Ok(Some(WINDOW_LOOP_NOT_ASKED));
+        }
+        let backend = WinitBackend::new()
+            .map_err(|refused| format!("the loop of winit is refused: {refused}"))?;
+        let client = client();
+        let driven = client.clone();
+        // `Hosted` asks the loop to leave as it drops, a panic included.
+        let driver = std::thread::spawn(move || drive(driven));
+        run_loop(&client, Box::new(backend));
+        driver
+            .join()
+            .unwrap_or_else(|_| Err("the driver panicked".to_owned()))
+            .map(|()| None)
+    }
+}
+
+one_test_on_main!(NAME, all(debug_assertions, windows), real_centre::run);

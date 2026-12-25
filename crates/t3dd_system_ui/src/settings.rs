@@ -1,12 +1,16 @@
 //! The settings of the module `system_ui`: `system_ui.buttons.*`, `system_ui.header.*`,
 //! `system_ui.full_screen.*`, `system_ui.menu.*`, `system_ui.os_dialog.*`,
-//! `system_ui.notification.*` and `system_ui.popup.*`.
+//! `system_ui.notification.*`, `system_ui.popup.*`, `system_ui.app_id`, `system_ui.app_name`
+//! and `system_ui.os_dialog_class`.
 
 use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingChoice, Settings};
+use t3dd_tasks::DedicatedClass;
 
 /// Fixed (structure): the longest text of the buttons of a window: more than every name, twice.
 const LAYOUT_BYTES_MOST: u32 = 64;
+/// Fixed (format): the longest identity of a program for Windows, and the longest name we give it.
+const IDENTITY_BYTES_MOST: u32 = 128;
 
 /// How the buttons of the system follow the header (`system_ui.buttons.*`).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
@@ -383,6 +387,47 @@ pub struct OsDialogSettings {
     pub look_every_ms: u64,
 }
 
+/// What the system knows the program by, where no bundle says it, and the threads that wait for the
+/// system (`system_ui.app_id`, `system_ui.app_name`, `system_ui.os_dialog_class`).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "system_ui.settings",
+    version = 1,
+    default,
+    editor(title = "The program and the system", category = "general")
+)]
+#[settings(domain = "system_ui", group = none)]
+pub struct SystemUiSettings {
+    /// The identity Windows knows the program by, that of its notifications: letters, digits, dots,
+    /// dashes and low lines. Empty, it is the one the program gives itself, else one made of the name
+    /// of its file. macOS reads it from the bundle.
+    #[reflect(length(0..=IDENTITY_BYTES_MOST), editor(title = "Identity of the program", category = "general"))]
+    #[setting(default = String::new(), machine = none,
+              origin = "reasoning: one identity for a program, not for each project it opens (011-presentation 14.8)",
+              scope = global, sources = "user, session", writer = player,
+              takes_effect = reload(module, reason = "the program is registered once, at its first notification"))]
+    pub app_id: String,
+
+    /// The name of the program in the title of its alerts and on its notifications, under Windows.
+    /// Empty, it is the one the program gives itself, else the name of its file. macOS reads it from
+    /// the bundle.
+    #[reflect(length(0..=IDENTITY_BYTES_MOST), editor(title = "Name of the program", category = "general"))]
+    #[setting(default = String::new(), machine = none,
+              origin = "reasoning: the name of the file is the one name every program has",
+              scope = global, sources = "user, session", writer = player,
+              takes_effect = reload(module, reason = "the program is registered once, at its first notification"))]
+    pub app_name: String,
+
+    /// The class of the thread that holds an alert of the system, and of the one that hands it the
+    /// notifications, where the call of the system waits: under Windows.
+    #[reflect(editor(title = "Class of the threads of the boxes", category = "general"))]
+    #[setting(default = DedicatedClass::Economy, machine = none,
+              origin = "reasoning: the thread only waits for the person (011-presentation 14.8)",
+              scope = global, sources = "user, session", writer = player,
+              takes_effect = reload(module, reason = "the threads take their class from the start of the module"))]
+    pub os_dialog_class: DedicatedClass,
+}
+
 /// The notifications of the system (`system_ui.notification.*`).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(
@@ -514,4 +559,5 @@ pub(crate) struct Values {
     pub(crate) os_dialog: OsDialogSettings,
     pub(crate) notification: NotificationSettings,
     pub(crate) popup: PopupSettings,
+    pub(crate) system: SystemUiSettings,
 }

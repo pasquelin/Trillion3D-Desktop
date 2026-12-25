@@ -223,6 +223,7 @@ carried system_ui.menu_settings
 carried system_ui.notification_settings
 carried system_ui.os_dialog_settings
 carried system_ui.popup_settings
+carried system_ui.settings
 carried task.background_settings
 carried task.dedicated_class_settings
 carried task.dedicated_stack_settings

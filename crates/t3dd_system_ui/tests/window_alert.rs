@@ -13,15 +13,20 @@
 #[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
 mod one_test_on_main;
 
-#[cfg(all(debug_assertions, target_os = "macos"))]
+#[cfg(all(debug_assertions, any(target_os = "macos", windows)))]
 #[path = "common/hosted.rs"]
 mod hosted;
+
+#[cfg(all(debug_assertions, windows))]
+#[path = "common/powershell.rs"]
+mod powershell;
 
 /// The name of the one test of the binary.
 const NAME: &str = "window_alert";
 
+/// The alert of macOS, read and answered on the main thread.
 #[cfg(all(debug_assertions, target_os = "macos"))]
-mod apple {
+mod hand {
     use std::sync::mpsc;
 
     use dispatch2::DispatchQueue;
@@ -29,36 +34,13 @@ mod apple {
     use objc2::rc::Retained;
     use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSWindow};
     use objc2_foundation::{NSPoint, NSString};
-    use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
-    use t3dd_base::{HostKind, HostSet};
-    use t3dd_module::PresentModule;
-    use t3dd_platform::test_support::outcome::Ran;
-    use t3dd_platform::test_support::{WINDOW_LOOP_NOT_ASKED, window_loop_tests_asked};
-    use t3dd_platform::winit_backend::WinitBackend;
-    use t3dd_platform::{WindowClient, WindowHeader, WindowId};
-    use t3dd_system_ui::{
-        AlertAnswer, AlertButton, AlertOrigin, AlertRequest, AlertRole, AlertState, SystemUi,
-        system_ui,
-    };
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
-    use crate::hosted::{Hosted, args, client, run_loop};
-
-    static SYSTEM_UI: PresentModule = PresentModule::new(
-        t3dd_system_ui::MODULE_NAME,
-        &[],
-        HostSet::of(&[HostKind::Game]),
-        &t3dd_system_ui::MODULE,
-    );
+    use crate::real_window::until;
 
     /// Fixed (format): the keys pressed: what they type, and their place on the keyboard.
-    const ENTER: (&str, u16) = ("\r", 36);
-    const ESCAPE: (&str, u16) = ("\u{1b}", 53);
-
-    fn until(what: &str, mut done: impl FnMut() -> bool) -> Result<(), String> {
-        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || done())
-            .then_some(())
-            .ok_or_else(|| what.to_owned())
-    }
+    pub(crate) const ENTER: (&str, u16) = ("\r", 36);
+    pub(crate) const ESCAPE: (&str, u16) = ("\u{1b}", 53);
 
     /// What `act` gives on the main thread, whose loop an alert never holds.
     fn on_main<T: Send + 'static>(
@@ -85,7 +67,7 @@ mod apple {
     }
 
     /// Presses a key in the alert on the screen, which hands it to its buttons.
-    fn press((typed, place): (&'static str, u16)) -> Result<(), String> {
+    pub(crate) fn press((typed, place): (&'static str, u16)) -> Result<(), String> {
         // Only the window in front takes a key: the alert is put there, as by a click on it.
         until(
             &format!("a button of the alert takes the key {place}"),
@@ -114,6 +96,98 @@ mod apple {
         )
     }
 
+    /// Whether an alert is on the screen.
+    pub(crate) fn on_screen() -> Result<bool, String> {
+        on_main(|main| sheet(main).is_some())
+    }
+}
+
+/// The alert of Windows, found by the title of its bar and answered by the keys of a person.
+#[cfg(all(debug_assertions, windows))]
+mod hand {
+    use crate::powershell::powershell;
+
+    /// Fixed (format): the keys pressed, as Windows PowerShell names them.
+    pub(crate) const ENTER: &str = "~";
+    pub(crate) const ESCAPE: &str = "{ESC}";
+
+    /// The title of an alert: the name of this program, which chose none.
+    fn title() -> Result<String, String> {
+        let file = std::env::current_exe().map_err(|error| error.to_string())?;
+        let name = file.file_stem().ok_or("the program has a name")?;
+        Ok(name.to_string_lossy().into_owned())
+    }
+
+    /// Presses keys in the alert on the screen, once it is in front.
+    pub(crate) fn press(keys: &str) -> Result<(), String> {
+        powershell(&format!(
+            "$shell = New-Object -ComObject WScript.Shell; \
+             foreach ($try in 1..50) {{ if ($shell.AppActivate('{}')) {{ \
+             Start-Sleep -Milliseconds 200; $shell.SendKeys('{keys}'); exit 0 }}; \
+             Start-Sleep -Milliseconds 100 }}; exit 1",
+            title()?
+        ))
+        .map(drop)
+    }
+
+    /// What `question` gives, `Next` finding the window after another by its title.
+    fn asked(question: &str) -> Result<String, String> {
+        powershell(&format!(
+            "Add-Type -Namespace Test -Name User32 -MemberDefinition '\
+             [DllImport(\"user32.dll\", CharSet = CharSet.Unicode)] public static extern \
+             IntPtr FindWindowEx(IntPtr parent, IntPtr after, string kind, string title); \
+             [DllImport(\"user32.dll\")] \
+             public static extern bool IsWindowEnabled(IntPtr window);'; \
+             function Next($after, $title) {{ \
+             [Test.User32]::FindWindowEx(0, $after, [NullString]::Value, $title) }}; {question}"
+        ))
+    }
+
+    /// Whether an alert is on the screen.
+    pub(crate) fn on_screen() -> Result<bool, String> {
+        Ok(asked(&format!("(Next 0 '{}') -ne 0", title()?))? == "True")
+    }
+
+    /// How many windows of the test take neither the mouse nor the keys.
+    pub(crate) fn windows_held() -> Result<String, String> {
+        asked(
+            "$held = 0; $window = Next 0 'header'; while ($window -ne 0) { \
+             if (-not [Test.User32]::IsWindowEnabled($window)) { $held += 1 }; \
+             $window = Next $window 'header' }; $held",
+        )
+    }
+}
+
+#[cfg(all(debug_assertions, any(target_os = "macos", windows)))]
+mod real_window {
+    use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+    use t3dd_base::{HostKind, HostSet};
+    use t3dd_module::PresentModule;
+    use t3dd_platform::test_support::outcome::Ran;
+    use t3dd_platform::test_support::{WINDOW_LOOP_NOT_ASKED, window_loop_tests_asked};
+    use t3dd_platform::winit_backend::WinitBackend;
+    use t3dd_platform::{WindowClient, WindowHeader, WindowId};
+    use t3dd_system_ui::{
+        AlertAnswer, AlertButton, AlertOrigin, AlertRequest, AlertRole, AlertState, SystemUi,
+        system_ui,
+    };
+
+    use crate::hand::{ENTER, ESCAPE, on_screen, press};
+    use crate::hosted::{Hosted, args, client, run_loop};
+
+    static SYSTEM_UI: PresentModule = PresentModule::new(
+        t3dd_system_ui::MODULE_NAME,
+        &[],
+        HostSet::of(&[HostKind::Game]),
+        &t3dd_system_ui::MODULE,
+    );
+
+    pub(crate) fn until(what: &str, mut done: impl FnMut() -> bool) -> Result<(), String> {
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || done())
+            .then_some(())
+            .ok_or_else(|| what.to_owned())
+    }
+
     fn button(words: &str, role: AlertRole) -> AlertButton {
         AlertButton {
             words: words.to_owned(),
@@ -122,7 +196,7 @@ mod apple {
         }
     }
 
-    /// « Supprimer / Annuler » over `parent`, for a person only.
+    /// « Supprimer / Annuler » over `parent`; for a person only where the system shows such an alert.
     fn delete(parent: WindowId) -> AlertRequest {
         AlertRequest {
             parent: Some(parent),
@@ -132,7 +206,7 @@ mod apple {
                 button("Supprimer", AlertRole::Destructive),
                 button("Annuler", AlertRole::Cancel),
             ],
-            person_only: true,
+            person_only: cfg!(target_os = "macos"),
             ..AlertRequest::default()
         }
     }
@@ -158,9 +232,7 @@ mod apple {
         if answer() != Some(AlertAnswer { button, origin }) {
             return Err(format!("{what}: {:?}", answer()));
         }
-        until("the alert leaves the screen", || {
-            on_main(|main| sheet(main).is_none()) == Ok(true)
-        })?;
+        until("the alert leaves the screen", || on_screen() == Ok(false))?;
         eprintln!("{what}: button {button}, {}", origin.name());
         Ok(())
     }
@@ -173,10 +245,16 @@ mod apple {
         // Enter keeps the work; the loop opens another window and answers for it meanwhile, which a
         // box that holds the main thread would not let it do.
         let request = shown(&ui, delete(window))?;
-        let other = hosted.window(WindowHeader::Own);
+        // Windows serves the alerts, not the headers yet: it answers by a refusal, as soon.
+        let served = cfg!(target_os = "macos");
+        let other = hosted.window(if served {
+            WindowHeader::Own
+        } else {
+            WindowHeader::System
+        });
         let row = ",\"top_pt\":8.0,\"height_pt\":24.0,\"left_pt\":12.0";
         let placed = hosted.call("system_ui.buttons.set", &args(other, row));
-        if placed.contains("\"failed\"") {
+        if placed.contains("\"failed\"") == served {
             return Err(format!("the buttons of the other window: {placed}"));
         }
         if ui.alert(request) != Some(AlertState::Open) {
@@ -215,6 +293,9 @@ mod apple {
             (1, AlertOrigin::Command),
         )?;
 
+        #[cfg(windows)]
+        windows_alone(&mut hosted, &ui, window)?;
+
         for closing in [window, other] {
             let request = shown(&ui, delete(closing))?;
             client
@@ -226,6 +307,68 @@ mod apple {
         }
         eprintln!("{}", hosted.call("system_ui.status", "{}"));
         Ok(())
+    }
+
+    /// Fixed (test): how many alerts are closed at the very moment they open.
+    #[cfg(windows)]
+    const CLOSED_AT_ONCE: u32 = 20;
+
+    /// The buttons of the system, wherever the request puts the one that gives up; those of an alert for
+    /// a person alone would not say enough; and an alert closed as it opens.
+    #[cfg(windows)]
+    fn windows_alone(hosted: &mut Hosted, ui: &SystemUi, window: WindowId) -> Result<(), String> {
+        let save = || AlertRequest {
+            parent: Some(window),
+            title: "Save the level?".to_owned(),
+            buttons: vec![
+                button("Cancel", AlertRole::Cancel),
+                button("Save", AlertRole::Action),
+                button("Do not save", AlertRole::Destructive),
+            ],
+            ..AlertRequest::default()
+        };
+        // Cancel has the keys first: the next one is Yes, the one before is No.
+        for (what, keys, place) in [
+            ("Cancel, by Enter", ENTER, 0),
+            ("Yes", "{TAB}~", 1),
+            ("No", "+{TAB}~", 2),
+        ] {
+            let request = shown(ui, save())?;
+            press(keys)?;
+            check(ui, what, request, (place, AlertOrigin::Person))?;
+        }
+
+        let alone = AlertRequest {
+            person_only: true,
+            ..save()
+        };
+        let request = ui.open_alert(alone).map_err(|error| format!("{error:?}"))?;
+        if ui.alert(request) != Some(AlertState::Absent) {
+            return Err(format!("for a person alone: {:?}", ui.alert(request)));
+        }
+        ui.close_alert(request)
+            .map_err(|error| format!("{error:?}"))?;
+
+        for _ in 0..CLOSED_AT_ONCE {
+            let request = shown(ui, save())?;
+            hosted.call(
+                "system_ui.alert.destroy",
+                &format!("{{\"request\":\"{request}\"}}"),
+            );
+        }
+        // The one that closes gives the window back: were the next one open already, it would lose it.
+        let request = shown(ui, save())?;
+        until("the last alert shows", || on_screen() == Ok(true))?;
+        let held = crate::hand::windows_held()?;
+        if held != "1" {
+            return Err(format!("under the alert, {held} windows are held"));
+        }
+        press(ESCAPE)?;
+        check(ui, "the last one", request, (0, AlertOrigin::Person))?;
+        let held = crate::hand::windows_held()?;
+        (held == "0")
+            .then_some(())
+            .ok_or_else(|| format!("without an alert, {held} windows are held"))
     }
 
     pub(crate) fn run() -> Ran {
@@ -246,4 +389,8 @@ mod apple {
     }
 }
 
-one_test_on_main!(NAME, all(debug_assertions, target_os = "macos"), apple::run);
+one_test_on_main!(
+    NAME,
+    all(debug_assertions, any(target_os = "macos", windows)),
+    real_window::run
+);

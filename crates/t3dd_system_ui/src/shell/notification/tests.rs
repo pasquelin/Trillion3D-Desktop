@@ -41,9 +41,13 @@ impl Double {
 }
 
 impl NotificationBridge for Double {
-    fn open(&mut self) -> bool {
+    fn open(&mut self) -> Result<(), NotificationRefusal> {
         self.called("open".to_owned());
-        !self.0.borrow().bare
+        if self.0.borrow().bare {
+            Err(NotificationRefusal::NoBundle)
+        } else {
+            Ok(())
+        }
     }
     fn read_authorization(&mut self) {
         self.called("read".to_owned());
@@ -246,10 +250,9 @@ fn notifications_at_rest_cost_nothing() {
 }
 
 /// A click on a notification of a run before names no request of this one.
-#[cfg(target_os = "macos")]
 #[test]
 fn a_notification_of_another_run_is_not_ours() {
-    let names = super::center::Names::of_this_run();
+    let names = super::names::Names::of_this_run();
     assert_eq!(names.request(&names.name(7)), Some(7));
     assert_eq!(names.request("t3dd.0.0.7"), None);
 }

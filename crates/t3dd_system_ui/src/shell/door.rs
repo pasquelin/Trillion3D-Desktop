@@ -1,11 +1,11 @@
-//! What closes a menu of the system that holds the main thread, from any thread: the menu open now, and
-//! the one asked to close before it opened, which then never shows.
+//! What closes from any thread a box of the system that holds its own, a menu or an alert: the one open
+//! now, and the one asked to close before it opened, which then never shows.
 
 use std::sync::Mutex;
 
 use t3dd_base::sync::MutexThroughPoison;
 
-/// What closes the menu open, from any thread, without waiting for it.
+/// What closes the box open, from any thread, without waiting for it.
 type Closes = Box<dyn Fn() + Send>;
 
 #[derive(Default)]
@@ -16,12 +16,12 @@ struct Held {
     closed: Option<u64>,
 }
 
-/// The menu open now, shared by the main thread, which opens it, and by those that close it.
+/// The box open now, shared by the thread that opens it and by those that close it.
 #[derive(Default)]
-pub(crate) struct MenuDoor(Mutex<Held>);
+pub(crate) struct ModalDoor(Mutex<Held>);
 
-impl MenuDoor {
-    /// Closes the menu of `request` if it is the one open; else it does not open any more.
+impl ModalDoor {
+    /// Closes the box of `request` if it is the one open; else it does not open any more.
     pub(crate) fn close(&self, request: u64) {
         let mut held = self.0.locked();
         match &held.open {
@@ -30,7 +30,7 @@ impl MenuDoor {
         }
     }
 
-    /// The menu of `request` is about to open, and `closes` closes it from now on: whether it may,
+    /// The box of `request` is about to open, and `closes` closes it from now on: whether it may,
     /// nobody having closed it meanwhile.
     pub(super) fn opens(&self, request: u64, closes: Closes) -> bool {
         let mut held = self.0.locked();
@@ -41,7 +41,7 @@ impl MenuDoor {
         true
     }
 
-    /// The menu open is closed: nothing closes it any more.
+    /// The box open is closed: nothing closes it any more.
     pub(super) fn shut(&self) {
         self.0.locked().open = None;
     }
@@ -55,7 +55,7 @@ mod tests {
     use super::*;
 
     /// The door, what closes a menu, and how many times it was called.
-    fn door() -> (MenuDoor, Arc<AtomicU32>, impl Fn() -> Closes) {
+    fn door() -> (ModalDoor, Arc<AtomicU32>, impl Fn() -> Closes) {
         let count = Arc::new(AtomicU32::new(0));
         let counted = Arc::clone(&count);
         let closes = move || -> Closes {
@@ -64,7 +64,7 @@ mod tests {
                 counted.fetch_add(1, Ordering::Relaxed);
             })
         };
-        (MenuDoor::default(), count, closes)
+        (ModalDoor::default(), count, closes)
     }
 
     #[test]

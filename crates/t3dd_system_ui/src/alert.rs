@@ -283,7 +283,7 @@ impl SystemUi {
     /// The surfaces raised over the windows and the menu of the right click close as it is asked.
     ///
     /// Read [`SystemUi::alert`] at each turn of the loop, which an answer wakes: the images and the
-    /// simulation go on meanwhile. Where the system shows none ([`SystemUi::available`]), the alert is
+    /// simulation go on meanwhile. Where the system shows none ([`SystemUi::alert_available`]), the alert is
     /// `Absent` at once: show your own, then answer by [`SystemUi::answer_absent_alert`].
     ///
     /// # Errors
@@ -292,7 +292,8 @@ impl SystemUi {
     /// `system_ui.unavailable` once the module is off; the refusals of `WindowClient::window`.
     pub fn open_alert(&self, alert: AlertRequest) -> Result<u64, EngineError> {
         let parent = self.checked_alert(&alert)?;
-        let state = if self.available {
+        let shows = self.alert_available(alert.person_only);
+        let state = if shows {
             AlertState::Asked
         } else {
             AlertState::Absent
@@ -300,7 +301,7 @@ impl SystemUi {
         let request =
             self.alerts
                 .ask(parent, alert, state, &self.shared.values.load().os_dialog)?;
-        if self.available {
+        if shows {
             self.box_opened(crate::popup::SystemBoxKind::Alert);
         }
         self.windows.wake_loop();
@@ -317,7 +318,7 @@ impl SystemUi {
         let queue = self.shared.values.load().os_dialog.queue;
         self.alerts.has_room(queue)?;
         let parent = self.parent_of(alert.parent)?;
-        if parent.is_none() && self.available {
+        if parent.is_none() && self.alert_available(alert.person_only) {
             return Err(EngineError::new(
                 codes::ALERT_INVALID,
                 t3dd_base::message!("no window is open to attach the alert to";

@@ -20,7 +20,7 @@ use crate::state::SystemUi;
 /// A notification to show.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct NotificationRequest {
-    /// How grave it is. macOS shows the three levels alike.
+    /// How grave it is. The system shows the three levels alike.
     pub level: AlertLevel,
     /// What happened, in a few words.
     pub title: String,
@@ -92,7 +92,10 @@ impl NotificationRefusal {
                  system_ui.notification.status says not_asked, macOS never asked the person: open the \
                  bundle by `open`, not the program in it"
             }
-            Self::Failed => "ask it again; say the words in the interface meanwhile",
+            Self::Failed => {
+                "ask it again; say the words in the interface meanwhile; under Windows, give \
+                 system_ui.app_id letters, digits, dots, dashes and low lines alone"
+            }
         }
     }
 }
@@ -200,8 +203,9 @@ pub(crate) type RefusalTell = Box<dyn Fn(NotificationRefusal) + Send + Sync>;
 
 /// What the threads share of the notifications.
 pub(crate) struct NotificationShared {
-    /// The identifier of the bundle the program runs from.
-    pub(crate) bundle: Option<String>,
+    /// The identity the system knows the program by: that of the bundle it runs from, under macOS; the
+    /// one registered at the first notification, under Windows.
+    pub(crate) identity: Option<String>,
     /// The notifications kept.
     pub(crate) asked: Arc<AskedShared<NotificationRequest>>,
     /// What the person said, as last read.
@@ -216,20 +220,20 @@ pub(crate) struct NotificationShared {
 impl core::fmt::Debug for NotificationShared {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("NotificationShared")
-            .field("bundle", &self.bundle)
+            .field("identity", &self.identity)
             .finish_non_exhaustive()
     }
 }
 
 impl NotificationShared {
     pub(crate) fn new(
-        bundle: Option<String>,
+        identity: Option<String>,
         ended: Tell<NotificationRequest>,
         refused: RefusalTell,
         wake: Box<dyn Fn() + Send + Sync>,
     ) -> Self {
         Self {
-            bundle,
+            identity,
             asked: Arc::new(AskedShared::new(ended)),
             authorization: AtomicU8::new(0),
             read: AtomicBool::new(false),
@@ -307,7 +311,7 @@ impl NotificationShared {
 }
 
 /// What the main thread, and the threads the system answers on, read and write.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 impl NotificationShared {
     /// Whether what the person said is to be read, once.
     pub(crate) fn take_read(&self) -> bool {
@@ -353,14 +357,21 @@ impl NotificationShared {
     }
 }
 
-/// Why none is shown: the choice of the person, the system, then the bundle; none when nothing holds.
-fn refusal(enabled: bool, served: bool, bundle: Option<&str>) -> Option<NotificationRefusal> {
+/// The refusal of a program without an identity.
+pub(crate) const NO_IDENTITY: NotificationRefusal = if cfg!(windows) {
+    NotificationRefusal::Failed
+} else {
+    NotificationRefusal::NoBundle
+};
+
+/// Why none is shown: the choice of the person, the system, then the identity; none when nothing holds.
+fn refusal(enabled: bool, served: bool, identity: Option<&str>) -> Option<NotificationRefusal> {
     if !enabled {
         Some(NotificationRefusal::Disabled)
     } else if !served {
         Some(NotificationRefusal::Unavailable)
-    } else if bundle.is_none() {
-        Some(NotificationRefusal::NoBundle)
+    } else if identity.is_none() {
+        Some(NO_IDENTITY)
     } else {
         None
     }
@@ -430,8 +441,8 @@ impl SystemUi {
     pub fn notification_refusal(&self) -> Option<NotificationRefusal> {
         refusal(
             self.shared.values.load().notification.enabled,
-            self.available,
-            self.notifications.bundle.as_deref(),
+            self.notifications_available(),
+            self.notifications.identity.as_deref(),
         )
     }
 
@@ -521,11 +532,11 @@ pub(crate) mod tests {
     /// The reason a person can act on comes first; without a bundle nothing past it is reached.
     #[test]
     fn notification_without_bundle_never_calls_the_center() {
-        use NotificationRefusal::{Disabled, NoBundle, Unavailable};
+        use NotificationRefusal::{Disabled, Unavailable};
         for (enabled, served, bundle, wanted) in [
             (false, true, None, Some(Disabled)),
             (false, false, Some("a.b"), Some(Disabled)),
-            (true, true, None, Some(NoBundle)),
+            (true, true, None, Some(NO_IDENTITY)),
             (true, true, Some("a.b"), None),
             (true, false, None, Some(Unavailable)),
         ] {

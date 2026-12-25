@@ -401,6 +401,17 @@ impl SystemUi {
         self.shared.desktop.choices()
     }
 
+    /// Whether the system shows an alert, for a person alone or not. Under Windows the buttons have the
+    /// words of the system, too little for what a person alone may choose.
+    pub fn alert_available(&self, person_only: bool) -> bool {
+        self.available || (cfg!(windows) && !person_only)
+    }
+
+    /// Whether the system is asked to show the notifications.
+    pub fn notifications_available(&self) -> bool {
+        self.available || cfg!(windows)
+    }
+
     /// Whether the menu of the right click is the system's: under Windows it is, though the rest is not
     /// served yet.
     pub fn context_menu_available(&self) -> bool {

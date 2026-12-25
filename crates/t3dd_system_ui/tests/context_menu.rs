@@ -19,6 +19,10 @@ mod one_test_on_main;
 #[path = "common/hosted.rs"]
 mod hosted;
 
+#[cfg(all(debug_assertions, windows))]
+#[path = "common/powershell.rs"]
+mod powershell;
+
 /// The name of the one test of the binary.
 const NAME: &str = "context_menu_keeps_presenting";
 
@@ -39,6 +43,8 @@ mod real_window {
 
     use crate::NAME;
     use crate::hosted::{Hosted, args, ask_window, client, run_loop};
+    #[cfg(windows)]
+    use crate::powershell::powershell;
 
     static SYSTEM_UI: PresentModule = PresentModule::new(
         t3dd_system_ui::MODULE_NAME,
@@ -245,22 +251,6 @@ mod real_window {
         (spent <= MENU_CPU_MAX_MS)
             .then_some(())
             .ok_or_else(|| format!("the menu took {spent} ms of the processor in a second"))
-    }
-
-    /// What `script` writes; an error when it fails. PowerShell, for the calls of Windows that send a
-    /// key or ask a paint are `unsafe` in Rust: this crate holds none, and `t3dd_win32_bridge` does
-    /// not wrap them.
-    #[cfg(windows)]
-    fn powershell(script: &str) -> Result<String, String> {
-        let ran = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", script])
-            .output()
-            .map_err(|error| format!("powershell: {error}"))?;
-        if !ran.status.success() {
-            let why = String::from_utf8_lossy(&ran.stderr);
-            return Err(format!("powershell: {}: {why}", ran.status));
-        }
-        Ok(String::from_utf8_lossy(&ran.stdout).trim().to_owned())
     }
 
     pub(crate) fn run() -> Ran {

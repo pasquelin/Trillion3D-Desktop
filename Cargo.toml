@@ -339,6 +339,10 @@ objc2-core-graphics = { version = "0.3.2", default-features = false }
 dispatch2 = { version = "0.3.1", default-features = false }
 ash = "0.38"
 windows = "0.62"
+# The registry of Windows behind safe calls, for `t3dd_system_ui` alone: the identity of the program,
+# which its notifications ask for (docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md,
+# accepted by the maintainer on 2026-12-25).
+windows-registry = "0.100.0"
 # Rendering (P3)
 meshopt = "0.7"
 # Assets (P4)

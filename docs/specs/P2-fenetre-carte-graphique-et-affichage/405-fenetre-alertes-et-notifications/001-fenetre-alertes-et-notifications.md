@@ -29,6 +29,7 @@ Choisis par questionnaire, le 2026-12-24.
    - Windows et Linux sont à servir aussi, chacun avec ses boîtes natives (voir « Attend »).
 4. **Question 19, les surfaces de Linux : « Les nôtres (Recommandé) ».** Sous Linux, l'interface montre l'alerte dans son propre dialogue : `system_ui.alert.create` y rend `absent`. Le moteur n'emprunte pas la bibliothèque d'interface du bureau. Les notifications restent celles du bureau.
 5. **Les bibliothèques `ashpd` et `zbus` sous Linux : « Oui, les deux (Recommandé) ».** Condition : le contrôle des licences passe, pour elles et pour ce qu'elles tirent. Elles demandent au bureau ses vraies notifications.
+6. **La bibliothèque `windows-registry` 0.100.0 sous Windows : « Oui ».** Choisi le 2026-12-25, à condition que la licence passe. Elle passe : MIT ou Apache-2.0 (`tools/check.sh deny`). Elle ne tire aucun autre paquet neuf : ses trois dépendances étaient déjà dans `Cargo.lock`.
 
 ## Contenu, tiré de la présentation validée
 
@@ -37,12 +38,12 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 | Partie | Ce que ce lot en fait |
 |--------|------------------------|
 | 14.1 | Les alertes et les notifications vivent dans le module `system_ui`. Éteint, il ne coûte rien. |
-| 14.6, alertes | macOS : une feuille du système, attachée à la fenêtre. Ailleurs : `absent`, et l'interface ouvre son dialogue pour la même demande. Entrée ne prend jamais le bouton qui fait perdre le travail. |
-| 14.6, notifications | Le refus est dit avec sa raison, jamais remplacé par un dessin. macOS : le centre de notifications du système (précisions 19 à 25). |
+| 14.6, alertes | macOS : une feuille du système, attachée à la fenêtre. Windows : la boîte de message du système (précisions 27 à 31) ; une alerte `person_only` y est `absent`. Ailleurs : `absent`, et l'interface ouvre son dialogue pour la même demande. Entrée ne prend jamais le bouton qui fait perdre le travail. |
+| 14.6, notifications | Le refus est dit avec sa raison, jamais remplacé par un dessin. macOS : le centre de notifications du système (précisions 19 à 25). Windows : le centre de Windows (précisions 32 à 37). |
 | 14.7 | Une alerte ouverte ne tient pas le fil principal. Une seule par fenêtre, les autres en file bornée. |
 | 14.8 | Commandes `system_ui.alert.create`, `.list`, `.wait`, `.destroy` ; `system_ui.notification.create`, `.list`, `.wait`, `.destroy` et `.status` ; leurs événements et leurs réglages. |
 
-**Fichiers** : `crates/t3dd_system_ui/` (`src/alert.rs`, `src/alert_commands.rs`, `src/asked.rs`, `src/test_support.rs`, `src/notification.rs`, `src/notification_commands.rs`, `src/shell/alert/`, `src/shell/appkit.rs`, `src/shell/sheet.rs`, `src/shell/notification/`, `src/shell/line.rs`, `tests/system_alerts.rs`, `tests/window_alert.rs`) ; `crates/t3dd_metal_bridge/src/system_sheet.rs` et `system_notification.rs` ; `xtask/src/notification_bundle.rs` et sa commande ; `docs/help/en/gpu-and-display/system-alerts.md` ; `tools/crates.tsv` et la carte des crates ; `crates/t3dd_editor/src/engine_settings.rs` (l'éditeur suit les réglages des boîtes et des notifications, page « Général ») et les deux listes de réglages tenues par ses essais ; dans `crates/t3dd_platform/src/`, `header.rs` et `pump.rs` (la ligne du module apprend la fin de chaque fenêtre, même à en-tête du système, et sait si une fenêtre demandée n'est pas encore faite : une feuille part ainsi avant sa fenêtre), et `conformance.rs` (l'essai de cette fin).
+**Fichiers** : `crates/t3dd_system_ui/` (`src/alert.rs`, `src/alert_commands.rs`, `src/asked.rs`, `src/test_support.rs`, `src/notification.rs`, `src/notification_commands.rs`, `src/shell/alert/`, `src/shell/appkit.rs`, `src/shell/sheet.rs`, `src/shell/notification/`, `src/shell/line.rs`, `tests/system_alerts.rs`, `tests/window_alert.rs`) ; `crates/t3dd_metal_bridge/src/system_sheet.rs` et `system_notification.rs` ; pour Windows, `crates/t3dd_win32_bridge/src/system_alert.rs` et `box_owner.rs`, `crates/t3dd_system_ui/src/shell/door.rs` et `tests/window_notification.rs` ; `xtask/src/notification_bundle.rs` et sa commande ; `docs/help/en/gpu-and-display/system-alerts.md` ; `tools/crates.tsv` et la carte des crates ; `crates/t3dd_editor/src/engine_settings.rs` (l'éditeur suit les réglages des boîtes et des notifications, page « Général ») et les deux listes de réglages tenues par ses essais ; dans `crates/t3dd_platform/src/`, `header.rs` et `pump.rs` (la ligne du module apprend la fin de chaque fenêtre, même à en-tête du système, et sait si une fenêtre demandée n'est pas encore faite : une feuille part ainsi avant sa fenêtre), et `conformance.rs` (l'essai de cette fin).
 
 **Dépend de** : `fenetre-en-tete` (spec 403), fusionné : le module, sa ligne sur le fil principal.
 
@@ -80,9 +81,9 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 10. **`create` rend un numéro sur chaque chemin**, `absent` compris. L'interface répond par `SystemUi::answer_absent_alert`, un appel en Rust, avec l'origine de l'événement. Une alerte `person_only` y refuse tout choix qui ne vient pas d'une personne.
 11. **Une alerte que le système ne peut pas montrer** (aucune fenêtre du système) devient `absent` : elle ne se perd pas.
 12. **Les réglages communs aux boîtes du système** sont `system_ui.os_dialog.queue`, `.answers_kept`, `.wait_max_ms` et `.look_every_ms`. Les boîtes de fichiers les suivent aussi (spec 406). `.look_every_ms` borne aussi chaque pas d'une commande `wait` : le fil se libère entre deux pas, et l'arrêt du moteur n'attend personne. L'éditeur les suit, page « Général ». `system_ui.os_dialog_class` et `system_ui.alert.linux` arrivent avec Windows et Linux.
-13. **Windows répond `absent` pour toute alerte, aujourd'hui seulement.** La ligne du fil principal n'y est pas encore écrite. La promesse de 14.6 reste entière : la boîte du système, avec les boutons aux mots du système (Oui, Non, Annuler), ne demande aucun manifeste. Seule une alerte `person_only` y reste `absent` sans manifeste. Des boutons à nos mots exigent ce manifeste (14.13, livraison).
+13. **Windows montre une alerte par la boîte du système**, avec les boutons aux mots du système (Oui, Non, Annuler) : elle ne demande aucun manifeste (14.6). Seule une alerte `person_only` y reste `absent` sans manifeste. Des boutons à nos mots exigent ce manifeste (14.13, livraison).
 14. **Les raisons d'un refus, dans l'ordre** : réglage éteint, système non servi, programme hors d'un paquet, refus de la personne, notification que le système n'a pas prise. Les trois premières se lisent sans aucun appel au centre de notifications.
-15. **Pas encore écrits, promesses gardées** : `system_ui.notification.clear` ; les réglages `system_ui.app_id` et `system_ui.notification.dev_bundle` ; le paquet fait par l'éditeur à la première notification ; les essais `notification_delivered_while_editor_is_behind`, `dev_bundle_removed_by_clear`, `person_only_alert_never_uses_zenity` et `macos_sheet_ignores_a_press_begun_before_it`. De ce dernier, le lot prouve seulement l'attente du relâché (`a_person_only_alert_waits_for_the_release_of_the_mouse`). Il ne prouve pas qu'AppKit ignore un appui commencé avant la feuille. Pour les notifications, trois promesses de plus restent dues : `system_ui.notification.list` ne dit pas si une personne a touché une notification (`.wait` et l'événement le disent) ; l'essai `notification_delegate_retained_while_set` ; un refus dit dans la ligne d'état et le journal de l'éditeur (choix 1), car l'éditeur n'envoie encore aucune notification.
+15. **Pas encore écrits, promesses gardées** : `system_ui.notification.clear`, sous macOS et sous Windows ; le réglage `system_ui.notification.dev_bundle` ; le paquet fait par l'éditeur à la première notification ; les essais `notification_delivered_while_editor_is_behind`, `dev_bundle_removed_by_clear`, `person_only_alert_never_uses_zenity` et `macos_sheet_ignores_a_press_begun_before_it`. De ce dernier, le lot prouve seulement l'attente du relâché (`a_person_only_alert_waits_for_the_release_of_the_mouse`). Il ne prouve pas qu'AppKit ignore un appui commencé avant la feuille. Pour les notifications, trois promesses de plus restent dues : `system_ui.notification.list` ne dit pas si une personne a touché une notification (`.wait` et l'événement le disent) ; l'essai `notification_delegate_retained_while_set` ; un refus dit dans la ligne d'état et le journal de l'éditeur (choix 1), car l'éditeur n'envoie encore aucune notification.
 16. **Trois boutons au plus par alerte.** 14.8 ne donne pas de borne. Au-delà de trois, une personne ne lit plus les choix. La boîte de message de Windows n'a que des jeux fixes, de trois boutons au plus (Oui, Non, Annuler). La même demande convient ainsi à chaque système.
 17. **La feuille vit dans `t3dd_metal_bridge`** (fonction F38), et non dans `t3dd_apple_bridge` (14.10, FA6). La conversion de la poignée en vue d'AppKit y est déjà, avec ses deux lignes d'audit (P169, P170). La feuille la reprend sans `unsafe` neuf.
 18. **`modal_alert_keeps_the_simulation_running` compte des tours du fil principal**, et non des pas de simulation (14.7). Il montre que cent tours passent pendant une alerte ouverte, sans attente ni allocation. Compter des pas exige un conducteur de l'image qui tourne à côté de l'alerte. Le banc d'essai de ce conducteur est privé aux essais de `t3dd_frame`. Le compte des pas reste à écrire.
@@ -103,6 +104,41 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 | le même paquet, par `open` | l'accord part de « jamais demandé » ; sans personne pour répondre, aucune réponse en 15 s ; la notification est prise ; l'accord se lit ensuite « refusé » |
 
    La signature sans identité suffit donc pour atteindre le centre. Il faut ouvrir le paquet par `open`. Aucune notification n'a été vue à l'écran.
+
+27. **Windows : l'alerte est `MessageBoxW`, et non `rfd`** (14.6 nommait `rfd` 0.18). `rfd` ne ferme pas sa boîte sur une demande. Elle ne choisit pas non plus le bouton d'Entrée : une alerte destructive prendrait le mauvais. Le dossier est plus bas.
+28. **Quel bouton de Windows répond à quelle demande.** Un bouton : OK. Deux : OK, Annuler. Trois : Oui, Non, Annuler. Le bouton `cancel` de la demande devient toujours Annuler, à la fin. Les autres gardent leur ordre. Le numéro rendu est celui de la demande.
+29. **Nos mots restent lisibles sous Windows.** « Oui » ne dit pas ce qui est perdu. Dès deux boutons, le texte de la boîte finit donc par nos mots, numérotés dans l'ordre des boutons. Le titre de la demande ouvre ce texte ; la barre de la boîte porte le nom du programme.
+30. **Un fil `t3dd-os-dialog` par alerte montrée** (14.7), créé à l'ouverture et fini à la réponse. L'alerte suivante de la même fenêtre attend la fin de ce fil : une boîte qui finit rend sa fenêtre à la personne, et la rendrait sous la boîte suivante. Le fil reçoit le numéro de la fenêtre, pas un porteur qui la garde vivante. `t3dd_platform` n'en donne pas hors de la surface. Windows contrôle ce numéro à chaque appel, et la ligne ferme l'alerte avant sa fenêtre.
+31. **Fermer une alerte depuis un autre fil** : `WM_QUIT` va au fil de l'alerte, qui ne sert rien d'autre. Ce message finit toute boucle de Windows et attend dans la file du fil : il ne se perd pas si la boîte n'est pas encore ouverte. La porte de la précision 31 de la spec 404 garde l'ordre, dans la même écriture.
+32. **Windows : les notifications passent par un fil à elles**, `t3dd-os-notifier`, créé à la première. Le service de Windows répond parfois tard, et le fil principal n'attend jamais. Le fil dort sur sa file et finit avec le module.
+33. **Le programme est inscrit à la première notification**, dans le registre de la personne : `HKEY_CURRENT_USER\Software\Classes\AppUserModelId\<identité>`, valeur `DisplayName`. La page de Microsoft montre la branche de la machine ; la bibliothèque de Microsoft écrit celle de la personne, qui ne demande aucun droit (source 12).
+34. **Trois réglages de plus** : `system_ui.app_id` et `system_ui.app_name` (vides par défaut), `system_ui.os_dialog_class` (`economy`, la classe « sous la normale »). Vide, l'identité est celle que le programme se donne, sinon `Trillion3D.<nom du fichier>`. L'éditeur se donne `dev.trillion3d.editor` et « Trillion3D », comme son paquet de macOS. Sous macOS, l'identité vient du paquet : ces deux réglages n'y ont pas d'effet.
+35. **Windows ne demande rien à la personne.** Il dit seulement ce qu'elle a choisi dans ses réglages : `granted` ou `denied`. Avant la première notification, il peut ne rien dire : `unknown`. Une identité mal formée donne `system_ui.notification.failed`, jamais `no_bundle`.
+36. **Une notification dont le temps passe va dans le centre de Windows.** Elle reste `shown`, comme sous macOS. Seule une personne qui la ferme donne `dismissed` avec l'origine `person`.
+37. **Un clic se suit tant que le programme tourne** (14.6). Après la fin du programme, Windows demanderait un composant enregistré en plus : ce lot ne l'écrit pas.
+38. **Le contrôle d'une branche `lot/windows-<nom>` montre de vraies alertes et de vraies notifications.** L'étape des menus de `lot.yml` lance aussi `window_alert` et `window_notification`. PowerShell presse les touches, cherche la boîte et relit le centre de Windows.
+
+## Dossier de l'`unsafe` des alertes de Windows
+
+1. **Recherche, le 2026-12-25.** Mots cherchés : « MessageBox close from another thread », « timed message box WM_QUIT modal loop », `rfd message dialog`, `winsafe MessageBox`. Sources : 9 à 11 et 13 de la liste plus bas.
+2. **Pourquoi rien ne convient.**
+
+   | Voie | Pourquoi elle ne suffit pas |
+   |------|------------------------------|
+   | `rfd` 0.18, déjà dans le dépôt | Aucun appel ne ferme la boîte. Le bouton d'Entrée ne se choisit pas : le premier est pris, même s'il fait perdre le travail. |
+   | `winsafe` | Ouvrir la boîte y est sûr. Poster un message y est `unsafe` (dossier de la spec 404). Paquet neuf, et seconde écriture des liaisons de Windows. |
+   | `windows` 0.62.2, déjà dans le dépôt | Chaque appel de `user32` y est `unsafe`. C'est la voie prise. |
+
+3. **Les appels**, dans `crates/t3dd_win32_bridge/src/system_alert.rs`, un par bloc :
+
+   | Appel | Ce qui le rend juste |
+   |-------|-----------------------|
+   | `MessageBoxW` | Les deux textes finissent par un zéro et vivent jusqu'au retour. Windows contrôle le numéro de la fenêtre : une fenêtre partie ne montre rien. |
+   | `PeekMessageW` sans retrait | Le pointeur est celui d'une valeur locale, valide pendant l'appel. L'appel crée la file du fil (source 10). |
+   | `GetCurrentThreadId` | Ne prend rien, n'échoue jamais. |
+   | `PostThreadMessageW` avec `WM_QUIT` | Le message ne porte aucun pointeur. Windows contrôle le numéro du fil. La porte ne poste rien après la fin de la boîte : le numéro ne peut pas être celui d'un autre fil. |
+
+Les notifications de Windows n'ont aucun `unsafe` : les projections de `windows` et `windows-registry` sont sûres.
 
 ## Dossier de l'`unsafe` des notifications
 
@@ -157,25 +193,35 @@ La crate est déjà dans la liste des crates-frontière. L'agent qui conduit y a
 7. Les notifications : [`UNUserNotificationCenter`](https://developer.apple.com/documentation/usernotifications/unusernotificationcenter), [`requestAuthorization(options:completionHandler:)`](https://developer.apple.com/documentation/usernotifications/unusernotificationcenter/requestauthorization(options:completionhandler:)) (« Subsequent calls to this method don't prompt the person again »), [`add(_:withCompletionHandler:)`](https://developer.apple.com/documentation/usernotifications/unusernotificationcenter/add(_:withcompletionhandler:)), [`UNUserNotificationCenterDelegate`](https://developer.apple.com/documentation/usernotifications/unusernotificationcenterdelegate).
 8. Le retrait par la personne : [`UNNotificationDismissActionIdentifier`](https://developer.apple.com/documentation/usernotifications/unnotificationdismissactionidentifier). « Ignoring a notification or flicking away a notification banner doesn't trigger this action ».
 
+Sources de la part Windows, lues le 2026-12-25 :
+
+9. [`MessageBoxW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-messageboxw) : les jeux de boutons, le bouton par défaut, Échap.
+10. [`PostThreadMessageW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postthreadmessagew) : la file du fil doit exister, et `PeekMessage` la crée.
+11. Raymond Chen, Microsoft, [« Modality, part 3 »](https://devblogs.microsoft.com/oldnewthing/20050222-00/?p=36393) : « a WM_QUIT message always breaks the modal loop ». Sa [partie 7](https://devblogs.microsoft.com/oldnewthing/20050301-00/?p=36333) ferme une boîte de message par ce moyen.
+12. L'inscription d'un programme sans paquet : la bibliothèque de Microsoft, [`ToastNotificationManagerCompat`](https://github.com/CommunityToolkit/WindowsCommunityToolkit/blob/main/Microsoft.Toolkit.Uwp.Notifications/Toasts/Compat/ToastNotificationManagerCompat.cs). La page de Microsoft de la source DS9 de 14.x ne répond plus à son adresse.
+13. Les pages de [`ToastNotification`](https://learn.microsoft.com/en-us/uwp/api/windows.ui.notifications.toastnotification) (`Tag`, `Group`, `SuppressPopup`, `Activated`, `Dismissed`) et de [`ToastNotifier.Setting`](https://learn.microsoft.com/en-us/uwp/api/windows.ui.notifications.toastnotifier.setting).
+
 ## Attend
 
 - **L'essai sur un vrai Mac**, avec l'accord de la personne : la demande d'accord, la notification montrée quand l'éditeur est derrière, le clic. Il donnera `notification_delivered_while_editor_is_behind`.
-- **Le paquet fait par l'éditeur seul** à la première notification (choix 1), avec `system_ui.notification.clear`, `system_ui.notification.dev_bundle` et `system_ui.app_id`. Un programme déjà lancé hors du paquet ne peut pas y entrer : il faut le rouvrir depuis le paquet. L'outil de la précision 25 sert d'ici là.
+- **Le paquet fait par l'éditeur seul** à la première notification (choix 1), avec `system_ui.notification.clear` et `system_ui.notification.dev_bundle`. Un programme déjà lancé hors du paquet ne peut pas y entrer : il faut le rouvrir depuis le paquet. L'outil de la précision 25 sert d'ici là.
 - **Trois promesses de la spec 011 sur ce paquet** (14.9, défaut D10) restent dues :
   - Le paquet ne copie pas le programme : il contient un lien. Il reste à vérifier que la signature locale admet un lien. Aujourd'hui, l'éditeur copie son programme dans le paquet.
   - Le paquet se refait seulement quand l'empreinte du programme change et qu'une notification est demandée, jamais à chaque construction. Aujourd'hui, l'outil compare la taille et la date du programme, et non une empreinte.
   - Le lot publie le temps de la pose du paquet. Aucun temps n'est encore mesuré.
 - La notification reçue avant le démarrage : Apple demande l'objet qui reçoit le clic avant la fin du lancement. Ici, il est posé au premier besoin. Un clic sur une notification d'une session finie n'est donc pas suivi.
-- **Windows**, à écrire dans un lot suivant ; la question 12 est tranchée (boutons de Windows, spec 403) et ne retient plus rien ici. Il faut d'abord la ligne du fil principal, qui donne la fenêtre parente d'une boîte.
-  - Alertes : la boîte de message du système, sur son fil `t3dd-os-dialog` (14.7), avec le réglage `system_ui.os_dialog_class`. 14.6 nomme `rfd` 0.18, déjà dans le dépôt.
-  - Notifications : les projections de `windows` 0.62.2, déjà dans le dépôt, et l'inscription par `windows-registry` 0.100.0. Le mainteneur n'a pas encore répondu sur cette bibliothèque (14.12, DEC-276 (4)) : l'accord se demande avant de la télécharger.
+- **Windows** : la part est écrite. Restent dus :
+  - `system_ui.notification.clear`, qui retirera l'inscription du registre et rendra ce qu'elle contenait (14.8). D'ici là, l'inscription reste après l'emploi : une clé, un nom.
+  - L'essai sur un vrai Windows, devant une personne : la notification à l'écran, le clic sur elle et sur son bouton, le clic depuis le centre, le son, et `.while_in_front` éteint.
+  - Les boutons à nos mots, et l'alerte `person_only` : ils attendent le manifeste (14.13, livraison).
+  - L'icône du programme sur ses notifications : elle attend l'icône du programme.
 - **Linux**, à écrire dans un lot suivant ; aucune réponse ne manque.
   - Alertes : le dialogue de l'interface, dans sa propre fenêtre (choix 4). Le service répond déjà `absent`. Le réglage `system_ui.alert.linux` et sa voie `zenity`, éteinte par défaut, restent à écrire, jamais pour une alerte `person_only`.
   - Notifications : le service du bureau par `zbus` 6.5.0, ou le portail par `ashpd` 0.14.3 sous un bac à sable (choix 5). `cargo deny` contrôle d'abord les licences.
 
 ## Rapport
 
-**Les alertes sont faites sous macOS. L'envoi des notifications sous macOS est écrit, et attend son essai sur un vrai Mac. Les parts Windows et Linux ne sont pas faites** : la ligne du plan reste ouverte.
+**Les alertes sont faites sous macOS. L'envoi des notifications sous macOS est écrit, et attend son essai sur un vrai Mac. La part Windows est écrite, et attend l'essai d'une personne pour le clic. La part Linux n'est pas faite** : la ligne du plan reste ouverte.
 
 - **Relecture complète** : faite par un agent neuf. Ses défauts sont corrigés : une attente recréée sans fin, un arrêt du moteur retardé, une boîte posée sur la mauvaise fenêtre.
 - **Conformité** : aucun écart bloquant. Les écarts relevés sont corrigés, ou écrits dans les précisions.

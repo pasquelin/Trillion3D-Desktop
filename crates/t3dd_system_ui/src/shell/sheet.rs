@@ -33,7 +33,7 @@ pub(crate) trait Shown: Asked {
 pub(crate) enum Opening {
     /// It shows.
     Open,
-    /// Another sheet is on the window.
+    /// Another box is on the window, or has not given it back yet.
     Busy,
     /// The system does not show it.
     Absent,
@@ -41,7 +41,7 @@ pub(crate) enum Opening {
 
 /// What receives the end of a box: the choice, none without one, and who ended it. Always called, or the
 /// box would wait for ever.
-pub(crate) type Chosen<R> = Box<dyn Fn(Option<<R as Asked>::Choice>, AnswerOrigin)>;
+pub(crate) type Chosen<R> = Box<dyn Fn(Option<<R as Asked>::Choice>, AnswerOrigin) + Send>;
 
 /// The calls to the system for the boxes of one kind, on the main thread.
 pub(crate) trait SheetsBridge<R: Asked> {

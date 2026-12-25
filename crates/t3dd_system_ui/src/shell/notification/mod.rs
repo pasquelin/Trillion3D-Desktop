@@ -5,8 +5,13 @@
 
 #[cfg(target_os = "macos")]
 pub(crate) mod center;
+mod names;
 #[cfg(test)]
 mod tests;
+#[cfg(any(windows, test))]
+pub(crate) mod toast;
+#[cfg(windows)]
+pub(crate) mod win32;
 
 use std::sync::Arc;
 
@@ -23,8 +28,8 @@ use crate::state::Shared;
 /// The calls to the centre of notifications, on the main thread. The answers come on any thread, to the
 /// notifications shared.
 pub(crate) trait NotificationBridge {
-    /// Reaches the centre: whether it may be called. Shows nothing.
-    fn open(&mut self) -> bool;
+    /// Reaches the centre, or says why it may not be called. Shows nothing.
+    fn open(&mut self) -> Result<(), NotificationRefusal>;
     /// Reads what the person said, asking them nothing.
     fn read_authorization(&mut self);
     /// Has the person asked, once by the system, whether they allow `request`.
@@ -103,14 +108,13 @@ impl SystemPart for NotificationsLine {
         self.withdraw_ended();
         let pending = self.notifications.asked.pending();
         if !self.opened && (read || !pending.is_empty()) {
-            self.opened = self.bridge.open();
-        }
-        if !self.opened {
-            for kept in pending {
-                self.notifications
-                    .refuse(kept.request, NotificationRefusal::NoBundle);
+            if let Err(why) = self.bridge.open() {
+                for kept in pending {
+                    self.notifications.refuse(kept.request, why);
+                }
+                return;
             }
-            return;
+            self.opened = true;
         }
         if read {
             self.bridge.read_authorization();

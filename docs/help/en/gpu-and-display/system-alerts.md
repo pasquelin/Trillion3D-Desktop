@@ -7,7 +7,8 @@ notification speaks to a person who is in another program.
 | System | Alerts | Notifications |
 |--------|--------|---------------|
 | macOS | served: a sheet attached to the window | served, for a program that runs from an application bundle |
-| Windows, Linux and the others | not available yet: the interface shows its own dialog, for the same request | not available yet: refused |
+| Windows | served: a message box over the window; an alert for a person alone is `absent` | served |
+| Linux and the others | not available yet: the interface shows its own dialog, for the same request | not available yet: refused |
 
 A new project does not take the module; it requires `window`. The editor does not use these alerts yet:
 it asks its own.
@@ -48,13 +49,30 @@ the system, Escape does nothing.
 `create` answers at once: the number of the request, and `path`.
 
 - `system`: the system shows the alert.
-- `absent`: this system shows none. The interface shows its own dialog and answers the same request.
+- `absent`: this system shows none, or not this one. The interface shows its own dialog and answers the
+  same request.
 
 `wait` answers `answered`, the number of the button from zero, and who answered: `person`, `command` or
 `system`. It answers `pending` when the delay passed: ask again.
 
 Alerts of one window show one after the other. An alert holds nothing: the images, the simulation and
 the main thread go on.
+
+### Under Windows
+
+The buttons have the words of Windows, in the language of the person. Your words come under the message,
+numbered in the order of the buttons.
+
+| Buttons you give | Buttons of Windows |
+|------------------|--------------------|
+| none, or one | OK |
+| two | OK, Cancel |
+| three | Yes, No, Cancel |
+
+Your `cancel` button is always Cancel, the last one. The others keep their order. The number `wait` gives
+is the one of your request. Ask a question that Yes and No answer.
+
+An alert `person_only` answers `absent`: the words of Windows say too little for it.
 
 ## Who may answer
 
@@ -99,7 +117,7 @@ t3dd call system_ui.notification.status --args '{}'
 |-------|---------|
 | `title` | what happened, in a few words; the one field you must give |
 | `body` | the rest |
-| `level` | `info` (the default), `warning`, `error`; macOS shows the three alike |
+| `level` | `info` (the default), `warning`, `error`; the system shows the three alike |
 | `action` | the words of its button; absent, it has none. A press on the body is told too |
 | `replaces` | the request of the notification this one takes the place of; it leaves the screen once the system took this one |
 
@@ -108,10 +126,11 @@ in your line of state.
 
 `create` answers at once: `system` and the number of the request, or `refused`, the `reason`, and the
 `hint`, what to do. **The person has the last word.** At the first notification, macOS asks them whether
-they allow this program; it asks once. If they refuse, the event `system_ui.notification.refused` says it.
+they allow this program; it asks once. If they refuse, the event `system_ui.notification.refused` says it. Windows asks nothing: it follows what the
+person chose in its settings.
 
 `wait` answers `activated` (a person pressed it; `by_action` says if it was its button), `dismissed`,
-`refused`, or `pending` when the delay passed. macOS does not say that a person ignored one: it stays in
+`refused`, or `pending` when the delay passed. The system does not say that a person ignored one: it stays in
 `system_ui.notification.list` until you close it, or until newer ones push it out
 (`system_ui.notification.kept`). The notifications leave the screen when the module stops.
 
@@ -123,8 +142,8 @@ of `system_ui.status`.
 |--------|---------|------------|
 | `system_ui.notification.disabled` | switched off by `system_ui.notification.enabled` | switch it on |
 | `system_ui.notification.no_bundle` | macOS: the program does not run from an application bundle, as in development | make the bundle and open the program from it, below |
-| `system_ui.notification.denied` | macOS: the person refuses the notifications of this program, or macOS did for them | allow the program in the settings of the system, page Notifications |
-| `system_ui.notification.failed` | macOS did not take this one | ask it again |
+| `system_ui.notification.denied` | the person refuses the notifications of this program, or the system did for them | allow the program in the settings of the system, page Notifications |
+| `system_ui.notification.failed` | the system did not take this one; under Windows, `system_ui.app_id` may hold another sign than letters, digits, dots, dashes and low lines | ask it again |
 | `system_ui.unavailable` | the engine does not show them on this system yet | nothing yet |
 
 ### See them in development
@@ -141,6 +160,16 @@ program started by its path inside the bundle. The bundle is in the target direc
 `dev.notification_bundle.clear` removes it. The editor made again is a new program for macOS, which may
 ask you again. Close the editor opened from the bundle before you make it again: else macOS brings the old
 one back in front.
+
+### The identity of a program under Windows
+
+Windows shows the notifications of a program it knows. At the first one, the engine writes the program in
+the registry of the person: `HKEY_CURRENT_USER\Software\Classes\AppUserModelId\<identity>`, with its name.
+It asks for no right. `system_ui.app_id` and `system_ui.app_name` give the identity and the name. Left empty,
+they are those the program gives itself (`SystemUiModule::known_as`), else made of the name of its file. The
+entry stays after the program ends.
+
+A click is told while the program runs. A notification whose time passed waits in the centre of Windows.
 
 ## Commands and events
 
@@ -183,25 +212,36 @@ one back in front.
 | `system_ui.notification.sound` | true, false | false | whether a notification plays the sound of the system |
 | `system_ui.notification.while_in_front` | true, false | true | whether one shows on the screen while the program is in front too; off, it goes in silence to the centre of notifications |
 | `system_ui.notification.kept` | 1 to 256 | 16 | the most notifications that wait for a person, the ones replaced left out; past it, the oldest goes |
+| `system_ui.app_id` | 0 to 128 letters, digits, `.`, `-`, `_` | empty | the identity of the program for Windows |
+| `system_ui.app_name` | 0 to 128 bytes | empty | the name of the program on its notifications and in the bar of its alerts, under Windows |
+| `system_ui.os_dialog_class` | `critical`, `prompt`, `standard`, `economy`, `idle` | `economy` | the class of the threads that wait for the system, under Windows |
+
+The last three are read when the module starts.
 
 ## Cost
 
 Nothing at rest: no thread, no timer, no allocation. A turn of the main thread reads one flag for the
 alerts, three for the notifications. The centre of the system is reached at the first need.
 
-## The test that shows alerts
+Under Windows, each alert shown has its thread, which ends with it: the box of Windows holds the thread that
+opens it. The first notification makes one more, which sleeps until the module stops.
+
+## The tests that show alerts and notifications
 
 One test shows alerts over real windows and answers them. It never runs in the daily check. Leave the
-mouse and the keyboard alone meanwhile. On a Mac with a screen:
+mouse and the keyboard alone meanwhile. On a Mac or a Windows with a screen:
 
 ```
 T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test window_alert
 ```
 
+`window_notification` shows two notifications under Windows, reads them back in its centre, and takes them away.
+
 ## For the developers of the engine
 
 `crates/t3dd_system_ui/src/alert.rs` (the request, its checks, the answers), `src/asked.rs` and
 `src/shell/sheet.rs` (the requests kept and the main thread, shared with the boxes of files),
-`src/shell/alert/` (AppKit), `src/notification.rs` and `src/shell/notification/` (the notifications),
+`src/shell/alert/` (AppKit and Windows), `src/notification.rs` and `src/shell/notification/` (the notifications),
 `crates/t3dd_metal_bridge/src/system_sheet.rs` (the alert attached to a window) and
-`system_notification.rs` (the centre of notifications), `xtask/src/notification_bundle.rs`.
+`system_notification.rs` (the centre of notifications), `crates/t3dd_win32_bridge/src/system_alert.rs` (the
+message box of Windows), `xtask/src/notification_bundle.rs`.

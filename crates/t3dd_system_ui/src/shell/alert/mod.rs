@@ -5,8 +5,12 @@ use crate::alert::{AlertRequest, AlertState};
 
 #[cfg(target_os = "macos")]
 pub(crate) mod appkit;
+#[cfg(any(windows, test))]
+mod system_words;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(windows)]
+pub(crate) mod win32;
 
 impl Shown for AlertRequest {
     const ASKED: AlertState = AlertState::Asked;

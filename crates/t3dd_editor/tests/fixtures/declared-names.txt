@@ -1173,6 +1173,8 @@ setting shader_build.tools.metal
 setting shader_build.tools.slangc
 setting shader_build.tools.spirv_cross
 setting shader_build.tools.spirv_val
+setting system_ui.app_id
+setting system_ui.app_name
 setting system_ui.buttons.drawn_gap_pt
 setting system_ui.buttons.drawn_size_pt
 setting system_ui.buttons.fallback_layout
@@ -1209,6 +1211,7 @@ setting system_ui.os_dialog.answers_kept
 setting system_ui.os_dialog.look_every_ms
 setting system_ui.os_dialog.queue
 setting system_ui.os_dialog.wait_max_ms
+setting system_ui.os_dialog_class
 setting system_ui.popup.close_on_outside_wheel
 setting system_ui.popup.focus_settle_ms
 setting system_ui.popup.keep_ms

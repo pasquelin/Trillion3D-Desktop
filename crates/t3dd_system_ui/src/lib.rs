@@ -102,6 +102,7 @@ pub use popup::{CloseCause, RaisedWindowPlaced, RaisedWindowRequest};
 pub use settings::{
     BandFill, ButtonsSettings, FullScreenSettings, HeaderDoubleClick, HeaderSecondClick,
     HeaderSettings, MenuSettings, NotificationSettings, OsDialogSettings, PopupSettings,
+    SystemUiSettings,
 };
 pub use state::{ButtonsPlace, DrawnButtons, FullScreenBar, SystemButtonsState, SystemUi};
 

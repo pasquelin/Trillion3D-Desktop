@@ -83,9 +83,11 @@ fn parts_of(
 /// itself when it serves no more.
 static GIVEN: ArcSwapOption<SystemUi> = ArcSwapOption::const_empty();
 
-/// The module `system_ui` of the host of the editor: its service is read by the header.
+/// The module `system_ui` of the host of the editor: its service is read by the header, and Windows
+/// knows the editor by the identity and the name its bundle has under macOS.
 pub(crate) static MODULE: SystemUiModule =
-    SystemUiModule::new(|ui| GIVEN.store(Some(Arc::new(ui.clone()))));
+    SystemUiModule::new(|ui| GIVEN.store(Some(Arc::new(ui.clone()))))
+        .known_as(crate::bundle::IDENTIFIER, crate::labels::PROGRAM_NAME);
 
 /// The service that serves now, if one does.
 pub(crate) fn service() -> Option<Arc<SystemUi>> {
