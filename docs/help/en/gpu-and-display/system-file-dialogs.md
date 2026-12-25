@@ -7,7 +7,7 @@ draws a box of files.
 | System | Boxes of files |
 |--------|----------------|
 | macOS | served: a sheet attached to the window |
-| Linux | served: the box of the desktop, asked of its portal; without a portal, the box of the program `zenity` |
+| Linux | served: the box of the desktop, asked of its portal; without a portal, the box of the program `zenity`. Tried under X11 and under Wayland, with a portal and a `zenity` the test plays itself, on no real KDE or GNOME desktop |
 | Windows and the others | not available yet: nothing opens, and the answer says `blocked` |
 
 A new project does not take the module; it requires `window`. The editor does not use these boxes yet: it

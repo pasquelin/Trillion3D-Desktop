@@ -136,3 +136,5 @@ Part Linux :
 
 - **Licences** : `cargo deny` passe. Un seul paquet neuf : `ashpd` 0.14.3 (MIT).
 - **Essai sur une vraie fenêtre**, sous X11 puis sous Wayland : `desktop_file_dialog`. Il joue le portail et `zenity`, et passe sur GitHub à chaque lot qui touche ces boîtes.
+- **Contrôles sur GitHub** : 51849167269 (macOS et Linux) ; 51851401264 (macOS, Linux et Windows). L'essai sur une vraie fenêtre y passe sous X11 et sous Wayland.
+- **Douze fautes vues rouges**, une par une (51851408763, sous X11) : la fermeture ne réveille pas le fil ; le programme `zenity` n'est pas arrêté ; la fenêtre parente manque ; le départ du portail n'est pas vu ; le délai du portail ne compte pas ; l'annulation d'une personne est dite au système ; une fin du portail est dite à une personne ; `zenity` n'est pas essayé ; l'adresse d'un fichier n'est pas décodée ; les majuscules sont oubliées ; la raison manque ; le fil principal attend la boîte.
