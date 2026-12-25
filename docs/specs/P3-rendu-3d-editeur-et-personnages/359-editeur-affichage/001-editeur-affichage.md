@@ -44,7 +44,7 @@ Le module `present` est servi par le conducteur, comme dans un jeu : il n'y a pa
 7. **La cadence.** `ready` dit si l'image d'avant est prise ; sinon le peintre est réveillé quand elle l'est.
    Il peint donc au plus une image par rafraîchissement.
 8. **L'anneau d'envoi trop petit** n'est pas une faute : l'image d'avant reste à l'écran. L'anneau grandit au
-   point de service, que la passe demande (`PassContext::ask_service`), et l'image repart. Une sortie neuve n'est montrée qu'une fois remplie.
+   point de service, que le graphe demande de lui-même (spec `012-graphe-de-rendu`, partie 002), et l'image repart. Une sortie neuve n'est montrée qu'une fois remplie.
    La passe déclare sa destination seule : une copie lit l'anneau d'envoi sans le déclarer, sur tous les appareils.
 9. **Les réglages** : `present.painted.changed_rects_most` (les rectangles par image) et
    `present.painted.retries_most` (les images redemandées à la suite). **L'état** : `present.status` donne
