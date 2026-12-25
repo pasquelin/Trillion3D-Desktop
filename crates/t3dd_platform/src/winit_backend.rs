@@ -348,7 +348,8 @@ impl HeaderWindow for Entry {
     }
 }
 
-/// The refusal of a system without a menu of a window.
+/// The refusal of a system without a menu of a window: Windows always has one.
+#[cfg(not(target_os = "windows"))]
 fn no_window_menu(why: &'static str) -> WindowError {
     WindowError::new(
         codes::MENU_UNAVAILABLE,
