@@ -47,9 +47,10 @@ jobs:
       - name: The trial
         env:
           T3DD_PREP_BOUTONS_WINDOWS_ROUNDS: "5"
-        # The home of a bash of Windows holds backslashes, which a result cannot hide.
+        # The home of a bash of Windows holds backslashes, which a result cannot hide:
+        # Windows itself gives none.
         run: |
-          HOME="$(cygpath -m "$HOME")" cargo run --release --locked --manifest-path "$BENCH/Cargo.toml" \
+          env -u HOME cargo run --release --locked --manifest-path "$BENCH/Cargo.toml" \
             --target-dir target/bench/prep-boutons-windows -- --trial --output target/trial.json
           jq '.result | {machine, pictures, against_frameless}' target/trial.json
           jq -r '
