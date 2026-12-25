@@ -1177,6 +1177,7 @@ setting shader_build.tools.metal
 setting shader_build.tools.slangc
 setting shader_build.tools.spirv_cross
 setting shader_build.tools.spirv_val
+setting system_ui.buttons.drawn_by
 setting system_ui.buttons.drawn_gap_pt
 setting system_ui.buttons.drawn_size_pt
 setting system_ui.buttons.fallback_layout

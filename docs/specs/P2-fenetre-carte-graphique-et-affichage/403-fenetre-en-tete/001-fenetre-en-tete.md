@@ -1,7 +1,7 @@
 # 403 — `fenetre-en-tete`
 
 - **Famille** : P2
-- **État** : EN COURS. Les parts macOS et Linux sont faites. La part Windows n'est pas faite. La ligne 405 du plan reste ouverte.
+- **État** : EN COURS. Les parts macOS et Linux sont faites. La part Windows est écrite, avec les manques dits plus bas. La ligne 405 du plan reste ouverte.
 - **Ce que c'est** : le lot de la fenêtre qui porte les trois boutons du système dans notre en-tête (contenu non décrit dans le découpage)
 
 ## La ligne du plan, telle qu'écrite
@@ -42,7 +42,7 @@ Les renvois 14.x, 15.x et 16.x nomment des parties validées de la présentation
 1. Chaque essai nommé en 14.3, 15.9 et 16.10 pour `fenetre-en-tete` est vert, et sa faute a été vue rouge.
 2. La carte des zones et le mouvement du pointeur n'allouent rien en régime établi (14.3).
 3. Aucun `unsafe` neuf (15.6).
-4. Sous Windows, tout compile (Linux a sa part, plus bas). Le service répond « non disponible » et une fenêtre `own` est refusée par son nom.
+4. Sous Windows, tout compile (Linux et Windows ont leur part, plus bas). À la livraison de la part macOS, le service répond « non disponible » et une fenêtre `own` est refusée par son nom.
 5. Une passe en fenêtre vraie sous macOS place les boutons, change la taille et ferme.
 
 ## Précisions écrites par ce lot
@@ -96,9 +96,9 @@ Choix du mainteneur (question 19) : « Les nôtres (Recommandé) ». Nous dessin
 
 | Morceau | Où | Qui l'emploie |
 |---------|----|---------------|
-| Contrats : zones, appuis, moments | `t3dd_platform/src/header.rs` | macOS, Linux |
-| Plan pur : boutons, places, bords | `t3dd_platform/src/drawn_buttons.rs` | Linux ; Vulkan sous Windows, plus tard |
-| Ligne des boutons dessinés, sans appel au système | `t3dd_system_ui/src/drawn/line.rs` | Linux ; Vulkan sous Windows, plus tard |
+| Contrats : zones, appuis, moments | `t3dd_platform/src/header.rs` | macOS, Linux, Windows |
+| Plan pur : boutons, places, bords | `t3dd_platform/src/drawn_buttons.rs` | Linux ; Windows, quand l'interface dessine |
+| Ligne des boutons dessinés, sans appel au système | `t3dd_system_ui/src/drawn/line.rs` | Linux ; Windows |
 | Dessin d'un bouton | `WindowButton::draw` de `t3dd_controls` | toute interface qui dessine l'en-tête |
 | Choix du bureau, lus par le portail | `t3dd_system_ui/src/drawn/portal.rs` | Linux seulement |
 
@@ -124,7 +124,7 @@ Choix du mainteneur (question 19) : « Les nôtres (Recommandé) ». Nous dessin
 
 ### Les réglages, la commande et les champs neufs
 
-Les dix réglages ont la portée utilisateur, sauf `system_ui.header.desktop_answer_ms`, global. Seule l'interface qui dessine les boutons les emploie, aujourd'hui sous Linux.
+Les dix réglages ont la portée utilisateur, sauf `system_ui.header.desktop_answer_ms`, global. Seule l'interface qui dessine les boutons les emploie : sous Linux, et sous Windows quand les nôtres servent.
 
 | Réglage | Type | Défaut | Bornes ou choix | Prise d'effet |
 |---------|------|--------|-----------------|---------------|
@@ -202,6 +202,124 @@ Un autre défaut se voit seulement avec un vrai gestionnaire. `openbox` prend le
 11. Déplacer et redimensionner : source de winit 0.30.13 (`_NET_WM_MOVERESIZE` sous X11, `xdg_toplevel` sous Wayland).
 12. `zbus` 6.5.0 : [documentation de la version](https://docs.rs/zbus/6.5.0/zbus/), `block_on` fait tourner la connexion sur le fil appelant.
 
+## La part Windows (2026-12-25)
+
+### Choix du mainteneur
+
+| Date | Choix |
+|------|-------|
+| 2026-12-24 (question 12) | « Ceux de Windows (Recommandé) » : Windows dessine ses vrais boutons dans notre en-tête |
+| 2026-12-25 | « Écrire, avec réglage (Recommandé) » : un réglage choisit les boutons de Windows, par défaut, ou les nôtres |
+
+Le menu d'ancrage du système s'ouvre au survol d'« agrandir ». Sous Vulkan, les nôtres servent.
+
+**Le retard mesuré** est de 0,01 ms en fenêtre et de 0,04 ms en plein écran, avec un bruit de 0,98 ms. Le passage GitHub 51714959362 l'a mesuré, sur une machine sans vraie carte graphique. Le banc est sur la branche `lot/boutons-windows-mesure-retard`, mesurée au commit `ff940d6c9`.
+
+**Limite de ce chiffre** : il vaut seulement quand Windows assemble lui-même les fenêtres. Sur un vrai PC, une fenêtre opaque peut s'afficher sans cet assemblage. Les boutons de Windows l'empêcheraient : le calcul du banc donne alors une perte possible d'une image environ. Ce cas n'est pas mesuré.
+
+**Mesure due** : la même, sur un vrai PC, affichage direct compris. Si elle montre un retard, le défaut du réglage change.
+
+### Qui dessine les boutons
+
+`system_ui.buttons.get` dit la raison dans `interface_because`. Elle est absente quand Windows dessine.
+
+| Raison | Cas |
+|--------|-----|
+| `chosen` | le réglage dit `interface` |
+| `full_screen` | Windows ne dessine aucun bouton en plein écran |
+| `image_opaque` | l'image cache ce qui est dessous ; c'est le cas de Vulkan, et le défaut |
+| `system_refused` | Windows ne donne pas encore de place |
+| `system_has_none` | Linux |
+
+Windows dessine ses boutons sous l'image. L'image doit être transparente à leur place. Celui qui présente l'image le dit par `SystemUi::say_image_lets_through`.
+
+### Précisions
+
+1. Le changement du réglage prend effet en marche, dans les deux sens. Aucune fenêtre n'est recréée.
+2. Les nôtres sont ceux de Linux : même plan, même ligne, même composant (DEC-265).
+3. La taille et la place des boutons de Windows viennent de Windows. La ligne demandée donne seulement la hauteur de l'en-tête.
+4. Notre bouton « agrandir » répond à Windows qu'il est « agrandir ». Windows 11 y offre donc aussi son menu d'ancrage.
+5. La fenêtre garde l'ombre et les coins ronds du système. Une bande d'un pixel en bas demande l'ombre.
+6. `system_ui.status` dit `buttons: per_window` : chaque fenêtre a sa réponse.
+7. Dans une fenêtre de taille fixe, « agrandir » de Windows est inactif. Les nôtres n'y ont pas ce bouton.
+
+| Réglage | Type | Défaut | Lecteur |
+|---------|------|--------|---------|
+| `system_ui.buttons.drawn_by` | `system` ou `interface` | `system` | la ligne des boutons, sous Windows seulement |
+
+### Le dossier de l'`unsafe` (DEC-083, DEC-086)
+
+`winit` 0.30.13 déplace, redimensionne et ouvre le menu de la fenêtre sans `unsafe` de notre part. Il ne donne ni les boutons de Windows, ni la réponse qui ouvre le menu d'ancrage.
+
+| Voie cherchée | Pourquoi elle ne convient pas |
+|---------------|-------------------------------|
+| `winsafe` | paquet neuf ; ses appels de sous-classe sont `unsafe` ; `DwmDefWindowProc` n'y a pas été trouvé |
+| `tauri-plugin-frame`, `tauri-plugin-snap-layout` | liés à Tauri |
+| `slint_borderless_windows` | lié à Slint ; pas de menu d'ancrage |
+| `iced-window-chrome` | lié à iced |
+
+La crate-frontière `t3dd_win32_bridge` emploie donc `windows` 0.62.2, déjà dans le dépôt.
+
+| Appel | Ce qui le rend sûr |
+|-------|--------------------|
+| `SetWindowSubclass`, `RemoveWindowSubclass`, `DefSubclassProc` | sur le fil de la fenêtre ; aucun pointeur donné au système ; l'état part à la destruction de la fenêtre |
+| `DwmDefWindowProc` | reçoit le message tel quel ; la réponse vit pendant l'appel |
+| `DwmExtendFrameIntoClientArea`, `DwmGetWindowAttribute` | la valeur vit pendant l'appel ; sa taille est celle de son type |
+| `GetWindowRect`, `ClientToScreen`, `ScreenToClient`, `IsZoomed`, `TrackMouseEvent` | la valeur vit pendant l'appel ; Windows vérifie le numéro de la fenêtre |
+
+L'aide aux essais emploie aussi `FindWindowW`, `SendMessageTimeoutW`, `SendInput`, `SetCursorPos`, `SetForegroundWindow`, `GetDC`, `GetPixel` et `ReleaseDC`. Elle est absente de toute version livrée.
+
+### L'essai en vraie fenêtre
+
+`caption_buttons` ouvre une vraie fenêtre sur la machine Windows de GitHub. Il déplace le pointeur du système et clique. Il est vert de bout en bout (passages GitHub 51780860174 et 51800146641).
+
+| Étape | Ce qui est vérifié |
+|-------|--------------------|
+| Nos boutons | survol, appui, relâchement ailleurs, agrandir et retour ; Windows reçoit « agrandir » sur ce bouton seul |
+| Changement sous le pointeur | Windows prend les boutons, puis les rend ; le pointeur sorti entre-temps n'est plus sur notre bouton |
+| L'en-tête, sous les deux sortes de boutons | déplacer, tirer un coin, double-clic, menu de la fenêtre |
+| Les boutons de Windows | place, parts, signe dessiné, agrandir et retour, réduire, fermer |
+| Plein écran | les nôtres, puis ceux de Windows au retour |
+| Module éteint, puis rallumé | barre de titre du système, puis notre en-tête |
+
+L'essai a montré trois défauts, corrigés ici :
+
+1. Fenêtre agrandie, Windows dit ses boutons 8 pixels trop haut. Il ne répond pas non plus à la question « quelle part est sous ce point ? ». La crate-frontière corrige la place et répond.
+2. `window.get` ne disait pas `maximized` quand le système agrandit la fenêtre lui-même. Il le dit maintenant sous Windows. Sous macOS et Linux, il dit encore le dernier état demandé (#390).
+3. `window.get` ne disait pas `minimized` pour une fenêtre sans cadre, car elle garde une taille sous Windows.
+
+**Fautes posées** : 21, chacune seule, toutes vues rouges (passages GitHub 51782099449, 51786165638, 51793877290 et 51800146641).
+
+| Où | Fautes |
+|----|--------|
+| Ligne des boutons (9) | image, plein écran ou réglage non lus ; refus pris pour un dessin ; appui gardé ; fenêtre ou crochet non rendus ; raison non dite ; en-tête muet |
+| État de la fenêtre (2) | `maximized` du système perdu ; « agrandir » laissé actif dans une fenêtre de taille fixe |
+| Vraie fenêtre (10) | départ de notre bouton perdu quand Windows prend les boutons ; mouvement, départ ou part de notre bouton non dits ; départ du contenu non retenu ; place et parts d'une fenêtre agrandie ; Windows non consulté ; `maximized` et `minimized` non lus |
+
+Les essais nommés en 14.3 `window_header_drags_and_keeps_system_buttons`, `snap_menu_hit_is_the_maximize_button` et `double_click_follows_the_system_preference` sont des étapes de `caption_buttons`. Du troisième, seul l'agrandissement est essayé.
+
+### Ce qui n'est pas tenu sous Windows
+
+- **Les signes et les tailles que Windows publie** pour nos boutons (14.3, voie B). Les nôtres sont aujourd'hui ceux de Linux, en plein écran aussi. La promesse reste due.
+- **Les bords inactifs pendant qu'une surgissante est ouverte** (14.3). Le module n'ouvre aucune surgissante sous Windows.
+- **Alt+Espace** (14.3) : l'aide le nomme, aucun essai ne le prouve. L'essai ouvre le menu à la souris seulement.
+- **Une image transparente.** Aucun afficheur du moteur ne la donne : `t3dd_gpu_d3d12` est vide. Aujourd'hui, l'interface dessine donc les boutons de toute fenêtre qui montre une image.
+- **Le menu d'ancrage vu par une personne.** L'essai prouve la réponse donnée à Windows, pas le menu.
+- **Le temps du double-clic et le choix clair ou sombre de Windows.** Le module ne les lit pas.
+- **L'accessibilité de nos boutons.** Seul « agrandir » est déclaré à Windows.
+- **Le doigt et le stylet** sur l'en-tête.
+- **L'emploi par l'éditeur** sous Windows.
+- **La capacité `[window_menu]`** et **le choix `auto` de `system_ui.header.resize_border_pt`** (14.8), comme sous Linux.
+- **La sortie de la boucle** : sous Windows, elle attend le prochain message du système (#391). Ce défaut précède ce lot.
+
+### Sources (Windows ; lues le 2026-12-25)
+
+- <https://learn.microsoft.com/en-us/windows/win32/dwm/customframe>
+- <https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/ui/apply-snap-layout-menu>
+- <https://docs.rs/winsafe/latest/winsafe/struct.HWND.html>
+- <https://docs.rs/crate/tauri-plugin-frame/1.1.8>, <https://docs.rs/crate/tauri-plugin-snap-layout/1.0.5>
+- <https://docs.rs/crate/slint_borderless_windows/0.1.0>, <https://docs.rs/crate/iced-window-chrome/0.1.0>
+
 ## Sources (macOS, API publiques seulement ; lues le 2026-12-22)
 
 1. Déplacer : [`performDrag(with:)`](https://developer.apple.com/documentation/appkit/nswindow/performdrag(with:)). La vue passe l'appui au serveur de fenêtres, qui garde les espaces et l'ancrage. winit 0.30.13 l'appelle dans `drag_window`.
@@ -213,12 +331,12 @@ Un autre défaut se voit seulement avec un vrai gestionnaire. `openbox` prend le
 
 ## Attend
 
-- Question 12, répondue le 2026-12-24 : « Ceux de Windows (Recommandé) ». Windows dessine ses vrais boutons dans notre en-tête. Mesure le retard sur une machine Windows avant de coder ; s'il est réel, reviens au mainteneur avec le chiffre. Avec Vulkan, nous dessinons les boutons.
+- Question 12, répondue le 2026-12-24 : « Ceux de Windows (Recommandé) ». Windows dessine ses vrais boutons dans notre en-tête. Avec Vulkan, nous dessinons les boutons. La mesure demandée avant le code est remplacée par le choix du 2026-12-25 : écrire, avec un réglage. La mesure sur un vrai PC reste due.
 - Question 19, répondue le 2026-12-24 : « Les nôtres (Recommandé) ». Sous Linux, nous dessinons les boutons, à l'ordre et à la place que règle le bureau.
 
 ## Rapport
 
-**La part macOS est faite. La part Linux est écrite, avec les manques dits plus haut. La part Windows n'est pas faite** : elle attend la mesure du retard. Là, le service répond « non disponible » et une fenêtre `own` est refusée par son nom.
+**La part macOS est faite. La part Linux est écrite, avec les manques dits plus haut. La part Windows est écrite, avec ses manques** (« Ce qui n'est pas tenu sous Windows »).
 
 | Critère de fin | Résultat (macOS) |
 |----------------|------------------|
@@ -247,15 +365,25 @@ La relecture porte sur la tête `3e39549aa`.
 | Passage GitHub 51755880883 | tâche Windows verte ; le passage entier dit « annulé », car sa tâche macOS l'a été |
 | Fautes posées | 17 vues rouges, dont 11 dans une vraie fenêtre (voir « L'essai en vraie fenêtre ») |
 
+### La relecture de la part Windows
+
+La relecture complète a pris deux tours. Elle porte sur le code de la tête `08447889f`.
+
+| Contrôle | Résultat |
+|----------|----------|
+| Passages GitHub 51797338452 et 51797338053, avant la réunion de `develop` | verts sur les trois systèmes, vraies fenêtres X11 et Windows comprises |
+| Passage GitHub 51801586547, sur la tête | vraie fenêtre Windows verte ; un seul essai rouge, étranger au lot (#393) |
+| Fautes posées | 21 vues rouges |
+
 ### Ce qui reste
 
-- La part Windows.
+- Les manques de la part Windows (« Ce qui n'est pas tenu sous Windows »), et sa mesure due sur un vrai PC.
 - Les manques de la part Linux (« Ce qui n'est pas tenu »).
 - L'emploi par l'éditeur sous Linux (#388).
 
 La ligne 405 du plan reste ouverte. Elle porte aussi ces promesses des parties 14.3 et 14.8, non tenues :
 
-- **Bords inactifs pendant qu'une surgissante est ouverte** (14.3). Le module n'ouvre aucune surgissante sous Linux.
+- **Bords inactifs pendant qu'une surgissante est ouverte** (14.3). Le module n'ouvre aucune surgissante sous Linux ni sous Windows.
 - **Capacité `[window_menu]`** dans `system_ui.status` et `system_ui.header.get` (14.8). Aujourd'hui, la personne lit un refus seulement après un appui.
 - **État du fil de `zbus`** dans `system_ui.status` (14.8).
 - **Choix `auto` de `system_ui.header.resize_border_pt`** (14.8) : la largeur lue du système, là où il la donne.

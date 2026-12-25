@@ -3,21 +3,25 @@
 //! as it comes up over itself; an edge resizes and a drag part moves as the button goes down, for the
 //! manager of the windows takes the pointer from there.
 //!
+//! Where the system draws its own buttons in our header ([`SystemCaption`]), the line asks it to when
+//! the setting and the window let it, and serves the rest of the header all the same.
+//!
 //! No call to a system here: the same line serves every system that leaves its buttons to us.
 
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::{NanoDuration, Nanos};
-use t3dd_math::PAIR_PARTS;
+use t3dd_math::{PAIR_PARTS, Rect};
 use t3dd_platform::{
     CursorIcon, DrawnButtonSize, EdgeBand, HeaderLine, HeaderMoment, HeaderPress, HeaderWindow,
     HeaderWindows, WindowButton, WindowEdge, WindowError, WindowId, WindowPart, edge_at,
     placed_buttons,
 };
 
-use crate::settings::{HeaderDoubleClick, HeaderSecondClick, Values};
-use crate::state::{ButtonsPlace, DrawnButtons, Shared, SystemButtonsState};
+use super::caption::SystemCaption;
+use crate::settings::{ButtonsDrawnBy, HeaderDoubleClick, HeaderSecondClick, Values};
+use crate::state::{ButtonsPlace, DrawnButtons, InterfaceBecause, Shared, SystemButtonsState};
 
 /// What tells the other threads that the buttons of a window changed.
 pub(crate) type Tell = Box<dyn Fn(WindowId)>;
@@ -50,6 +54,8 @@ struct Served {
     place_px: [i32; PAIR_PARTS],
     /// The last press on a part that drags, while a second may follow.
     first_press: Option<FirstPress>,
+    /// Who draws the buttons: the system, there in pixels of the window, or the interface, and why.
+    by: Result<Rect, InterfaceBecause>,
     said: Option<SystemButtonsState>,
 }
 
@@ -85,6 +91,21 @@ impl Served {
         let (Some(row), Some(size)) = (shared.row(self.id), window.size_px()) else {
             return bare;
         };
+        let placed = if self.full_screen {
+            ButtonsPlace::FullScreen
+        } else {
+            ButtonsPlace::Placed
+        };
+        let because = match self.by {
+            Ok(there) => {
+                return SystemButtonsState {
+                    place: placed,
+                    rect_pt: Some(Rect::of(there.parts().map(|part| part / scale))),
+                    ..bare
+                };
+            }
+            Err(because) => because,
+        };
         let desktop = shared.desktop.choices();
         let sides = DrawnButtonSize {
             button_pt: values.buttons.drawn_size_pt,
@@ -106,17 +127,48 @@ impl Served {
         drawn.hovered = self
             .pointer_px
             .and_then(|at| drawn.button_at(points(at, scale)));
-        let place = match (drawn.buttons[0], self.full_screen) {
-            (None, _) => return bare,
-            (Some(_), true) => ButtonsPlace::FullScreen,
-            (Some(_), false) => ButtonsPlace::Placed,
-        };
+        if drawn.buttons[0].is_none() {
+            return bare;
+        }
         SystemButtonsState {
-            place,
+            place: placed,
             rect_pt: drawn.whole_group(),
             drawn: Some(drawn),
+            interface_because: Some(because),
             ..bare
         }
+    }
+
+    /// The height of the header the system draws its buttons in, in pixels; or why it is not asked to.
+    fn system_header(
+        &self,
+        window: &dyn HeaderWindow,
+        shared: &Shared,
+        values: &Values,
+    ) -> Result<u32, InterfaceBecause> {
+        if values.buttons.drawn_by == ButtonsDrawnBy::Interface {
+            return Err(InterfaceBecause::Chosen);
+        }
+        if self.full_screen {
+            return Err(InterfaceBecause::FullScreen);
+        }
+        if !shared.lets_through(self.id) {
+            return Err(InterfaceBecause::ImageOpaque);
+        }
+        let row = shared.row(self.id).ok_or(InterfaceBecause::SystemRefused)?;
+        let bottom_px = (row.top_pt + row.height_pt) * window.scale();
+        // The cast stops at the ends of the numbers of 32 bits.
+        Ok(bottom_px.round() as u32)
+    }
+
+    /// Where the button of ours that maximises is, in pixels: none in full screen, which it leaves.
+    fn maximize_px(&self) -> Option<Rect> {
+        let said = self.said?;
+        let drawn = said.drawn.filter(|_| !self.full_screen)?;
+        let mut buttons = drawn.buttons.iter().flatten();
+        let one = buttons.find(|one| one.button == WindowButton::Maximize)?;
+        let parts = one.rect_pt.parts();
+        Some(Rect::of(parts.map(|part| part * said.scale)))
     }
 
     /// The button under the pointer.
@@ -186,6 +238,8 @@ pub(crate) struct DrawnLine {
     tell: Tell,
     follow_desktop: Option<FollowDesktop>,
     clock: Clock,
+    /// The buttons of the system, where it draws some in a header of ours.
+    caption: Option<Box<dyn SystemCaption>>,
     windows: Vec<Served>,
     ended: bool,
 }
@@ -202,9 +256,17 @@ impl DrawnLine {
             tell,
             follow_desktop: Some(follow_desktop),
             clock,
+            caption: None,
             windows: Vec::new(),
             ended: false,
         }
+    }
+
+    /// The same line, on a system that draws the buttons itself where it may, by `caption`.
+    #[cfg(any(windows, test))]
+    pub(crate) fn over(mut self, caption: Box<dyn SystemCaption>) -> Self {
+        self.caption = Some(caption);
+        self
     }
 
     /// Gives `act` the window `id`, then says what changed of its buttons.
@@ -231,6 +293,36 @@ impl DrawnLine {
 /// `parts_px` in points, at `scale` pixels to the point.
 fn points(parts_px: [f64; PAIR_PARTS], scale: f64) -> [f64; PAIR_PARTS] {
     parts_px.map(|part| part / scale)
+}
+
+/// Asks the system to draw the buttons of `one`, or to leave them to the interface, as the setting, the
+/// window and its image let it now; then reads them again ([`look`]).
+fn settle(
+    one: &mut Served,
+    window: &dyn HeaderWindow,
+    shared: &Shared,
+    values: &Values,
+    tell: &Tell,
+    caption: Option<&mut (dyn SystemCaption + 'static)>,
+) {
+    let Some(caption) = caption else {
+        look(one, window, shared, values, tell);
+        return;
+    };
+    one.by = one
+        .system_header(window, shared, values)
+        .and_then(|header_px| {
+            let there = caption.draw(one.id, window, header_px);
+            there.ok_or(InterfaceBecause::SystemRefused)
+        });
+    if one.by.is_ok() {
+        // Its buttons answer their presses themselves.
+        one.pressed = None;
+    }
+    look(one, window, shared, values, tell);
+    if one.by.is_err() {
+        caption.leave(one.id, window, one.maximize_px());
+    }
 }
 
 /// Reads the buttons of `one` again, and says them to the other threads when they changed.
@@ -286,30 +378,38 @@ impl HeaderLine for DrawnLine {
                     size_px: None,
                     place_px: [0; PAIR_PARTS],
                     first_press: None,
+                    by: Err(InterfaceBecause::SystemHasNone),
                     said: None,
                 });
             }
             HeaderMoment::Closing => {
                 self.windows.retain(|one| one.id != id);
+                if let Some(caption) = &mut self.caption {
+                    caption.forget(id);
+                }
                 self.shared.forget(id);
                 return;
             }
             _ => {}
         }
-        self.with(id, window, |one, _, _| {
-            one.read(window);
-            let size_px = window.size_px();
-            if core::mem::replace(&mut one.size_px, size_px) != size_px {
-                // The place last said is one of the window as it was: nothing is under the pointer
-                // until it is said again.
-                one.pointer_px = None;
-            }
-            if moment == HeaderMoment::FocusLost {
-                // The first press of a double click stays: under X11, the manager that starts to move
-                // the window takes the focus for as long as the button is down.
-                one.pressed = None;
-            }
-        });
+        let Some(one) = self.windows.iter_mut().find(|one| one.id == id) else {
+            return;
+        };
+        one.read(window);
+        let size_px = window.size_px();
+        if core::mem::replace(&mut one.size_px, size_px) != size_px {
+            // The place last said is one of the window as it was: nothing is under the pointer until it
+            // is said again.
+            one.pointer_px = None;
+        }
+        if moment == HeaderMoment::FocusLost {
+            // The first press of a double click stays: under X11, the manager that starts to move the
+            // window takes the focus for as long as the button is down.
+            one.pressed = None;
+        }
+        let values = self.shared.values.load();
+        let caption = self.caption.as_deref_mut();
+        settle(one, window, &self.shared, &values, &self.tell, caption);
     }
 
     fn pointer(
@@ -427,13 +527,16 @@ impl HeaderLine for DrawnLine {
             for one in self.windows.drain(..) {
                 self.shared.forget(one.id);
             }
+            // The buttons of the system go with the header.
+            self.caption = None;
             self.ended = true;
             return;
         }
         let values = self.shared.values.load();
         for one in &mut self.windows {
             if let Some(window) = windows.window(one.id) {
-                look(one, window, &self.shared, &values, &self.tell);
+                let caption = self.caption.as_deref_mut();
+                settle(one, window, &self.shared, &values, &self.tell, caption);
             }
         }
     }

@@ -39,9 +39,9 @@ jobs:
       matrix:
         # A branch `lot/<name>-faute` holds a fault on purpose, to see its test fail: Linux alone,
         # which has no queue. Such a branch is never merged, and it is deleted once read. A branch
-        # `lot/windows-<name>` corrects Windows: Windows, beside the systems of every lot; its branch
-        # of a fault, Windows alone, where the test must fail.
-        os: ${{ startsWith(github.ref_name, 'lot/windows-') && (endsWith(github.ref_name, '-faute') && fromJSON('["windows-latest"]') || fromJSON('["windows-latest", "macos-latest", "ubuntu-latest"]')) || endsWith(github.ref_name, '-faute') && fromJSON('["ubuntu-latest"]') || fromJSON('["macos-latest", "ubuntu-latest"]') }}
+        # `lot/windows-<name>` tries a lot on Windows, alone: the branch of the lot itself tries it on
+        # the two other systems, and the machines of macOS have a queue.
+        os: ${{ startsWith(github.ref_name, 'lot/windows-') && fromJSON('["windows-latest"]') || endsWith(github.ref_name, '-faute') && fromJSON('["ubuntu-latest"]') || fromJSON('["macos-latest", "ubuntu-latest"]') }}
     steps:
       # The whole history: the check compares the lot with the commit of develop it left from.
       - uses: actions/checkout@v7
@@ -93,3 +93,16 @@ jobs:
               xvfb-run --auto-servernum --server-args="-screen 0 1600x1200x24" \
               sh -c "$manager & cargo test --locked -p t3dd_system_ui --test drawn_header -- --nocapture"
           done
+      # The header of a window whose buttons the interface draws, then Windows, over a real window
+      # nobody watches: only for a lot that touches what it proves.
+      - name: Real header under Windows
+        if: runner.os == 'Windows' && !cancelled()
+        run: |
+          if git diff --quiet "$(git merge-base origin/develop HEAD)" HEAD -- Cargo.toml Cargo.lock crates/t3dd_platform crates/t3dd_system_ui crates/t3dd_win32_bridge .github/workflows/lot.yml; then
+            echo "This lot touches no window: nothing to prove here."
+            exit 0
+          fi
+          cargo test --locked -p t3dd_system_ui --test caption_buttons -- --nocapture
+        env:
+          T3DD_WINDOW_LOOP_TESTS: "1"
+          TRACY_NO_INVARIANT_CHECK: "1"

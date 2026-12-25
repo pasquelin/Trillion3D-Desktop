@@ -14,10 +14,11 @@ use t3dd_platform::{
     WindowPartWriter, WindowPartZone,
 };
 
+use super::caption::SystemCaption;
 use super::line::DrawnLine;
 use crate::desktop::{DesktopChoices, DesktopKey, DesktopSource, DesktopValue};
-use crate::settings::{HeaderDoubleClick, HeaderSecondClick, Values};
-use crate::state::{ButtonsPlace, DrawnButtons, Shared, SystemButtonsState};
+use crate::settings::{ButtonsDrawnBy, HeaderDoubleClick, HeaderSecondClick, Values};
+use crate::state::{ButtonsPlace, DrawnButtons, InterfaceBecause, Shared, SystemButtonsState};
 
 /// The window of the tests: 640 by 480 points, at a scale of two.
 const SCALE: f64 = 2.0;
@@ -85,6 +86,51 @@ impl HeaderWindows for Double {
     }
 }
 
+/// What the system was asked last of its own buttons.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+enum Asked {
+    #[default]
+    Nothing,
+    Draws {
+        header_px: u32,
+    },
+    Leaves {
+        maximize_px: Option<Rect>,
+    },
+}
+
+/// Where the system of the tests draws its buttons, in pixels.
+const SYSTEM_PX: Rect = Rect::of([1000.0, 0.0, 276.0, 60.0]);
+
+/// A system that draws its buttons itself, or refuses to.
+#[derive(Clone, Default)]
+struct System {
+    asked: Rc<Cell<Asked>>,
+    refuses: Rc<Cell<bool>>,
+    /// How many windows were given back, and whether the whole was.
+    forgotten: Rc<Cell<u32>>,
+    dropped: Rc<Cell<bool>>,
+}
+
+impl SystemCaption for System {
+    fn draw(&mut self, _: WindowId, _: &dyn HeaderWindow, header_px: u32) -> Option<Rect> {
+        self.asked.set(Asked::Draws { header_px });
+        (!self.refuses.get()).then_some(SYSTEM_PX)
+    }
+    fn leave(&mut self, _: WindowId, _: &dyn HeaderWindow, maximize_px: Option<Rect>) {
+        self.asked.set(Asked::Leaves { maximize_px });
+    }
+    fn forget(&mut self, _: WindowId) {
+        self.forgotten.set(self.forgotten.get() + 1);
+    }
+}
+
+impl Drop for System {
+    fn drop(&mut self) {
+        self.dropped.set(true);
+    }
+}
+
 /// One window over the line, its header zoned: a menu, then a part that drags.
 struct Held {
     line: DrawnLine,
@@ -98,6 +144,11 @@ struct Held {
 
 impl Held {
     fn new() -> Self {
+        Self::on(None)
+    }
+
+    /// The same, on a system that draws its own buttons.
+    fn on(system: Option<System>) -> Self {
         let id = WindowId::parse("0v1").unwrap_or_else(|_| panic!("a window"));
         let shared = Arc::new(Shared::new(1, Values::default()));
         let (now, told, asked_desktop) = <(Rc<Cell<u64>>, Rc<Cell<u32>>, Rc<Cell<u32>>)>::default();
@@ -108,6 +159,9 @@ impl Held {
             Box::new(move || desktop.set(desktop.get() + 1)),
             Box::new(move || Nanos(clock.get() * 1_000_000)),
         );
+        if let Some(system) = system {
+            line = line.over(Box::new(system));
+        }
         let _none = shared.ask_row(id, Some(ROW));
         let slots = core::num::NonZeroUsize::MIN.saturating_add(1);
         let mut writer = WindowPartWriter::new(slots, 4);
@@ -561,4 +615,103 @@ fn what_the_desktop_says_is_read_or_left_out() {
         DesktopKey::of_names("org.freedesktop.appearance", "contrast"),
         None
     );
+}
+
+/// The square of the button of ours that maximises, in pixels, at the places above.
+const MAXIMIZE_PX: Rect = Rect::of([1152.0, 20.0, 48.0, 48.0]);
+
+/// The buttons of the system are asked by the setting, seen through the image; each change of the two
+/// takes effect at once, both ways, and says why. Faults posed: the image not looked at → the first look
+/// is red; the setting read at the opening alone → the fourth; the reason not said → each.
+#[test]
+fn the_system_draws_its_buttons_where_the_setting_and_the_image_let_it() {
+    let system = System::default();
+    let mut held = Held::on(Some(system.clone()));
+    let ours = Asked::Leaves {
+        maximize_px: Some(MAXIMIZE_PX),
+    };
+    let because = |held: &Held| held.state().interface_because;
+    assert_eq!(because(&held), Some(InterfaceBecause::ImageOpaque));
+    assert_eq!(system.asked.get(), ours);
+    assert!(held.shared.say_lets_through(held.id, true));
+    held.turn();
+    assert_eq!(system.asked.get(), Asked::Draws { header_px: 72 });
+    let said = held.state();
+    assert_eq!((said.drawn, said.interface_because), (None, None));
+    assert_eq!(said.place, ButtonsPlace::Placed);
+    assert_eq!(
+        said.rect_px(),
+        Some(SYSTEM_PX),
+        "what the header keeps clear"
+    );
+    held.values(|values| values.buttons.drawn_by = ButtonsDrawnBy::Interface);
+    held.turn();
+    assert_eq!(because(&held), Some(InterfaceBecause::Chosen));
+    assert_eq!(layout(&held), ":minimize,maximize,close");
+    assert_eq!(system.asked.get(), ours);
+    held.values(|values| values.buttons.drawn_by = ButtonsDrawnBy::System);
+    held.turn();
+    assert_eq!(because(&held), None);
+}
+
+/// Faults posed: the system asked in full screen, where it draws none → the first look is red; its
+/// refusal taken for buttons drawn → the last.
+#[test]
+fn the_interface_draws_them_where_the_system_draws_none() {
+    let system = System::default();
+    let mut held = Held::on(Some(system.clone()));
+    let _changed = held.shared.say_lets_through(held.id, true);
+    held.window.full_screen.set(true);
+    held.changed();
+    let because = |held: &Held| held.state().interface_because;
+    assert_eq!(because(&held), Some(InterfaceBecause::FullScreen));
+    assert_eq!(held.state().place, ButtonsPlace::FullScreen);
+    let nowhere = Asked::Leaves { maximize_px: None };
+    assert_eq!(system.asked.get(), nowhere, "no place offered there");
+    held.window.full_screen.set(false);
+    held.changed();
+    assert_eq!(because(&held), None);
+    system.refuses.set(true);
+    held.changed();
+    assert_eq!(because(&held), Some(InterfaceBecause::SystemRefused));
+    assert_eq!(held.click(CLOSE), HeaderPress::Close);
+}
+
+/// The rest of the header is the same under the buttons of the system: its parts, its edges, its menu.
+/// Fault posed: the line passing every press where the system draws → red.
+#[test]
+fn the_header_answers_the_same_under_the_buttons_of_the_system() {
+    let mut held = Held::on(Some(System::default()));
+    let _changed = held.shared.say_lets_through(held.id, true);
+    held.turn();
+    assert_eq!(held.press(DRAG), HeaderPress::Drag);
+    assert_eq!(held.press(MENU), HeaderPress::WindowMenu);
+    assert_eq!(held.press(CONTENT), HeaderPress::Passed);
+    let edge = HeaderPress::Resize(WindowEdge::West);
+    assert_eq!(held.press([2.0, 200.0]), edge);
+}
+
+/// A button held as the system takes them over acts no more, and what is held of the system is given
+/// back with the window, then with the line. Faults posed: the press kept → the first look is red; the
+/// window not given back → the second.
+#[test]
+fn what_is_held_of_the_system_is_given_back() {
+    let system = System::default();
+    let mut held = Held::on(Some(system.clone()));
+    assert_eq!(held.press(CLOSE), HeaderPress::Taken);
+    let _changed = held.shared.say_lets_through(held.id, true);
+    held.turn();
+    let _changed = held.shared.say_lets_through(held.id, false);
+    held.turn();
+    assert_eq!(held.release(CLOSE), HeaderPress::Taken);
+    let closing = HeaderMoment::Closing;
+    held.line.moment(held.id, closing, &held.window, Nanos(0));
+    assert_eq!(system.forgotten.get(), 1);
+    assert!(!held.shared.lets_through(held.id), "forgotten with it");
+    held.shared
+        .stopping
+        .store(true, core::sync::atomic::Ordering::Release);
+    system.dropped.set(false);
+    held.turn();
+    assert!(system.dropped.get());
 }

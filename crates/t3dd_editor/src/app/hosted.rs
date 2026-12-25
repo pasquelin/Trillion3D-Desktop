@@ -885,6 +885,7 @@ pub(crate) mod tests {
                 window,
                 size_px: [640, 480],
                 minimized: Some(false),
+                maximized: None,
             },
             PlatformEvent::Moved {
                 window,

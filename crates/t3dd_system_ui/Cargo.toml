@@ -68,6 +68,10 @@ t3dd_window_buttons_plan = { path = "../t3dd_window_buttons_plan" }
 t3dd_tasks = { path = "../t3dd_tasks" }
 zbus = { workspace = true }
 
+# The buttons Windows draws in a header of ours, and its menu of places, by the boundary crate.
+[target.'cfg(windows)'.dependencies]
+t3dd_win32_bridge = { path = "../t3dd_win32_bridge" }
+
 [dev-dependencies]
 # The counter of the allocations of one thread, for the test of a move of the pointer.
 allocation-counter = { workspace = true }
@@ -104,6 +108,16 @@ harness = false
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 x11rb = { workspace = true, features = ["xtest"] }
 zbus = { workspace = true, features = ["service"] }
+
+# The hand of a person over a window of Windows, and what the screen shows.
+[target.'cfg(windows)'.dev-dependencies]
+t3dd_win32_bridge = { path = "../t3dd_win32_bridge", features = ["test-support"] }
+
+# The header whose buttons Windows draws, or the interface, over a real window; run only when asked.
+[[test]]
+name = "caption_buttons"
+path = "tests/caption_buttons.rs"
+harness = false
 
 # What the tests read in the boxes of AppKit, and the keys they press.
 [target.'cfg(target_os = "macos")'.dev-dependencies]

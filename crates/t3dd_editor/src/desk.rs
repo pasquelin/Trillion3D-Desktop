@@ -1014,6 +1014,7 @@ mod tests {
             window: window.id(),
             size_px: [1920, 1080],
             minimized: Some(false),
+            maximized: None,
         });
         assert_eq!(window.inner_size(), PixelSize::new(1920, 1080));
         assert!(!window.fills_screen(), "not read at an event");

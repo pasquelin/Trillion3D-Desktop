@@ -3,11 +3,11 @@
 
 use std::thread::JoinHandle;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 use t3dd_base::{ErrorCode, HostKind, HostSet};
 use t3dd_module::PresentModule;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use t3dd_module::Switch;
 use t3dd_platform::conformance::{NativeLog, ReferenceBackend, one_display};
 use t3dd_platform::{WindowHeader, WindowMode, WindowSpec};
@@ -93,7 +93,7 @@ fn assert_own_refused(hosted: &Hosted, code: ErrorCode) {
 fn system_buttons_answer_on_every_system() {
     let mut hosted = Hosted::new();
     let framed = hosted.window(WindowHeader::System);
-    let served = cfg!(any(target_os = "macos", target_os = "linux"));
+    let served = cfg!(any(target_os = "macos", target_os = "linux", windows));
     let status = hosted.call("system_ui.status", "{}");
     assert!(
         status.contains(&format!("\"available\":{served}")),
@@ -114,17 +114,17 @@ fn system_buttons_answer_on_every_system() {
 }
 
 /// Where nothing serves it: a window whose header is ours is refused by its name.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 #[test]
 fn a_header_of_ours_is_said_unavailable() {
     let hosted = Hosted::new();
     assert_own_refused(&hosted, t3dd_platform::codes::HEADER_UNAVAILABLE);
 }
 
-/// Under Linux the buttons to draw are said with the row, by the layout of the setting; what the
-/// desktop chose is said on every system. Fault posed: the line of the headers not handed to the loop
-/// → the window is refused.
-#[cfg(target_os = "linux")]
+/// Under Linux and Windows the buttons to draw are said with the row, by the layout of the setting, and
+/// why they are ours; what the desktop chose is said on every system. Fault posed: the line of the
+/// headers not handed to the loop → the window is refused.
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn the_buttons_to_draw_are_read_by_a_command() {
     let mut hosted = Hosted::new();
@@ -138,7 +138,19 @@ fn the_buttons_to_draw_are_read_by_a_command() {
     assert!(said.contains("\"button\":\"close\""), "{said}");
     assert!(said.contains("\"placement\":\"placed\""), "{said}");
     let status = hosted.call("system_ui.status", "{}");
-    assert!(status.contains("\"buttons\":\"interface\""), "{status}");
+    let (by, because) = if cfg!(windows) {
+        ("per_window", "image_opaque")
+    } else {
+        ("interface", "system_has_none")
+    };
+    assert!(
+        said.contains(&format!("\"interface_because\":\"{because}\"")),
+        "{said}"
+    );
+    assert!(
+        status.contains(&format!("\"buttons\":\"{by}\"")),
+        "{status}"
+    );
     assert!(status.contains("\"alert\":\"absent\""), "{status}");
 }
 
@@ -157,7 +169,7 @@ fn what_the_desktop_chose_is_said_on_every_system() {
     );
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[test]
 fn a_row_is_asked_read_back_and_undone_by_the_same_command() {
     let mut hosted = Hosted::new();
@@ -192,7 +204,7 @@ fn a_row_is_asked_read_back_and_undone_by_the_same_command() {
 
 /// The module off: no line left in the loop, no thread that follows the desktop, and a window whose
 /// header is ours refused.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[test]
 fn system_ui_off_costs_nothing() {
     let mut hosted = Hosted::new();

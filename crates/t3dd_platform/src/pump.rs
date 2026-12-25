@@ -1085,6 +1085,7 @@ impl PumpCore {
                 window,
                 size_px,
                 minimized,
+                maximized,
             } => {
                 let (mut was_hidden, mut hidden) = (false, false);
                 if let Some((slot, id)) = self.describe(window, |described| {
@@ -1093,6 +1094,9 @@ impl PumpCore {
                     // The state the system gives; a size of nothing where it gives none.
                     let minimized = minimized.unwrap_or(size_px == [0, 0]);
                     set_flag(&mut described.flags, flag::MINIMIZED, minimized);
+                    if let Some(maximized) = maximized {
+                        set_flag(&mut described.flags, flag::MAXIMIZED, maximized);
+                    }
                     hidden = flag::hidden(described.flags);
                 }) {
                     self.tell(facts::Topic::Resized, id, t3dd_base::word_of_pair(size_px));
