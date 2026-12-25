@@ -142,7 +142,8 @@ person chose in its settings.
 
 `status` asks the person nothing. Its `authorization` is what they said when it was last read: `granted`,
 `denied`, `not_asked`, or `unknown` before the first reading. Each call has it read again, and so does each call
-of `system_ui.status`.
+of `system_ui.status`. `asking` means that macOS asks the person now and waits for their answer: they refused
+nothing. Tell them to answer the question of macOS.
 
 | Reason | Meaning | What to do |
 |--------|---------|------------|

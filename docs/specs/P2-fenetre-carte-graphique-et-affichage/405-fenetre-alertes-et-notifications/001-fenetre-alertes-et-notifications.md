@@ -120,6 +120,12 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 39. **La boucle des fenêtres part tout de suite sous Windows.** `winit` 0.30.13 attend encore un message après `exit()`, demandé dans `about_to_wait` : six minutes, vues sur la machine de GitHub. `t3dd_platform` lui dit donc, au même moment, de ne plus attendre. `window_notification` mesure ce départ.
 40. **À la fin, les dernières notifications quittent le centre de Windows.** Leur fil les retire, puis finit. Quand le module s'éteint, la boucle des fenêtres regarde à chaque tour si ce fil a fini, sans se bloquer. Quand la boucle part avant, elle attend ce fil : le programme peut finir juste après, et ses fils avec lui. Les deux attentes durent au plus `system_ui.notification.stop_wait_ms`.
 41. **Un texte trop long est coupé, et finit par « … ».** La boîte de message ne défile pas : un texte trop long pousserait les boutons hors de l'écran. Trois réglages bornent donc une alerte de Windows. `system_ui.os_dialog.text_lines_most` (20) et `.text_signs_most` (1200) comptent le titre et le message ensemble. `.button_signs_most` (80) compte les signes des mots d'un bouton, sur une ligne. Un signe est ce qu'une personne voit comme un seul : un emoji, une lettre avec ses accents. La coupe tombe entre deux signes, et « … » compte dans la limite. `unicode-segmentation` 1.13.3 (MIT ou Apache-2.0), sans dépendance et déjà tirée par `winit`, trouve ces signes : la bibliothèque standard de Rust ne le fait pas. Windows prend 5 Kio par notification : le titre, le corps et le bouton s'arrêtent avant. Le total est imposé ; le partage (1000, 3000 et 500 octets) est notre choix. Les commandes `list` rendent le texte entier.
+42. **macOS : tant que sa question est ouverte, l'accord se dit `asking`.** `system_ui.notification.status` rend ce mot dans `authorization`.
+    - **Le défaut, vu sur un vrai Mac** le 2026-12-25 (macOS 27.2) : macOS répondait « refusé » pendant que sa question attendait la personne. Elle n'avait rien refusé, et elle a autorisé ensuite. La mesure de la précision 26 montrait déjà ce « refusé » sans personne pour répondre.
+    - **Ce que dit Apple** (source 14) : `notDetermined` vaut tant que la personne n'a pas choisi. Aucune des pages lues ne dit que `denied` se lit pendant la question.
+    - **La règle** : une question part avec la demande d'accord, et finit avec la réponse de macOS. Entre les deux, seul un « accordé » lu est cru. Une notification fermée entre-temps ne ferme pas la question : macOS la montre encore.
+    - **Le mot** : `not_asked` serait faux, car la personne est interrogée. `pending` est déjà la réponse de `wait` quand le délai passe.
+    - **L'effet** : `path` reste `system`, sans raison de refus, tant que la personne n'a pas répondu. Windows ne pose pas de question : il ne dit jamais `asking`.
 
 ## Dossier de l'`unsafe` des alertes de Windows
 
@@ -206,9 +212,18 @@ Sources de la part Windows, lues le 2026-12-25 :
 12. L'inscription d'un programme sans paquet : la bibliothèque de Microsoft, [`ToastNotificationManagerCompat`](https://github.com/CommunityToolkit/WindowsCommunityToolkit/blob/main/Microsoft.Toolkit.Uwp.Notifications/Toasts/Compat/ToastNotificationManagerCompat.cs). La page de Microsoft de la source DS9 de 14.x ne répond plus à son adresse.
 13. Les pages de [`ToastNotification`](https://learn.microsoft.com/en-us/uwp/api/windows.ui.notifications.toastnotification) (`Tag`, `Group`, `SuppressPopup`, `Activated`, `Dismissed`) et de [`ToastNotifier.Setting`](https://learn.microsoft.com/en-us/uwp/api/windows.ui.notifications.toastnotifier.setting).
 
+Source ajoutée après l'essai sur un vrai Mac :
+
+14. L'accord (lues le 2026-12-26) : [`UNAuthorizationStatus.notDetermined`](https://developer.apple.com/documentation/usernotifications/unauthorizationstatus/notdetermined) (« The user hasn't yet made a choice about whether the app is allowed to schedule notifications »), [`denied`](https://developer.apple.com/documentation/usernotifications/unauthorizationstatus/denied), [`getNotificationSettings(completionHandler:)`](https://developer.apple.com/documentation/usernotifications/unusernotificationcenter/getnotificationsettings(completionhandler:)) et la page [« Asking permission to use notifications »](https://developer.apple.com/documentation/usernotifications/asking-permission-to-use-notifications).
+
 ## Attend
 
-- **L'essai sur un vrai Mac**, avec l'accord de la personne : la demande d'accord, la notification montrée quand l'éditeur est derrière, le clic. Il donnera `notification_delivered_while_editor_is_behind`.
+- **La fin de l'essai sur un vrai Mac.** La première part est faite (« Rapport »). Restent à voir :
+  - le résultat d'un clic sur le bouton (`by_action: true`) : le clic a eu lieu, la réponse n'a pas été lue ;
+  - le son ;
+  - le refus de la personne ;
+  - `authorization: asking` pendant que la question de macOS est ouverte (précision 42) ;
+  - la notification montrée quand l'éditeur est derrière. Elle donnera `notification_delivered_while_editor_is_behind`.
 - **Le paquet fait par l'éditeur seul** à la première notification (choix 1), avec `system_ui.notification.clear` et `system_ui.notification.dev_bundle`. Un programme déjà lancé hors du paquet ne peut pas y entrer : il faut le rouvrir depuis le paquet. L'outil de la précision 25 sert d'ici là.
 - **Trois promesses de la spec 011 sur ce paquet** (14.9, défaut D10) restent dues :
   - Le paquet ne copie pas le programme : il contient un lien. Il reste à vérifier que la signature locale admet un lien. Aujourd'hui, l'éditeur copie son programme dans le paquet.
@@ -227,7 +242,7 @@ Sources de la part Windows, lues le 2026-12-25 :
 
 ## Rapport
 
-**Les alertes sont faites sous macOS. L'envoi des notifications sous macOS est écrit, et attend son essai sur un vrai Mac. La part Windows est écrite, et attend l'essai d'une personne pour le clic. La part Linux n'est pas faite** : la ligne du plan reste ouverte.
+**Les alertes sont faites sous macOS. L'envoi des notifications sous macOS est écrit, et essayé en partie sur un vrai Mac. La part Windows est écrite, et attend l'essai d'une personne pour le clic. La part Linux n'est pas faite** : la ligne du plan reste ouverte.
 
 - **Relecture complète** : faite par un agent neuf. Ses défauts sont corrigés : une attente recréée sans fin, un arrêt du moteur retardé, une boîte posée sur la mauvaise fenêtre.
 - **Conformité** : aucun écart bloquant. Les écarts relevés sont corrigés, ou écrits dans les précisions.
@@ -269,3 +284,18 @@ Sources de la part Windows, lues le 2026-12-25 :
   - un bouton dont les mots commencent par une fin de ligne montrait seulement « … » ;
   - l'aide disait encore les limites fixes ;
   - l'essai de l'inscription refusée gardait le refus dans le registre s'il s'arrêtait avant sa fin.
+- **Notifications, essai sur un vrai Mac**, le 2026-12-25 (macOS 27.2, tête `0c0e73f45`), dans un vrai paquet d'application :
+
+| Geste | Résultat |
+|-------|----------|
+| la personne autorise les notifications | réussi : la demande devient `shown`, l'accord se lit `granted` |
+| la notification s'affiche | réussi |
+| `system_ui.notification.destroy` la retire | réussi : `dismissed`, origine `command` |
+| une notification en remplace une autre (`replaces`) | réussi |
+| le programme se ferme | réussi, sans plantage |
+| la personne clique sur le bouton « Montrer » | **non prouvé** : le clic a eu lieu, puis la personne a fermé la fenêtre. Le programme s'est fermé avant la lecture de la réponse. Personne n'a lu `by_action: true`. |
+| le son | non essayé |
+| la personne refuse | non essayé |
+
+- **Le défaut trouvé par cet essai** : à 22 h 49, l'accord se lit `not_asked`, puis la notification est demandée. À 22 h 50, la question de macOS attend encore, et l'accord se lit `denied`. À 23 h 07, la personne autorise, et l'accord se lit `granted`. La précision 42 donne la correction.
+- **Les essais de la correction** : `an_open_question_is_no_refusal` et `a_no_of_the_person_is_a_refusal`. Deux fautes ont été vues rouges, sur le Mac : le « refusé » de macOS cru pendant la question, et la question jamais fermée. Ils jouent les réponses de macOS sans l'appeler. L'appel vrai (`SystemCenter::ask`) n'a pas d'essai : seul un vrai Mac le prouvera.

@@ -91,11 +91,8 @@ impl NotificationBridge for SystemCenter {
     }
 
     fn ask(&mut self, request: u64) {
-        let notifications = Arc::clone(&self.notifications);
         if let Some(center) = &self.center {
-            center.ask_permission(Box::new(move |allowed| {
-                notifications.say_allowed(request, allowed);
-            }));
+            center.ask_permission(self.notifications.question(request));
         }
     }
 

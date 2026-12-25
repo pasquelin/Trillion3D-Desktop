@@ -348,7 +348,8 @@ mod set {
         /// registered at the first notification.
         pub bundle: Option<String>,
         /// What the person said, as last read: `granted`, `denied`, `not_asked`, or `unknown` until the
-        /// system answers. This call has it read again: call once more for the fresh one.
+        /// system answers. This call has it read again: call once more for the fresh one. `asking`: macOS
+        /// asks the person now, and waits for their answer; they refused nothing.
         #[reflect(trusted)]
         pub authorization: String,
     }

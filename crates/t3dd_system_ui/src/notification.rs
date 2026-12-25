@@ -6,7 +6,7 @@
 //! draws one. The reasons are read in the order a person can act on them, and nothing of the system is
 //! called once one holds. The main thread hands the others to the system (`shell::notification`).
 
-use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use t3dd_base::{EngineError, ErrorCode};
@@ -163,10 +163,13 @@ pub enum NotificationAuthorization {
     Granted,
     /// Refused.
     Denied,
+    /// The system asks the person now, and they have not answered: never read from the system, which
+    /// says a refusal meanwhile.
+    Asking,
 }
 
 impl NotificationAuthorization {
-    /// Fixed (structure): every value, in the order of its word.
+    /// Fixed (structure): every value the system says, in the order of its word.
     const EVERY: [Self; 4] = [Self::Unknown, Self::NotAsked, Self::Granted, Self::Denied];
 
     /// Fixed (format): its name in a command.
@@ -176,6 +179,7 @@ impl NotificationAuthorization {
             Self::NotAsked => "not_asked",
             Self::Granted => "granted",
             Self::Denied => "denied",
+            Self::Asking => "asking",
         }
     }
 }
@@ -210,6 +214,9 @@ pub(crate) struct NotificationShared {
     pub(crate) asked: Arc<AskedShared<NotificationRequest>>,
     /// What the person said, as last read.
     authorization: AtomicU8,
+    /// The questions to the person without an answer yet, those of a notification closed since included:
+    /// the system still shows them.
+    questions: AtomicU32,
     /// What the person said is to be read again.
     read: AtomicBool,
     refused: RefusalTell,
@@ -236,19 +243,40 @@ impl NotificationShared {
             identity,
             asked: Arc::new(AskedShared::new(ended)),
             authorization: AtomicU8::new(0),
+            questions: AtomicU32::new(0),
             read: AtomicBool::new(false),
             refused,
             wake,
         }
     }
 
-    /// What the person said, as last read.
+    /// What the person said, as last read; while a question to them is open, only a yes is believed, for
+    /// macOS says a refusal they never gave.
     pub(crate) fn authorization(&self) -> NotificationAuthorization {
+        // Before the word: the answer writes the word first, then closes its question.
+        let open = self.questions.load(Ordering::Acquire) > 0;
         let word = usize::from(self.authorization.load(Ordering::Acquire));
-        NotificationAuthorization::EVERY
+        let said = NotificationAuthorization::EVERY
             .get(word)
             .copied()
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if open && said != NotificationAuthorization::Granted {
+            NotificationAuthorization::Asking
+        } else {
+            said
+        }
+    }
+
+    /// Opens the question to the person for `request`; what is given back receives their answer, once,
+    /// and closes it.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn question(self: &Arc<Self>, request: u64) -> Box<dyn Fn(bool) + Send + Sync> {
+        self.questions.fetch_add(1, Ordering::AcqRel);
+        let shared = Arc::clone(self);
+        Box::new(move |allowed| {
+            shared.say_allowed(request, allowed);
+            shared.questions.fetch_sub(1, Ordering::AcqRel);
+        })
     }
 
     /// Asks the main thread to read what the person said.
@@ -446,8 +474,8 @@ impl SystemUi {
         )
     }
 
-    /// What the person said of the notifications of this program, as last read; asks the main thread to
-    /// read it again when the system may be called. Shows nothing.
+    /// What the person said of the notifications of this program, as last read, or that they are being
+    /// asked; asks the main thread to read it again when the system may be called. Shows nothing.
     pub fn notification_authorization(&self) -> NotificationAuthorization {
         if self.notification_refusal().is_none() {
             self.notifications.ask_read();
@@ -613,6 +641,44 @@ pub(crate) mod tests {
         let fifth = ask(&shared, Some(fourth), 4);
         shared.say_shown(fifth);
         assert!(!shared.asked.waits(first) && shared.asked.waits(fifth));
+    }
+
+    /// macOS says a refusal while its question is open: what is said is that the answer is awaited, until
+    /// the person gives it, even for a notification closed meanwhile.
+    #[test]
+    fn an_open_question_is_no_refusal() {
+        use NotificationAuthorization::{Asking, Denied, Granted, NotAsked};
+        let (shared, _) = shared();
+        shared.say_authorization(NotAsked);
+        let first = ask(&shared, None, 4);
+        assert_eq!(shared.authorization(), NotAsked, "nobody is asked yet");
+        let answer = shared.question(first);
+        assert_eq!(shared.authorization(), Asking);
+        shared.say_authorization(Denied);
+        assert_eq!(shared.authorization(), Asking, "the person said nothing");
+        assert!(shared.asked.close(first));
+        assert_eq!(shared.authorization(), Asking, "still on the screen");
+        let second = shared.question(ask(&shared, None, 4));
+        answer(true);
+        assert_eq!(shared.authorization(), Granted);
+        second(true);
+        assert_eq!(shared.authorization(), Granted);
+        shared.say_authorization(Denied);
+        assert_eq!(shared.authorization(), Denied, "no question is open");
+    }
+
+    /// A no of the person closes the question: the refusal read is then theirs.
+    #[test]
+    fn a_no_of_the_person_is_a_refusal() {
+        let (shared, ends) = shared();
+        let request = ask(&shared, None, 4);
+        let answer = shared.question(request);
+        shared.say_authorization(NotificationAuthorization::Denied);
+        answer(false);
+        assert_eq!(shared.authorization(), NotificationAuthorization::Denied);
+        assert!(shared.take_read(), "what they said is read again");
+        let refused = NotificationEnd::Refused(NotificationRefusal::Denied);
+        assert_eq!(*ends.locked(), [(request, refused, AnswerOrigin::System)]);
     }
 
     /// Words a person cannot see are no words: the system would show an empty notification.
