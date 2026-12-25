@@ -188,6 +188,36 @@ pub struct ChildWindow {
     pub role: ChildRole,
 }
 
+/// How a hidden child window is raised again, for another use: its size, then its place, then shown.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct WindowRaise {
+    /// The window it is over from now on.
+    pub over: WindowId,
+    /// Whether the pointer goes through it.
+    pub passes_pointer: bool,
+    /// The size of its inner area, in pixels.
+    pub size_px: [u32; PAIR_PARTS],
+    /// Where it is.
+    pub place: WindowPlace,
+}
+
+impl WindowRaise {
+    /// The changes it makes, in their order; its surface is allowed again.
+    pub(crate) const fn changes(self) -> [WindowChange; Self::CHANGES] {
+        [
+            WindowChange::Over(self.over),
+            WindowChange::Surface(true),
+            WindowChange::PassesPointer(self.passes_pointer),
+            WindowChange::Size(self.size_px),
+            WindowChange::Place(self.place),
+            WindowChange::Visible(true),
+        ]
+    }
+
+    /// Fixed (structure): the changes of [`Self::changes`].
+    const CHANGES: usize = 6;
+}
+
 /// What a child window is, which says how the system treats it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ChildRole {
@@ -274,6 +304,14 @@ pub enum WindowChange {
     Focus,
     /// Asks the attention of the player.
     Attention(AttentionKind),
+    /// Whether the pointer goes through it to what is under it.
+    PassesPointer(bool),
+    /// The window a child is over from now on, and closes before; refused where the system ties a child
+    /// to its parent for its life. Applied before the other changes of its request.
+    Over(WindowId),
+    /// Whether it may hold a surface: given up, its images and what draws them go, and the window stays;
+    /// asked for a window hidden for long. Applied before the other changes of its request.
+    Surface(bool),
 }
 
 /// What a thread asks of the loop.
@@ -292,6 +330,13 @@ pub(crate) enum Request {
         id: WindowId,
         /// The changes, in their order.
         changes: Box<[WindowChange]>,
+    },
+    /// Raise a hidden child again.
+    Raise {
+        /// The window.
+        id: WindowId,
+        /// How it is raised.
+        raise: WindowRaise,
     },
     /// Destroy a window.
     Destroy {
@@ -1082,6 +1127,16 @@ impl WindowClient {
                 changes: changes.into(),
             },
         )
+    }
+
+    /// Raises the hidden child `id` as `raise` says, at the next turn of the loop. Allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// `window.stale_handle`; `window.busy` (`retryable`); `window.loop_failed`.
+    pub fn request_raise(&self, id: WindowId, raise: WindowRaise) -> Result<(), WindowError> {
+        self.live(id)?;
+        self.shared.post_for(id, Request::Raise { id, raise })
     }
 
     /// Asks the destruction of a window: its surface first, then the window, on the main thread.

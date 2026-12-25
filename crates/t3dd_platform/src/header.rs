@@ -19,8 +19,10 @@ use raw_window_handle::WindowHandle;
 use t3dd_base::Nanos;
 use t3dd_math::{PAIR_PARTS, Rect};
 
+use crate::backend::PlatformEvent;
 use crate::client::WindowId;
 use crate::display::DisplayKey;
+use crate::event_line::WindowFrame;
 
 /// Who draws the header of a window.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -211,6 +213,10 @@ pub trait HeaderWindow {
 pub trait HeaderWindows {
     /// The window `id`; `None` before it is made (`asked`), and once it is gone.
     fn window(&mut self, id: WindowId) -> Option<&dyn HeaderWindow>;
+    /// Where any window of the table is, whatever its header; `None` once it is gone.
+    fn frame_of(&mut self, _id: WindowId) -> Option<WindowFrame> {
+        None
+    }
     /// Whether the window `id` was asked, and is not made yet: it is not lent, and is not gone.
     fn asked(&self, id: WindowId) -> bool;
 }
@@ -250,10 +256,18 @@ pub enum HeaderPress {
     Minimize,
 }
 
-/// What serves the headers of the interface, called on the main thread for the windows whose
-/// header is ours alone, but for the end of a window (`HeaderMoment::Closing`), told of all; every
-/// call returns without waiting.
+/// What serves the headers of the interface, called on the main thread; every call returns without
+/// waiting. The windows whose header is ours alone are told by `moment` (but for `Closing`, told of
+/// all), `pointer` and `pressed`; every window, by `opened`, `event` and `closed`, for what the line
+/// raises over them.
 pub trait HeaderLine {
+    /// The window `id` opened, or was open as the line took its place.
+    fn opened(&mut self, _id: WindowId) {}
+    /// An event of the system, of the window `id` when it is of one of the table, as an `EventLine` is
+    /// given it, just before. Allocates nothing but while a surface it raised is open.
+    fn event(&mut self, _id: Option<WindowId>, _event: &PlatformEvent<'_>) {}
+    /// The window `id` is gone: its handle is stale.
+    fn closed(&mut self, _id: WindowId) {}
     /// A moment of the window `id`.
     fn moment(&mut self, id: WindowId, moment: HeaderMoment, window: &dyn HeaderWindow, now: Nanos);
     /// The pointer is at `at_px` (pixels from the window's top-left corner), or left the window.
@@ -268,6 +282,11 @@ pub trait HeaderLine {
     /// The exit from the full screen is asked by a request: whether the line sees to it itself;
     /// `false` leaves it to the system layer, which keeps the last mode asked during an exit.
     fn leave_full_screen(&mut self, id: WindowId, window: &dyn HeaderWindow, now: Nanos) -> bool;
+    /// Shows the child `id`, raised again, without giving it the focus, which the library of windows
+    /// may not do: whether the line did; else that library shows it.
+    fn show_raised(&mut self, _id: WindowId, _window: &dyn HeaderWindow) -> bool {
+        false
+    }
     /// A batch of requests: what other threads asked of the line, and what its own times make due.
     fn serve(&mut self, windows: &mut dyn HeaderWindows, now: Nanos);
     /// When the line wants its next batch at the latest; none, and the loop sleeps.

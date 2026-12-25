@@ -101,6 +101,8 @@ pub enum NativeOp {
     CreatedOver(NativeWindowId, NativeWindowId),
     /// Changed.
     Changed(NativeWindowId, WindowChange),
+    /// Put over the second, whose child it is from now on.
+    PutOver(NativeWindowId, NativeWindowId),
     /// Destroyed.
     Destroyed(NativeWindowId),
     /// Dragged by the pointer.
@@ -275,6 +277,11 @@ impl NativeWindows for ReferenceNatives {
         }
         self.log.write(NativeOp::Changed(id, change.clone()));
         Ok(())
+    }
+
+    fn put_over(&mut self, id: NativeWindowId, parent: NativeWindowId) -> bool {
+        self.log.write(NativeOp::PutOver(id, parent));
+        true
     }
 
     fn destroy(&mut self, id: NativeWindowId) {
@@ -639,7 +646,7 @@ mod tests {
     };
     use crate::client::{
         ChildRole, ChildWindow, PumpShared, WindowChange, WindowClient, WindowId, WindowMode,
-        WindowPlace, WindowPlacement, WindowSpec,
+        WindowPlace, WindowPlacement, WindowRaise, WindowSpec,
     };
     use crate::cursor::CursorMode;
     use crate::display::{DisplayInfo, DisplayKey};
@@ -915,6 +922,8 @@ mod tests {
         press: Option<HeaderPress>,
         served: u32,
         leaves: bool,
+        shows: bool,
+        shown: Vec<WindowId>,
         due: Option<Nanos>,
         ends: bool,
     }
@@ -934,6 +943,11 @@ mod tests {
         }
         fn leave_full_screen(&mut self, _: WindowId, _: &dyn HeaderWindow, _: Nanos) -> bool {
             self.0.locked().leaves
+        }
+        fn show_raised(&mut self, id: WindowId, _: &dyn HeaderWindow) -> bool {
+            let mut told = self.0.locked();
+            told.shown.push(id);
+            told.shows
         }
         fn serve(&mut self, _: &mut dyn HeaderWindows, _: Nanos) {
             self.0.locked().served += 1;
@@ -1901,6 +1915,81 @@ mod tests {
             vec![WindowNotice::SurfaceRestored { id }],
             "given back at Resumed"
         );
+    }
+
+    /// A hidden child whose surface was taken back is raised over another window: its surface is
+    /// given back, it goes with its new parent and no more with the first. Fault seen failing: the
+    /// parent kept as it was, the child closed with the window that raised it first.
+    #[test]
+    fn a_child_raised_again_goes_with_its_new_parent() {
+        let mut driven = Driven::new(2);
+        let (first, second) = (driven.ids[0], driven.ids[1]);
+        let list = child_of(&mut driven, first, ChildRole::Menu);
+        let (line, heard) = HearsWindows::new();
+        registered(&mut driven, line);
+        let _ = heard_of(&heard);
+        let away = [WindowChange::Visible(false), WindowChange::Surface(false)];
+        assert!(driven.client.request_changes(list, &away).is_ok());
+        driven.turn();
+        let raise = WindowRaise {
+            over: second,
+            passes_pointer: false,
+            size_px: [120, 80],
+            place: WindowPlace::Desktop([10, 20]),
+        };
+        assert!(driven.client.request_raise(list, raise).is_ok());
+        driven.turn();
+        let (revoked, restored) = (
+            WindowNotice::SurfaceRevoked { id: list },
+            WindowNotice::SurfaceRestored { id: list },
+        );
+        let mut told = heard_of(&heard);
+        told.retain(|notice| !matches!(notice, WindowNotice::Occluded { .. }));
+        assert_eq!(told, [revoked, restored]);
+        assert!(driven.client.request_destroy(first).is_ok());
+        driven.turn();
+        assert_eq!(destroyed(&driven), [Driven::native(0)]);
+        assert!(driven.client.request_destroy(second).is_ok());
+        driven.turn();
+        let all = [Driven::native(0), Driven::native(2), Driven::native(1)];
+        assert_eq!(destroyed(&driven), all);
+    }
+
+    /// The line shows a child raised again, and the system layer then does not, which would give it the
+    /// focus; a window shown by a request of its own is the system layer's. Fault seen failing: the
+    /// child shown by both.
+    #[test]
+    fn a_child_raised_again_is_shown_by_the_line() {
+        for shows in [true, false] {
+            let (mut driven, own, told) = with_headers();
+            told.locked().shows = shows;
+            let list = child_of(&mut driven, own, ChildRole::Menu);
+            let shown = |driven: &Driven| {
+                let ops = driven.log.ops();
+                ops.iter()
+                    .filter(|(op, _)| {
+                        matches!(op, NativeOp::Changed(_, WindowChange::Visible(true)))
+                    })
+                    .count()
+            };
+            for on in [false, true, false] {
+                let change = [WindowChange::Visible(on)];
+                assert!(driven.client.request_changes(list, &change).is_ok());
+                driven.turn();
+            }
+            assert_eq!((shown(&driven), told.locked().shown.len()), (1, 0));
+            let raise = WindowRaise {
+                over: own,
+                passes_pointer: false,
+                size_px: [120, 80],
+                place: WindowPlace::Desktop([10, 20]),
+            };
+            assert!(driven.client.request_raise(list, raise).is_ok());
+            driven.turn();
+            assert_eq!(told.locked().shown, [list]);
+            assert_eq!(shown(&driven), if shows { 1 } else { 2 });
+            assert!(driven.client.window(list).is_ok_and(|view| view.visible));
+        }
     }
 
     #[test]
