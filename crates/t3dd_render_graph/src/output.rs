@@ -100,7 +100,8 @@ pub struct OutputDesc {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ImageLoss {
     /// The card had no reserve free for it: its case, its region of the upload ring,
-    /// or its slice of it.
+    /// or its slice of it; or a pass, for its uploads or its pushed data, was refused room in that
+    /// region while the ring is to grow (`UploadRing::makes_room`).
     NoReserve,
     /// The device ends.
     DeviceEnded,

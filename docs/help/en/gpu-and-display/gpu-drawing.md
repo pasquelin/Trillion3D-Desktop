@@ -113,7 +113,8 @@ command:
 - in a background region whose lease was given back before the encoding, with
   `gpu.usage_mismatch` ("an upload into a lease spent");
 - in a region that is full, with `gpu.upload_full`. The refusal is counted to the region, as for
-  any upload: the upload ring grows at the next service point.
+  any upload: the upload ring grows at the next service point. The render graph checks the room of
+  every tape before an image leaves, so that no command of an image it draws is skipped for this.
 
 The reference takes the slice in its own upload ring the same way, with the same refusals.
 
