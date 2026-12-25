@@ -49,10 +49,10 @@
 //!
 //! At rest it costs nothing: no timer, no point of service; under Linux, from the first window whose
 //! buttons are drawn, one thread that sleeps until the desktop says a change; under Windows, one while an
-//! alert or a box of files shows, and one that sleeps between two notifications, from the first one or the first reading
-//! of what the person chose; the loop of the windows
-//! wakes for it only while a change of the full screen settles, while a box cannot show yet, or once to
-//! take back what draws a window hidden for long.
+//! alert or a box of files shows, and one that sleeps between two notifications, from the first one or
+//! the first reading of what the person chose; the loop of the windows wakes for it
+//! only while a change of the full screen settles, while a box cannot show yet, or once to take back what
+//! draws a window hidden for long.
 
 pub mod alert;
 pub(crate) mod alert_commands;

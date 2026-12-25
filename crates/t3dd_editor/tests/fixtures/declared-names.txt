@@ -1216,6 +1216,7 @@ setting system_ui.os_dialog.answers_kept
 setting system_ui.os_dialog.button_signs_most
 setting system_ui.os_dialog.look_every_ms
 setting system_ui.os_dialog.queue
+setting system_ui.os_dialog.stack_bytes
 setting system_ui.os_dialog.text_lines_most
 setting system_ui.os_dialog.text_signs_most
 setting system_ui.os_dialog.wait_max_ms

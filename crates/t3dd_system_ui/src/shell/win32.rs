@@ -141,6 +141,7 @@ impl<R: Win32Box> SheetsBridge<R> for Win32Sheets {
         };
         let spec = DedicatedSpec {
             class: Some(threads.class.class()),
+            stack_bytes: usize::try_from(limits.stack_bytes).ok(),
             ..DedicatedSpec::sleeping_service(THREAD_NAME)
         };
         match threads.opener.spawn_dedicated(spec, Box::new(body)) {

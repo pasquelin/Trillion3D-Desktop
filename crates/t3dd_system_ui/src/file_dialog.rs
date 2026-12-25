@@ -32,6 +32,9 @@ pub enum FileDialogKind {
 }
 
 impl FileDialogKind {
+    /// Every kind.
+    pub const ALL: [Self; 3] = [Self::Open, Self::Save, Self::Folder];
+
     /// Fixed (format): its name in a command.
     pub const fn name(self) -> &'static str {
         match self {
@@ -43,9 +46,7 @@ impl FileDialogKind {
 
     /// The kind its name in a command gives.
     pub(crate) fn of_name(name: &str) -> Option<Self> {
-        [Self::Open, Self::Save, Self::Folder]
-            .into_iter()
-            .find(|kind| kind.name() == name)
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
     }
 }
 

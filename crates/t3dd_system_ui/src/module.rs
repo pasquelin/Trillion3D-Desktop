@@ -530,8 +530,8 @@ fn serve(
         .map_err(|error| error.0)
 }
 
-/// Hands the loop the line of the alerts, of the boxes of files, of the notifications and of the menu of the right click;
-/// nothing else is served: a window that asks `header: own` is refused by its name.
+/// Hands the loop the line of the alerts, of the boxes of files, of the notifications and of the menu of
+/// the right click; nothing else is served: a window that asks `header: own` is refused by its name.
 #[cfg(windows)]
 fn serve(
     client: &WindowClient,

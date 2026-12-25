@@ -49,8 +49,8 @@ impl AlertButtons {
 
 /// Shows an alert over `owner` and holds the calling thread until it is closed: the place, from zero, of
 /// the button pressed, in the order of `buttons`; none when the system showed nothing, or when
-/// [`BoxThread::close_box`](crate::BoxThread::close_box) closed it. Enter presses the button at `enter`; Escape and the cross
-/// press Cancel, or OK alone. The window `owner` takes no key and no click meanwhile.
+/// [`BoxThread::close_box`](crate::BoxThread::close_box) closed it. Enter presses the button at `enter`;
+/// Escape and the cross press Cancel, or OK alone. The window `owner` takes no key and no click meanwhile.
 pub fn show_alert(
     owner: BoxOwner,
     caption: &str,

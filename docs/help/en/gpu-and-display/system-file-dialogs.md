@@ -108,8 +108,8 @@ An answer wakes the loop: read it at each turn, and wait for nothing.
 The boxes of files follow the four settings `system_ui.os_dialog.*` of
 [the alerts](system-alerts.md#settings): how many wait, how many answers are kept, the longest wait, and
 how often a box that cannot show yet is tried again. The bounds count the alerts and the boxes of files
-apart. Under Windows, `system_ui.os_dialog_class` is the class of the thread that holds a box, as for an
-alert.
+apart. Under Windows, `system_ui.os_dialog_class` is the class of the thread that holds a box, and
+`system_ui.os_dialog.stack_bytes` its stack, as for an alert.
 
 ## Cost
 

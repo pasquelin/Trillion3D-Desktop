@@ -126,11 +126,7 @@ mod real_window {
         // Windows serves the boxes, not the headers yet: it answers by a refusal, as soon.
         let served = cfg!(target_os = "macos");
         // Each kind shows once the one before has left the window, which holds one sheet at a time.
-        for kind in [
-            FileDialogKind::Open,
-            FileDialogKind::Save,
-            FileDialogKind::Folder,
-        ] {
+        for kind in FileDialogKind::ALL {
             let request = shown(&ui, window, kind)?;
             // The loop opens another window and answers for it meanwhile, which a box that holds the
             // main thread would not let it do.
@@ -216,12 +212,15 @@ mod real_window {
 /// before one is taken, and the box closed at any moment.
 #[cfg(all(debug_assertions, windows))]
 mod windows {
+    use core::time::Duration;
     use std::path::{Path, PathBuf};
+    use std::time::Instant;
 
     use t3dd_module::{Switch, SwitchSense};
     use t3dd_platform::{WindowHeader, WindowId};
     use t3dd_system_ui::{
-        AnswerOrigin, FileDialogKind, FileDialogRequest, FileFilter, SystemUi, system_ui,
+        AnswerOrigin, FileDialogKind, FileDialogRequest, FileDialogState, FileFilter, SystemUi,
+        system_ui,
     };
 
     use crate::hosted::Hosted;
@@ -235,8 +234,30 @@ mod windows {
     /// Fixed (format): the message that writes the text of a field.
     const SET_TEXT: u32 = 0x000C;
 
+    /// Fixed (format): the name Windows gives to the place that lists the disks, which has no path.
+    const NO_PATH: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+
+    /// Fixed (test): how many times a place without a path is asked: the first only opens it.
+    const NO_PATH_ASKED: usize = 4;
+
+    /// Fixed (format): a folder of a computer that never answers, at an address kept for documents
+    /// (RFC 5737).
+    const FAR_FOLDER: &str = r"\\192.0.2.1\t3dd";
+
+    /// Fixed (test): how long the thread of a box has to ask that computer.
+    const FAR_ASKED: Duration = Duration::from_millis(500);
+
+    /// Fixed (test): how long a window or the module may take to end while a box waits for that
+    /// computer: well under what Windows waits for it.
+    const ENDS_WITHIN: Duration = Duration::from_secs(5);
+
     /// Fixed (test): how many boxes are closed at the very moment they open.
     const CLOSED_AT_ONCE: usize = 12;
+
+    /// Waits until the box is on the screen.
+    fn seen() -> Result<(), String> {
+        until("the box shows", || on_screen(TITLE) == Ok(true))
+    }
 
     /// Waits until the box is off the screen, and its window takes the mouse and the keys again.
     pub(crate) fn gone() -> Result<(), String> {
@@ -254,7 +275,7 @@ mod windows {
             ui.file_dialog(request)
                 .is_some_and(|state| state.answer().is_none())
         };
-        until("the box shows", || on_screen(TITLE) == Ok(true))?;
+        seen()?;
         until("the box takes the choice", || {
             // Gone meanwhile, it takes no message.
             let _taken = tell(TITLE, CLICK, CHOOSE);
@@ -270,10 +291,16 @@ mod windows {
 
     /// Writes `text` in the field of the names of a box to open.
     fn write_names(text: &str) -> Result<(), String> {
-        let found = "function In($of, $kind) { [Test.User32]::FindWindowEx($of, 0, $kind, \
-             [NullString]::Value) }; $field = In (In (In (Next 0 '{title}') 'ComboBoxEx32') \
-             'ComboBox') 'Edit'";
-        let found = found.replace("{title}", TITLE);
+        write(text, "In (In (In $box 'ComboBoxEx32') 'ComboBox') 'Edit'")
+    }
+
+    /// Writes `text` in the field `field` of the box.
+    fn write(text: &str, field: &str) -> Result<(), String> {
+        let found = format!(
+            "function In($of, $kind) {{ [Test.User32]::FindWindowEx($of, 0, $kind, \
+             [NullString]::Value) }}; $box = Next 0 '{TITLE}'; $field = 0; \
+             if ($box -ne 0) {{ $field = {field} }}"
+        );
         until("the field of the names", || {
             let said = user32(&format!(
                 "{found}; if ($field -ne 0) {{ \
@@ -358,7 +385,7 @@ mod windows {
             std::fs::write(folder.join(name), name).map_err(|error| error.to_string())?;
         }
         let request = ask(ui, save("level.t3ddtest"))?;
-        until("the box shows", || on_screen(TITLE) == Ok(true))?;
+        seen()?;
         until("Windows asks before the file is taken", || {
             let _taken = tell(TITLE, CLICK, CHOOSE);
             let held = format!("[Test.User32]::IsWindowEnabled((Next 0 '{TITLE}'))");
@@ -387,13 +414,21 @@ mod windows {
         let above = folder.parent().ok_or("a folder in another")?;
         same(&choose(ui, request)?, above, &[&name])?;
 
-        for kind in [
-            FileDialogKind::Open,
-            FileDialogKind::Save,
-            FileDialogKind::Folder,
-        ] {
+        // A place without a path is never taken: the box stays.
+        let request = ask(ui, of(FileDialogKind::Folder))?;
+        seen()?;
+        write(NO_PATH, "In $box 'Edit'")?;
+        for _ in 0..NO_PATH_ASKED {
+            // Windows may hold the box under a word of its own, which says why.
+            let _taken = tell(TITLE, CLICK, CHOOSE);
+        }
+        destroy(hosted, request);
+        cancelled(ui, request, AnswerOrigin::Command)?;
+        eprintln!("a place without a path: not taken");
+
+        for kind in FileDialogKind::ALL {
             let request = shown(ui, window, kind)?;
-            until("the box shows", || on_screen(TITLE) == Ok(true))?;
+            seen()?;
             let held = windows_held()?;
             if held != "1" {
                 return Err(format!("under the box, {held} windows are held"));
@@ -402,12 +437,7 @@ mod windows {
             cancelled(ui, request, AnswerOrigin::Person)?;
         }
 
-        for at in 0..CLOSED_AT_ONCE {
-            let kind = [
-                FileDialogKind::Open,
-                FileDialogKind::Save,
-                FileDialogKind::Folder,
-            ][at % 3];
+        for kind in FileDialogKind::ALL.into_iter().cycle().take(CLOSED_AT_ONCE) {
             let request = shown(ui, window, kind)?;
             destroy(hosted, request);
         }
@@ -421,16 +451,57 @@ mod windows {
         );
     }
 
-    /// The module switched off takes away the box it shows.
+    /// A window whose box waits for a computer that does not answer.
+    fn far_box(hosted: &mut Hosted, ui: &SystemUi) -> Result<(WindowId, u64), String> {
+        let window = hosted.window(WindowHeader::System);
+        let far = FileDialogRequest {
+            parent: Some(window),
+            title: TITLE.to_owned(),
+            start_dir: Some(PathBuf::from(FAR_FOLDER)),
+            ..FileDialogRequest::default()
+        };
+        let request = ask(ui, far)?;
+        until("the thread of the box starts", || {
+            ui.file_dialog(request) == Some(FileDialogState::Open)
+        })?;
+        std::thread::sleep(FAR_ASKED);
+        Ok((window, request))
+    }
+
+    /// Checks that what was asked at `asked` did not wait for that computer.
+    fn soon(what: &str, asked: Instant) -> Result<(), String> {
+        let took = asked.elapsed();
+        eprintln!("{what} under a box on a far folder: {took:?}");
+        (took < ENDS_WITHIN)
+            .then_some(())
+            .ok_or_else(|| format!("{what} waited for the far folder: {took:?}"))
+    }
+
+    /// The module switched off takes away the box it shows. Neither it nor a window waits for a box
+    /// whose folder does not answer.
     pub(crate) fn module_off(hosted: &mut Hosted, ui: &SystemUi) -> Result<(), String> {
+        let (window, far) = far_box(hosted, ui)?;
+        let asked = Instant::now();
+        hosted
+            .client
+            .request_destroy(window)
+            .map_err(|error| format!("{error:?}"))?;
+        until("the window closes", || {
+            hosted.client.window(window).is_err()
+        })?;
+        soon("the window closed", asked)?;
+        cancelled(ui, far, AnswerOrigin::System)?;
+
+        let (_, far) = far_box(hosted, ui)?;
         let window = hosted.window(WindowHeader::System);
         let request = shown(ui, window, FileDialogKind::Open)?;
-        until("the box shows", || on_screen(TITLE) == Ok(true))?;
+        seen()?;
         let off = Switch {
             sense: SwitchSense::Off { cascade: false },
             admin: true,
             invocation: 0,
         };
+        let asked = Instant::now();
         let _ = hosted
             .host
             .board()
@@ -439,6 +510,8 @@ mod windows {
         hosted.serves_until("the module stops", |hosted| {
             system_ui(&hosted.world).is_none()
         });
+        soon("the module stopped", asked)?;
+        cancelled(ui, far, AnswerOrigin::System)?;
         cancelled(ui, request, AnswerOrigin::System)?;
         eprintln!("the module off: the box is gone");
         Ok(())

@@ -113,13 +113,13 @@ fn path_of(item: &IShellItem) -> Result<PathBuf> {
 
 /// The box `asked`, not shown.
 fn made(asked: &FileBox) -> Result<IFileDialog> {
-    let (class, mut more) = match asked.kind {
-        FileBoxKind::Open => (&FileOpenDialog, FOS_FORCEFILESYSTEM),
-        FileBoxKind::OpenMany => (&FileOpenDialog, FOS_FORCEFILESYSTEM | FOS_ALLOWMULTISELECT),
-        FileBoxKind::Save => (&FileSaveDialog, FOS_FORCEFILESYSTEM),
-        FileBoxKind::Folder => (&FileOpenDialog, FOS_FORCEFILESYSTEM | FOS_PICKFOLDERS),
+    let always = FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR;
+    let (class, more) = match asked.kind {
+        FileBoxKind::Open => (&FileOpenDialog, always),
+        FileBoxKind::OpenMany => (&FileOpenDialog, always | FOS_ALLOWMULTISELECT),
+        FileBoxKind::Save => (&FileSaveDialog, always),
+        FileBoxKind::Folder => (&FileOpenDialog, always | FOS_PICKFOLDERS),
     };
-    more |= FOS_NOCHANGEDIR;
     // SAFETY: this thread is in COM (`show_file_box`); the class is one of the system, and the object
     // given is of the kind asked, or the call fails.
     let files: IFileDialog = unsafe { CoCreateInstance(class, None, CLSCTX_INPROC_SERVER) }?;
@@ -209,5 +209,46 @@ pub fn show_file_box(owner: BoxOwner, asked: &FileBox) -> FileBoxEnd {
         Ok(()) => chosen_in(&files, asked.kind).map_or(FileBoxEnd::Failed, FileBoxEnd::Chosen),
         Err(error) if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) => FileBoxEnd::Closed,
         Err(_) => FileBoxEnd::Failed,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// No act of a person shows whether a box may change the folder the program works in: the options
+    /// say it.
+    #[test]
+    fn every_box_takes_places_of_the_disk_and_leaves_the_folder_of_the_program() -> Result<()> {
+        let _com = Com::enter()?;
+        for (kind, own) in [
+            (FileBoxKind::Open, None),
+            (FileBoxKind::OpenMany, Some(FOS_ALLOWMULTISELECT)),
+            (FileBoxKind::Save, None),
+            (FileBoxKind::Folder, Some(FOS_PICKFOLDERS)),
+        ] {
+            let files = made(&FileBox {
+                kind,
+                title: String::new(),
+                types: Vec::new(),
+                extension: String::new(),
+                folder: String::new(),
+                name: String::new(),
+            })?;
+            // SAFETY: the object is alive, on the thread that made it; the call gives a number.
+            let options = unsafe { files.GetOptions() }?;
+            assert!(
+                options.contains(FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR),
+                "{kind:?}: {options:?}"
+            );
+            for one in [FOS_ALLOWMULTISELECT, FOS_PICKFOLDERS] {
+                assert_eq!(
+                    options.contains(one),
+                    own == Some(one),
+                    "{kind:?}: {options:?}"
+                );
+            }
+        }
+        Ok(())
     }
 }

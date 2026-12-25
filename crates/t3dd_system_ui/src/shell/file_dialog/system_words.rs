@@ -26,13 +26,10 @@ pub(crate) fn types_of(filters: &[FileFilter]) -> Vec<(String, String)> {
 /// start that turns the reading of a path off (`\\?\`), which `canonicalize` writes and a box refuses.
 pub(crate) fn folder_name(folder: &str) -> String {
     let folder = folder.replace('/', r"\");
-    match folder.strip_prefix(r"\\?\UNC\") {
-        Some(shared) => format!(r"\\{shared}"),
-        None => match folder.strip_prefix(r"\\?\") {
-            Some(plain) => plain.to_owned(),
-            None => folder,
-        },
+    if let Some(shared) = folder.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{shared}");
     }
+    folder.strip_prefix(r"\\?\").unwrap_or(&folder).to_owned()
 }
 
 #[cfg(test)]
