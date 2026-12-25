@@ -14,6 +14,7 @@
 //! count of their time against their budget and their return to the workers of service past it
 //! allocate nothing either.
 
+mod born;
 mod bound;
 mod l4_common;
 mod poll;
@@ -159,17 +160,10 @@ const WAITED_BUDGET_MS: u32 = 1;
 const WAITED_WARM_ROUNDS_MOST: u64 = 1_000;
 
 /// Starts a scheduler of `config` and waits until each worker of the two families was born
-/// and sleeps. The start waits for the workers of frame only: a worker of service that a loaded
-/// machine keeps off the cores is born later, and makes its ring of the journal and its arena
-/// then — off the frame, never inside a window. A waited worker sleeps apart: each phase that
-/// has one warms until it played (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 13 (f)).
+/// (`born`). A waited worker sleeps apart: each phase that has one warms until it played (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 13 (f)).
 fn started(config: &SchedulerConfig) -> Result<Scheduler, TaskError> {
     let scheduler = Scheduler::start(config, &one_level(4))?;
-    let born = until(|| {
-        let status = scheduler.status();
-        status.asleep.iter().sum::<u32>() + status.counts.waited >= status.live_workers
-    });
-    assert!(born, "a worker of the scheduler was never born");
+    born::wait_until_born(&scheduler);
     Ok(scheduler)
 }
 

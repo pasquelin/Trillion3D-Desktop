@@ -5,6 +5,7 @@
 //! nothing. One test in this program, so that no other test allocates
 //! while its windows are open.
 
+mod born;
 mod bound;
 mod l4_common;
 mod poll;
@@ -132,9 +133,10 @@ fn first_use() -> usize {
     })
 }
 
-/// A started scheduler, warm: its workers ran tasks that do not touch the value.
+/// A started scheduler, warm: its workers were born and ran tasks that do not touch the value.
 fn warm() -> Result<Scheduler, TaskError> {
     let scheduler = Scheduler::start(&SchedulerConfig::for_tests(FRAME, SERVICE), &one_level(8))?;
+    born::wait_until_born(&scheduler);
     burst(&scheduler, &PLAIN)?;
     Ok(scheduler)
 }
