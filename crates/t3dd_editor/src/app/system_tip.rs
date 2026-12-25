@@ -199,6 +199,7 @@ mod tests {
                 !ready
             );
             let long = "a".repeat(5000);
+            tips.asked = Some((NATIVE, SAVE));
             assert!(tips.serve(service, &on_save(&long), |_| Some(window)));
             let left = service().map(|ui| ui.tips().len());
             assert_eq!(left, Some(0), "the one before");
