@@ -36,15 +36,15 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 | Où | Fichiers |
 |----|----------|
 | `crates/t3dd_system_ui/`, au lot seul | `src/menu.rs`, `src/menu_commands.rs`, `src/shell/menu/` (part Windows : `made.rs`, le code commun à macOS et à Windows ; `win32.rs` ; `door.rs`), `tests/system_menus.rs`, `tests/context_menu.rs` |
-| `crates/t3dd_system_ui/`, partagés avec les specs 403, 405, 406 et 407 | `Cargo.toml`, `src/lib.rs`, `src/module.rs`, `src/module_tests.rs`, `src/state.rs`, `src/settings.rs`, `src/commands.rs`, `src/test_support.rs`, `src/shell/mod.rs`, `src/shell/line.rs` ; pour l'attente commune : `src/asked.rs`, `src/alert_commands.rs`, `src/file_dialog_commands.rs`, `src/shell/sheet.rs` ; pour fermer les surfaces : `src/popup.rs`, `src/popup_commands.rs`, `src/alert.rs`, `src/file_dialog.rs`, `src/shell/popup/tests.rs` |
+| `crates/t3dd_system_ui/`, partagés avec les specs 403, 405, 406 et 407 | `Cargo.toml`, `src/lib.rs`, `src/module.rs`, `src/module_tests.rs`, `src/state.rs`, `src/settings.rs`, `src/commands.rs`, `src/test_support.rs`, `src/shell/mod.rs`, `src/shell/line.rs` ; pour l'attente commune : `src/asked.rs`, `src/alert_commands.rs`, `src/file_dialog_commands.rs`, `src/shell/sheet.rs` ; pour fermer les surfaces : `src/popup.rs`, `src/popup_commands.rs`, `src/alert.rs`, `src/file_dialog.rs`, `src/shell/popup/tests.rs` ; pour les essais en fenêtre : `tests/common/hosted.rs` |
 | `crates/t3dd_metal_bridge/` | `src/system_menu.rs`, sa ligne dans `src/lib.rs`, les options de `Cargo.toml` |
 | `crates/t3dd_win32_bridge/` (part Windows) | crate de frontière neuve : `Cargo.toml`, `src/lib.rs`, `src/system_menu.rs` |
-| `crates/t3dd_platform/` (part Windows, précision 38) | `src/header.rs`, `src/backend.rs`, `src/pump.rs`, `src/winit_backend.rs`, `src/conformance.rs` ; pour la limite des essais : `src/test_support.rs` |
+| `crates/t3dd_platform/` (part Windows, précisions 27 et 38) | `src/client.rs`, `src/header.rs`, `src/backend.rs`, `src/pump.rs`, `src/winit_backend.rs`, `src/conformance.rs` ; pour la limite des essais : `src/test_support.rs` |
 | `examples/p2-fenetre/` | `tests/menu_keeps_presenting.rs`, `Cargo.toml` (dépendances d'essai) |
 | Éditeur, la section des réglages et la fenêtre prêtée au module (précision 38) | `src/engine_settings.rs`, `src/app/hosted.rs`, `tests/fixtures/declared-names.txt`, `tests/fixtures/engine-sets.txt` |
 | Aide | `docs/help/en/README.md`, `gpu-and-display/system-menus.md`, `gpu-and-display/system-popups.md`, `gpu-and-display/window-header.md`, `editor/editor.md` |
-| Outils | `tools/crates.tsv` et la carte des crates (`docs/regles/16-decoupage-en-crates.md`), `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/lot.yml` (précisions 23 et 37) |
-| Specs | celle-ci ; l'audit de la carte graphique (spec 010, ligne F37) ; les surfaces (spec 407, précision 14) ; l'outillage de P1 (spec 008, contrôle d'une branche Windows) |
+| Outils | `tools/frontieres-autorisees.txt` (écrit par l'agent qui conduit), `tools/crates.tsv` et la carte des crates (`docs/regles/16-decoupage-en-crates.md`), `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/lot.yml` (précisions 23 et 37) |
+| Specs | celle-ci ; l'audit de la carte graphique (spec 010, ligne F37) ; les surfaces (spec 407, précision 14) ; les services de l'éditeur (spec 358, « Reçu de la spec 404 ») ; l'outillage de P1 (spec 008, contrôle d'une branche Windows) |
 
 **Dépend de** : `fenetre-en-tete` (spec 403), fusionné : le module, sa ligne sur le fil principal.
 
@@ -93,9 +93,12 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 Cette part sert `system_ui.context_menu.*` sous Windows. Elle ne sert ni la barre, ni les alertes, ni les notifications.
 
 26. **Le menu est celui du système**, fait par `muda` à partir de la même table. Le code qui fait les lignes est commun à macOS et à Windows : une seule écriture (DEC-265). Les commandes, les réglages, les événements et les refus sont ceux des précisions 2, 4, 6 à 10, 14, 15, 17, 20, 21, 24 et 25.
-27. **Chaque service dit son propre chemin.** Sous Windows, `system_ui.status` dit `context_menu` : `system`, et `app_menu` : `absent`. `system_ui.app_menu.set` y reste refusé par `system_ui.unavailable`. Un en-tête à nous (`header: own`) y reste refusé par `window.header_unavailable`.
+27. **Chaque service dit son propre chemin.** Sous Windows, `system_ui.status` dit `context_menu` : `system`, et `app_menu` : `absent`. `system_ui.app_menu.set` y reste refusé par `system_ui.unavailable`. Un en-tête à nous (`header: own`) y reste refusé par `window.header_unavailable`. Ce refus vaut dès que le module démarre : une seule écriture dit que les en-têtes ne sont pas disponibles (`serve_line_without_headers`).
 28. **Windows garde lui-même le menu sur l'écran.** Le point demandé devient le coin haut et gauche du menu. Près d'un bord, Windows déplace le menu.
 29. **Un menu ouvert tient le fil principal**, comme sous macOS (14.7). `TrackPopupMenu` fait tourner sa propre boucle de messages, et rend la main à la fermeture. Les images viennent d'autres fils : elles continuent. Deux essais le prouvent sous Windows : `context_menu_keeps_presenting` et `an_open_menu_keeps_the_images_presented`. Il n'existe pas encore de réalisation Direct3D 12 : le second essai présente sur la réalisation de référence, sans écran.
+    - **La question de 14.14 a sa réponse : non, la boucle du menu ne sert pas les demandes de fenêtre.** Elles attendent la fermeture du menu, comme sous macOS.
+    - **La supposition de 14.7 était fausse.** Elle disait que le réveil de la file des demandes passait encore pendant un menu de Windows.
+    - `context_menu_keeps_presenting` le prouve. Il demande une seconde fenêtre pendant que le menu est ouvert. Cette fenêtre s'ouvre seulement après la fermeture.
 30. **Fermer un menu depuis un autre fil.** Une commande ferme le menu pendant que le fil principal est tenu. Elle poste `WM_CANCELMODE` à la fenêtre du menu. Le traitement par défaut de Windows ferme alors le menu. Le message attend dans la file : il ne se perd pas si le menu n'a pas encore commencé sa boucle.
 31. **Une porte garde l'ordre** entre l'ouverture et la fermeture. Elle retient la demande ouverte et sa fenêtre. Une fermeture venue avant l'ouverture empêche le menu de se montrer. Une fermeture venue après la fin du menu ne poste rien.
 32. **Un titre de groupe est une ligne grisée** : Windows n'a pas de titre de groupe (source 12). Le trait, la coche, l'image et le sous-menu sont ceux de Windows.
@@ -105,6 +108,14 @@ Cette part sert `system_ui.context_menu.*` sous Windows. Elle ne sert ni la barr
 36. **La ligne du plan reste ouverte.** Restent dus : sous Windows, le menu de l'application derrière l'icône à gauche de l'en-tête (il attend la forme de l'en-tête, spec 403), `system_ui.app_menu.layout`, et l'éditeur dessiné hors du fil principal, avec une image redemandée après le menu ; sous Linux, les menus que nous dessinons ; sous les deux, les alertes et les notifications (leurs specs).
 37. **Le contrôle d'une branche `lot/windows-<nom>` ouvre de vrais menus sous Windows.** Une étape de `lot.yml` lance les deux essais en vraie fenêtre. Elle tourne seulement quand le lot touche les fenêtres, ou `Cargo.lock`. Une branche `lot/<nom>` ne tourne pas sous Windows (précision 23). Dans le premier essai, Windows reçoit deux touches, comme d'une personne : la ligne choisie revient avec l'origine « personne ». Un essai qui dure plus de 90 s s'arrête et dit pourquoi : un menu que rien n'a fermé tient le fil principal.
 38. **Les mouvements bruts de la souris ne sont pas écoutés pendant un menu.** `winit` les garderait sans borne jusqu'à la fermeture, puis les donnerait tous au jeu d'un coup : la vue sauterait. L'écoute est coupée avant l'ouverture et rendue après, par `listen_device_events` de `winit` (source 11), sans `unsafe`. Sous macOS, cet appel ne fait rien.
+39. **Le type `NativeMenu` de 14.10 (marque FW11) n'existe pas.** 14.10 promettait que ce type tiendrait le menu, et qu'« aucun type de `muda` ne sort de la frontière ». Cette promesse n'est pas tenue à la lettre.
+    - **Ce qui est écrit** : `pop_up_menu` de `t3dd_win32_bridge` prend un `&muda::Menu`. `t3dd_system_ui` fabrique ce menu dans `src/shell/menu/made.rs`.
+    - **La raison** : une seule écriture des lignes sert macOS et Windows (DEC-265). Chaque système a sa crate de frontière. Avec `NativeMenu`, chacune fabriquerait les lignes de son côté.
+    - **Ce qui reste tenu** : la frontière ne nomme aucun type du moteur, et garde seule l'`unsafe`. Fabriquer un menu par `muda` est sûr.
+40. **Sous Windows, l'essai du clic droit lance PowerShell.** C'est un écart à « Tout en Rust ». Il touche seulement `tests/context_menu.rs` : rien de livré ne lance PowerShell.
+    - **Ce qu'il fait** : il envoie deux touches, comme une personne. Il demande une peinture de la fenêtre, puis lit le temps de processeur du programme.
+    - **La raison** : en Rust, les appels de Windows qui envoient une touche ou demandent cette peinture sont `unsafe` (`SendInput`, `FindWindowW`, `InvalidateRect`). Une crate hors frontière n'a pas droit à l'`unsafe`. La frontière acceptée ne couvre pas ces appels.
+    - **Ce qui lèvera l'écart** : une aide d'essai dans la crate de frontière, avec son dossier (DEC-083).
 
 ### Frontière non Rust de la part Windows (règle 07, DEC-083)
 
@@ -157,7 +168,7 @@ La crate ne nomme aucun type du moteur. Elle est vide hors de Windows.
 | 2026-12-24 | 13 : où va le menu de l'application sous Windows et Linux | « Icône à gauche (Recommandé) » | Choix (a). Une icône, à gauche de notre en-tête, ouvre le menu de fenêtre de Windows. Fichier, Édition… y sont ajoutés en sous-menus. Sous Linux : la barre du haut de l'écran sur KDE, notre propre menu sur GNOME. |
 | 2026-12-24 | 19 : les surfaces du système sous Linux | « Les nôtres (Recommandé) » | Sous Linux, nous dessinons les menus du clic droit, les alertes et les bulles, chacun dans une petite fenêtre à part, jamais dans la fenêtre de l'éditeur. Nous dessinons aussi les boutons de fenêtre. Pour ce lot : les menus du clic droit. |
 
-La part macOS n'écrit aucun code pour Windows ni pour Linux. La part Windows écrit le menu du clic droit de Windows (précisions 26 à 36). La ligne du plan reste ouverte pour ce qui est dû.
+La part macOS n'écrit aucun code pour Windows ni pour Linux. La part Windows écrit le menu du clic droit de Windows (précisions 26 à 40). La ligne du plan reste ouverte pour ce qui est dû.
 
 ## Attend
 
@@ -307,4 +318,13 @@ La boucle du menu regarde la file avant de retirer un message. Ce regard suffit 
 11. Tiens un menu de la barre ouvert. Demande un menu par `system_ui.context_menu.create`. Vérifie que le programme répond encore et que la barre reste entière.
 12. Ouvre un menu du clic droit, puis arrête le jeu par une commande. Vérifie que le menu se ferme et que le programme finit.
 
-**Reste** : la passe à la main, dont les images à l'écran par Metal ; la faute de `context_menu_keeps_presenting` à voir rouge ; le temps tenu par un menu de la barre, à compter ; les parts Windows et Linux, à écrire selon « Choix du mainteneur » ; l'emploi par l'éditeur (spec 358).
+**Reste, pour toute la spec** :
+
+- La passe à la main sous macOS, dont les images à l'écran par Metal ; la passe à la main sur un vrai Windows.
+- La faute de `context_menu_keeps_presenting`, à voir rouge sous macOS. Elle est vue rouge sous Windows.
+- Le temps tenu par un menu de la barre, à compter.
+- Sous Windows : le menu de l'application derrière l'icône à gauche de l'en-tête, et `system_ui.app_menu.layout` (précision 36). Le menu du clic droit est écrit.
+- Sous Linux : les menus que nous dessinons, selon « Choix du mainteneur ».
+- Sous Windows et sous Linux : les alertes et les notifications, dans leurs specs.
+- L'emploi de ces menus par l'éditeur (spec 358).
+- L'éditeur dessiné hors du fil principal, avec une image de chaque fenêtre redemandée après le menu (spec 358).

@@ -247,7 +247,9 @@ mod real_window {
             .ok_or_else(|| format!("the menu took {spent} ms of the processor in a second"))
     }
 
-    /// What `script` writes; an error when it fails.
+    /// What `script` writes; an error when it fails. PowerShell, for the calls of Windows that send a
+    /// key or ask a paint are `unsafe` in Rust: this crate holds none, and `t3dd_win32_bridge` does
+    /// not wrap them.
     #[cfg(windows)]
     fn powershell(script: &str) -> Result<String, String> {
         let ran = std::process::Command::new("powershell")
