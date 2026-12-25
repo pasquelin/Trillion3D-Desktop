@@ -5,6 +5,7 @@
 use core::any::Any;
 use core::num::NonZeroUsize;
 use core::ops::Range;
+use core::sync::atomic::Ordering;
 
 use t3dd_base::{ModuleName, NanoDuration};
 use t3dd_collections::BoundedQueue;
@@ -115,6 +116,17 @@ pub fn spawn_command_steps(
     priority: JobPriority,
 ) -> Result<JobHandle, TaskError> {
     crate::job::spawn_in_command_place(&scheduler.shared, job, priority)
+}
+
+/// Whether each thread `scheduler` made to run work — its workers, its helpers of preparation —
+/// made what it keeps: its ring of the journal and its arena, at its birth, before it takes its
+/// class. The start waits for the workers of frame, and for those of service a bounded time only;
+/// the opening of a window of preparation waits for no helper. A test that counts what the process
+/// allocates waits for all of them first.
+pub fn every_thread_provisioned(scheduler: &Scheduler) -> bool {
+    scheduler.shared.slots.iter().all(|slot| {
+        !slot.occupant().lives_as_worker() || slot.state.provisioned.load(Ordering::Acquire) != 0
+    })
 }
 
 /// An exclusive node that finishes at once, doing nothing.

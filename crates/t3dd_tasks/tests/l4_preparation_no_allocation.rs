@@ -6,6 +6,7 @@
 //! owners make them off the frame. One test in this program, so that no other test allocates while
 //! its window is open.
 
+mod born;
 mod bound;
 mod l4_common;
 mod poll;
@@ -73,6 +74,8 @@ fn preparation_window_allocates_nothing_per_step() {
         let window = scheduler.open_preparation_window(WindowKind::InPlay);
         // A bound of memory that admits a few creations at once: its admissions counted too.
         window.set_memory(MemoryPressure::Normal, 16 << 30, 0);
+        // The opening made the threads of the helpers, which it does not wait for.
+        born::wait_until_born(&scheduler);
         let rounds = WARM_ROUNDS + COUNTED_ROUNDS;
         let mut boxes: Vec<Box<dyn SteppedJob>> = (0..rounds * JOBS)
             .map(|_| Box::new(Creation) as Box<dyn SteppedJob>)

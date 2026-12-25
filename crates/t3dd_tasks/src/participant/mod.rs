@@ -289,7 +289,8 @@ pub(crate) struct SlotState {
     pub(crate) arena_sequence: AtomicU64,
     /// When its worker made what it keeps, its arena and its cache (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) — `0` not
     /// yet, `1` before the engine posed a class on its thread, `2` after (a worker born under
-    /// its own class): what `task.worker.list` says, and the tests read.
+    /// its own class): what `task.worker.list` says, and the tests read. A helper of preparation
+    /// writes `1` there.
     pub(crate) provisioned: AtomicU8,
     /// Tests only: its worker of service is held at its rest while this is set, woken and not
     /// at work yet, as a loaded machine keeps it off the cores there.

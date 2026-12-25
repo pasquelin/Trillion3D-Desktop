@@ -251,6 +251,8 @@ fn spawn_helper(
             slot.state
                 .departure
                 .store(crate::participant::STAYING, Ordering::Release);
+            // Nothing made yet in this place, as for a worker.
+            slot.state.provisioned.store(0, Ordering::Release);
             shared.graphs.place_taken(place);
             slot.state
                 .occupant
@@ -353,6 +355,11 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
     let (policy, _) = shared.arena_words.read_whole();
     let mut arena = WorkerArena::with_policy(shared.account, shared.arena_initial_bytes, policy);
     let mut stage = crate::participant::Stage::now(shared);
+    // The first read of its class allocates: made here too, as a worker of service does.
+    t3dd_topology::ready_class_read_back();
+    // Said before its priority, the lowest of the system in play, which may keep it off the cores
+    // from here on.
+    slot.state.provisioned.store(1, Ordering::Release);
     // Its priority, posed by itself, once: it never raises it (amendment 72 point 4 (a)).
     super::priority::pose(shared, start.set, start.thread_place);
     crate::priming::play_born(shared, place, start.published);
