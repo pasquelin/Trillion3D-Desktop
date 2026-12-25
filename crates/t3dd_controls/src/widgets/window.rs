@@ -29,11 +29,78 @@ pub enum WindowButton {
 const WINDOW_BUTTONS: usize = 3;
 
 /// Fixed (format): the order of the buttons from the end of the head.
-const BUTTONS: [(WindowButton, Icon); WINDOW_BUTTONS] = [
-    (WindowButton::Close, Icon::Close),
-    (WindowButton::Zoom, Icon::Square),
-    (WindowButton::Minimize, Icon::Minus),
+const BUTTONS: [WindowButton; WINDOW_BUTTONS] = [
+    WindowButton::Close,
+    WindowButton::Zoom,
+    WindowButton::Minimize,
 ];
+
+/// How a button of a window is drawn: what the pointer, the focus and the window say of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct WindowButtonLook {
+    /// The pointer is over it.
+    pub hovered: bool,
+    /// It is held down, the pointer over it.
+    pub pressed: bool,
+    /// The window has not the focus: faded, until the pointer comes over it.
+    pub unfocused: bool,
+    /// The one that zooms gives the window back instead.
+    pub restores: bool,
+}
+
+impl WindowButton {
+    /// The glyph of the button.
+    const fn icon(self, restores: bool) -> Icon {
+        match self {
+            Self::Close => Icon::Close,
+            Self::Minimize => Icon::Minus,
+            Self::Zoom if restores => Icon::Copy,
+            Self::Zoom => Icon::Square,
+        }
+    }
+
+    /// The one drawing of a button of a window, its corner at `at`: light or dark by `look`.
+    fn draw_at(
+        self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        at: (i64, i64),
+        state: &ButtonState,
+        (pressed, restores): (bool, bool),
+    ) {
+        ToolButton::draw_kept(
+            canvas,
+            (text, look),
+            (ToolHost::Header, self.icon(restores)),
+            at,
+            state,
+            (false, pressed, None),
+        );
+    }
+
+    /// Draws the button centred in `within`, where the host placed it.
+    pub fn draw(
+        self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        within: Rect,
+        how: WindowButtonLook,
+    ) {
+        let (side, _) = ToolButton::sizes(look, ToolHost::Header);
+        let state = if how.unfocused && !how.hovered {
+            ButtonState::GREYED
+        } else {
+            ButtonState::hovering(how.hovered)
+        };
+        self.draw_at(
+            canvas,
+            (text, look),
+            (within.centred_x(side), within.centred_y(side)),
+            &state,
+            (how.pressed && how.hovered, how.restores),
+        );
+    }
+}
 
 /// An edge or a corner of a window, which resizes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,7 +236,7 @@ impl WindowHead {
                 .is_some_and(|rect| rect.contains(point))
         });
         match button {
-            Some(index) => WindowPart::Button(BUTTONS[index].0),
+            Some(index) => WindowPart::Button(BUTTONS[index]),
             None => WindowPart::Drag,
         }
     }
@@ -184,7 +251,7 @@ impl WindowHead {
             if let Some(rect) = self.button_rect(look, width, index)
                 && self.buttons[index].event(event, rect) == Intent::Pressed
             {
-                pressed = Some(BUTTONS[index].0);
+                pressed = Some(BUTTONS[index]);
             }
         }
         pressed
@@ -214,17 +281,10 @@ impl WindowHead {
             );
             text.draw_fitted(canvas, at, Style::Title, look.text, fitted);
         }
-        for (index, (state, (_, icon))) in self.buttons.iter().zip(BUTTONS).enumerate() {
+        for (index, (state, button)) in self.buttons.iter().zip(BUTTONS).enumerate() {
             if let Some(rect) = self.button_rect(look, width, index) {
-                let host = (ToolHost::Header, icon);
-                ToolButton::draw_kept(
-                    canvas,
-                    (text, look),
-                    host,
-                    (rect.x, rect.y),
-                    state,
-                    (false, false, None),
-                );
+                let at = (rect.x, rect.y);
+                button.draw_at(canvas, (text, look), at, state, (false, false));
             }
         }
     }

@@ -2,6 +2,7 @@
 //! by the tests of the module and by those on the main thread.
 
 use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicU32, Ordering};
 use core::time::Duration;
 use std::sync::Arc;
 
@@ -38,11 +39,16 @@ pub(crate) fn client() -> WindowClient {
     test_client(sized(4), sized(16), sized(2), sized(64))
 }
 
-/// An end of the engine that does nothing: the tests ask the loop to leave themselves.
+/// The times a person asked to close a window.
+pub(crate) static CLOSES_ASKED: AtomicU32 = AtomicU32::new(0);
+
+/// An end of the engine that only counts: the tests ask the loop to leave themselves.
 struct NoEnd;
 
 impl EngineEnd for NoEnd {
-    fn ask_stop(&self) {}
+    fn ask_stop(&self) {
+        CLOSES_ASKED.fetch_add(1, Ordering::Relaxed);
+    }
     fn stop_and_wait(&self) {}
 }
 
@@ -55,7 +61,7 @@ pub(crate) fn run_loop(client: &WindowClient, backend: Box<dyn WindowBackend>) {
         display_max: sized(2),
         title_max_bytes: sized(64),
         read_retries: 4,
-        close_policy: t3dd_platform::settings::ClosePolicy::Notify,
+        close_policy: t3dd_platform::settings::ClosePolicy::Stop,
         initial_size_permille: 500,
         pixels_per_line: 16.0,
         notice_capacity: 16,

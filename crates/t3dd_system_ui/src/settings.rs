@@ -5,6 +5,9 @@
 use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingChoice, Settings};
 
+/// Fixed (structure): the longest text of the buttons of a window: more than every name, twice.
+const LAYOUT_BYTES_MOST: u32 = 64;
+
 /// How the buttons of the system follow the header (`system_ui.buttons.*`).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(
@@ -22,6 +25,36 @@ pub struct ButtonsSettings {
               origin = "reasoning: the buttons centred in the header, as the maintainer asked (011-presentation 15.1)",
               scope = user, sources = "user, session", writer = player)]
     pub follow_header: bool,
+
+    /// The buttons of a window where the interface draws them: those of the left, a colon, those of
+    /// the right, by the names `close`, `minimize` and `maximize` cut by commas. Empty: those the
+    /// desktop says.
+    #[reflect(length(0..=LAYOUT_BYTES_MOST), editor(title = "Buttons of a window", category = "general"))]
+    #[setting(default = String::new(), machine = none,
+              origin = "reasoning: every window of the desktop has the buttons the person chose there",
+              scope = user, sources = "user, session", writer = player)]
+    pub layout: String,
+
+    /// The same, where the desktop does not say.
+    #[reflect(length(0..=LAYOUT_BYTES_MOST), editor(title = "Buttons where the desktop does not say", category = "general"))]
+    #[setting(default = ":minimize,maximize,close".to_owned(), machine = none,
+              origin = "reasoning: the three at the right end, close last: what most desktops without this choice show",
+              scope = user, sources = "user, session", writer = player)]
+    pub fallback_layout: String,
+
+    /// The side of a button the interface draws, in points; never above the height of its row.
+    #[reflect(range(12.0..=64.0), unit = "count(points)", editor(title = "Side of a drawn button", category = "general"))]
+    #[setting(default = 24.0, machine = none,
+              origin = "reasoning: the smallest target the accessibility rules of the web take (WCAG 2.2, 2.5.8)",
+              scope = user, sources = "user, session", writer = player)]
+    pub drawn_size_pt: f64,
+
+    /// The gap between two buttons the interface draws, in points.
+    #[reflect(range(0.0..=32.0), unit = "count(points)", editor(title = "Gap between drawn buttons", category = "general"))]
+    #[setting(default = 6.0, machine = none,
+              origin = "reasoning: a quarter of the side of a button: a click between two of them presses none",
+              scope = user, sources = "user, session", writer = player)]
+    pub drawn_gap_pt: f64,
 
     /// How far from its place a button may be read and count as placed, in points.
     #[reflect(range(0.01..=4.0), unit = "count(points)", editor(title = "Tolerance of the place of a button", category = "general"))]
@@ -44,6 +77,43 @@ pub enum HeaderDoubleClick {
     Minimize,
     /// Nothing.
     None,
+}
+
+impl HeaderDoubleClick {
+    /// Fixed (format): its name in a command.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Maximize => "maximize",
+            Self::Minimize => "minimize",
+            Self::None => "none",
+        }
+    }
+}
+
+/// What the second button of the pointer does on a part that drags the window, where the interface
+/// draws the buttons.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "system_ui.header_second_click", version = 1, default)]
+pub enum HeaderSecondClick {
+    /// What the person chose in the settings of the desktop.
+    #[default]
+    System,
+    /// The menu the system has for the window opens.
+    WindowMenu,
+    /// Nothing.
+    None,
+}
+
+impl HeaderSecondClick {
+    /// Fixed (format): its name in a command.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::WindowMenu => "window_menu",
+            Self::None => "none",
+        }
+    }
 }
 
 /// The header drawn by the interface (`system_ui.header.*`).
@@ -77,6 +147,52 @@ pub struct HeaderSettings {
               origin = "reasoning: every window of the system does what the person chose there",
               scope = user, sources = "user, session", writer = player)]
     pub double_click: HeaderDoubleClick,
+
+    /// What the second button of the pointer does on a part that drags the window, where the
+    /// interface draws the buttons.
+    #[reflect(editor(title = "Second button on the header", category = "general"))]
+    #[setting(default = HeaderSecondClick::System, machine = none,
+              origin = "reasoning: every window of the desktop does what the person chose there",
+              scope = user, sources = "user, session", writer = player)]
+    pub second_click: HeaderSecondClick,
+
+    /// The longest time between the two presses of a double click, where the interface draws the
+    /// buttons.
+    #[reflect(range(100..=2000), unit = "ms", editor(title = "Time of a double click", category = "general"))]
+    #[setting(default = 400, machine = none,
+              origin = "fact: the default of the key double-click of org.gnome.desktop.peripherals.mouse",
+              scope = user, sources = "user, session", writer = player)]
+    pub double_click_ms: u32,
+
+    /// The farthest the pointer may go between the two, in points.
+    #[reflect(range(0.0..=32.0), unit = "count(points)", editor(title = "Distance of a double click", category = "general"))]
+    #[setting(default = 5.0, machine = none,
+              origin = "reasoning: a hand that trembles, less than a drag",
+              scope = user, sources = "user, session", writer = player)]
+    pub double_click_distance_pt: f64,
+
+    /// How far inside the window its edges resize it, in points, where the interface draws the
+    /// buttons.
+    #[reflect(range(1.0..=32.0), unit = "count(points)", editor(title = "Edge that resizes", category = "general"))]
+    #[setting(default = 6.0, machine = none,
+              origin = "reasoning: (014-presentation 14.3): wide enough to catch, narrow enough to leave the content",
+              scope = user, sources = "user, session", writer = player)]
+    pub resize_border_pt: f64,
+
+    /// How far from a corner, along an edge, the corner is taken, in points.
+    #[reflect(range(1.0..=64.0), unit = "count(points)", editor(title = "Corner that resizes", category = "general"))]
+    #[setting(default = 16.0, machine = none,
+              origin = "reasoning: a corner as thin as an edge is a target of six points, which nobody catches",
+              scope = user, sources = "user, session", writer = player)]
+    pub resize_corner_pt: f64,
+
+    /// How long the desktop has to answer each question on its choices; taken by the next start of the
+    /// module.
+    #[reflect(range(100..=60000), unit = "ms", editor(title = "Wait for the desktop", category = "general"))]
+    #[setting(default = 5000, machine = none,
+              origin = "reasoning: the first question starts the service of the desktop, seconds on a slow disk; no window waits for it",
+              scope = global, sources = "user, session", writer = player)]
+    pub desktop_answer_ms: u32,
 }
 
 /// What the band at the top of the window is painted with in full screen, by the interface.
