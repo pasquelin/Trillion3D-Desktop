@@ -80,7 +80,7 @@ jobs:
       - name: Real windows under X11 (Linux)
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install --yes --no-install-recommends xvfb xauth dbus xfwm4 openbox
+          sudo apt-get install --yes --no-install-recommends xvfb xauth dbus xfwm4 openbox libxkbcommon-x11-0
           for manager in xfwm4 openbox; do
             echo "== $manager"
             T3DD_WINDOW_LOOP_TESTS=1 dbus-run-session -- \

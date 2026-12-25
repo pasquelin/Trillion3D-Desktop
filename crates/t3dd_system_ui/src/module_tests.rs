@@ -195,7 +195,8 @@ fn a_row_is_asked_read_back_and_undone_by_the_same_command() {
     assert!(header.contains("\"publishes\":\"1\""), "{header}");
 }
 
-/// The module off: no line left in the loop, no thread that follows the desktop, and a window whose header is ours refused.
+/// The module off: no line left in the loop, no thread that follows the desktop, and a window whose
+/// header is ours refused.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn system_ui_off_costs_nothing() {
