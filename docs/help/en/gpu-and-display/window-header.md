@@ -1,13 +1,15 @@
 # The header of a window
 
-The module `system_ui` lets the interface draw the header of a window, with the three buttons of the
-system (close, minimize, zoom) on it. The system draws its own buttons and answers their clicks, so
-they look right in light and dark mode, in a window without the focus, and to a screen reader.
+The module `system_ui` lets the interface draw the header of a window, with its three buttons
+(close, minimize, maximize) on it. Under macOS the system draws them and answers their clicks. Under
+Linux the interface draws them, in the order and at the end the desktop chose, and the module answers
+their clicks.
 
 | System | State |
 |--------|-------|
-| macOS | served |
-| Windows, Linux and the others | not available yet: the module runs, `system_ui.status` says `available: false`, and `window.create` refuses `header: own` (`window.header_unavailable`) |
+| macOS | served, with the buttons of the system |
+| Linux (X11, Wayland) | served, with buttons the interface draws: see [Under Linux](#under-linux) |
+| Windows and the others | not available yet: the module runs, `system_ui.status` says `available: false`, and `window.create` refuses `header: own` (`window.header_unavailable`) |
 
 A new project does not take the module: a window keeps the title bar of the system. The module
 requires `window`. The editor takes it for its own window: its settings are on the page General of
@@ -36,7 +38,8 @@ let buttons = ui.buttons(window);                      // keep buttons.rect_px()
 - **The row.** The buttons are centred in it. `left_pt` counts from the side the title starts at: the
   right side in a language written from right to left. Without a row, the buttons stay where the
   system puts them.
-- **The parts.** Each zone is `drag` or `content`, in pixels. Where two zones cover each other, the
+- **The parts.** Each zone is `drag`, `content` or `window_menu`, in pixels. A press on a
+  `window_menu` zone opens the menu of the window under Linux; under macOS that press is yours. Where two zones cover each other, the
   last one wins; outside every zone is content. Publish a small `content` zone over each of your
   buttons that lies in a `drag` zone.
 - **Deferred.** `publish` never waits. When it answers `Deferred`, publish again at the next image.
@@ -59,12 +62,64 @@ module. `SystemUi::serves` says when the module was switched off since.
 A press the header takes goes neither to the game nor to the interface. In full screen, a press on a
 `drag` zone does nothing.
 
+## Under Linux
+
+`system_ui.status` says `buttons: interface`. Give the row and the zones as above, then draw what the
+module says, at each event `system_ui.buttons.changed`:
+
+```rust,ignore
+if let Some(drawn) = ui.buttons(window).drawn {
+    for one in drawn.buttons.iter().flatten() {
+        // one.button, one.rect_pt; drawn.hovered, drawn.pressed, drawn.focused, drawn.restores
+    }
+    // keep drawn.group(HeaderSide::Left) and drawn.group(HeaderSide::Right) free
+}
+```
+
+The component `t3dd_controls::widgets::WindowButton::draw` draws one, light or dark by its look.
+`drawn.dark` says what the person prefers. Without a row, the window has no button.
+
+| Gesture | Effect |
+|---------|--------|
+| click on a button | it acts as the button of the mouse comes up over it; elsewhere, nothing |
+| the maximise button in full screen | the window leaves the full screen |
+| press on an edge or a corner, then move | the manager of the windows resizes the window; not when it is maximised or in full screen |
+| press on a `drag` zone, then move | the manager of the windows moves the window |
+| double click on a `drag` zone | what the desktop says, else the window is maximised |
+| second button on a `drag` or `window_menu` zone | what the desktop says, else the menu of the window |
+
+**What the desktop says.** The module reads the portal of the settings
+(`org.freedesktop.portal.Settings`) and follows its changes. `system_ui.desktop.get` says what it
+read, and what is used. The key `button-placement` comes first, then the older `button-layout`. The
+clicks come from `org.gnome.desktop.wm.preferences`: a desktop without that group keeps the defaults.
+When no portal answers, the source is `refused`, its reason is said, and
+`system_ui.buttons.fallback_layout` holds.
+
+**The menu of the window.** The desktop draws it. Under X11, the manager of the windows must list
+`_GTK_SHOW_WINDOW_MENU`; otherwise the press does nothing, and `system_ui.status` says
+`header_press_refusal: window.menu_unavailable`. The entries of that menu are the commands of the
+window (`window.set`). A Wayland compositor without a menu says nothing: the press then does nothing.
+
+**Not served.** A finger or a pen on the header, the middle button, the action `lower`, and an
+interface written from right to left (the ends are not swapped). A window without a frame has no
+shadow of its own.
+
 ## Settings
 
 | Setting | Values | Default | Effect |
 |---------|--------|---------|--------|
 | `system_ui.buttons.follow_header` | yes, no | yes | off, the buttons stay where the system puts them |
 | `system_ui.buttons.tolerance_pt` | 0.01 to 4 | 0.5 | how far from its place a button counts as placed |
+| `system_ui.buttons.layout` | text | empty | Linux: the buttons, `left:right`, by the names `close`, `minimize`, `maximize`; empty follows the desktop, `:` shows none |
+| `system_ui.buttons.fallback_layout` | text | `:minimize,maximize,close` | Linux: the same, where the desktop does not say |
+| `system_ui.buttons.drawn_size_pt` | 12 to 64 | 24 | Linux: the side of a button; never above the height of the row |
+| `system_ui.buttons.drawn_gap_pt` | 0 to 32 | 6 | Linux: the gap between two buttons |
+| `system_ui.header.second_click` | `system`, `window_menu`, `none` | `system` | Linux: the second button on the header |
+| `system_ui.header.double_click_ms` | 100 to 2000 | 400 | Linux: the longest time between the two presses |
+| `system_ui.header.double_click_distance_pt` | 0 to 32 | 5 | Linux: the farthest the pointer goes between them |
+| `system_ui.header.resize_border_pt` | 1 to 32 | 6 | Linux: how far inside the window its edges resize it |
+| `system_ui.header.resize_corner_pt` | 1 to 64 | 16 | Linux: how far from a corner the corner is taken |
+| `system_ui.header.desktop_answer_ms` | 100 to 60000 | 5000 | Linux: how long the desktop has to answer; taken by the next start of the module |
 | `system_ui.header.double_click` | `system`, `maximize`, `minimize`, `none` | `system` | the double click on a `drag` zone |
 | `system_ui.header.zones_max` | 4 to 256 | 32 | the most zones of a header; taken by the next writer |
 | `system_ui.header.map_slots` | 2 to 8 | 3 | the maps reserved for a header; taken by the next writer |
@@ -77,7 +132,8 @@ A press the header takes goes neither to the game nor to the interface. In full 
 | `system_ui.full_screen.pointer_recalls` | 0 to 16 | 2 | the calls the pointer may make while the title bar of the system is not hidden |
 | `system_ui.full_screen.settle_looks`, `system_ui.full_screen.settle_every_ms` | 1 to 255, 10 to 1000 | 15, 100 | how many times at most, and how often in milliseconds, the full screen is looked at while it settles; after an exclusive full screen, the buttons come back once all of them passed |
 
-Each applies at once, but for the two that name the next writer.
+Under Linux, `follow_header`, `tolerance_pt` and `system_ui.full_screen.*` have no effect: the system
+places no button there. Each applies at once, but for those that say when they are taken.
 
 ## Commands
 
@@ -86,11 +142,13 @@ system_ui.status                                     # served or not, and what d
 system_ui.buttons.get {"window":"0v1"}               # where the buttons are, the row asked
 system_ui.buttons.set {"window":"0v1"}               # no row: back where the system puts them
 system_ui.header.get {"window":"0v1"}                # the zones, the buttons, the band in full screen
+system_ui.desktop.get                                # Linux: what the desktop chose, and what is used
 ```
 
 `system_ui.buttons.set` answers the row before, which the same command gives back. No command writes
 the zones: who draws the header is their one writer. The event `system_ui.buttons.changed` says that
-the buttons of a window moved.
+the buttons of a window moved; under Linux, also that one came under the pointer, was pressed, or that
+the focus changed. The event `system_ui.desktop.changed` says that the desktop chose otherwise.
 
 An exit from the full screen asked by a command (`window.set` with `mode: windowed`) may come while
 the system still enters it. It is then kept, sent, and sent again while the system takes no notice of
@@ -105,13 +163,15 @@ the buttons are back on their row (`system_ui.buttons.changed`), or
 | `window.header_conflict` | a frame of the system and a header of ours | give one of the two |
 | `system_ui.buttons.header_not_own` | the header of the window is the system's | create the window with `header: own` |
 | `system_ui.buttons.row_invalid` | a number is missing, below zero or not finite | give the three numbers, or none |
+| `window.menu_unavailable` | the manager of the windows has no menu of a window | use `window.set`, or draw a menu of your own |
 
 When the system refuses a row, `system_ui.buttons.get` says `unplaced`: the buttons are left to the
 system until you ask a new row.
 
 ## Cost
 
-Nothing at rest: no thread, no timer. A move of the pointer and a publication allocate nothing once
+Nothing at rest: no timer, no thread; under Linux, from the first window with your header, one thread
+that sleeps until the desktop says a change. A move of the pointer and a publication allocate nothing once
 warm. The loop of the windows wakes for the header only while a full screen settles or an exit waits
 for its answer.
 
@@ -124,8 +184,18 @@ closes it. It never runs in the daily check. On a Mac with a screen:
 T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test window_header
 ```
 
+Under Linux, the same with a server of X11 without a screen, a manager of the windows, and a portal
+the test plays. GitHub runs it at each push of a lot, with `xfwm4`, then with `openbox`:
+
+```
+T3DD_WINDOW_LOOP_TESTS=1 dbus-run-session -- xvfb-run --auto-servernum \
+    sh -c 'xfwm4 & cargo test -p t3dd_system_ui --test drawn_header'
+```
+
 ## For the developers of the engine
 
-`crates/t3dd_system_ui` (the module; `src/sole.rs`, the header of a program with its own loop),
-`crates/t3dd_platform/src/header.rs` (the contracts),
+`crates/t3dd_system_ui` (the module;
+`src/drawn/`, the header whose buttons are drawn; `src/desktop.rs`, the choices of the desktop),
+`crates/t3dd_platform/src/header.rs` (the contracts), `src/drawn_buttons.rs` (the place of drawn
+buttons and the edges),
 `crates/t3dd_metal_bridge/src/window_buttons.rs` and `full_screen_head.rs` (the calls of AppKit).

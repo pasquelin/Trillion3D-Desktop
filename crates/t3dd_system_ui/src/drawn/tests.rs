@@ -336,7 +336,7 @@ fn in_full_screen_the_buttons_stay_and_the_second_one_leaves_it() {
 #[test]
 fn a_double_click_does_what_the_person_chose() {
     let mut held = Held::new();
-    let mut twice = |held: &mut Held, apart_ms: u64, away_pt: f64| {
+    let twice = |held: &mut Held, apart_ms: u64, away_pt: f64| {
         held.now.set(held.now.get() + 10_000);
         assert_eq!(held.press(DRAG), HeaderPress::Drag);
         held.now.set(held.now.get() + apart_ms);

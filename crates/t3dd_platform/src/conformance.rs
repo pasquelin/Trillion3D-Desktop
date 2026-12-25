@@ -1187,7 +1187,7 @@ mod tests {
                 _ => None,
             })
         };
-        let mut second = |driven: &mut Driven, down| {
+        let second = |driven: &mut Driven, down| {
             let mut host = RunningHost {
                 core: &mut driven.core,
                 end: &driven.end,
@@ -1230,7 +1230,7 @@ mod tests {
                 _ => None,
             })
         };
-        let mut over = |driven: &mut Driven, cursor| {
+        let over = |driven: &mut Driven, cursor| {
             told.locked().cursor = cursor;
             let mut host = RunningHost {
                 core: &mut driven.core,
