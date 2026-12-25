@@ -281,7 +281,8 @@ mod x11 {
         let window = hosted.window(WindowHeader::Own);
         let ui = system_ui(&hosted.world).ok_or("the module runs")?;
         let _before = ui.set_row(window, Some(ROW))?;
-        let scale = client.window(window)?.scale;
+        let view = client.window(window).map_err(|error| error.to_string())?;
+        let scale = view.scale;
         let mut parts = ui.part_writer(window)?;
         let _published = parts.publish(&[WindowPartZone {
             part: WindowPart::Drag,

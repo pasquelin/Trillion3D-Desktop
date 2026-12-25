@@ -149,7 +149,7 @@ const LOOKS: u32 = 400;
 
 #[test]
 fn what_the_desktop_chose_is_said_on_every_system() {
-    let hosted = Hosted::new();
+    let mut hosted = Hosted::new();
     let said = hosted.call("system_ui.desktop.get", "{}");
     assert!(said.contains("\"source\":\"not_asked\""), "{said}");
     assert!(

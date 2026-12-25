@@ -98,7 +98,7 @@ impl Held {
             Arc::clone(&shared),
             Box::new(move |_| tell.set(tell.get() + 1)),
             Box::new(move || desktop.set(desktop.get() + 1)),
-            Box::new(move || Nanos::from_millis(clock.get())),
+            Box::new(move || Nanos(clock.get() * 1_000_000)),
         );
         let _none = shared.ask_row(id, Some(ROW));
         let slots = core::num::NonZeroUsize::MIN.saturating_add(1);
