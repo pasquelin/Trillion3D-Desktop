@@ -83,6 +83,8 @@ zbus = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 muda = { workspace = true }
 t3dd_win32_bridge = { path = "../t3dd_win32_bridge" }
+# Where the words of an alert and of a notification are cut.
+unicode-segmentation = { workspace = true }
 windows = { workspace = true, features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
 windows-registry = { workspace = true }
 
@@ -104,6 +106,8 @@ t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 libtest-mimic = { workspace = true }
 # The handle of the window of the tests, which has none.
 raw-window-handle = { workspace = true }
+# Where the words of an alert of Windows are cut, tested on every system.
+unicode-segmentation = { workspace = true }
 
 # What the tests read in the menus of AppKit (the rows, their ticks and their keys) and in its boxes,
 # and the keys they press.

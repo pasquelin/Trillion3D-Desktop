@@ -225,6 +225,8 @@ memchr = "2.8.3"
 # One form of the paths the index of the scenes compares (NFC): systems write an accented letter
 # in two ways. Also pulled by `rmcp`.
 unicode-normalization = { version = "0.1.26", default-features = false }
+# The signs a person sees, for a text cut between two of them. Also pulled by `winit`.
+unicode-segmentation = "1.13.3"
 # Platform and GPU (P2)
 # The windows and the loop of events of the system (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md §10): default
 # features off, so that no decorations drawn by the client (`wayland-csd-adwaita`) and their stack

@@ -3,22 +3,22 @@
 
 use crate::alert::{AlertRequest, AlertRole};
 use crate::settings::OsDialogSettings;
+use crate::shell::cut::cut;
 
-/// The start of `words` within `lines` lines and `signs` signs, which says when words are left out. Such a
-/// box neither scrolls nor stops at the edge of the screen: longer words would push its buttons out.
+/// The start of `words` within `lines` lines and `signs` signs, which says when words are left out; the
+/// blanks around them take no room. Such a box neither scrolls nor stops at the edge of the screen: longer
+/// words would push its buttons out.
 fn fitting(words: &str, lines: u32, signs: u32) -> String {
-    let words = words.trim_end();
-    let sized = |count: u32| usize::try_from(count).unwrap_or(usize::MAX);
-    let line = words
-        .match_indices('\n')
-        .nth(sized(lines).saturating_sub(1));
-    let sign = words.char_indices().nth(sized(signs));
-    let most = words.len();
-    let end = line
-        .map_or(most, |(at, _)| at)
-        .min(sign.map_or(most, |(at, _)| at));
-    let left_out = if end < most { "\u{2026}" } else { "" };
-    format!("{}{left_out}", &words[..end])
+    let signs = usize::try_from(signs).unwrap_or(usize::MAX);
+    let mut lines_left = lines;
+    let (kept, mark) = cut(words.trim(), signs, |sign| {
+        if sign.starts_with(['\r', '\n']) {
+            lines_left = lines_left.saturating_sub(1);
+        }
+        // Past the last line, no sign has room.
+        if lines_left == 0 { usize::MAX } else { 1 }
+    });
+    format!("{kept}{mark}")
 }
 
 /// An alert as such a box shows it.
@@ -152,11 +152,11 @@ mod tests {
         long.title = "é".repeat(5000);
         assert_eq!(
             text(&long),
-            format!("{}\u{2026}\n\n1. Go\n2. Stay", "é".repeat(40))
+            format!("{}\u{2026}\n\n1. Go\n2. Stay", "é".repeat(39))
         );
-        for words in ["Goes far away", "Goes f\nar"] {
+        for words in ["Goes far away", "Goes \nfar", "\nGoes \r\nfar"] {
             let long = alert(&[(words, AlertRole::Action), ("Stay", AlertRole::Cancel)]);
-            assert_eq!(text(&long), "Save the level?\n\n1. Goes f\u{2026}\n2. Stay");
+            assert_eq!(text(&long), "Save the level?\n\n1. Goes \u{2026}\n2. Stay");
         }
     }
 

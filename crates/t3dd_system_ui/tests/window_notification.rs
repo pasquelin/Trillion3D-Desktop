@@ -62,6 +62,11 @@ mod real_centre {
         Ok(name.to_string_lossy().into_owned())
     }
 
+    /// Where Windows keeps the entry of `program`, under the registry of the person.
+    fn entry(program: &str) -> String {
+        format!(r"Software\Classes\AppUserModelId\Trillion3D.{program}")
+    }
+
     /// The titles of the notifications of `program` in the centre of Windows, the newest first.
     fn in_the_centre(program: &str) -> Result<String, String> {
         powershell(&format!(
@@ -107,13 +112,23 @@ mod real_centre {
     /// Notifies while Windows does not let the program be registered: the notification is refused, and the
     /// next one registers it.
     fn refused_once(ui: &SystemUi, program: &str) -> Result<(), String> {
-        let held = |change: &str| {
+        /// The right to write the entry of a program, refused until the drop: a failure gives it back too.
+        struct Denied<'a>(&'a str);
+        impl Drop for Denied<'_> {
+            fn drop(&mut self) {
+                if let Err(error) = denial(self.0, "RemoveAccessRule") {
+                    eprintln!("the registry is not given back: {error}");
+                }
+            }
+        }
+        fn denial(program: &str, change: &str) -> Result<String, String> {
+            let entry = entry(program);
             powershell(&format!(
                 "$ErrorActionPreference = 'Stop'; \
-                 $at = 'HKCU:\\Software\\Classes\\AppUserModelId\\Trillion3D.{program}'; \
+                 $at = 'HKCU:\\{entry}'; \
                  if (-not (Test-Path $at)) {{ [void](New-Item $at -Force) }}; \
                  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(\
-                 'Software\\Classes\\AppUserModelId\\Trillion3D.{program}', 'ReadWriteSubTree', \
+                 '{entry}', 'ReadWriteSubTree', \
                  'ReadPermissions, ChangePermissions'); \
                  $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User; \
                  $rule = New-Object System.Security.AccessControl.RegistryAccessRule(\
@@ -121,8 +136,9 @@ mod real_centre {
                  $rights = $key.GetAccessControl(); \
                  [void]$rights.{change}($rule); $key.SetAccessControl($rights)"
             ))
-        };
-        held("AddAccessRule")?;
+        }
+        let denied = Denied(program);
+        denial(program, "AddAccessRule")?;
         let asked = ui.notify(NotificationRequest {
             title: "Not registered".to_owned(),
             ..NotificationRequest::default()
@@ -131,7 +147,7 @@ mod real_centre {
             Ok(NotificationAnswer::Asked(request)) => ended(ui, request),
             _ => None,
         };
-        held("RemoveAccessRule")?;
+        drop(denied);
         eprintln!("not registered: {state:?}");
         matches!(
             state,
@@ -165,7 +181,7 @@ mod real_centre {
             return Err(format!("the buttons of a window: {placed}"));
         }
         // To read what the person chose writes nothing.
-        let key = format!("HKCU:\\Software\\Classes\\AppUserModelId\\Trillion3D.{program}");
+        let key = format!("HKCU:\\{}", entry(program));
         eprintln!("{}", hosted.call("system_ui.notification.status", "{}"));
         let registered = powershell(&format!("Test-Path '{key}'"))?;
         if registered != "False" {
@@ -214,9 +230,7 @@ mod real_centre {
         let ended = program().and_then(|program| {
             let left = led.and_then(|()| holds(&program, ""));
             // The registry of the machine keeps nothing of the test.
-            let cleaned = powershell(&format!(
-                "Remove-Item 'HKCU:\\Software\\Classes\\AppUserModelId\\Trillion3D.{program}'"
-            ));
+            let cleaned = powershell(&format!("Remove-Item 'HKCU:\\{}'", entry(&program)));
             left.and(cleaned.map(drop))
         });
         (ended, asked)

@@ -5,6 +5,8 @@ pub(crate) mod alert;
 #[cfg(target_os = "macos")]
 pub(crate) mod appkit;
 #[cfg(any(windows, test))]
+mod cut;
+#[cfg(any(windows, test))]
 pub(crate) mod door;
 #[cfg(any(target_os = "macos", windows, test))]
 pub(crate) mod file_dialog;
