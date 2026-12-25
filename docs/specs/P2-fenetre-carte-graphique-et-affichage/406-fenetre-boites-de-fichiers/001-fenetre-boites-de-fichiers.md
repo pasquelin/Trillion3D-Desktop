@@ -1,7 +1,7 @@
 # 406 — `fenetre-boites-fichiers`
 
 - **Famille** : P2
-- **État** : PAS FAIT ; la part macOS est faite (fusionnée le 2026-12-24)
+- **État** : PAS FAIT ; la part macOS est faite (fusionnée le 2026-12-24) ; la part Windows est écrite, sa relecture reste à faire
 - **Ce que c'est** : le temps de la fenêtre pour le service « boîtes de fichiers » de `system_ui` (contenu écrit ci-dessous)
 
 ## La ligne du plan, telle qu'écrite
@@ -34,12 +34,12 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 | Partie | Ce que ce lot en fait |
 |--------|------------------------|
 | 14.1 | Le service vit dans le module `system_ui`. Éteint, il ne coûte rien. |
-| 14.6 | macOS : la boîte du système pour ouvrir, enregistrer ou choisir un dossier, en feuille de la fenêtre. Ailleurs : `blocked`, avec sa raison. Le moteur ne dessine jamais la sienne. |
-| 14.7 | Une boîte ouverte ne tient pas le fil principal. Une seule par fenêtre, les autres en file bornée. |
+| 14.6 | macOS : la boîte du système pour ouvrir, enregistrer ou choisir un dossier, en feuille de la fenêtre. Windows : la boîte du système, au-dessus de la fenêtre. Ailleurs : `blocked`, avec sa raison. Le moteur ne dessine jamais la sienne. |
+| 14.7 | Une boîte ouverte ne tient pas le fil principal. Sous Windows, le fil `t3dd-os-dialog` la tient. Une seule par fenêtre, les autres en file bornée. |
 | 14.8 | Commandes `system_ui.file_dialog.create`, `.wait` et `.destroy` ; leurs deux événements ; `system_ui.status` dit le chemin pris. |
 | 14.16 | Chaque réponse porte son origine. |
 
-**Fichiers** : `crates/t3dd_system_ui/` (`src/file_dialog.rs`, `src/file_dialog_commands.rs`, `src/test_support.rs`, `src/asked.rs`, `src/shell/sheet.rs`, `src/shell/appkit.rs`, `src/shell/file_dialog/`, `tests/system_file_dialogs.rs`, `tests/window_file_dialog.rs`) ; `crates/t3dd_metal_bridge/src/system_sheet.rs` ; `docs/help/en/gpu-and-display/system-file-dialogs.md` ; `tools/crates.tsv` et la carte des crates ; `crates/t3dd_editor/src/engine_settings.rs` (l'éditeur suit les réglages communs aux boîtes, page « Général ») ; dans `crates/t3dd_platform/src/`, `header.rs` et `pump.rs` (la ligne du module apprend la fin de chaque fenêtre, même à en-tête du système, et sait si une fenêtre demandée n'est pas encore faite : une feuille part ainsi avant sa fenêtre), et `conformance.rs` (l'essai de cette fin).
+**Fichiers** : `crates/t3dd_system_ui/` (`src/file_dialog.rs`, `src/file_dialog_commands.rs`, `src/test_support.rs`, `src/asked.rs`, `src/shell/sheet.rs`, `src/shell/appkit.rs`, `src/shell/file_dialog/`, `tests/system_file_dialogs.rs`, `tests/window_file_dialog.rs`) ; `crates/t3dd_metal_bridge/src/system_sheet.rs` ; `docs/help/en/gpu-and-display/system-file-dialogs.md` ; `tools/crates.tsv` et la carte des crates ; `crates/t3dd_editor/src/engine_settings.rs` (l'éditeur suit les réglages communs aux boîtes, page « Général ») ; dans `crates/t3dd_platform/src/`, `header.rs` et `pump.rs` (la ligne du module apprend la fin de chaque fenêtre, même à en-tête du système, et sait si une fenêtre demandée n'est pas encore faite : une feuille part ainsi avant sa fenêtre), et `conformance.rs` (l'essai de cette fin) ; pour Windows, `crates/t3dd_win32_bridge/src/system_file_box.rs` et `box_thread.rs`, `crates/t3dd_system_ui/src/shell/win32.rs`, `tests/common/user32.rs`, et `.github/workflows/lot.yml` (l'essai en vraie fenêtre).
 
 **Dépend de** : `fenetre-alertes-notifications` (spec 405) : les réglages communs, la ligne du fil principal, la file des demandes.
 
@@ -50,8 +50,9 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 1. Une boîte de fichiers du système s'ouvre en feuille sous macOS (14.12), pour chacune des trois sortes.
 2. Chaque essai nommé est vert, et sa faute a été vue rouge.
 3. Au repos, le service n'alloue rien et ne demande aucun réveil.
-4. Aucun `unsafe` neuf.
-5. Sous Windows et Linux, tout compile. Le service répond `blocked` et sa raison.
+4. Aucun `unsafe` neuf sous macOS. Sous Windows, chaque `unsafe` est dans la crate-frontière, avec son dossier.
+5. Sous Linux, tout compile. Le service répond `blocked` et sa raison.
+6. Sous Windows, la boîte du système s'ouvre au-dessus d'une vraie fenêtre, pour chacune des trois sortes. Une personne choisit, abandonne ; une commande ferme.
 
 ## Précisions écrites par ce lot
 
@@ -71,6 +72,47 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 14. **Une boîte attend la fin d'une alerte de la même fenêtre** : elle s'essaie de nouveau toutes les `look_every_ms`. La boucle ne se réveille pour cela que pendant cette attente.
 15. **La réponse se lit par le numéro de la demande** (`SystemUi::file_dialog`), et un événement la dit. L'anneau de texte de l'interface (`FilesChosen`, 14.6) n'existe pas encore : les chemins y passeront quand il existera.
 
+### La part Windows
+
+- **W1. La boîte est celle du système (`IFileDialog`), sans `rfd`** (14.6 nommait `rfd`). `rfd` 0.18 rend la même réponse vide pour un abandon et pour un échec du système : l'origine de la réponse serait fausse (14.16). Le dossier est plus bas.
+- **W2. Un fil `t3dd-os-dialog` par boîte montrée**, comme une alerte, par le même code (`src/shell/win32.rs`). Le fil principal lance la boîte et la ferme. Il ne l'attend jamais. Le fil dort jusqu'à la réponse, puis finit. Sa classe est `system_ui.os_dialog_class`.
+- **W3. Une boîte à la fois par fenêtre, alertes comprises.** La suivante attend que la précédente ait rendu la fenêtre. Elle s'essaie de nouveau toutes les `look_every_ms` (précision 14).
+- **W4. Windows ferme une boîte sur une commande.** 14.8 le croyait impossible, et prévoyait le refus `system_ui.os_box_not_closable`. Le message des alertes, `WM_QUIT`, ferme aussi une boîte de fichiers. Il ferme même la question « remplacer le fichier ? » ouverte au-dessus. Mesuré sur la machine Windows de GitHub. `system_ui.file_dialog.destroy` fait donc la même chose sur chaque système servi. Le refus n'a aucun cas : le code ne l'écrit pas. Il reviendra si un système servi ne sait pas fermer une boîte.
+- **W5. La fenêtre qui se ferme et le module qui s'éteint ferment la boîte** par la même voie. La réponse porte l'origine « système ».
+- **W6. L'origine dit la vérité.** Le bouton qui choisit, « Annuler », Échap et la croix disent « une personne ». Un échec du système dit « système ». Un chemin que Windows ne sait pas rendre est un échec, jamais un choix à moitié.
+- **W7. Des fichiers et des dossiers du disque seulement** : la boîte ne laisse pas choisir un lieu sans chemin, comme « Ce PC ». Le dossier de travail du programme ne change pas.
+- **W8. Les filtres se choisissent un à la fois**, par leur nom. Un filtre sans nom montre ses fichiers (`*.png;*.jpg`). Sans filtre, la boîte montre tous les fichiers, sans liste.
+- **W9. Un nom écrit sans extension prend celle du filtre choisi**, pour enregistrer seulement.
+- **W10. Le premier dossier passe avant le dernier de la personne.** Un dossier qui n'existe pas est laissé de côté. Un chemin écrit avec `/`, ou commencé par `\\?\` (`canonicalize`), est récrit : la boîte le refuserait.
+- **W11. Le titre va dans la barre de titre.** Les mots des boutons sont ceux du système, dans la langue de la personne.
+- **W12. La commande `list` rend toujours la demande entière** (précision 8), et `status` dit `system` sous Windows.
+
+## Dossier de l'`unsafe` des boîtes de Windows
+
+1. **Recherche, le 2026-12-25.** Mots cherchés : « IFileDialog close from another thread », « IFileDialog::Close WM_QUIT PostThreadMessage », « Rust crate safe IFileOpenDialog ». Sources : liste plus bas.
+2. **Pourquoi rien ne convient.**
+
+   | Voie | Pourquoi elle ne suffit pas |
+   |------|------------------------------|
+   | `rfd` 0.18, déjà dans le dépôt | Voie sûre, et la fermeture par `WM_QUIT` lui irait. Mais son source rend `None` pour un abandon et pour tout échec. Pour plusieurs fichiers, il remplace les options du système : la boîte n'exige plus que les fichiers existent. Il ne demande pas un lieu du disque. Sans filtre, il écrit « All Files », en anglais. |
+   | `winsafe` | Boîte sûre, erreurs dites. Paquet neuf, non accordé, et seconde écriture des liaisons de Windows. |
+   | `wfd`, `rustydialogs`, `native-dialog` | Paquets neufs, non accordés. Les pages lues ne montrent aucune fermeture. |
+   | `Windows.Storage.Pickers`, projection sûre de `windows` | Ne prend ni dossier par son chemin, ni titre. Lui donner sa fenêtre demande un appel `unsafe`. |
+   | `windows` 0.62.2, déjà dans le dépôt | Chaque appel de la boîte y est `unsafe`. C'est la voie prise. |
+
+3. **Fermer la boîte.** `IFileDialog::Close` s'appelle depuis la boîte elle-même (source W2). Chromium envoie `WM_CLOSE` à la fenêtre de la boîte (source W3). Firefox a renoncé : une question ouverte au-dessus ne s'y ferme pas (source W4). `WM_QUIT` passe d'une boucle à l'autre (source 11 de la spec 405) : il ferme la question, puis la boîte. Aucun `unsafe` neuf pour cela : le code des alertes sert (`box_thread.rs`).
+4. **Les appels**, dans `crates/t3dd_win32_bridge/src/system_file_box.rs`, un par bloc :
+
+   | Appel | Ce qui le rend juste |
+   |-------|-----------------------|
+   | `CoInitializeEx`, `CoUninitialize` | Un type entre et sort, sur le même fil : il ne change pas de fil. Une entrée réussie a une seule sortie. Les objets de la boîte finissent avant elle. |
+   | `CoCreateInstance` | Le fil est entré. La classe est celle du système ; l'objet est de la sorte demandée, ou l'appel échoue. |
+   | `GetOptions`, `SetOptions`, `SetTitle`, `SetFileTypes`, `SetDefaultExtension`, `SetFileName`, `SetFolder` | L'objet vit, sur le fil qui l'a fait. Chaque texte finit par un zéro et vit pendant l'appel, qui le copie. |
+   | `SHCreateItemFromParsingName` | Le texte finit par un zéro et vit pendant l'appel. |
+   | `Show` | Windows contrôle le numéro de la fenêtre, qui peut être d'un autre fil. |
+   | `GetResult`, `GetResults`, `GetCount`, `GetItemAt`, `GetDisplayName` | Appelés après un choix, sur le fil de l'objet. Windows contrôle la place demandée. |
+   | la lecture du chemin, puis `CoTaskMemFree` | Le texte rendu finit par un zéro. Il est lu, puis libéré une fois. |
+
 ## Sources (macOS, API publiques seulement ; lues le 2026-12-24)
 
 1. La feuille : [`beginSheetModal(for:completionHandler:)`](https://developer.apple.com/documentation/appkit/nssavepanel/beginsheetmodal(for:completionhandler:)). « The completion handler block runs after the user dismisses the panel ».
@@ -79,11 +121,26 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 4. Les sortes de fichiers : [`allowedContentTypes`](https://developer.apple.com/documentation/appkit/nssavepanel/allowedcontenttypes) (macOS 11 et plus).
 5. La fermer : [`endSheet(_:returnCode:)`](https://developer.apple.com/documentation/appkit/nswindow/endsheet(_:returncode:)).
 
+## Sources (Windows ; lues le 2026-12-25)
+
+- W1. Les options : [`FILEOPENDIALOGOPTIONS`](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/ne-shobjidl_core-_fileopendialogoptions), et [`SetDefaultExtension`](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifiledialog-setdefaultextension) : l'extension suit le filtre choisi.
+- W2. [`IFileDialog::Close`](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ifiledialog-close) : « An application can call this method from a callback method or function while the dialog is open ».
+- W3. Chromium, [`auto_close_dialog_event_handler_win.cc`](https://chromium.googlesource.com/chromium/src/+/main/ui/shell_dialogs/auto_close_dialog_event_handler_win.cc).
+- W4. Firefox, [bug 1870660](https://bugzilla.mozilla.org/show_bug.cgi?id=1870660).
+- W5. [`winsafe`](https://docs.rs/winsafe/latest/winsafe/struct.IFileOpenDialog.html), [`wfd`](https://docs.rs/wfd) ; le source local de `rfd` 0.18.0 et de `windows` 0.62.2.
+
 ## Attend
 
-La ligne du plan reste ouverte pour Windows et pour Linux : leurs boîtes natives sont à écrire.
+La ligne du plan reste ouverte pour Linux : sa boîte native est à écrire.
 
-- **Windows**, à écrire dans un lot suivant ; la question 12 est tranchée (boutons de Windows, spec 403) et ne retient plus rien ici. Il faut d'abord la ligne du fil principal : sans elle, une boîte n'a pas de fenêtre parente. Le fil `t3dd-os-dialog`, le réglage `system_ui.os_dialog_class` et le refus `system_ui.os_box_not_closable` (14.7, 14.8) arrivent avec cette part.
+- **Windows** : la part est écrite. Restent dus :
+  - sa relecture complète et sa conformité ;
+  - l'essai devant une personne : la langue des boutons, un lecteur réseau lent, une boîte au-dessus d'un jeu en plein écran.
+- **`rfd` dans l'éditeur** (`crates/t3dd_editor/src/asks.rs`). La spec 244 le remplace par `system_ui`. Ce qui l'empêche encore :
+  - Windows : les alertes de l'éditeur ont des boutons à leurs mots, jusqu'à trois. Celles du système y attendent le manifeste (14.13), et l'accord donné à une IA est une question pour une personne seule.
+  - Linux : les alertes y sont `absent` ; l'éditeur doit montrer son propre dialogue.
+  - Partout : l'éditeur lit une réponse qu'il attend (`Pending`). `system_ui` rend un numéro, lu à chaque tour. Ses appels et leurs essais sont à récrire.
+  - Les boîtes de fichiers seules peuvent passer dès maintenant sous macOS et Windows. Linux attend sa part.
 - **Linux**, à écrire dans un lot suivant : le portail du bureau par `ashpd` 0.14.3 et `zbus` 6.5.0 (choix 2), puis `zenity` sans portail. `cargo deny` contrôle d'abord les licences ; une licence hors de la liste blanche arrête le lot et revient au mainteneur.
 - L'événement `system_ui.os_box_opened` (14.6, demande 26 (g)) appartient à `fenetre-surfaces`.
 
