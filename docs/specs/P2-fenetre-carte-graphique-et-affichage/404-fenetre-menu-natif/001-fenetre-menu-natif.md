@@ -148,6 +148,7 @@ Ces nombres montrent que le menu ne retient pas les images. Ils ne mesurent pas 
 | Faute posée | Essai | Passage |
 |-------------|-------|---------|
 | le fil qui présente attend le menu (0 image en 2 s) | `an_open_menu_keeps_the_images_presented` | 51663375140 |
+| la fin de la boucle libère une fenêtre que son propriétaire tient (l'appel `leaving` retiré) | `the_end_of_the_loop_frees_no_window_another_owner_holds` | 51834777812 |
 | le refus d'un choix nomme la table de la barre | `the_menu_that_waits_is_listed_with_its_rows` | 51663375140 |
 | le menu qui attend n'est pas dans la liste | `the_menu_that_waits_is_listed_with_its_rows` | 51663375140 |
 | une fenêtre pas encore faite ferme le menu ; elle n'est pas regardée de nouveau | `a_menu_waits_for_a_window_that_is_not_made_yet` | 51663375140 |
@@ -188,5 +189,7 @@ Ces nombres montrent que le menu ne retient pas les images. Ils ne mesurent pas 
 10. Ouvre un menu du clic droit. Demande une alerte par `system_ui.alert.create`. Vérifie que le menu se ferme et que l'alerte se montre.
 11. Tiens un menu de la barre ouvert. Demande un menu par `system_ui.context_menu.create`. Vérifie que le programme répond encore et que la barre reste entière.
 12. Ouvre un menu du clic droit, puis arrête le jeu par une commande. Vérifie que le menu se ferme et que le programme finit.
+
+**Le plantage du 2026-12-25**, sur un Mac sous macOS 27.2 : SIGSEGV 3 fois sur 3 à l'arrêt du jeu, juste après la fermeture d'un menu (précision 26). GitHub n'a que macOS 26, où le même essai ne plante pas, même sans la correction. La preuve de GitHub porte donc sur la cause seule : la fermeture faite par winit. **À relancer sur ce Mac** : `menu_keeps_presenting`, plusieurs fois.
 
 **Reste** : la passe à la main, dont les images à l'écran par Metal ; la faute de `context_menu_keeps_presenting` à voir rouge ; le temps tenu par un menu de la barre, à compter ; les parts Windows et Linux, à écrire selon « Choix du mainteneur » ; l'emploi par l'éditeur (spec 358).
