@@ -208,3 +208,32 @@ fn the_text_that_connects_an_ai_starts_the_tool_on_the_project() {
         assert_eq!(config, serde_json::json!({ "mcpServers": servers }));
     }
 }
+
+/// What `editor.capture` reads of the window: the pane of the scene, unless the call asks the window; an
+/// image older than the scene is never answered. The reading of the image needs a card: tested in
+/// `t3dd_gpu`. Faults this test is made to see: the whole window answered for the view; the view asked
+/// under another document, or a window covered, answered all the same.
+#[test]
+fn a_capture_takes_the_view_or_the_window_and_nothing_old() {
+    use super::CaptureWhat;
+    use super::commands::captured;
+    use crate::display::CaptureShape;
+    let pane = ([10, 20], [300, 200]);
+    let shape = |view| CaptureShape {
+        view,
+        side_most: 1_600,
+    };
+    let code = |shape, what| captured(shape, what).map_err(|error| error.0.code);
+    let front = Some(shape(Some(pane)));
+    assert_eq!(code(front, CaptureWhat::default()), Ok((Some(pane), 1_600)));
+    assert_eq!(code(front, CaptureWhat::Window), Ok((None, 1_600)));
+    // Another document in front: the window alone.
+    let behind = Some(shape(None));
+    let refused = Err(t3dd_command::codes::UNAVAILABLE);
+    assert_eq!(code(behind, CaptureWhat::View), refused);
+    assert_eq!(code(behind, CaptureWhat::Window), Ok((None, 1_600)));
+    // Covered or put away.
+    for what in [CaptureWhat::View, CaptureWhat::Window] {
+        assert_eq!(code(None, what), refused, "{what:?}");
+    }
+}

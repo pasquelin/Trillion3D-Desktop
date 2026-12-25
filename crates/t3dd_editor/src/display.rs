@@ -95,13 +95,16 @@ struct MainOutput {
     capture: ArcSwapOption<CaptureShape>,
 }
 
+/// A part of an image: its corner, then its width and height, in pixels.
+pub(crate) type CaptureArea = ([u32; t3dd_gpu::EXTENT_AXES], [u32; t3dd_gpu::EXTENT_AXES]);
+
 /// What a capture of the main window takes: said by its loop, read by the job of
 /// `editor.capture`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CaptureShape {
     /// The pane of the scene, its corner then its width and height, in the pixels of the window;
     /// `None` while another document is in front.
-    pub(crate) view: Option<([u32; t3dd_gpu::EXTENT_AXES], [u32; t3dd_gpu::EXTENT_AXES])>,
+    pub(crate) view: Option<CaptureArea>,
     /// The longest side of the image answered (`editor.capture_side_most`).
     pub(crate) side_most: u32,
 }

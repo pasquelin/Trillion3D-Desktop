@@ -239,9 +239,13 @@ for good (`editor.project.open`, `editor.scene.save_as`, `history.clear`, `engin
 nobody has listed. So do a call that names a setting of the history or of the copies kept
 (`editor.history.depth`, `history.max_*`, `history.total_*`, `persist.backup*`) or takes them by
 `prefix` or `all`, one that forgets changes not saved
-(`discard`), `script.run`, and a step of a batch that cites the result of another (`$step`)
+(`discard`), `script.run`, a command that applies, writes or puts back a file of settings
+(`setting.file.reload`, `setting.file.merge`, `setting.file.migrate`, `setting.import` with a
+`path`, `setting.platform.create`, `.remove`, `.order.set`, `.match.*`, `backup.restore`), one that
+changes the facts of the machine (`setting.fact.simulate`, `setting.fact.clear`), one that nothing
+undoes (`task.counter.clear`, `editor.collection.create`), and a step of a batch that cites the result of another (`$step`)
 elsewhere than in its argument `entity`. The approval also covers how the editor is laid out
-(`editor.panel.*`, `editor.layout.*`, `editor.debug.set`), kept with the files of the person. The
+(`editor.panel.*`, `editor.layout.*`, `editor.debug.set`, `editor.readout.set`), kept with the files of the person. The
 person who accepts too late is told so by a second alert: her approval started nothing, and the
 agent must ask again. An agent never gives itself an approval: `confirmation.approve`,
 `confirmation.reject` and `confirmation.session.remove` are refused to it.

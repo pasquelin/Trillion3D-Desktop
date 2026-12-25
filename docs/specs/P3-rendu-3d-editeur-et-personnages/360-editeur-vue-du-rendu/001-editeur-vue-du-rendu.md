@@ -205,3 +205,20 @@ Ces promesses restent dues. Aucune n'est retirée.
 - **Essais du code changé** : 418 réussis pour les composants, 300 pour l'éditeur, 35 pour `t3dd_debug_panel`.
 - **Défaut trouvé par un essai** : une réponse donnée tout de suite par le moteur était perdue. La lecture la prend.
 - **Pas vérifié** : le dessin dans la vraie fenêtre, le coût mesuré sur une vraie scène, la vue immobile réelle.
+
+**Le débogage plus juste, 2026-12-25 (lot des fenêtres et du projet).** Écrit et relu, pas encore essayé dans une fenêtre.
+
+- **Fait** : l'échelle de chaque graphique ; les images par seconde ou le temps de l'image, au choix ; la vue au
+  repos et la fenêtre cachée dites en mots ; les étapes nommées simplement ; la console.
+- **Un repos n'est plus une image lente** : l'éditeur dit au moteur ce qui précède chaque image. L'historique porte
+  `after_rest`, et `aside` pour une image de l'interface seule.
+- **Trouvé à la relecture, corrigé** : au repos, redessiner l'interface changeait les chiffres du dernier
+  mouvement ; survoler le panneau comptait comme un mouvement ; au retour d'une fenêtre cachée, l'interface seule
+  aurait compté.
+- **Essais vus rouges** : `the_work_of_an_image_aside_counts_in_no_figure`, `the_card_is_read_until_the_last_image`,
+  `a_rest_of_the_window_lets_its_painter_say_more`.
+- **`editor.capture`** : l'essai `a_capture_takes_the_view_or_the_window_and_nothing_old` tient la partie choisie et
+  les refus. La lecture de l'image par la commande entière demande une carte et une fenêtre : elle n'a pas d'essai.
+- **Reste** : si la carte ne donne pas de temps, la phrase demande de bouger la vue ; le graphique des images par
+  seconde plafonne au-delà de deux fois le rythme de l'écran.
+- **Pas vérifié** : le panneau dans une vraie fenêtre, le coût sur une vraie scène.

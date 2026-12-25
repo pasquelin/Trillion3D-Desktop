@@ -70,6 +70,10 @@ sentence what limits the image. `editor.debug.get` gives a program all it says.
 
 - **In motion**, the line of the graphics card is the mean of the last images; the slowest step is that
   of the last image measured.
+- **The chart of the images**, in the panel and in the pill, shows the images a second, or the time of each
+  with `editor.debug.image_unit` (`images_per_second` by default, `milliseconds`).
+- **A pause** longer than `editor.debug.follow_ms` (25 ms by default, 5 to 250) ends a movement: the time
+  before the next image is a rest, never a slow image.
 - **At rest**, both are of the last image. The card gives the time of an image a few images late: the
   panel reads that time alone until the last image, `editor.debug.card_readings` times at most (8 by
   default, 0 to 64; 0 reads none). It asks for no image. The sentence is written from the lines shown.
