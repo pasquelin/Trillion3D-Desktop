@@ -17,6 +17,7 @@ use std::process::ExitCode;
 use l4_common::{one_level, until, within};
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::{ErrorCode, ModuleName};
+use t3dd_tasks::test_support::WithoutTimekeeper;
 use t3dd_tasks::{
     Band, PrimingKind, PrimingSpec, PrimingState, Scheduler, SchedulerConfig, TaskContext,
     TaskError, TaskKind, TaskPayload,
@@ -149,7 +150,13 @@ fn first_use() -> usize {
 
 /// A started scheduler, warm: its workers were born and ran tasks that do not touch the value.
 fn warm() -> Result<Scheduler, TaskError> {
-    let scheduler = Scheduler::start(&SchedulerConfig::for_tests(FRAME, SERVICE), &one_level(8))?;
+    // Without the timekeeper: a priming task is played everywhere once the workers played it, and
+    // that thread, which runs no ordinary task, may play it later, inside a window.
+    let scheduler = Scheduler::start_with(
+        &SchedulerConfig::for_tests(FRAME, SERVICE),
+        &one_level(8),
+        Box::new(WithoutTimekeeper),
+    )?;
     born::wait_until_born(&scheduler);
     burst(&scheduler, &PLAIN)?;
     Ok(scheduler)
