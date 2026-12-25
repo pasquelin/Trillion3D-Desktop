@@ -244,3 +244,7 @@ Sources de la part Windows, lues le 2026-12-25 :
   - un titre fait de signes invisibles passait, pour une notification comme pour une alerte ;
   - l'état lu après un refus ne se relisait pas.
 - **Notifications, conformité de la part macOS** : le contrôle a relevé des écarts de texte et d'essais. Ils sont corrigés : le dossier de l'`unsafe`, trois promesses non dites, les fautes à reposer, deux essais manquants, un commentaire faux. Restent dues les promesses des précisions 15 et 25, celles du paquet (« Attend »), et l'essai sur un vrai Mac. La relecture de l'état après un refus n'a pas d'essai propre.
+- **Part Windows, contrôles sur GitHub**, le 2026-12-25 : 51809047478 (Windows) et 51809047666 (macOS et Linux). Un seul essai y échoue, et `develop` l'a sans ce lot : les synonymes de l'éditeur (issue #393). Les vraies alertes et les vraies notifications passent sur la machine Windows.
+- **Part Windows, fautes vues rouges** : six pour les alertes (51805950611), cinq pour les notifications et le départ de la boucle (51801409393), cinq pour les essais unitaires, sur le Mac. Une faute reste verte : deux boîtes à la fois sur une fenêtre, car le recouvrement dure trop peu.
+- **Part Windows, deux défauts trouvés par ces essais et corrigés** : une alerte fermée par une commande laissait sa fenêtre sourde (précision 31) ; la boucle des fenêtres partait six minutes trop tard (précision 39).
+- **Part Windows** : la relecture complète et la conformité restent à faire.
