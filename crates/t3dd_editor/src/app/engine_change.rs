@@ -239,10 +239,14 @@ pub(super) fn engine_window_of(link: &EngineHostLink, system_ui_on: bool) -> Opt
 
 /// Asks the scene the project opens with, when `due`, once nothing refuses it any more: the scene of
 /// the project before may still be closing.
-pub(super) fn open_first_scene_once(due: &mut bool, host: &mut Host, session: &Session) {
-    if *due && session.editor.edits_refused().is_none() {
+fn open_first_scene_once(
+    due: &mut bool,
+    host: &mut Host,
+    (editor, start): (&crate::session::Editor, &str),
+) {
+    if *due && editor.edits_refused().is_none() {
         *due = false;
-        open_first_scene(host, session);
+        open_scene_at_start(host, start);
     }
 }
 
@@ -250,11 +254,16 @@ pub(super) fn open_first_scene_once(due: &mut bool, host: &mut Host, session: &S
 /// one, by its command: refused as a call is.
 pub(super) fn open_first_scene(host: &mut Host, session: &Session) {
     let start = &session.settings.followed().scene_file.now().open_at_start;
+    open_scene_at_start(host, start);
+}
+
+/// Asks the scene `start`, if it names one.
+fn open_scene_at_start(host: &mut Host, start: &str) {
     if start.is_empty() {
         return;
     }
     let args = command::SceneOpenArgs {
-        path: start.clone(),
+        path: start.to_owned(),
         discard: false,
     };
     if let Some(refused) = host.lend(command::commands::SceneOpenCommand::REF.name, &args) {
@@ -407,7 +416,15 @@ impl Running {
 
     /// Asks the first scene of the project, when it is due.
     pub(super) fn follow_first_scene(&mut self) {
-        open_first_scene_once(&mut self.first_scene_due, &mut self.host, &self.session);
+        let start = &self
+            .session
+            .settings
+            .followed()
+            .scene_file
+            .now()
+            .open_at_start;
+        let scene = (&self.session.editor, start.as_str());
+        open_first_scene_once(&mut self.first_scene_due, &mut self.host, scene);
     }
 
     /// Asks the person what follows a project that did not open, once no other box or question of
@@ -883,8 +900,8 @@ mod tests {
         assert!(kept, "the session as it was");
     }
 
-    /// The first scene of a project waits for the scene of the one before to close. Fault posed: the
-    /// scene asked at once → refused (`editor.making`), and never asked again.
+    /// The first scene of a project waits for the scene of the one before to close, then is asked.
+    /// Fault posed: the scene asked at once → refused (`editor.making`), and never asked again.
     #[test]
     fn the_first_scene_waits_for_the_one_before_to_close() {
         let swarm = Swarm::new(BASE_ENTITIES, Some(RATE_HZ))
@@ -897,11 +914,13 @@ mod tests {
         let (mut host, mut session) = Host::open(swarm, (rate, settings), None, &HostWake::new())
             .unwrap_or_else(|why| panic!("the session: {why}"));
         let mut due = true;
-        session.editor.making = Some(1);
-        open_first_scene_once(&mut due, &mut host, &session);
-        assert!(due, "still to ask");
-        session.editor.making = None;
-        open_first_scene_once(&mut due, &mut host, &session);
-        assert!(!due, "asked once");
+        for making in [Some(1), None] {
+            session.editor.making = making;
+            let scene = (&session.editor, "first.scene.toml");
+            open_first_scene_once(&mut due, &mut host, scene);
+            host.boundary(&mut session);
+            let asked = session.editor.scene.open_asked.is_some();
+            assert_eq!((due, asked), (making.is_some(), making.is_none()));
+        }
     }
 }

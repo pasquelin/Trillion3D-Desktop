@@ -329,20 +329,22 @@ fn a_call_waits_for_the_person_in_front_of_the_host() -> Outcome {
     Ok(())
 }
 
-/// The next host allows the agents what both it and the one before allow, by the strictest: a scope
-/// taken back stays so, one added is not passed on, a class made to wait for a person still waits.
+/// The next host allows the agents what both its settings and the limit allow, by the strictest: a
+/// scope taken back stays so, one added is not passed on, a class made to wait for a person still waits.
 /// Its other settings stand, and its settings say it as a command writes it.
 #[test]
 fn the_agents_of_the_next_host_are_allowed_what_both_allow() {
     let own = LinkSettings::default();
-    let same = own.clone().agents_within(&LinkSettings::default());
+    let same = own
+        .clone()
+        .agents_within(LinkSettings::default().grants_of(false));
     assert_eq!(same, own, "nothing taken back, nothing changed");
     let before = LinkSettings {
         grants: SettingList::of(&[LinkScope::Observe, LinkScope::Destroy, LinkScope::Admin]),
         confirm_classes: SettingList::of(&[LinkClass::Edit]),
         ..LinkSettings::default()
     };
-    let next = own.clone().agents_within(&before);
+    let next = own.clone().agents_within(before.grants_of(false));
     let grants = next.grants_of(false);
     assert_eq!(grants.admits(Effect::Observe), Some(false));
     assert_eq!(grants.admits(Effect::Control), None, "taken back");

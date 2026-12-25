@@ -424,13 +424,13 @@ impl LinkSettings {
         ScopeWord::of(self).grants(terminal)
     }
 
-    /// These settings, a connection out of a terminal allowed no more than `before` allowed it
+    /// These settings, a connection out of a terminal allowed no more than `limit` allows
     /// (`Grants::within`): what a host started in place of another opens with, so that a scope a
-    /// person took back for the session stays taken back.
+    /// person took back from the agents meanwhile stays taken back.
     #[must_use]
-    pub fn agents_within(self, before: &Self) -> Self {
+    pub fn agents_within(self, limit: Grants) -> Self {
         let own = self.grants_of(false);
-        let both = own.within(before.grants_of(false));
+        let both = own.within(limit);
         if both == own {
             return self;
         }

@@ -1010,7 +1010,7 @@ fn bridge(
         };
         if entry.is_none() {
             // Before the first agent is served, and the change of any setting `link.*` followed.
-            let taken_back = values.as_ref().and_then(|values| values.taken_back(served));
+            let taken_back = values.as_ref().and_then(|values| values.taken_back());
             if let Some(taken_back) = taken_back
                 && let Err(why) = write_for_the_session(served, &taken_back, (answers, orders))
             {
@@ -1047,14 +1047,9 @@ fn write_for_the_session(
     (answers, orders): (Sender<BridgeOrder>, &Receiver<BridgeOrder>),
 ) -> Result<(), Option<String>> {
     let commands = served.commands();
-    let mut source = commands
-        .open_local_source(
-            CallOrigin::Local,
-            Grants::NONE.grant(Effect::Control).grant_admin(),
-            (AuthorKind::Person, 0),
-            Box::new(BridgeWaker(answers)),
-        )
-        .map_err(|error| Some(format!("a source of calls of the bridge: {error}")))?;
+    let writes = Grants::NONE.grant(Effect::Control).grant_admin();
+    let mut source =
+        local_source_waking(&commands, writes, Box::new(BridgeWaker(answers))).map_err(Some)?;
     let written = values.iter().try_for_each(|(name, value)| {
         let args = serde_json::json!({ "name": name, "value": value }).to_string();
         let set = crate::settings_target::Level::Trial.set_command();
@@ -1168,13 +1163,17 @@ pub(crate) fn local_source(
     grants: Grants,
     wake: &Arc<HostWake>,
 ) -> Result<LocalSource, String> {
+    local_source_waking(commands, grants, Box::new(WindowWaker(Arc::clone(wake))))
+}
+
+/// [`local_source`], its answers said by `waker`.
+fn local_source_waking(
+    commands: &Registry,
+    grants: Grants,
+    waker: Box<dyn ServiceWaker>,
+) -> Result<LocalSource, String> {
     commands
-        .open_local_source(
-            CallOrigin::Local,
-            grants,
-            (AuthorKind::Person, 0),
-            Box::new(WindowWaker(Arc::clone(wake))),
-        )
+        .open_local_source(CallOrigin::Local, grants, (AuthorKind::Person, 0), waker)
         .map_err(|error| format!("a source of calls of the window: {error}"))
 }
 

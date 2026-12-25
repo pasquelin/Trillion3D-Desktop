@@ -3999,11 +3999,12 @@ impl Running {
         }
     }
 
-    /// Whether a change goes on at the next turn without a wake: its engine to leave, or what held
-    /// it gone.
+    /// Whether a change goes on at the next turn without a wake: its engine to leave, what held it
+    /// gone, or the first scene to ask.
     fn change_turns_again(&self) -> bool {
         let change = &self.session.editor.change;
         self.change_asked.is_some()
+            || (self.first_scene_due && self.session.editor.edits_refused().is_none())
             || (change.step() == ChangeStep::Reading
                 && change.waits_for() != project_change::NOTHING
                 && self.holds_change() == project_change::NOTHING)

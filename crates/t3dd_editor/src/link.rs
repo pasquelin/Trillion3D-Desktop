@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use t3dd_base::TrackId;
 use t3dd_base::sync::MutexThroughPoison as _;
-use t3dd_command::Registry;
+use t3dd_command::{Effect, Grants, Registry};
 use t3dd_engine::ServedBy;
 use t3dd_link::{Endpoint, EndpointHandle, HostDescription, LinkDoorbell, LinkSettings};
 use t3dd_reflect::value_as;
@@ -24,16 +24,68 @@ use crate::engine_host::{HostWake, WindowWaker};
 /// What the entry point of a host opens with, kept for the one the editor opens itself once no
 /// engine serves it ([`OwnEntry`]).
 /// Its values follow those of the host while its own entry point serves: a scope taken back from the
-/// agents stays taken back without an engine.
+/// agents stays taken back without an engine, and in the next one.
 #[derive(Clone)]
-pub(crate) struct EntryValues(Arc<Mutex<LinkSettings>>);
+pub(crate) struct EntryValues(Arc<Mutex<Kept>>);
+
+/// What [`EntryValues`] shares.
+struct Kept {
+    /// The settings as they stand.
+    settings: LinkSettings,
+    /// What the host allows the agents by the settings it started with.
+    started: Grants,
+    /// What the agents are allowed at most, by what was taken back while the hosts before served.
+    limit: Grants,
+}
+
+impl Kept {
+    /// What the agents of the next host are allowed at most: a scope taken back since this one
+    /// started, or before and not given again since. Neither what the person added nor what this
+    /// host refuses by the settings it started with is in it.
+    fn next_limit(&self) -> Grants {
+        let now = self.settings.grants_of(false);
+        let opened = self.started.within(self.limit);
+        let mut next = Grants::NONE;
+        for effect in Effect::ALL {
+            let level = |grants: Grants| (grants.grants(effect), grants.confirms(effect));
+            let admitted = if level(now) == level(opened) {
+                self.limit.admits(effect)
+            } else if level(now) == level(now.within(self.started))
+                && level(now) != level(self.started)
+            {
+                now.admits(effect)
+            } else {
+                Some(false)
+            };
+            next = match admitted {
+                Some(false) => next.grant(effect),
+                Some(true) => next.under_confirmation(effect),
+                None => next,
+            };
+        }
+        let admin = if now.admin() == opened.admin() {
+            self.limit.admin()
+        } else {
+            now.admin() || !self.started.admin()
+        };
+        if admin { next.grant_admin() } else { next }
+    }
+}
 
 impl EntryValues {
     /// The defaults, the private folder `dir`.
     #[cfg(test)]
     pub(crate) fn in_folder(dir: String) -> Self {
-        let settings = LinkSettings::default().with_socket_dir(dir);
-        Self(Arc::new(Mutex::new(settings)))
+        Self::started_with(LinkSettings::default().with_socket_dir(dir))
+    }
+
+    /// Those of a host started with `settings`, nothing taken back before.
+    fn started_with(settings: LinkSettings) -> Self {
+        Self(Arc::new(Mutex::new(Kept {
+            started: settings.grants_of(false),
+            limit: Grants::NONE.grant_all().grant_admin(),
+            settings,
+        })))
     }
 
     /// Those the start of the host `served` resolved; none when its module `link` is off.
@@ -45,38 +97,37 @@ impl EntryValues {
             .resolved(LinkSettings::DECL)
             .and_then(value_as::<LinkSettings>)
             .cloned()
-            .map(|settings| Self(Arc::new(Mutex::new(settings))))
+            .map(Self::started_with)
     }
 
-    /// The agents are allowed no more than `before` allowed them: what the person took back for the
-    /// session stays taken back in the engine that takes the place of another, what she added is
-    /// not passed on. Before its entry point opens.
+    /// The agents are allowed no more than what was taken back from them until the host of `before`
+    /// left ([`Kept::next_limit`]). Before the entry point opens.
     pub(crate) fn keep_within(&self, before: &Self) {
-        let before = before.now();
+        let limit = before.0.locked().next_limit();
         let mut kept = self.0.locked();
-        *kept = kept.clone().agents_within(&before);
+        kept.limit = limit;
+        kept.settings = kept.settings.clone().agents_within(limit);
     }
 
-    /// What the host `served` is to be told, each setting with its value, for its own settings to
-    /// say what these allow the agents; none when they say it already.
-    pub(crate) fn taken_back(&self, served: &ServedBy) -> Option<[(&'static str, String); 2]> {
-        let own = Self::of(served)?.now();
-        let kept = self.now();
-        (own.grants_of(false) != kept.grants_of(false)).then(|| kept.agents_said())
+    /// What the host is to be told, each setting with its value, for its own settings to say what
+    /// these allow the agents; none when they say it already.
+    pub(crate) fn taken_back(&self) -> Option<[(&'static str, String); 2]> {
+        let kept = self.0.locked();
+        (kept.settings.grants_of(false) != kept.started).then(|| kept.settings.agents_said())
     }
 
     /// The values the next opening takes.
     fn now(&self) -> LinkSettings {
-        self.0.locked().clone()
+        self.0.locked().settings.clone()
     }
 
     /// The host changed them to `settings`. The private folder stays the one the host opened, where
     /// a program attached looks for the process again.
     fn follow(&self, settings: &LinkSettings) {
         let mut kept = self.0.locked();
-        let dir = kept.socket_dir();
+        let dir = kept.settings.socket_dir();
         let dir = dir.map_or_else(String::new, |dir| dir.to_string_lossy().into_owned());
-        *kept = settings.clone().with_socket_dir(dir);
+        kept.settings = settings.clone().with_socket_dir(dir);
     }
 }
 
@@ -605,6 +656,47 @@ pub(crate) mod tests {
         let changed = t3dd_link::LinkSettings::default().with_socket_dir("/run/other".to_owned());
         kept.follow(&changed);
         assert_eq!(kept.now().socket_dir(), Some(PathBuf::from("/run/opened")));
+    }
+
+    /// From one engine to the next, only what was taken back while an engine served is kept, until
+    /// it is given again. Faults caught: what an engine refuses by the settings it started with
+    /// kept in the next one; what was taken back lost past one engine; what is given again still
+    /// refused.
+    #[test]
+    fn only_what_was_taken_back_goes_from_engine_to_engine() {
+        use t3dd_command::{Effect, Grants};
+        let given = t3dd_link::LinkSettings::default;
+        let told = |limit: Grants| given().agents_within(limit);
+        let all = Grants::NONE.grant_all().grant_admin();
+        let without = |effect: Effect| {
+            Effect::ALL
+                .iter()
+                .filter(|other| **other != effect)
+                .fold(Grants::NONE, |grants, other| grants.grant(*other))
+        };
+        let edits =
+            |values: &super::EntryValues| values.now().grants_of(false).grants(Effect::Edit);
+        let after = |before: &super::EntryValues, settings| {
+            let next = super::EntryValues::started_with(settings);
+            next.keep_within(before);
+            next
+        };
+        // Its own settings refuse to edit: nothing the person took back.
+        let refuses = super::EntryValues::started_with(told(without(Effect::Edit)));
+        assert!(!edits(&refuses));
+        let first = after(&refuses, given());
+        assert!(edits(&first), "of the project before alone");
+        assert_eq!(first.taken_back(), None);
+        // Taken back, then through an engine that refuses it by itself, to a third.
+        first.follow(&told(without(Effect::Edit)));
+        let second = after(&first, told(without(Effect::Edit)));
+        assert_eq!(second.taken_back(), None, "it says so already");
+        let third = after(&second, given());
+        assert!(!edits(&third), "still taken back");
+        assert!(third.taken_back().is_some());
+        // Given again.
+        third.follow(&told(all));
+        assert!(edits(&after(&third, given())));
     }
 
     /// One registry in the process, reached by one link (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md, step 3; T-PIL-3,

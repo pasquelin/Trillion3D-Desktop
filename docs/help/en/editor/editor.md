@@ -336,9 +336,9 @@ measure and are never saved.
   of the system about the scene is open, or a world is made, the change waits: `reading`, and
   `waits_for` says `box` or `world`. An
   approval given to an agent does not pass from one engine to the next. The values in Trial of the
-  settings go with their engine too, except one thing: the scopes you took back from the agents for
-  the session (`link.grants`, `link.confirm_classes`) stay taken back. A scope you added is not
-  passed on.
+  settings go with their engine too, except one thing: the scopes you took back from the agents while
+  an engine served (`link.grants`, `link.confirm_classes`) stay taken back until you give them
+  again. A scope you added is not passed on.
 - **Open a scene**: a double click on it in the file browser (`editor.scene.open`), or
   `--scene <file>` at the launch (`editor.scene_file.open_at_start` for the session). The file is
   read away from the images; its entities then show in the tree of the scene and in the view, the
