@@ -22,10 +22,6 @@ permissions:
 env:
   CARGO_TERM_COLOR: never
   BENCH: bench/prep-boutons-windows
-  # PresentMon (MIT), a program of its own: it alone says how Windows shows a swap chain of
-  # Direct3D 12. Fixed version, fixed hash; nothing links it.
-  PRESENTMON_VERSION: "2.6.1"
-  PRESENTMON_SHA256: 809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a
 
 defaults:
   run:
@@ -50,7 +46,13 @@ jobs:
           cargo test --locked --manifest-path "$BENCH/Cargo.toml"
       - name: The trial
         env:
-          T3DD_PREP_BOUTONS_WINDOWS_ROUNDS: "5"
+          T3DD_PREP_BOUTONS_WINDOWS_ROUNDS: "15"
+          # The compositor of this machine has no screen to wait for: it says the instant of no
+          # image, and tearing changes nothing. Each image is looked for on the desktop instead.
+          T3DD_PREP_BOUTONS_WINDOWS_PACES: refresh
+          T3DD_PREP_BOUTONS_WINDOWS_IMAGES: "30"
+          T3DD_PREP_BOUTONS_WINDOWS_WARMUP_IMAGES: "30"
+          T3DD_PREP_BOUTONS_WINDOWS_LOOKED_FOR_IMAGES: "120"
         # The home of a bash of Windows holds backslashes, which a result cannot hide:
         # Windows itself gives none.
         run: |
@@ -64,34 +66,14 @@ jobs:
               .seen_ms.median, .seen_ms.iqr, .seen_ms.p95,
               .images_waiting.median, "\(.images_read) / \(.images_presented)",
               (.modes | to_entries | map(select(.value > 0) | "\(.key) \(.value)") | join(", ")),
-              (.refusals[0] // .unread // "")]
+              (.refusals[0] // "")]
               | map(tostring) | "| " + join(" | ") + " |")
           ' target/trial.json | tee -a "$GITHUB_STEP_SUMMARY"
-      # One run for each form and size, so that each file of PresentMon holds one of them; the
-      # column of the interval tells the two paces apart.
-      - name: How Windows shows each form (PresentMon)
-        env:
-          PROGRAM: target/bench/prep-boutons-windows/release/prep-boutons-windows.exe
-        run: |
-          mkdir -p target/presentmon
-          tool="target/PresentMon-$PRESENTMON_VERSION-x64.exe"
-          curl --fail --silent --show-error --location --retry 3 --output "$tool" \
-            "https://github.com/GameTechDev/PresentMon/releases/download/v$PRESENTMON_VERSION/PresentMon-$PRESENTMON_VERSION-x64.exe"
-          echo "$PRESENTMON_SHA256 *$tool" | sha256sum --check
-          "$tool" --stop_existing_session --timed 30 --terminate_after_timed --no_console_stats \
-            --output_file target/presentmon/all.csv > target/presentmon/all.log 2>&1 &
-          sleep 3
-          env -u HOME T3DD_PREP_BOUTONS_WINDOWS_PACES=refresh \
-            T3DD_PREP_BOUTONS_WINDOWS_SIZES=window \
-            "$PROGRAM" --trial --output target/presentmon/all.json
-          timeout 40 tail --pid=$! -f /dev/null || echo "PresentMon still runs"
-          cut -d, -f1,3,4,5,6,7 target/presentmon/all.csv | sort | uniq -c | sort -rn | head -n 20
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: prep-boutons-windows
           path: |
             target/trial.json
-            target/presentmon/
             bench/resultats/brut/prep-boutons-windows/
           if-no-files-found: error

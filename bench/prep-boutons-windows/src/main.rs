@@ -109,6 +109,7 @@ impl Bench for PrepBoutonsWindows {
             "machine": facts(&machine),
             "pictures": pictures,
             "noise_rule": bench_runner::noise_rule_text(),
+            "compared": "for each case, the median and the interquartile range of the means of its rounds",
             "against_frameless": against_reference(&cases, &records),
             "cases": written,
         }))

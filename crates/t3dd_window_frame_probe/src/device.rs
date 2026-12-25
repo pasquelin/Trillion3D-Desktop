@@ -40,21 +40,23 @@ use windows::core::{BOOL, Interface};
 
 /// Fixed (format): the format of the images presented, one of those every flip swap chain takes.
 const FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
+/// Fixed (format): the parts of a colour: red, green, blue, alpha.
+const CHANNELS: usize = 4;
 /// Fixed (structure): the steps of grey the content goes through, so that no image is that of
 /// before.
 const CONTENT_STEPS: u16 = 64;
 /// Fixed (structure): the share of the full light the steps of the content stay under.
 const CONTENT_LIGHT: f32 = 0.5;
 /// Fixed (structure): the colour of the header, opaque.
-const HEADER_COLOR: [f32; 4] = [0.1, 0.2, 0.6, 1.0];
+const HEADER_COLOR: [f32; CHANNELS] = [0.1, 0.2, 0.6, 1.0];
 /// Fixed (structure): the colours of the three drawn buttons, opaque.
-const BUTTON_COLORS: [[f32; 4]; 3] = [
+const BUTTON_COLORS: [[f32; CHANNELS]; 3] = [
     [0.2, 0.8, 0.2, 1.0],
     [0.8, 0.8, 0.2, 1.0],
     [0.8, 0.2, 0.2, 1.0],
 ];
 /// Fixed (structure): no colour and no alpha: what lies under the image shows.
-const HOLE_COLOR: [f32; 4] = [0.0; 4];
+const HOLE_COLOR: [f32; CHANNELS] = [0.0; CHANNELS];
 
 /// A handle of the system, closed when it goes.
 struct Handle(HANDLE);
@@ -122,7 +124,7 @@ pub struct Device {
     window: (i32, i32),
     header_height: i32,
     /// The drawn buttons, or the hole of those of the system, with their colours.
-    patches: Vec<(RECT, [f32; 4])>,
+    patches: Vec<(RECT, [f32; CHANNELS])>,
     sync_interval: u32,
     present_flags: DXGI_PRESENT,
     wait_limit_ms: u32,
@@ -410,7 +412,12 @@ impl Device {
     }
 
     /// Records a clear of `place`, or of the whole image.
-    fn clear(&self, view: D3D12_CPU_DESCRIPTOR_HANDLE, color: [f32; 4], place: Option<RECT>) {
+    fn clear(
+        &self,
+        view: D3D12_CPU_DESCRIPTOR_HANDLE,
+        color: [f32; CHANNELS],
+        place: Option<RECT>,
+    ) {
         let places = place.map(|place| [place]);
         // SAFETY: the list is open and `view` is that of the buffer in the state of a target; the
         // rectangles live through the call.

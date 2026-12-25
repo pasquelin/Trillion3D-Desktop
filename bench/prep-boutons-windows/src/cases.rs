@@ -19,7 +19,7 @@ pub const REFERENCE: &str = "frameless";
 /// The form with the caption buttons of Windows.
 pub const SYSTEM_BUTTONS: &str = "system-buttons";
 
-/// Every form. `opaque-visual` is a witness: a visual of DirectComposition with no transparency
+/// Fixed (structure): every form. `opaque-visual` is a witness: a visual of DirectComposition with no transparency
 /// and no frame extended, it tells which of the two costs what `system-buttons` costs.
 pub const FORMS: [Form; 4] = [
     Form {
@@ -48,14 +48,14 @@ pub const FORMS: [Form; 4] = [
 pub const REFRESH_PACE: &str = "refresh";
 /// The pace that does not wait.
 pub const TEARING_PACE: &str = "tearing";
-/// Every pace.
+/// Fixed (structure): every pace.
 pub const PACES: [&str; 2] = [REFRESH_PACE, TEARING_PACE];
 
 /// The size of the settings: a window among others.
 pub const WINDOW_SIZE: &str = "window";
 /// The size of the screen: a window that covers it.
 pub const SCREEN_SIZE: &str = "screen";
-/// Every size.
+/// Fixed (structure): every size.
 pub const SIZES: [&str; 2] = [WINDOW_SIZE, SCREEN_SIZE];
 
 /// One case: a form, a pace, a size.

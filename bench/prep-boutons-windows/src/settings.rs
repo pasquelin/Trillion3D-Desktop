@@ -40,35 +40,35 @@ const WAIT_VAR: &str = "T3DD_PREP_BOUTONS_WINDOWS_WAIT_LIMIT_MS";
 
 /// Setting default (prep_boutons_windows.rounds): the rounds of a measure, past the least of a
 /// measure (ten), so that the interquartile range between rounds reads on fifteen values.
-const DEFAULT_ROUNDS: u64 = 15;
+pub const DEFAULT_ROUNDS: u64 = 15;
 /// Setting default (prep_boutons_windows.rounds): the rounds of a trial, which measures nothing.
-const DEFAULT_TRIAL_ROUNDS: u64 = 1;
+pub const DEFAULT_TRIAL_ROUNDS: u64 = 1;
 /// Setting default (prep_boutons_windows.images): four seconds at 60 images per second.
-const DEFAULT_IMAGES: u64 = 240;
+pub const DEFAULT_IMAGES: u64 = 240;
 /// Setting default (prep_boutons_windows.warmup_images): one second at 60 images per second, the
 /// time the system takes to choose how it shows a new window.
-const DEFAULT_WARMUP: u64 = 60;
+pub const DEFAULT_WARMUP: u64 = 60;
 /// Setting default (prep_boutons_windows.looked_for_images): one second at 60 images per second.
-const DEFAULT_LOOKED_FOR: u64 = 60;
+pub const DEFAULT_LOOKED_FOR: u64 = 60;
 /// Setting default (prep_boutons_windows.buffers): the least a flip swap chain takes.
-const DEFAULT_BUFFERS: u64 = 2;
+pub const DEFAULT_BUFFERS: u64 = 2;
 /// Setting default (prep_boutons_windows.frame_latency): one image, the lowest delay.
-const DEFAULT_LATENCY: u64 = 1;
+pub const DEFAULT_LATENCY: u64 = 1;
 /// Setting default (prep_boutons_windows.discard): the image kept (`FLIP_SEQUENTIAL`), the one
 /// effect the documentation admits for a swap chain of a visual: every form takes the same.
-const DEFAULT_DISCARD: u64 = 0;
-/// Setting default (prep_boutons_windows.width), in pixels.
-const DEFAULT_WIDTH: u64 = 960;
-/// Setting default (prep_boutons_windows.height), in pixels.
-const DEFAULT_HEIGHT: u64 = 600;
-/// Setting default (prep_boutons_windows.place), in pixels.
-const DEFAULT_PLACE: u64 = 40;
-/// Setting default (prep_boutons_windows.header_height), in pixels.
-const DEFAULT_HEADER: u64 = 40;
-/// Setting default (prep_boutons_windows.button_width), in pixels.
-const DEFAULT_BUTTON: u64 = 46;
+pub const DEFAULT_DISCARD: u64 = 0;
+/// Setting default (prep_boutons_windows.width): a window of the size of a panel, that every screen holds, in pixels.
+pub const DEFAULT_WIDTH: u64 = 960;
+/// Setting default (prep_boutons_windows.height): as the width, in pixels.
+pub const DEFAULT_HEIGHT: u64 = 600;
+/// Setting default (prep_boutons_windows.place): the window away from the edges of the screen, in pixels.
+pub const DEFAULT_PLACE: u64 = 40;
+/// Setting default (prep_boutons_windows.header_height): the header of the editor, in pixels.
+pub const DEFAULT_HEADER: u64 = 40;
+/// Setting default (prep_boutons_windows.button_width): the width of a button of Windows, in pixels.
+pub const DEFAULT_BUTTON: u64 = 46;
 /// Setting default (prep_boutons_windows.wait_limit_ms): past it, the system no longer shows.
-const DEFAULT_WAIT_MS: u64 = 2000;
+pub const DEFAULT_WAIT_MS: u64 = 2000;
 
 /// The settings of one run, read once.
 #[derive(Debug, Clone)]

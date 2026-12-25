@@ -53,6 +53,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `P1-coeur-du-moteur/0
 | `t3dd_journal` | P1 | `001-core-sommaire-et-validation.md` | Engine log, written without allocation or contention. |
 | `t3dd_topology` | P1 | `001-ordonnanceur-sommaire-et-validation.md` | CPU topology detection and placement of critical threads. |
 | `t3dd_user_folders` | P1 | `001-core-sommaire-et-validation.md` | The four folders the system gives the person (configuration, data, cache, run), read once from the environment by the rule of each family of systems; absent where the system gives none, never guessed. |
+| `t3dd_window_frame_probe` | P2 | `011-presentation-sommaire-et-validation.md` | Boundary crate to the frame of a window of Windows, for the bench of its caption buttons: how a flip swap chain of Direct3D 12 presents, with the buttons of the system or without. |
 
 ### Couche 1 — Cœur
 
@@ -84,7 +85,6 @@ Ils répondent à D14 (temps de compilation) et à la spec `P1-coeur-du-moteur/0
 | `t3dd_gpu_metal` | P2 | `001-gpu-sommaire-et-validation.md` | Metal backend of t3dd_gpu. |
 | `t3dd_gpu_vulkan` | P2 | `001-gpu-sommaire-et-validation.md` | Vulkan backend of t3dd_gpu. |
 | `t3dd_gpu_d3d12` | P2 | `001-gpu-sommaire-et-validation.md` | Direct3D 12 backend of t3dd_gpu. |
-| `t3dd_window_frame_probe` | P2 | `011-presentation-sommaire-et-validation.md` | Boundary crate to the frame of a window of Windows, for the bench of its caption buttons: how a flip swap chain of Direct3D 12 presents, with the buttons of the system or without. |
 | `t3dd_metal_bridge` | P2 | `001-gpu-sommaire-et-validation.md` | Boundary crate to Metal and its presentation layer: safe calls over the native API, sole owner of the native objects. |
 | `t3dd_gpu_module` | P2 | `001-gpu-sommaire-et-validation.md` | The module gpu: the GPU layer with the realizations of its platform. |
 | `t3dd_shader_package` | P2 | `001-shaders-et-pipelines-sommaire-et-validation.md` | The one format of a package of shaders: its archived types, the order of its writing, its version and its checked reading. |
@@ -159,7 +159,7 @@ Les rôles sont les descriptions des manifestes, en anglais comme le code.
 
 ## Par chantier
 
-85 crates.
+86 crates.
 
 | Chantier | Crates |
 |:---:|--------|

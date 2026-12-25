@@ -2,7 +2,7 @@
 //! the images that wait, the way the system showed them.
 
 use crate::cases::Case;
-use bench_runner::{median_iqr, noise_gap, quantile, quartiles};
+use bench_runner::{median_iqr, noise_gap, noise_threshold, quantile, quartiles};
 use serde_json::{Value, json};
 use t3dd_window_frame_probe::{Area, Mode, Picture, Run};
 
@@ -13,7 +13,8 @@ const SLOW_RANK: f64 = 0.95;
 /// Fixed (format): the bytes of one pixel of a picture.
 const PIXEL_BYTES: usize = 3;
 
-/// Every image kept of one case, and the medians of its rounds.
+/// Every image kept of one case, and the means of its rounds: an image is shown at a refresh, so a
+/// median jumps from one refresh to the next where a mean moves by the share of the late images.
 #[derive(Default)]
 pub struct Record {
     /// The delays read, in milliseconds.
@@ -22,12 +23,12 @@ pub struct Record {
     steps: Vec<f64>,
     /// The images that waited, just after each present.
     waiting: Vec<f64>,
-    /// The median delay of each round, in milliseconds.
-    round_medians: Vec<f64>,
+    /// The mean delay of each round, in milliseconds.
+    round_means: Vec<f64>,
     /// The delays until the image was read on the screen itself, in milliseconds.
     seen: Vec<f64>,
-    /// Their median in each round, in milliseconds.
-    seen_medians: Vec<f64>,
+    /// Their mean in each round, in milliseconds.
+    seen_means: Vec<f64>,
     /// The images presented.
     presented: usize,
     /// The images shown of each mode, in the order of [`MODES`].
@@ -40,13 +41,18 @@ pub struct Record {
     pub refusals: Vec<String>,
 }
 
-/// The modes, with their names in the result.
+/// Fixed (structure): the modes, with their names in the result.
 const MODES: [(Mode, &str); 4] = [
     (Mode::Composed, "composed"),
     (Mode::Overlay, "overlay"),
     (Mode::Unnamed, "unnamed"),
     (Mode::Failed, "failed"),
 ];
+
+/// The mean of `values`; none when there is none.
+fn mean(values: &[f64]) -> Option<f64> {
+    (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
+}
 
 /// `values` from the lowest to the highest.
 fn sorted(values: &[f64]) -> Vec<f64> {
@@ -84,10 +90,8 @@ impl Record {
             .map(|(image, shown)| ms((shown - image.presented) as f64))
             .collect();
         let refresh = run.refresh_ticks as f64;
-        for pair in run.images.windows(2) {
-            if let [first, second] = pair
-                && let (Some(first), Some(second)) = (first.shown, second.shown)
-            {
+        for [first, second] in run.images.array_windows() {
+            if let (Some(first), Some(second)) = (first.shown, second.shown) {
                 self.steps.push((second - first) as f64 / refresh);
             }
         }
@@ -99,14 +103,10 @@ impl Record {
         }
         self.presented += run.images.len();
         self.refresh_ms = Some(ms(refresh));
-        if !delays.is_empty() {
-            self.round_medians.push(median_iqr(&sorted(&delays)).0);
-        }
+        self.round_means.extend(mean(&delays));
         self.delays.extend(delays);
         let seen: Vec<f64> = run.seen.iter().map(|ticks| ms(*ticks as f64)).collect();
-        if !seen.is_empty() {
-            self.seen_medians.push(median_iqr(&sorted(&seen)).0);
-        }
+        self.seen_means.extend(mean(&seen));
         self.seen.extend(seen);
         self.unread.clone_from(&run.unread);
     }
@@ -126,9 +126,9 @@ impl Record {
             "images_presented": self.presented,
             "images_read": self.delays.len(),
             "delay_ms": spread(&self.delays),
-            "delay_ms_of_rounds": self.round_medians,
+            "delay_ms_mean_of_rounds": self.round_means,
             "seen_ms": spread(&self.seen),
-            "seen_ms_of_rounds": self.seen_medians,
+            "seen_ms_mean_of_rounds": self.seen_means,
             "images_waiting": spread(&self.waiting),
             "refreshes_between_images": spread(&self.steps),
             "modes": modes,
@@ -144,6 +144,7 @@ impl Record {
             let more_ms = own.0 - theirs.0;
             json!({
                 "more_ms": more_ms,
+                "noise_ms": noise_threshold(own.1, theirs.1),
                 "more_refreshes": self.refresh_ms.map(|refresh| more_ms / refresh),
                 "verdict": noise_gap(own, theirs, None).words("less delay", "more delay"),
             })
@@ -152,8 +153,8 @@ impl Record {
             "form": case.form.name,
             "size": case.size,
             "pace": case.pace,
-            "delay": gap(&self.round_medians, &reference.round_medians),
-            "seen": gap(&self.seen_medians, &reference.seen_medians),
+            "delay": gap(&self.round_means, &reference.round_means),
+            "seen": gap(&self.seen_means, &reference.seen_means),
         })
     }
 }
