@@ -23,6 +23,7 @@ const NAME: &str = "window_tip";
 #[cfg(all(debug_assertions, target_os = "macos"))]
 mod apple {
     use std::sync::mpsc;
+    use std::time::Duration;
 
     use dispatch2::DispatchQueue;
     use objc2::MainThreadMarker;
@@ -50,6 +51,8 @@ mod apple {
     );
 
     const WORDS: &str = "Save the level";
+    /// Fixed (test): how often the words of the bubble change, well under the delay of the system.
+    const WORDS_EVERY: Duration = Duration::from_millis(250);
     /// Past every edge of the window: the pointer is on it wherever it is.
     const ALL: Rect = Rect::of([-1.0e4, -1.0e4, 3.0e4, 3.0e4]);
 
@@ -146,7 +149,15 @@ mod apple {
         let ui = system_ui(&hosted.world).ok_or("the module runs")?;
         let window = under_the_pointer(&mut hosted, &client)?;
         given(&ui, window)?;
-        until("AppKit shows the bubble", || bubble() == Ok(true))?;
+        // Words that change under the pointer (a measure said by the bubble) do not hold it back.
+        let mut changes = 0;
+        until("AppKit shows the bubble, its words changing", || {
+            changes += 1;
+            std::thread::sleep(WORDS_EVERY);
+            let words = format!("{WORDS} {changes}");
+            ui.set_tip(window, ALL, &words).is_ok() && bubble() == Ok(true)
+        })?;
+        eprintln!("shown after {changes} changes of its words, each {WORDS_EVERY:?}");
         eprintln!("{}", hosted.call("system_ui.tooltip.list", "{}"));
 
         // Its part becomes the first pixel, the pointer in the middle: AppKit lets the bubble go, and its
