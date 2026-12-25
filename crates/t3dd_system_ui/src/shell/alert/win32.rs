@@ -89,7 +89,7 @@ impl SheetsBridge<AlertRequest> for Win32Alerts {
             gone: Arc::clone(&gone),
         };
         let body = move |_: &DedicatedContext| {
-            let here = AlertThread::here();
+            let here = AlertThread::here(owner);
             // A message refused leaves the alert to the person: nothing else closes it from here.
             let closes = Box::new(move || {
                 let _taken = here.close_alert();

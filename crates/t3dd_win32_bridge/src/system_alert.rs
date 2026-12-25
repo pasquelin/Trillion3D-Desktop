@@ -6,6 +6,7 @@
 
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     IDCANCEL, IDNO, IDOK, IDYES, MB_DEFBUTTON1, MB_DEFBUTTON2, MB_DEFBUTTON3, MB_ICONERROR,
     MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_OKCANCEL, MB_YESNOCANCEL, MESSAGEBOX_RESULT,
@@ -50,26 +51,43 @@ impl AlertButtons {
 
 /// The thread of an alert, named from any thread.
 #[derive(Clone, Copy, Debug)]
-pub struct AlertThread(u32);
+pub struct AlertThread {
+    thread: u32,
+    /// The window its alert is over.
+    owner: BoxOwner,
+}
+
+/// Lets `owner` take the mouse and the keys again. A box of the system that a choice closes does it
+/// itself; one that [`WM_QUIT`] closes leaves its window held for ever.
+fn give_back(owner: BoxOwner) {
+    // SAFETY: the call takes a number, which the system checks, from any thread: that of a window gone
+    // changes nothing. It keeps nothing.
+    let _was_held = unsafe { EnableWindow(owner.hwnd(), true) };
+}
 
 impl AlertThread {
-    /// The calling thread, which may receive messages from now on.
-    pub fn here() -> Self {
+    /// The calling thread, about to show an alert over `owner`: it may receive messages from now on.
+    pub fn here(owner: BoxOwner) -> Self {
         let mut message = MSG::default();
         // SAFETY: the pointer is the one of a value of this function, alive and writable for the call,
         // which keeps nothing. No message is taken: the call makes the queue of the thread.
         let _waiting = unsafe { PeekMessageW(&raw mut message, None, 0, 0, PM_NOREMOVE) };
         // SAFETY: the call takes nothing, never fails, and gives a number.
-        Self(unsafe { GetCurrentThreadId() })
+        let thread = unsafe { GetCurrentThreadId() };
+        Self { thread, owner }
     }
 
     /// Asks the alert this thread shows to close, without a choice, and returns at once: whether the
     /// system took the message. It waits in the queue of the thread for an alert about to open. The
     /// thread serves no window but the alert, and ends with it: nothing else hears the message.
+    ///
+    /// The window is given back first: the system then puts it in front as the alert goes, and not the
+    /// window of another program.
     pub fn close_alert(self) -> bool {
+        give_back(self.owner);
         // SAFETY: the message holds no pointer. The system checks the number of the thread: one of a
         // thread gone is refused by an error.
-        unsafe { PostThreadMessageW(self.0, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok()
+        unsafe { PostThreadMessageW(self.thread, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok()
     }
 }
 
@@ -101,5 +119,10 @@ pub fn show_alert(
     // system checks the number of the window, from any thread: one of a window gone shows nothing.
     let pressed =
         unsafe { MessageBoxW(Some(owner.hwnd()), &text, &caption, set | picture | entered) };
-    results.iter().position(|result| *result == pressed)
+    let place = results.iter().position(|result| *result == pressed);
+    if place.is_none() {
+        // Asked to close before it opened, the alert took the window after `close_alert` gave it back.
+        give_back(owner);
+    }
+    place
 }

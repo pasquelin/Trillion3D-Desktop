@@ -107,36 +107,19 @@ mod hand {
 mod hand {
     use crate::powershell::powershell;
 
-    /// Fixed (format): the keys pressed, as Windows PowerShell names them.
-    pub(crate) const ENTER: &str = "~";
-    pub(crate) const ESCAPE: &str = "{ESC}";
+    /// Fixed (format): the keys pressed, by the numbers of Windows.
+    pub(crate) const ENTER: u32 = 0x0D;
+    pub(crate) const ESCAPE: u32 = 0x1B;
+
+    /// Fixed (format): the message of a key pressed, and that of a button clicked.
+    const KEY: u32 = 0x0100;
+    const CLICK: u32 = 0x0111;
 
     /// The title of an alert: the name of this program, which chose none.
     fn title() -> Result<String, String> {
         let file = std::env::current_exe().map_err(|error| error.to_string())?;
         let name = file.file_stem().ok_or("the program has a name")?;
         Ok(name.to_string_lossy().into_owned())
-    }
-
-    /// How many times the keys are pressed again: a machine that just started may give them to another
-    /// window.
-    const TRIES: u32 = 10;
-
-    /// Presses keys in the alert on the screen, once it is in front, until it leaves.
-    pub(crate) fn press(keys: &str) -> Result<(), String> {
-        let title = title()?;
-        for _ in 0..TRIES {
-            powershell(&format!(
-                "$shell = New-Object -ComObject WScript.Shell; \
-                 if ($shell.AppActivate('{title}')) {{ \
-                 Start-Sleep -Milliseconds 200; $shell.SendKeys('{keys}') }}; \
-                 Start-Sleep -Milliseconds 300"
-            ))?;
-            if !on_screen()? {
-                return Ok(());
-            }
-        }
-        Err(format!("the alert stays after {keys}"))
     }
 
     /// What `question` gives, `Next` finding the window after another by its title.
@@ -158,13 +141,26 @@ mod hand {
     pub(crate) const YES: u32 = 6;
     pub(crate) const NO: u32 = 7;
 
-    /// Presses the button `number` of the alert on the screen, as its click says it to the box.
-    pub(crate) fn click(number: u32) -> Result<(), String> {
+    /// Hands a message to the alert on the screen: the machines of GitHub give the keys of a real
+    /// keyboard to another window at times.
+    fn tell(message: u32, number: u32) -> Result<(), String> {
         let said = asked(&format!(
-            "[Test.User32]::PostMessage((Next 0 '{}'), 0x0111, {number}, 0)",
+            "[Test.User32]::PostMessage((Next 0 '{}'), {message}, {number}, 0)",
             title()?
         ))?;
-        if said == "True" { Ok(()) } else { Err(said) }
+        (said == "True")
+            .then_some(())
+            .ok_or_else(|| format!("the alert takes no message: {said}"))
+    }
+
+    /// Presses a key in the alert on the screen.
+    pub(crate) fn press(key: u32) -> Result<(), String> {
+        tell(KEY, key)
+    }
+
+    /// Presses the button `number` of the alert on the screen.
+    pub(crate) fn click(number: u32) -> Result<(), String> {
+        tell(CLICK, number)
     }
 
     /// Whether an alert is on the screen.
@@ -257,6 +253,10 @@ mod real_window {
             return Err(format!("{what}: {:?}", answer()));
         }
         until("the alert leaves the screen", || on_screen() == Ok(false))?;
+        #[cfg(windows)]
+        until(&format!("{what}: the window is given back"), || {
+            crate::hand::windows_held().as_deref() == Ok("0")
+        })?;
         eprintln!("{what}: button {button}, {}", origin.name());
         Ok(())
     }
@@ -386,11 +386,7 @@ mod real_window {
             return Err(format!("under the alert, {held} windows are held"));
         }
         press(ESCAPE)?;
-        check(ui, "the last one", request, (0, AlertOrigin::Person))?;
-        let held = crate::hand::windows_held()?;
-        (held == "0")
-            .then_some(())
-            .ok_or_else(|| format!("without an alert, {held} windows are held"))
+        check(ui, "the last one", request, (0, AlertOrigin::Person))
     }
 
     pub(crate) fn run() -> Ran {

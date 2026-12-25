@@ -24,7 +24,7 @@ design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-e
 muda = { workspace = true }
 raw-window-handle = { workspace = true }
 t3dd_math = { path = "../t3dd_math" }
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 # The workspace's lints, but `unsafe_code`, which a boundary crate admits
 # (tools/frontieres-autorisees.txt): every `unsafe` block is documented and holds one
