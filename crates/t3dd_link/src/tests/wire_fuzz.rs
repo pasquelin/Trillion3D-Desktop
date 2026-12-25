@@ -49,6 +49,8 @@ fn malformed_wire_never_panics() {
         client: "fuzz".to_owned(),
         terminal: true,
         resume: Some(3),
+        session: Some("s".to_owned()),
+        scopes: Some(t3dd_command::Grants::interface().without_approve()),
     };
     assert!(wire::write_hello(&mut real, &greeting, u64::MAX));
     let call = ClientCall {
@@ -56,10 +58,11 @@ fn malformed_wire_never_panics() {
         dry_run: true,
         wait_ms: 5,
         request_key: Some("k"),
+        client: Some("c"),
         ..ClientCall::new("command.status", r#"{"a":[1,{"b":null}]}"#)
     };
     assert!(wire::write_call(&mut real, 9, &call, u64::MAX).is_ok());
-    wire::write_welcome(&mut real, 4, true, 2);
+    wire::write_welcome(&mut real, 4, true, 2, Some(3));
     wire::write_refused(&mut real, Some(9), "command.busy", "full");
     let mut answer = wire::start_answer(&mut real, 9);
     answer.body().extend_from_slice(br#"{"status":"done"}"#);

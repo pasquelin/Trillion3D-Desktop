@@ -45,12 +45,31 @@ pub(crate) struct RemoteHost {
     idle: Mutex<Vec<(LinkClient, LinkCutter)>>,
     /// The generation of the catalogue of the host, as its last welcome said it.
     generation: AtomicU64,
-    /// What cuts each call in flight, by the number the call took.
-    in_flight: Mutex<Vec<(u64, LinkCutter)>>,
+    /// How long a call may wait for the person in front of the host, as a welcome said it last
+    /// ([`LinkClient::person_wait`]).
+    person_wait: Mutex<Option<Duration>>,
+    /// The calls in flight.
+    in_flight: Mutex<Vec<InFlight>>,
     /// The number of the next call.
     next_call: AtomicU64,
     /// Cut: every call in flight was cut, every call after is refused `Interrupted`.
     cut: AtomicBool,
+}
+
+/// A call in flight.
+struct InFlight {
+    /// The number it took.
+    number: u64,
+    /// Where the flag of its cancellation is, which tells it from any other; none for a call
+    /// nobody cancels.
+    caller: Option<usize>,
+    /// What cuts it.
+    cutter: LinkCutter,
+}
+
+/// Where the flag `cancelled` is.
+fn place_of(cancelled: &AtomicBool) -> usize {
+    std::ptr::from_ref(cancelled).addr()
 }
 
 impl std::fmt::Debug for RemoteHost {
@@ -77,6 +96,7 @@ impl RemoteHost {
         let token = announcement.read_token()?;
         let first = LinkClient::attach_as(&announcement, &token, &identity)?;
         let generation = AtomicU64::new(first.generation());
+        let person_wait = Mutex::new(first.person_wait());
         let first_cutter = first.cutter()?;
         Ok(Self {
             announcement,
@@ -85,6 +105,7 @@ impl RemoteHost {
             timeout,
             idle: Mutex::new(vec![(first, first_cutter)]),
             generation,
+            person_wait,
             in_flight: Mutex::new(Vec::new()),
             next_call: AtomicU64::new(0),
             cut: AtomicBool::new(false),
@@ -97,10 +118,23 @@ impl RemoteHost {
         self.cut.store(true, Ordering::Release);
         // Cut once the lock is given back.
         let in_flight = std::mem::take(&mut *self.in_flight.locked());
-        for (_, cutter) in in_flight {
-            cutter.cut();
+        for call in in_flight {
+            call.cutter.cut();
         }
         self.idle.locked().clear();
+    }
+
+    /// Cuts the call whose flag is `cancelled`, if it is in flight: the host forgets what that
+    /// call still asks a person, so that nothing is done for a client that gave it up.
+    pub(crate) fn cancel(&self, cancelled: &AtomicBool) {
+        let caller = Some(place_of(cancelled));
+        let mut in_flight = self.in_flight.locked();
+        let at = in_flight.iter().position(|call| call.caller == caller);
+        let taken = at.map(|at| in_flight.swap_remove(at));
+        drop(in_flight);
+        if let Some(call) = taken {
+            call.cutter.cut();
+        }
     }
 
     /// What the host announced.
@@ -118,15 +152,71 @@ impl RemoteHost {
         self.announcement.max_message_bytes
     }
 
+    /// How long a call may wait for the person in front of the host; `None` when the host asks no
+    /// person, or does not hold the tool to its scopes.
+    pub(crate) fn person_wait(&self) -> Option<Duration> {
+        *self.person_wait.locked()
+    }
+
+    /// [`Self::person_wait`], asked again of a host that showed its requests to nobody: an editor
+    /// may be reached before its window is open. The connection made to ask takes the place of one
+    /// made before it.
+    pub(crate) fn person_wait_now(&self) -> Option<Duration> {
+        if let Some(wait) = self.person_wait() {
+            return Some(wait);
+        }
+        let fresh = LinkClient::attach_as(&self.announcement, &self.token, &self.identity).ok()?;
+        let cutter = fresh.cutter().ok()?;
+        self.welcomed(&fresh);
+        let wait = fresh.person_wait();
+        let mut idle = self.idle.locked();
+        if wait.is_some() {
+            idle.clear();
+        } else {
+            let _older = idle.pop();
+        }
+        if !self.cut.load(Ordering::Acquire) {
+            idle.push((fresh, cutter));
+        }
+        wait
+    }
+
+    /// Keeps what the welcome of `client` said of the host.
+    fn welcomed(&self, client: &LinkClient) {
+        self.generation
+            .fetch_max(client.generation(), Ordering::AcqRel);
+        if let Some(wait) = client.person_wait() {
+            *self.person_wait.locked() = Some(wait);
+        }
+    }
+
+    /// How long a call waits for its answer.
+    pub(crate) fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    /// [`Self::call_waiting`], nothing waited for but the answer.
+    pub(crate) fn call(&self, call: &ClientCall<'_>) -> Result<Vec<u8>, LinkError> {
+        self.call_waiting(call, Duration::ZERO, None)
+    }
+
     /// One call, alone on a connection: the envelope `t3dd.result.v1` it answers, as JSON. A
     /// connection that broke is not given back; one whose read ran out is not either, since its
-    /// answer would come to the next call.
+    /// answer would come to the next call. `more` is what the host itself may wait before it
+    /// answers (the end of a job), past the time an answer takes. `person` is given for a call that
+    /// may wait for a person, as long as the welcome of its connection says: with it, the flag its
+    /// client gives it up by ([`Self::cancel`]), if it has one.
     ///
     /// # Errors
     ///
     /// What the link says: the host not reached, the link broken (`Interrupted`), no answer in
     /// time (`TimedOut`), a call too long for the host (`TooLarge`, nothing sent).
-    pub(crate) fn call(&self, call: &ClientCall<'_>) -> Result<Vec<u8>, LinkError> {
+    pub(crate) fn call_waiting(
+        &self,
+        call: &ClientCall<'_>,
+        more: Duration,
+        person: Option<Option<&AtomicBool>>,
+    ) -> Result<Vec<u8>, LinkError> {
         if self.cut.load(Ordering::Acquire) {
             return Err(LinkError::Interrupted);
         }
@@ -136,18 +226,25 @@ impl RemoteHost {
             None => {
                 let client =
                     LinkClient::attach_as(&self.announcement, &self.token, &self.identity)?;
-                self.generation
-                    .fetch_max(client.generation(), Ordering::AcqRel);
+                self.welcomed(&client);
                 let cutter = client.cutter()?;
                 (client, cutter)
             }
         };
-        client.set_read_timeout(Some(self.timeout))?;
+        let held = person.and(client.person_wait()).unwrap_or_default();
+        let most = self.timeout.saturating_add(more).saturating_add(held);
+        client.set_read_timeout(Some(most))?;
+        let cancelled = person.flatten();
         // Known before it waits: a cut that comes while it waits ends it; one that came before
         // it was known is seen just after.
         let number = self.next_call.fetch_add(1, Ordering::Relaxed);
-        self.in_flight.locked().push((number, cutter));
-        if self.cut.load(Ordering::Acquire) {
+        self.in_flight.locked().push(InFlight {
+            number,
+            caller: cancelled.map(place_of),
+            cutter,
+        });
+        let given_up = cancelled.is_some_and(|flag| flag.load(Ordering::Acquire));
+        if given_up || self.cut.load(Ordering::Acquire) {
             let _cut = self.forget(number);
             return Err(LinkError::Interrupted);
         }
@@ -160,7 +257,9 @@ impl RemoteHost {
             // The mark read under the lock of the idle connections: a cut that comes after
             // empties them once this one is in.
             let mut idle = self.idle.locked();
-            if !self.cut.load(Ordering::Acquire) {
+            // One welcomed before the host showed its requests to a person would never wait for her.
+            let outdated = client.person_wait().is_none() && self.person_wait().is_some();
+            if !outdated && !self.cut.load(Ordering::Acquire) {
                 idle.push((client, cutter));
             }
         }
@@ -170,8 +269,8 @@ impl RemoteHost {
     /// The call `number` is no longer in flight: what cuts its connection, unless a cut took it.
     fn forget(&self, number: u64) -> Option<LinkCutter> {
         let mut in_flight = self.in_flight.locked();
-        let at = in_flight.iter().position(|(known, _)| *known == number)?;
-        Some(in_flight.swap_remove(at).1)
+        let at = in_flight.iter().position(|call| call.number == number)?;
+        Some(in_flight.swap_remove(at).cutter)
     }
 
     /// The whole catalogue of the host, `t3dd.catalog.v1`, as JSON: read from `cache` when a

@@ -180,6 +180,8 @@ pub(crate) enum Wake {
     TestImage,
     /// The thread of the files of the scenes opened or saved a scene.
     SceneFile,
+    /// The system asks the program to stop.
+    SystemStop,
 }
 
 /// The answer of the box of the system held in `slot`, with what it holds besides, once it gave
@@ -501,11 +503,43 @@ pub(crate) fn begin_host(
 /// What a wake of the host does to `window`, in its order: what came read first (`serve`, which
 /// lowers the permit of the wake, whether anything moved), then whether the entry point serves read
 /// (`follow_link`). A change of the link told before the lowering is read after it; one told after
-/// it raises the permit again and wakes the loop: never lost.
-fn host_woken<W>(window: &mut W, serve: fn(&mut W) -> bool, follow_link: fn(&mut W)) -> bool {
+/// it raises the permit again and wakes the loop: never lost. When something moved, `follows` (what
+/// the next boundary reads, [`follows_now`]) is raised: a setting is followed with no command to
+/// wait for.
+fn host_woken<W>(
+    window: &mut W,
+    serve: fn(&mut W) -> bool,
+    follow_link: fn(&mut W),
+    follows: fn(&mut W) -> &mut bool,
+) -> bool {
     let moved = serve(window);
     follow_link(window);
+    *follows(window) |= moved;
     moved
+}
+
+/// Whether a boundary that applied `applied` calls follows what they changed: some were applied, or
+/// something moved outside them since the last one.
+fn follows_now(applied: u32, moved_outside: bool) -> bool {
+    applied > 0 || moved_outside
+}
+
+/// Whether `event` is what a person does in the main window, the pointer over `hovered`: it makes a
+/// movement of the image it asks. Not the pointer over the panel of the debugging: a person who reads
+/// the measures would replace them by those of the panel.
+fn makes_a_movement(event: &PlatformEvent<'_>, hovered: Option<Hit>) -> bool {
+    match event {
+        PlatformEvent::PointerMoved { .. }
+        | PlatformEvent::MouseButton { .. }
+        | PlatformEvent::Motion { .. }
+        | PlatformEvent::Wheel { .. } => {
+            !matches!(hovered, Some(Hit::Debug(piece)) if piece.in_panel())
+        }
+        PlatformEvent::Touch { .. } | PlatformEvent::Key { .. } | PlatformEvent::Text { .. } => {
+            true
+        }
+        _ => false,
+    }
 }
 
 /// The host of the engine once joined, or what the editor opens with in its place.
@@ -1076,12 +1110,18 @@ impl ViewKept {
     /// what the view shows changed; then counted, and `key` kept as what it shows. Only such an
     /// image has a rate in the readout.
     fn draws(&mut self, key: ViewKey, (shown, moving): (bool, bool)) -> bool {
-        let draws = shown && (moving || self.key != Some(key));
+        let draws = self.changes(key, (shown, moving));
         if draws {
             self.key = Some(key);
             self.drawn += 1;
         }
         draws
+    }
+
+    /// Whether an image that shows `key` draws the view again, as [`Self::draws`] says it, nothing
+    /// counted nor kept.
+    fn changes(&self, key: ViewKey, (shown, moving): (bool, bool)) -> bool {
+        shown && (moving || self.key != Some(key))
     }
 
     /// The world was made again: what was kept shows another.
@@ -1262,6 +1302,8 @@ struct Running {
     window: SystemWindow,
     /// This window in the module `window`: none without an engine that runs its loop.
     engine_window: Option<EngineWindow>,
+    /// Why the module `window` refused another window of the editor, told last.
+    not_lent: Option<String>,
     /// The header of the window, the three buttons of the system on its line.
     own_header: OwnHeader,
     /// Until when the main window waits, hidden, for the buttons of the system to be on the line of
@@ -1311,6 +1353,9 @@ struct Running {
     scene_ask: Option<Pending<asks::Keep>>,
     /// The question of a rescue copy shown, and the file of that copy.
     rescue_ask: Option<(Pending<asks::Keep>, std::path::PathBuf)>,
+    /// What an AI asks the person, once the host is there ([`Self::follow_consent`]); none when
+    /// the host gave no source for it.
+    consent: std::cell::OnceCell<Option<consent::Consent>>,
     /// The box of the system that names the file a scene is saved to asked, until it is shown
     /// (with what closes the scene once written, if anything); then the box shown.
     save_box_due: Option<Option<Leaving>>,
@@ -1525,8 +1570,8 @@ struct Running {
     hand: Hand,
     /// The flight of the camera on the keys while a button holds it (`navigation.rs`).
     flight: Flight,
-    /// Another document came in front, or a world was made, since the last boundary: the rows of
-    /// the menus, the hand and the choice follow.
+    /// Another document came in front, a world was made, or a setting of the host moved, since the
+    /// last boundary: the rows of the menus, the hand, the choice and what follows a setting do.
     moved_outside: bool,
     /// The entity whose name the field of the properties is typed for: the one chosen when its edit
     /// began, which the name kept names again.
@@ -1541,6 +1586,8 @@ struct Running {
     /// asked only to write it again is not one), whether it shows a rate, the memory last read,
     /// where it is written over each image, and the machine whose memory it reads.
     readout: Readout,
+    /// Whether its images follow one another.
+    movement: crate::movement::Movement,
     /// Why the last image drew no view or played no step, none when it did: said once.
     view_failed: Option<String>,
     /// Where the pointer is over the window, and what a press let go out of it reads.
@@ -1916,6 +1963,9 @@ impl Running {
             self.note_waiting(name, scrolled);
         }
         self.woken = true;
+        if action == Action::ConnectAi {
+            self.say_mcp_copied();
+        }
     }
 
     /// Calls the command of `action`, played by a key, if its key is heard now: one of the view
@@ -2695,8 +2745,8 @@ impl Running {
         self.session.editor.scroll_ends = self.inputs.scroll_ends;
         let before = self.shown_by_panels();
         self.fly();
-        // Another document came in front, or a world was made, since: the rows of the menus
-        // follow it.
+        // Another document came in front, a world was made or a setting moved, since: what shows
+        // or follows them does.
         let moved_outside = std::mem::take(&mut self.moved_outside);
         let applied = self.apply_calls();
         // What shows what is kept follows it only when a write moved it (a count, never a
@@ -2753,7 +2803,7 @@ impl Running {
         if std::mem::take(&mut self.session.editor.log_cleared) {
             self.log.clear();
         }
-        if applied == 0 && !moved_outside {
+        if !follows_now(applied, moved_outside) {
             return applied;
         }
         // Another entity chosen while a name is typed: the edit ends, the name kept for the one
@@ -2818,6 +2868,11 @@ impl Running {
     /// which is to be painted).
     fn apply_calls(&mut self) -> u32 {
         let applied = self.host.boundary(&mut self.session);
+        // A command played may change what the debugging shows, the view still: read after it. The
+        // calls of a reading ask no other: the engine plays them, never counted here.
+        if applied > 0 {
+            self.debugging.image(self.debug_period());
+        }
         #[cfg(feature = "self-test")]
         {
             self.calls_since = self.calls_since.saturating_add(applied);
@@ -2859,6 +2914,7 @@ impl Running {
         };
         link.leave_engine();
         let wake = std::sync::Arc::clone(link.wake());
+        self.debug_stopped();
         if let Some(alone) = self.host.leave_engine(&wake)? {
             self.read_answers();
             self.host.go_on_alone(&mut self.session, alone);
@@ -2922,6 +2978,7 @@ impl Running {
             self.pressed_at = None;
         }
         let put_back = given_up.put_back(&mut self.session.swarm);
+        self.session.gesture_put_back();
         #[cfg(feature = "self-test")]
         {
             self.given_back |= put_back.iter().any(Option::is_some);
@@ -3312,10 +3369,10 @@ impl Running {
             return;
         }
         self.navigation_version = followed.version();
-        // The keys of the profile at once; a flight under way ends, what holds it may differ.
+        // The keys of the profile at once. A flight under way goes on: the button or the keys that
+        // hold it end it when they come up, whatever the profile says now.
         let keys = self.scheme().keys();
         self.session.shortcuts.follow_profile(keys);
-        self.flight.end();
         self.take_speeds();
         self.layer_stale = true;
         self.woken = true;
@@ -3975,6 +4032,7 @@ impl Running {
             || self.save_box.is_some()
             || self.scene_ask.is_some()
             || self.rescue_ask.is_some()
+            || self.consent_shown()
     }
 
     /// Reads the folder the system's box answered, if it did: chosen, it is opened by
@@ -4722,6 +4780,11 @@ impl Running {
                 return;
             }
         };
+        // The end of the command that opened it, or that forgot the changes of the one before.
+        #[cfg(feature = "self-test")]
+        {
+            self.world_made = true;
+        }
         if rescued {
             let editor = &mut self.session.editor;
             editor.history.mark_unsaved();
@@ -7474,9 +7537,11 @@ impl Running {
 
     /// Reads what came from the host ([`host_woken`]); when something moved, the language the host
     /// holds now, written from the window, a terminal or a program, followed at once, whether a
-    /// command was applied or not, and an image asked.
+    /// command was applied or not, and an image asked, whose boundary follows every other setting.
     fn read_host(&mut self) {
-        if host_woken(self, Self::serve_settings, Self::follow_link) {
+        if host_woken(self, Self::serve_settings, Self::follow_link, |window| {
+            &mut window.moved_outside
+        }) {
             self.follow_language();
             self.woken = true;
         }
@@ -7501,6 +7566,17 @@ impl Running {
             window.not_lent();
         } else if window.is_due() {
             self.follow_engine_window();
+        }
+    }
+
+    /// A window of the editor the module `window` did not take, and `why`: said once in the journal of
+    /// the events. The window works all the same; `window.list` alone does not say it.
+    fn note_not_lent(&mut self, why: Option<String>) {
+        if let Some(why) = why.filter(|why| self.not_lent.as_ref() != Some(why)) {
+            self.events.fact(format_args!(
+                "the module window does not hold a window of the editor: {why}"
+            ));
+            self.not_lent = Some(why);
         }
     }
 
@@ -7533,6 +7609,13 @@ impl Running {
         }
     }
 
+    /// Says to the engine what came before the image composed since `began`.
+    fn say_lead(&self, began: Instant) {
+        let millis = self.session.settings.followed().debug.now().follow_ms;
+        let gap = Duration::from_secs_f64(millis / crate::readout::MILLI);
+        self.presenter.say_lead(self.movement.lead(began, gap));
+    }
+
     /// Follows whether the entry point of the host serves: the status bar painted again when it
     /// opens or is cut; nothing otherwise. Without a host, it never serves.
     fn follow_link(&mut self) {
@@ -7545,6 +7628,11 @@ impl Running {
         }
         // The status bar lies in the main window alone.
         self.link_open = open;
+        if open {
+            // The engine serves again: the debugging reads it again by itself. Cut, it says nothing
+            // more: an engine that stopped stays said so.
+            self.debugging.try_again();
+        }
         self.stale_parts.mark(Part::Status);
         self.woken = true;
     }
@@ -8586,8 +8674,8 @@ impl Running {
             }
             VectorIntent::Axis(_, Intent::Committed(_)) => {
                 let from = self.gesture.take().map(|(_, from, _)| from).or(at);
-                if let Some(from) = from.filter(|from| *from != to) {
-                    self.call(Action::Move(entity, from, to), Source::Key);
+                if from.is_some_and(|from| from != to) {
+                    self.call(Action::Move(entity, to), Source::Key);
                 }
             }
             VectorIntent::Axis(_, Intent::Cancelled(_)) => {
@@ -8596,8 +8684,8 @@ impl Running {
                 }
             }
             VectorIntent::Reset => {
-                if let Some(from) = at.filter(|from| *from != to) {
-                    self.call(Action::Move(entity, from, to), Source::Button);
+                if at.is_some_and(|from| from != to) {
+                    self.call(Action::Move(entity, to), Source::Button);
                 }
             }
             VectorIntent::Held(axis, held) => {
@@ -8959,7 +9047,8 @@ impl Running {
             Hit::Inert(_) | Hit::Unbuilt(..) | Hit::Refused(..) => Cursor::NotAllowed,
             // A name read: the arrow, as the column of names of the web.
             Hit::Name(_) | Hit::Scene | Hit::Head(_) => Cursor::Default,
-            Hit::Act(_)
+            Hit::Accord
+            | Hit::Act(_)
             | Hit::Readout
             | Hit::Rail(_)
             | Hit::Fold(_)
@@ -9315,6 +9404,7 @@ impl Running {
             scene: &self.session.editor.scene.name,
             counts: &texts.counts,
             link_open: self.link_open,
+            accord: self.accord_given(),
         };
         let mut paint = Paint {
             canvas: &mut self.layer,
@@ -9690,6 +9780,8 @@ struct App {
     #[cfg(feature = "self-test")]
     person: Option<self_test_loop::SelfTestFolders>,
     proxy: WakeSender,
+    /// What the system asks of the program, heard until its end.
+    system_stop: system_stop::SystemStop,
     running: Option<Running>,
     stats: Stats,
     /// What the self-test and `--spin` check at their end of the images they asked.
@@ -9717,6 +9809,7 @@ impl App {
         proxy: WakeSender,
         (events, errors): (EventsLog, crate::errors_out::ErrorsOut),
     ) -> Self {
+        let system_stop = system_stop::SystemStop::listening(proxy.clone());
         Self {
             events,
             errors,
@@ -9729,6 +9822,7 @@ impl App {
             end_bound: None,
             #[cfg(feature = "self-test")]
             person: None,
+            system_stop,
             proxy,
             running: None,
             stats: Stats::default(),
@@ -10149,6 +10243,7 @@ impl App {
             presenter,
             window,
             engine_window,
+            not_lent: None,
             own_header: OwnHeader::new(),
             shown_by: None,
             system,
@@ -10181,6 +10276,7 @@ impl App {
             leaves: Leaves::default(),
             scene_ask: None,
             rescue_ask: None,
+            consent: std::cell::OnceCell::new(),
             save_box_due: None,
             save_box: None,
             launch_project: Some(project.display().to_string()),
@@ -10282,6 +10378,7 @@ impl App {
             making: None,
             period_ms,
             screen,
+            movement: crate::movement::Movement::default(),
             readout: Readout::new(Duration::from_secs_f64(
                 self.options.readout_period_ms / crate::readout::MILLI,
             )),
@@ -10357,7 +10454,6 @@ impl App {
         }
         // An image asked only to write the readout again is not one the readout counts.
         let counted = !std::mem::take(&mut running.readout.refresh);
-        running.debugging.image(running.debug_period(), counted);
         let began = Instant::now();
         // The moves of a gesture since the last image, played as one call (§6).
         running.play_gesture_moves();
@@ -10370,6 +10466,7 @@ impl App {
         #[cfg(not(feature = "self-test"))]
         let testing = false;
         if !running.composes(testing) {
+            crate::display::say_nothing_shown();
             running.events.fact(format_args!(
                 "main: image by {cause} not composed: the window shows nothing"
             ));
@@ -10418,6 +10515,8 @@ impl App {
             handles: (handles, lit.filter(|_| handles)),
         };
         let scene = running.inputs.documents.scene_shown();
+        let side_most = running.session.settings.editor().capture_side_most;
+        crate::display::say_capture(scene.then_some(view), side_most);
         let moving = running.session.swarm.moving();
         // The engine draws the view once it has an image of it. The processor draws it before; past
         // the entities it draws as boxes, for the engine is given each of them; and in the
@@ -10441,6 +10540,14 @@ impl App {
             handles,
             lit,
         };
+        // Said before the camera is placed too: the engine may show the view moved before the interface
+        // of this image is handed.
+        let changes = running.view_kept.changes(key, (scene, moving));
+        running.movement.compose(changes);
+        // Only when it changes: the first lead said is kept, and the view may still be drawn again.
+        if on_screen && changes {
+            running.say_lead(began);
+        }
         let mut placed = running
             .presenter
             .follow_view(by_engine.then_some(view), &camera);
@@ -10458,6 +10565,10 @@ impl App {
         // The view is drawn again only when what it shows changed or the world moves: only such an
         // image has a rate; one for the interface alone lays the view kept and shows the memory.
         let draws_view = running.view_kept.draws(key, (scene, moving));
+        // Only an image of a movement asks a reading of the debugging: none of its own does.
+        if running.movement.compose(draws_view) {
+            running.debugging.image(running.debug_period());
+        }
         if running.write_texts(now) {
             running.follow_screens()?;
         }
@@ -10652,10 +10763,15 @@ impl App {
         self.cadence.composed(on_screen);
         let barred = Instant::now();
         #[cfg(feature = "self-test")]
-        let fingerprint = testing.then(|| space::fingerprint(&running.frame, view));
+        let fingerprint = testing.then(|| {
+            let pill = running.debugging.reach(&running.inputs.look);
+            space::fingerprint(&running.frame, view, pill)
+        });
         // A window covered is given no image by the system: the image composed is not presented.
         // Handed over to the thread of presentation, never waiting for the screen.
         let shown = if on_screen {
+            // Said again: an image of the engine may have taken the first with the view moved.
+            running.say_lead(began);
             Some(running.presenter.present_changed(
                 &mut running.gpu,
                 (&running.frame, &running.changed),
@@ -10669,6 +10785,7 @@ impl App {
         if shown == Some(true) {
             // Sent: the next image starts from nothing changed.
             running.changed.clear();
+            running.movement.hand(presented);
             let sent = running.presenter.sent();
             running.events.fact(format_args!(
                 "main: image by {cause}, {:.1} ms, handed over at {:.6} s, {} bytes sent in {}",
@@ -11280,7 +11397,7 @@ impl App {
                         .filter(|_| !running.axis_held(entity, axis))
                         .and_then(|at| running.axis_point((axis, from, grab), at));
                     if let Some(to) = to.filter(|to| *to != from) {
-                        running.call(Action::Move(entity, from, to), Source::Mouse);
+                        running.call(Action::Move(entity, to), Source::Mouse);
                     }
                     running.pressed_at = None;
                     return;
@@ -11858,9 +11975,10 @@ impl App {
                 .events
                 .fact(format_args!("the scene is not written: {path} {why}"));
         }
-        // The changes no file holds, the editor failed or a saving not finished, are kept in a
-        // rescue copy, written while the rest ends.
-        let lost = (self.failure.is_some(), refused.as_slice());
+        // The changes no file holds, the editor failed, the system asked its end or a saving not
+        // finished, are kept in a rescue copy, written while the rest ends.
+        let unasked = self.failure.is_some() || self.system_stop.asked();
+        let lost = (unasked, refused.as_slice());
         let rescue = begin_rescue(&mut running.session, lost, start);
         // The programs of the test images stopped, their folder removed meanwhile too.
         let images = running.children.take().map(crate::child::Children::end);
@@ -11896,6 +12014,8 @@ impl App {
         // step 3); then it is closed, before the host is told to stop.
         let left = || limits.files.saturating_duration_since(Instant::now());
         let host_wait = self.options.host_wait().min(left());
+        // Nobody answers an AI any more: its requests are refused at once from now on.
+        let _shown = running.consent.take();
         let host_link = &mut running.host_link;
         let bound = running
             .host
@@ -12397,6 +12517,17 @@ fn tip_asked(
             false,
         ));
     }
+    // A line of the debugging that says more than what it is: why it stands so, or has no value.
+    if let Hit::Debug(DebugHit::Line { row, .. }) = hit
+        && let Some((name, explains)) = sources.debug.explained(row)
+    {
+        let tip = widgets::Tip {
+            name,
+            shortcut: "",
+            explains,
+        };
+        return Some((anchor, placement_of(sources.zones, hit, anchor), tip, false));
+    }
     // A step of an image: its plain name, then the passes of the engine it is made of.
     if let Hit::Debug(DebugHit::Step(rank)) = hit {
         let step = sources.debug.step(rank)?;
@@ -12486,6 +12617,15 @@ fn placement_of(zones: &Zones, hit: Hit, anchor: Rect) -> widgets::Placement {
         widgets::Placement::Left
     } else if anchor.x < zones.left_rail.right() || anchor.x >= zones.right_rail.x {
         widgets::Placement::Right
+    } else if let Hit::Debug(piece) = hit
+        && piece.in_panel()
+    {
+        // Beside its panel, over the view: under its line, it would hide the values of the next ones.
+        if anchor.x > zones.view.x {
+            widgets::Placement::Left
+        } else {
+            widgets::Placement::Right
+        }
     } else {
         widgets::Placement::Bottom
     }
@@ -12647,6 +12787,7 @@ fn play(running: &mut Running, hit: Hit) {
         | Hit::Scene
         | Hit::Head(_)
         | Hit::Name(_) => {}
+        Hit::Accord => running.end_accords(),
         // A click on the readout switches its way of counting, by its command.
         Hit::Readout => {
             let next = running.session.editor.kept().readout.other();
@@ -12742,6 +12883,11 @@ impl App {
 
     /// Takes what another thread woke the loop for.
     fn take_wake(&mut self, wake: Wake) {
+        // Before the window opens too: it then never does.
+        if matches!(wake, Wake::SystemStop) {
+            self.system_stop.ask();
+            return;
+        }
         let Some(running) = self.running.as_mut() else {
             return;
         };
@@ -12773,11 +12919,13 @@ impl App {
             // What the host answered, the copies of the sets followed, the events of the topics
             // the window follows: read now, a turn of the loop asked only when something moved.
             Wake::EngineHost => running.read_host(),
+            // Taken above, with or without a window.
+            Wake::SystemStop => {}
         }
     }
 
     fn resumed(&mut self, turn: &LoopTurn<'_>) {
-        if self.running.is_some() || self.finished {
+        if self.running.is_some() || self.finished || self.system_stop.asked() {
             return;
         }
         match self.start(turn) {
@@ -12887,6 +13035,12 @@ impl App {
         {
             running.system_dark.0 = *dark;
             running.woken = true;
+        }
+        if let Some(running) = self.running.as_mut()
+            && id == running.window.id()
+            && makes_a_movement(event, running.ui.hovered)
+        {
+            running.movement.act(Instant::now());
         }
         // A press, the wheel or a key, in any window: the bubble of help goes until the pointer
         // leaves its control. Its own window takes no input: it is only drawn.
@@ -13080,6 +13234,9 @@ impl App {
             turn.exit();
             return;
         }
+        if self.follow_system_stop(turn) {
+            return;
+        }
         // The main window shows once its header is laid: nothing is played nor drawn before.
         if let Some(running) = self.running.as_mut()
             && let Some(until) = running.shown_by
@@ -13109,8 +13266,6 @@ impl App {
             && running.boundary(turn) > 0
         {
             closing::settle(&mut running.closing_turn(turn));
-            // The calls of a reading of the debugging wake no other reading.
-            running.debugging.asks_image();
             running.woken = true;
         }
 
@@ -13215,6 +13370,10 @@ impl App {
             running.read_save_box();
             running.follow_rescue_ask();
             running.read_rescue_ask();
+            // Not in a self-test, which has no person.
+            if !self.options.self_testing() {
+                running.follow_consent();
+            }
         }
         // What the controls open over the content follows them, in windows of its own; the
         // picker of a colour too, in a window of the editor.
@@ -13252,7 +13411,11 @@ impl App {
             // An image is asked now: the readout counts the time of the next one from here if
             // none was presented since (a rest before it is not its time).
             let live = running.live_reason().is_some() || testing;
-            if wants_image(running.woken, live, running.composes(testing)) {
+            let wanted = wants_image(running.woken, live, running.composes(testing));
+            // `--spin` turns the camera once the image before is taken: its next is wanted all along.
+            let spins = self.options.spin.is_some() && running.showing();
+            running.movement.want(wanted || spins, now);
+            if wanted {
                 running.readout.ask(now);
             }
         }
@@ -13313,6 +13476,7 @@ impl App {
                 && let Some(running) = self.running.as_mut()
             {
                 running.woken = false;
+                crate::display::say_nothing_shown();
                 closing::boundary(&mut running.closing_turn(turn));
                 running.events.fact(format_args!(
                     "main: commands applied without an image: the window shows nothing"
@@ -14240,12 +14404,15 @@ mod self_test_loop;
 
 // What a turn of the loop plays of a close on the window.
 mod closing_turn;
+mod consent;
 /// The debugging of the engine in the window.
 mod debugging;
 mod engine_window;
 pub(crate) mod hosted;
+mod lent_windows;
 // What each window other than the main one does of its events.
 mod pane_receiver;
+mod system_stop;
 
 use engine_window::EngineWindow;
 pub(crate) use hosted::WINDOW;
@@ -14392,6 +14559,7 @@ mod tests {
     struct LinkWindow {
         wake: std::sync::Arc<crate::engine_host::HostWake>,
         shown: bool,
+        follows: bool,
     }
 
     /// A wake of the host whose entry point opens while the window reads: the permit raised by an
@@ -14403,7 +14571,11 @@ mod tests {
         let wake = crate::engine_host::HostWake::new();
         // An answer came: the permit is up, its one event of the loop on its way.
         wake.wake();
-        let mut window = LinkWindow { wake, shown: false };
+        let mut window = LinkWindow {
+            wake,
+            shown: false,
+            follows: false,
+        };
         let serve = |window: &mut LinkWindow| {
             // The entry point opens as the window reads: the permit is up, no event comes.
             window.wake.set_link_open(true);
@@ -14411,8 +14583,75 @@ mod tests {
             false
         };
         let follow = |window: &mut LinkWindow| window.shown = window.wake.link_open();
-        assert!(!host_woken(&mut window, serve, follow));
+        assert!(!host_woken(&mut window, serve, follow, |window| {
+            &mut window.follows
+        }));
         assert!(window.shown, "the status bar says the link open");
+        assert!(!window.follows, "no setting moved");
+    }
+
+    /// The pointer over a chart of the debugging, read at rest, makes no movement; elsewhere, and a key,
+    /// it does. Fault to see failing: the sample pointed at drawn again, and the images of the panel
+    /// taken for those of the view.
+    #[test]
+    fn reading_the_debugging_makes_no_movement() {
+        let window = t3dd_platform::NativeWindowId(1);
+        let moved = PlatformEvent::PointerMoved {
+            window,
+            position_px: [3.0, 4.0],
+        };
+        let typed = PlatformEvent::Text { window, text: "a" };
+        let chart = Some(Hit::Debug(DebugHit::Chart(crate::debug::Chart::Images)));
+        assert!(!makes_a_movement(&moved, chart));
+        assert!(makes_a_movement(&typed, chart));
+        for over in [None, Some(Hit::Debug(DebugHit::Pill)), Some(Hit::Scene)] {
+            assert!(makes_a_movement(&moved, over), "{over:?}");
+        }
+    }
+
+    /// A setting another program writes in the host is followed at the next boundary, which applies
+    /// no command. Fault posed: what moved not told to the boundary, and the new key of the boost
+    /// waits for the next command (the first step of a flight).
+    #[test]
+    fn a_setting_moved_in_the_host_is_followed_with_no_command() {
+        struct Served {
+            session: Session,
+            link: crate::engine_host::EngineHostLink,
+            follows: bool,
+        }
+        use crate::settings::{BoostKey, NavigationSettings};
+        let (mut turn, _host, session, link) = crate::test_kit::opened_on_host(0);
+        let mut window = Served {
+            session,
+            link,
+            follows: false,
+        };
+        let navigation = |window: &Served| {
+            let followed = &window.session.settings.followed().navigation;
+            (followed.version(), followed.now().boost_key)
+        };
+        let before = navigation(&window);
+        assert_eq!(before.1, BoostKey::Shift);
+        let mut agent = turn.link();
+        let name = NavigationSettings::BOOST_KEY_NAME;
+        let _ = agent.call(
+            "setting.set",
+            &format!(r#"{{"name":"{name}","value":"alt"}}"#),
+        );
+        let moved = crate::test_kit::until(|| {
+            while agent.next_answer().is_some() {}
+            host_woken(
+                &mut window,
+                |window| window.session.serve_settings(&mut window.link),
+                |_| {},
+                |window| &mut window.follows,
+            );
+            navigation(&window).1 == BoostKey::Alt
+        });
+        assert!(moved, "the host gave the new value");
+        assert_ne!(navigation(&window).0, before.0);
+        assert!(follows_now(0, window.follows), "no command to wait for");
+        assert!(!follows_now(0, false), "nothing moved, nothing to follow");
     }
 
     /// A failure met at every image is said once, then again only after a success. Fault caught: the
@@ -15765,6 +16004,25 @@ mod tests {
         );
         assert_eq!(
             placement_of(&zones, Hit::Crumbs, Rect::new(600, 700, 80, 20)),
+            widgets::Placement::Bottom
+        );
+        // Over a line of the debugging, it would hide the values under it: beside its panel, over the
+        // view, whichever side the panel is on.
+        let line = Hit::Debug(DebugHit::Line {
+            row: 0,
+            known: true,
+        });
+        let (view, row) = (zones.view, |x| Rect::new(x, 300, 200, 24));
+        assert_eq!(
+            placement_of(&zones, line, row(view.right() + 4)),
+            widgets::Placement::Left
+        );
+        assert_eq!(
+            placement_of(&zones, line, row(zones.left_rail.right() + 4)),
+            widgets::Placement::Right
+        );
+        assert_eq!(
+            placement_of(&zones, Hit::Debug(DebugHit::Pill), row(view.x + 40)),
             widgets::Placement::Bottom
         );
     }

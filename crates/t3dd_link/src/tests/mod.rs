@@ -444,6 +444,8 @@ fn hello_of(wire: &str, token: &SessionToken, resume: Option<u32>) -> Vec<u8> {
         client: "test".to_owned(),
         terminal: false,
         resume,
+        session: None,
+        scopes: None,
     };
     assert!(wire::write_hello(&mut out, &greeting, u64::MAX));
     out
@@ -625,7 +627,7 @@ fn attach_bounded(
 /// Welcomes a client on a raw socket, on the source 1.
 fn welcome(stream: &mut UnixStream) -> std::io::Result<()> {
     let mut out = Vec::new();
-    wire::write_welcome(&mut out, 1, false, 1);
+    wire::write_welcome(&mut out, 1, false, 1, None);
     send_raw(stream, &out)
 }
 

@@ -204,7 +204,7 @@ pub(crate) const ROWS: [RowSpec; ROW_COUNT] = {
             U::ImagesPerSecond,
             (L::DebugRate, L::DebugRateHelp),
             MEASURES,
-            Some("present.mode"),
+            Some("editor.debug.image_unit"),
         ),
         row(
             (Row::ScreenRate, S::Image, "screen_hz"),

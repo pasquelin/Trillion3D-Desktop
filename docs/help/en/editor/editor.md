@@ -180,7 +180,7 @@ opening),
 presentation, how many times a thread woken late still sends an image again when another window
 holds the queue of the graphics card, the longest a window sleeps waiting for that queue before it
 tries again, the window that holds it waking it sooner, and the end of the device) and
-`editor.view.bands`, `threads_most` and `bands_per_thread` (the threads of the view). Some lines
+`editor.view.bands`, `threads_most` and `bands_per_thread` (how the view the processor draws is cut and shared among the workers of the engine). Some lines
 are greyed, and say why: the lines of a set the engine declares but the editor does not apply
 yet, those the build fixes, and those only a platform or a scene sets; « Reduce motion », since the editor has no animation to reduce yet. The choice `system` of
 `editor.tooltip.host` says that the engine has not the system's bubbles yet: with it, no bubble
@@ -211,8 +211,11 @@ of the host (see « From a terminal » below).
 | Command | Plays |
 |---|---|
 | `editor.selection.set`, `.clear` | a click in the view or on a row of the tree; Escape |
-| `editor.entity.create`, `.remove` | the « + » of the rail, the cube of the palette, N; Delete, « Supprimer » of the menu of a row of the tree |
-| `editor.position.set`, `editor.entity.move` | a drag on an axis of the entity chosen (its moves, then one step of undo) |
+| `editor.entity.create`, `.remove` | the « + » of the rail, the cube of the palette, N; Delete, « Supprimer » of the menu of a row of the tree. A program may give the first `kind`, `position` and `name`, and reads the object made with its `entity`; it names the object to remove by `entity` or by `name`, else the one chosen goes |
+| `editor.entity.get` | no button: gives a program the name, shape, place, size, colour and visibility of an object, named by `entity` or by `name`, else of the one chosen |
+| `editor.capture` | no button: gives a program the last image of the view of the scene as a PNG, or of the whole main window with `{"what": "window"}`, its longest side at most `editor.capture_side_most` pixels; an agent of MCP receives it as an image; refused while the window is covered or put away, and for the view while another document is in front |
+| `editor.mcp_config.copy` | « Connecter une IA (MCP)… » of the menu of tools: puts on the clipboard the entry an agent of MCP takes to reach this editor by its project |
+| `editor.position.set`, `editor.entity.move` | a drag on an axis of the entity chosen (its moves, then one step of undo). A program sends `editor.entity.move` alone, with the new place: where the entity starts is read in the scene, and the move is one step of undo. A drag nobody ends is a step of undo too, and marks the scene changed |
 | `editor.colour.set`, `editor.colour_shown.set` | the field of the colour in the properties: its picker, a window of its own (the colour shown as it changes, then one step of undo), or its value typed |
 | `editor.visibility.set` | the eye of a row of the tree, the switch of the properties, « Masquer l’objet » or « Afficher l’objet » of the menu of a row |
 | `editor.visibility.set_chosen` | H, the tool « Masquer » of the column, Fenêtre › « Masquer la sélection »: the entity chosen hidden |
@@ -296,10 +299,13 @@ front, the readout, the window of settings and its page.
 from a terminal is played at the boundary of the next image of the window, as a key is: the window
 wakes for it, and draws nothing more when nothing changes. The status bar says whether that entry
 point serves: « AI: bridge on » while a terminal or an agent can reach the editor, « AI: bridge
-off » otherwise (no host, the host still starting, its entry point switched off or stopped).
+off » otherwise (no host, the host still starting, its entry point switched off or stopped). Once
+you accepted an agent for the session, it says « AI: session approved ✕ »: click it to take that
+approval back, and the agent asks again for each change.
 
 Not yet: the events of the editor (a choice, the scene, the layout, the document changed), the list
-of the windows, the layout read and applied, the history listed, a capture and the export of a
+of the windows, the layout read and applied, the history listed, a capture of another window than the
+main one and the export of a
 session come in later steps; the log of the engine does not yet write who called each command.
 
 ## The file of a scene
@@ -351,11 +357,17 @@ measure and are never saved.
   preferences, never in the project; the file of the scene is not touched. It does the same when it
   closes before a saving is finished. If the disk finishes that saving after all, the copy is
   removed and you are not asked.
+  It does the same when the system asks the editor to stop (`kill`, Ctrl+C in its terminal, a terminal
+  closed): it closes in order and asks nothing, as nobody may be there. `engine.stop.system_signals`
+  off leaves the signals to the system, which ends the editor at once, with no copy. A second signal
+  ends it `engine.stop.second_signal_exit_ms` later at most. Only when there is no folder for the copy does
+  the editor ask you instead, at each signal: it then ends once you answered. The command `engine.stop` stops the
+  engine alone: the editor stays open.
   The next time you open
   the project, it asks: Restore, Delete the Copy or Later. It says so when the file of the scene
   changed since the copy. A scene restored is marked as changed, and the copy stays until you save
   it. A damaged copy is never offered: it is put aside, its name ending in `.unread`, and the log
-  says why. An editor killed, or a cut of the power, writes no copy.
+  says why. An editor killed by force (`kill -9`), or a cut of the power, writes no copy.
 - **A secondary window that fails** (the settings, a panel taken out, a menu): it closes alone, and
   the log says which and why. Open it again to get a new one.
 
@@ -392,7 +404,13 @@ the ECS of the scene (`t3dd_ecs`, with the reflection its components carry, `t3d
 registry of commands (`t3dd_command`), the host of the engine (`t3dd_engine`), which the editor
 starts on the project it opens and whose registry of settings the window of settings reads and
 writes, its conductor of images, whose module `window` runs the loop of the editor (`window.list`
-shows its main window), and the bridge to Metal. Not of the engine: the image
+shows every window of the editor: the main one, the settings, the palettes, a menu or a bubble of help
+while it is open; `window.set` moves one, the main one too, gives it a size, never under its least, or the
+focus; while a window fills the screen, its place and its size are refused; `window.destroy` asks the editor
+to close it, as its button does; a menu and a bubble, which have none, stay the editor's to close, and
+`window.destroy` is refused for them; it is refused for the main window too, which `editor.app.close` closes
+with the editor, saying first what is not saved; the title and whether a window is shown stay the editor's;
+`window.get` says each change refused and why), and the bridge to Metal. Not of the engine: the image
 of the interface, drawn on the processor;
 the panels and their pieces, the text and the icons, the editor's own (the engine has no interface
 nor rendering of text yet); the icons are glyphs of the web editor, the outlines of Material Design

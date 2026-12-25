@@ -427,6 +427,7 @@ fn handle_request(
     match method {
         "initialize" => {
             let requested = params["protocolVersion"].as_str().unwrap_or_default();
+            server.name_client(params["clientInfo"]["name"].as_str().unwrap_or_default());
             let result = McpServer::initialize(requested, streams);
             lines.push(Line::Bytes(answer(id, &result)));
         }
