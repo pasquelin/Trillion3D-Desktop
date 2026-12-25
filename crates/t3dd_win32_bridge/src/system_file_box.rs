@@ -18,9 +18,8 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PICKFOLDERS, FileOpenDialog,
-    FileSaveDialog, IFileDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
-    SIGDN_FILESYSPATH,
+    FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog,
+    IFileDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
 };
 use windows::core::{HRESULT, HSTRING, Interface, PCWSTR, Result};
 
@@ -113,12 +112,11 @@ fn path_of(item: &IShellItem) -> Result<PathBuf> {
 
 /// The box `asked`, not shown.
 fn made(asked: &FileBox) -> Result<IFileDialog> {
-    let always = FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR;
     let (class, more) = match asked.kind {
-        FileBoxKind::Open => (&FileOpenDialog, always),
-        FileBoxKind::OpenMany => (&FileOpenDialog, always | FOS_ALLOWMULTISELECT),
-        FileBoxKind::Save => (&FileSaveDialog, always),
-        FileBoxKind::Folder => (&FileOpenDialog, always | FOS_PICKFOLDERS),
+        FileBoxKind::Open => (&FileOpenDialog, FOS_FORCEFILESYSTEM),
+        FileBoxKind::OpenMany => (&FileOpenDialog, FOS_FORCEFILESYSTEM | FOS_ALLOWMULTISELECT),
+        FileBoxKind::Save => (&FileSaveDialog, FOS_FORCEFILESYSTEM),
+        FileBoxKind::Folder => (&FileOpenDialog, FOS_FORCEFILESYSTEM | FOS_PICKFOLDERS),
     };
     // SAFETY: this thread is in COM (`show_file_box`); the class is one of the system, and the object
     // given is of the kind asked, or the call fails.
@@ -214,10 +212,12 @@ pub fn show_file_box(owner: BoxOwner, asked: &FileBox) -> FileBoxEnd {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::UI::Shell::FOS_NOCHANGEDIR;
+
     use super::*;
 
-    /// No act of a person shows whether a box may change the folder the program works in: the options
-    /// say it.
+    /// Windows leaves the folder the program works in by default, which no act of a person shows: the
+    /// options say it.
     #[test]
     fn every_box_takes_places_of_the_disk_and_leaves_the_folder_of_the_program() -> Result<()> {
         let _com = Com::enter()?;

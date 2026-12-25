@@ -465,6 +465,11 @@ mod windows {
             ui.file_dialog(request) == Some(FileDialogState::Open)
         })?;
         std::thread::sleep(FAR_ASKED);
+        if on_screen(TITLE)? {
+            return Err(
+                "the far folder answered at once, by no network: nothing is proven".to_owned(),
+            );
+        }
         Ok((window, request))
     }
 

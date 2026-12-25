@@ -37,7 +37,7 @@ No field is needed: the first line asks for one file to open. The usual cases:
 | `many` | several files may be chosen; with `open` alone |
 | `title` | what the choice is for, in a few words: the message of the box under macOS, its title bar under Windows |
 | `filters` | the files that may be chosen: each has a `name` and its `extensions`, without the point; none for every file. macOS greys the other files and shows no name. It reads an extension as a kind of file: `jpg` lets `jpeg` through too. Windows lists the names, and the person takes one filter at a time |
-| `start_dir` | the folder shown first, by its whole path; absent or not there, the last one the person used |
+| `start_dir` | the folder shown first, by its whole path; absent or not there, the last one the person used. Under Windows, a folder of a computer that does not answer delays the box, until the system stops looking for it |
 | `name` | the name written first; with `save` alone. A name written without an end takes the one of the filter |
 | `parent` | the window the box is attached to; absent, the window in use, else that of the last alert that waits, else of the last box of files, else the first one a person sees |
 

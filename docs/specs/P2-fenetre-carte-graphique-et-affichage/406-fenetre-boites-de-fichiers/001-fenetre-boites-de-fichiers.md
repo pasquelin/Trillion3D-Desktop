@@ -1,7 +1,7 @@
 # 406 — `fenetre-boites-fichiers`
 
 - **Famille** : P2
-- **État** : PAS FAIT ; la part macOS est faite (fusionnée le 2026-12-24) ; la part Windows est écrite, sa relecture reste à faire
+- **État** : PAS FAIT ; la part macOS est faite (fusionnée le 2026-12-24) ; la part Windows est écrite et relue, sa conformité reste à faire
 - **Ce que c'est** : le temps de la fenêtre pour le service « boîtes de fichiers » de `system_ui` (contenu écrit ci-dessous)
 
 ## La ligne du plan, telle qu'écrite
@@ -75,17 +75,18 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 ### La part Windows
 
 - **W1. La boîte est celle du système (`IFileDialog`), sans `rfd`** (14.6 nommait `rfd`). `rfd` 0.18 rend la même réponse vide pour un abandon et pour un échec du système : l'origine de la réponse serait fausse (14.16). Le dossier est plus bas.
-- **W2. Un fil `t3dd-os-dialog` par boîte montrée**, comme une alerte, par le même code (`src/shell/win32.rs`). Le fil principal lance la boîte et la ferme. Il ne l'attend jamais. Le fil dort jusqu'à la réponse, puis finit. Sa classe est `system_ui.os_dialog_class`.
+- **W2. Un fil `t3dd-os-dialog` par boîte montrée**, comme une alerte, par le même code (`src/shell/win32.rs`). Le fil principal lance la boîte et la ferme. Il ne l'attend jamais. Le fil dort jusqu'à la réponse, puis finit. Sa classe est `system_ui.os_dialog_class`. Sa pile est `system_ui.os_dialog.stack_bytes` : 1 Mio, celle que Windows donne à un programme qui n'en demande pas. Les ajouts des autres programmes (nuage, archives, aperçus) tournent sur ce fil. Une pile de 64 Kio y déborde et arrête le programme : la borne basse est 256 Kio. Les alertes suivent le même réglage.
 - **W3. Une boîte à la fois par fenêtre, alertes comprises.** La suivante attend que la précédente ait rendu la fenêtre. Elle s'essaie de nouveau toutes les `look_every_ms` (précision 14).
 - **W4. Windows ferme une boîte sur une commande.** 14.8 le croyait impossible, et prévoyait le refus `system_ui.os_box_not_closable`. Le message des alertes, `WM_QUIT`, ferme aussi une boîte de fichiers. Il ferme même la question « remplacer le fichier ? » ouverte au-dessus. Mesuré sur la machine Windows de GitHub. `system_ui.file_dialog.destroy` fait donc la même chose sur chaque système servi. Le refus n'a aucun cas : le code ne l'écrit pas. Il reviendra si un système servi ne sait pas fermer une boîte.
 - **W5. La fenêtre qui se ferme et le module qui s'éteint ferment la boîte** par la même voie. La réponse porte l'origine « système ».
 - **W6. L'origine dit la vérité.** Le bouton qui choisit, « Annuler », Échap et la croix disent « une personne ». Un échec du système dit « système ». Un chemin que Windows ne sait pas rendre est un échec, jamais un choix à moitié.
-- **W7. Des fichiers et des dossiers du disque seulement** : la boîte ne laisse pas choisir un lieu sans chemin, comme « Ce PC ». Le dossier de travail du programme ne change pas.
+- **W7. Des fichiers et des dossiers du disque seulement** : la boîte ne laisse pas choisir un lieu sans chemin, comme « Ce PC ». Le dossier de travail du programme ne change pas : c'est le défaut de Windows, et un essai le lit dans les options de la boîte.
 - **W8. Les filtres se choisissent un à la fois**, par leur nom. Un filtre sans nom montre ses fichiers (`*.png;*.jpg`). Sans filtre, la boîte montre tous les fichiers, sans liste.
 - **W9. Un nom écrit sans extension prend celle du filtre choisi**, pour enregistrer seulement.
 - **W10. Le premier dossier passe avant le dernier de la personne.** Un dossier qui n'existe pas est laissé de côté. Un chemin écrit avec `/`, ou commencé par `\\?\` (`canonicalize`), est récrit : la boîte le refuserait.
 - **W11. Le titre va dans la barre de titre.** Les mots des boutons sont ceux du système, dans la langue de la personne.
 - **W12. La commande `list` rend toujours la demande entière** (précision 8), et `status` dit `system` sous Windows.
+- **W13. Un premier dossier sur un ordinateur muet retarde la boîte.** Windows cherche ce dossier avant de montrer la boîte, et rien n'arrête cette recherche. La demande se lit déjà `open`. Une commande, la fenêtre ou le module la ferment sans attendre. La fin du programme n'attend pas non plus. Mais une autre boîte ou une alerte de la même fenêtre attend la fin de cette recherche.
 
 ## Dossier de l'`unsafe` des boîtes de Windows
 
@@ -134,7 +135,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 La ligne du plan reste ouverte pour Linux : sa boîte native est à écrire.
 
 - **Windows** : la part est écrite. Restent dus :
-  - sa relecture complète et sa conformité ;
+  - sa conformité ;
   - l'essai devant une personne : la langue des boutons, un lecteur réseau lent, une boîte au-dessus d'un jeu en plein écran.
 - **`rfd` dans l'éditeur** (`crates/t3dd_editor/src/asks.rs`). La spec 244 le remplace par `system_ui`. Ce qui l'empêche encore :
   - Windows : les alertes de l'éditeur ont des boutons à leurs mots, jusqu'à trois. Celles du système y attendent le manifeste (14.13), et l'accord donné à une IA est une question pour une personne seule.
@@ -156,12 +157,13 @@ La ligne du plan reste ouverte pour Linux : sa boîte native est à écrire.
 
 ### Windows
 
-- **Relecture complète et conformité** : pas encore faites. Un agent neuf les fait.
+- **Relecture complète** : faite par des agents neufs. La pile du fil était de 256 Kio, trop peu pour les ajouts des autres programmes : elle est corrigée. Trois essais sont ajoutés : un lieu sans chemin, un ordinateur muet, les options de la boîte.
+- **Conformité** : pas encore faite.
 - **Essai en vraie fenêtre** : 51853764480 et 51858462016, sur la machine Windows de GitHub. L'essai ouvre, enregistre et choisit un dossier. Il prend un ou deux fichiers, abandonne, et ferme la boîte par la commande, par la fenêtre et par le module.
 - **Quatorze fautes vues rouges sur dix-sept** : 51854574032, 51857188073 et 51858462016.
   - En vraie fenêtre : la fenêtre n'est pas rendue ; aucun message ne ferme la boîte ; le dossier garde l'écriture de `canonicalize` ; le filtre ne donne pas son extension ; l'abandon dit « système » ; un seul fichier est rendu sur deux ; aucune question avant de remplacer un fichier ; la boîte s'ouvre sur le fil des fenêtres ; le module éteint la laisse ouverte ; `status` dit `blocked` ; la boîte n'attend pas l'alerte.
   - Sans fenêtre : un filtre sans nom, les séparateurs, un dossier partagé.
-- **Trois fautes restées vertes** :
+- **Fautes de la relecture vues rouges** (51865228220) : un lieu sans chemin accepté ; une pile de 64 Kio (« has overflowed its stack »).
+- **Deux fautes restées vertes, code retiré** :
   - `FOS_OVERWRITEPROMPT` ne changeait rien : Windows la met par défaut. Le code ne l'écrit plus.
-  - `FOS_NOCHANGEDIR` : l'essai ne voit pas la boîte changer le dossier de travail. L'option reste, comme garantie.
-  - `FOS_FORCEFILESYSTEM` : l'essai ne choisit aucun lieu sans chemin. L'option reste, comme garantie.
+  - `FOS_NOCHANGEDIR` ne changeait rien : Windows la met aussi par défaut (options lues : 6152 et 34826). Le code ne l'écrit plus ; l'essai des options la contrôle.
