@@ -76,7 +76,7 @@ fn note(shown: Option<Shown>, presented: &mut [(u32, Image)], refresh_ticks: u64
         image.shown = i64::try_from(since)
             .ok()
             .and_then(|since| shown.clock.checked_sub(since));
-        image.mode = Some(shown.mode);
+        image.mode = shown.mode;
     }
 }
 

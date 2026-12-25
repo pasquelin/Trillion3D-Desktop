@@ -22,6 +22,10 @@ permissions:
 env:
   CARGO_TERM_COLOR: never
   BENCH: bench/prep-boutons-windows
+  # PresentMon (MIT), a program of its own: it alone says how Windows shows a swap chain of
+  # Direct3D 12. Fixed version, fixed hash; nothing links it.
+  PRESENTMON_VERSION: "2.6.1"
+  PRESENTMON_SHA256: 809c339627136cb618b1c702a330045614d90bed42a9a4c74f0d817d8142845a
 
 defaults:
   run:
@@ -62,11 +66,37 @@ jobs:
               (.refusals[0] // "")]
               | map(tostring) | "| " + join(" | ") + " |")
           ' target/trial.json | tee -a "$GITHUB_STEP_SUMMARY"
+      # One run for each form and size, so that each file of PresentMon holds one of them; the
+      # column of the interval tells the two paces apart.
+      - name: How Windows shows each form (PresentMon)
+        env:
+          PROGRAM: target/bench/prep-boutons-windows/release/prep-boutons-windows.exe
+        run: |
+          mkdir -p target/presentmon
+          tool="target/PresentMon-$PRESENTMON_VERSION-x64.exe"
+          curl --fail --silent --show-error --location --retry 3 --output "$tool" \
+            "https://github.com/GameTechDev/PresentMon/releases/download/v$PRESENTMON_VERSION/PresentMon-$PRESENTMON_VERSION-x64.exe"
+          echo "$PRESENTMON_SHA256 *$tool" | sha256sum --check
+          for form in frameless system-buttons drawn-buttons opaque-visual; do
+            for size in window screen; do
+              name="$form-$size"
+              "$tool" --process_name prep-boutons-windows.exe --stop_existing_session \
+                --terminate_on_proc_exit --no_console_stats \
+                --output_file "target/presentmon/$name.csv" > "target/presentmon/$name.log" 2>&1 &
+              sleep 3
+              env -u HOME T3DD_PREP_BOUTONS_WINDOWS_FORMS="$form" \
+                T3DD_PREP_BOUTONS_WINDOWS_SIZES="$size" \
+                "$PROGRAM" --trial --output "target/presentmon/$name.json"
+              timeout 60 tail --pid=$! -f /dev/null || echo "PresentMon still runs: $name"
+            done
+          done
+          head -n 3 target/presentmon/*.csv
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: prep-boutons-windows
           path: |
             target/trial.json
+            target/presentmon/
             bench/resultats/brut/prep-boutons-windows/
           if-no-files-found: error

@@ -28,8 +28,8 @@ use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory2, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_CREATE_FACTORY_FLAGS,
     DXGI_FEATURE_PRESENT_ALLOW_TEARING, DXGI_FRAME_PRESENTATION_MODE_COMPOSED,
     DXGI_FRAME_PRESENTATION_MODE_COMPOSITION_FAILURE, DXGI_FRAME_PRESENTATION_MODE_OVERLAY,
-    DXGI_FRAME_STATISTICS_MEDIA, DXGI_MWA_NO_ALT_ENTER, DXGI_PRESENT, DXGI_PRESENT_ALLOW_TEARING,
-    DXGI_SCALING_NONE, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
+    DXGI_FRAME_STATISTICS, DXGI_FRAME_STATISTICS_MEDIA, DXGI_MWA_NO_ALT_ENTER, DXGI_PRESENT,
+    DXGI_PRESENT_ALLOW_TEARING, DXGI_SCALING_NONE, DXGI_SCALING_STRETCH, DXGI_SWAP_CHAIN_DESC1,
     DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
     DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
     DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIAdapter1, IDXGIFactory5, IDXGIOutput, IDXGIOutput3,
@@ -99,8 +99,8 @@ pub struct Shown {
     pub refreshes_since: u32,
     /// The clock at the refresh it was read at, in ticks.
     pub clock: i64,
-    /// How it was shown.
-    pub mode: Mode,
+    /// How it was shown, when the swap chain says it.
+    pub mode: Option<Mode>,
 }
 
 /// The card and the swap chain of one window. The fields go in their order: the swap chain
@@ -108,7 +108,8 @@ pub struct Shown {
 pub struct Device {
     opened: Handle,
     buffers: Vec<Buffer>,
-    media: IDXGISwapChainMedia,
+    /// The reading that also says how an image was shown, where the swap chain gives it.
+    media: Option<IDXGISwapChainMedia>,
     swap_chain: IDXGISwapChain3,
     _tree: Option<Tree>,
     _views: ID3D12DescriptorHeap,
@@ -190,8 +191,7 @@ impl Device {
         // SAFETY: no attribute and no name: the event is of this process alone.
         let event =
             unsafe { CreateEventW(None, false, false, None) }.map_err(failed("CreateEventW"))?;
-        let media: IDXGISwapChainMedia =
-            swap_chain.cast().map_err(failed("IDXGISwapChainMedia"))?;
+        let media = swap_chain.cast::<IDXGISwapChainMedia>().ok();
         let (width, height) = window.size();
         let made = Self {
             opened,
@@ -332,19 +332,27 @@ impl Device {
 
     /// What the system says of the last image shown; none while it says nothing.
     pub fn shown(&self) -> Option<Shown> {
-        let mut read = DXGI_FRAME_STATISTICS_MEDIA::default();
+        let mut read = DXGI_FRAME_STATISTICS::default();
         // SAFETY: the swap chain is held and `read` lives through the call.
-        unsafe { self.media.GetFrameStatisticsMedia(&raw mut read) }.ok()?;
+        unsafe { self.swap_chain.GetFrameStatistics(&raw mut read) }.ok()?;
         (read.SyncQPCTime != 0).then(|| Shown {
             image: read.PresentCount,
             refreshes_since: read.SyncRefreshCount.wrapping_sub(read.PresentRefreshCount),
             clock: read.SyncQPCTime,
-            mode: match read.CompositionMode {
-                DXGI_FRAME_PRESENTATION_MODE_COMPOSED => Mode::Composed,
-                DXGI_FRAME_PRESENTATION_MODE_OVERLAY => Mode::Overlay,
-                DXGI_FRAME_PRESENTATION_MODE_COMPOSITION_FAILURE => Mode::Failed,
-                _ => Mode::Unnamed,
-            },
+            mode: self.mode(),
+        })
+    }
+
+    /// How the system says it shows the images; none where the swap chain does not say it.
+    fn mode(&self) -> Option<Mode> {
+        let mut read = DXGI_FRAME_STATISTICS_MEDIA::default();
+        // SAFETY: the swap chain is held and `read` lives through the call.
+        unsafe { self.media.as_ref()?.GetFrameStatisticsMedia(&raw mut read) }.ok()?;
+        Some(match read.CompositionMode {
+            DXGI_FRAME_PRESENTATION_MODE_COMPOSED => Mode::Composed,
+            DXGI_FRAME_PRESENTATION_MODE_OVERLAY => Mode::Overlay,
+            DXGI_FRAME_PRESENTATION_MODE_COMPOSITION_FAILURE => Mode::Failed,
+            _ => Mode::Unnamed,
         })
     }
 
