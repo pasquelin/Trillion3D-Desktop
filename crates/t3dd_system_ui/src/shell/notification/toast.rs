@@ -3,6 +3,7 @@
 use t3dd_base::Fnv;
 
 use crate::notification::NotificationRequest;
+use crate::shell::cut::cut;
 
 /// Fixed (format): what the system gives back when a person presses the button of a notification.
 pub(crate) const BUTTON: &str = "t3dd.action";
@@ -24,31 +25,39 @@ const BODY_BYTES_MOST: usize = 3000;
 /// Fixed (standard): the most bytes of the words of the button once written, for the same reason.
 const ACTION_BYTES_MOST: usize = 500;
 
-/// `words` as the text of an element or of an attribute; the characters the format forbids left out, and
-/// the end past `most` bytes, which it then says.
+/// What `one` is written as in an element or in an attribute, nothing for a character the format forbids;
+/// None when it is written as it is.
+fn replaced(one: char) -> Option<&'static str> {
+    match one {
+        '&' => Some("&amp;"),
+        '<' => Some("&lt;"),
+        '>' => Some("&gt;"),
+        '"' => Some("&quot;"),
+        '\'' => Some("&apos;"),
+        '\n' | '\r' | '\t' => None,
+        '\u{FFFE}' | '\u{FFFF}' => Some(""),
+        _ if one < ' ' => Some(""),
+        _ => None,
+    }
+}
+
+/// `words` as the text of an element or of an attribute, the end past `most` bytes left out, which it then
+/// says.
 fn written(words: &str, most: usize) -> String {
-    /// Fixed (format): what says that words are left out.
-    const LEFT_OUT: char = '\u{2026}';
-    let mut out = String::with_capacity(words.len().min(most));
-    for one in words.chars() {
-        let whole = out.len();
-        match one {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            '\'' => out.push_str("&apos;"),
-            '\n' | '\r' | '\t' => out.push(one),
-            '\u{FFFE}' | '\u{FFFF}' => {}
-            _ if one < ' ' => {}
-            _ => out.push(one),
-        }
-        if out.len() + LEFT_OUT.len_utf8() > most {
-            out.truncate(whole);
-            out.push(LEFT_OUT);
-            break;
+    let room = |sign: &str| -> usize {
+        sign.chars()
+            .map(|one| replaced(one).map_or(one.len_utf8(), str::len))
+            .sum()
+    };
+    let (kept, mark) = cut(words, most, room);
+    let mut out = String::with_capacity(most.min(words.len()));
+    for one in kept.chars() {
+        match replaced(one) {
+            Some(written) => out.push_str(written),
+            None => out.push(one),
         }
     }
+    out.push_str(mark);
     out
 }
 

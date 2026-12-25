@@ -72,8 +72,11 @@ numbered in the order of the buttons.
 Your `cancel` button is always Cancel, the last one. The others keep their order. The number `wait` gives
 is the one of your request. Ask a question that Yes and No answer.
 
-A long `message` is cut there, after 20 lines or 1200 signs, and ends with `…`: the box does not scroll, and
-its buttons would leave the screen. `system_ui.alert.list` gives it whole.
+Long words are cut there, and end with `…`: the box does not scroll, and its buttons would leave the screen.
+The title and the message keep 20 lines and 1200 signs together, the words of a button 80 signs on one line.
+Three settings change these numbers, for the next alert: `system_ui.os_dialog.text_lines_most`,
+`.text_signs_most` and `.button_signs_most`. A sign is what a person sees as one, an emoji or an accented
+letter comprised, and `…` counts. `system_ui.alert.list` gives the words whole.
 
 An alert `person_only` answers `absent`: the words of Windows say too little for it.
 
@@ -224,8 +227,8 @@ A click is told while the program runs. A notification whose time passed waits i
 | `system_ui.os_dialog.wait_max_ms` | 0 to 60000 | 5000 | the longest wait of `system_ui.alert.wait` and `system_ui.notification.wait` |
 | `system_ui.os_dialog.look_every_ms` | 10 to 1000 | 50 | how often an alert that cannot show yet is tried again; also the longest step of `system_ui.alert.wait`, which gives its thread back between two |
 | `system_ui.os_dialog.text_lines_most` | 5 to 100 | 20 | Windows: the most lines of the title and the message of an alert, together; the end is left out, and `…` says it |
-| `system_ui.os_dialog.text_signs_most` | 100 to 10000 | 1200 | Windows: the most signs of the title and the message of an alert, together |
-| `system_ui.os_dialog.button_signs_most` | 10 to 200 | 80 | Windows: the most signs of the words of a button, on one line |
+| `system_ui.os_dialog.text_signs_most` | 100 to 10000 | 1200 | Windows: the most signs of the title and the message of an alert, together, `…` comprised |
+| `system_ui.os_dialog.button_signs_most` | 10 to 200 | 80 | Windows: the most signs of the words of a button, on one line, `…` comprised |
 | `system_ui.notification.enabled` | true, false | true | whether the system may be asked to show a notification |
 | `system_ui.notification.sound` | true, false | false | whether a notification plays the sound of the system |
 | `system_ui.notification.while_in_front` | true, false | true | whether one shows on the screen while the program is in front too; off, it goes in silence to the centre of notifications |

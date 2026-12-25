@@ -387,26 +387,26 @@ pub struct OsDialogSettings {
     pub look_every_ms: u64,
 
     /// The most lines of the title and of the message of an alert of Windows, together; past it, the
-    /// end is left out. Its box does not scroll: longer, it would push its buttons out of the screen.
+    /// end is left out, and `…` says it. Its box does not scroll: longer, it would push its buttons out of the screen.
     #[reflect(range(5..=100), unit = "count(lines)", editor(title = "Lines of an alert (Windows)", category = "general"))]
     #[setting(default = 20, machine = none,
               origin = "reasoning: with the buttons, about half the height of a screen of 1080 lines",
               scope = global, sources = "user, session", writer = player)]
     pub text_lines_most: u32,
 
-    /// The most signs of the title and of the message of an alert of Windows, together: a long line
-    /// folds, and takes the place of several.
+    /// The most signs of the title and of the message of an alert of Windows, together, the `…` of a
+    /// text cut comprised: a long line folds, and takes the place of several.
     #[reflect(range(100..=10_000), unit = "count(signs)", editor(title = "Signs of an alert (Windows)", category = "general"))]
     #[setting(default = 1200, machine = none,
               origin = "reasoning: twenty lines of sixty signs",
               scope = global, sources = "user, session", writer = player)]
     pub text_signs_most: u32,
 
-    /// The most signs of the words of one button, which an alert of Windows shows under its message,
-    /// on one line.
+    /// The most signs of the words of one button, which an alert of Windows shows under its message, the
+    /// `…` of words cut comprised. An end of line cuts them too.
     #[reflect(range(10..=200), unit = "count(signs)", editor(title = "Signs of a button (Windows)", category = "general"))]
     #[setting(default = 80, machine = none,
-              origin = "reasoning: a sentence of a dozen words, on one line or two",
+              origin = "reasoning: a sentence of a dozen words",
               scope = global, sources = "user, session", writer = player)]
     pub button_signs_most: u32,
 }
