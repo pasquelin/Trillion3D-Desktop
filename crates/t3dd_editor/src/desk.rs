@@ -214,7 +214,6 @@ impl Desk {
             PlatformEvent::Occluded {
                 occluded,
                 minimized: Some(minimized),
-                maximized: None,
                 ..
             } => known.minimized.set(minimized && occluded),
             _ => {}
