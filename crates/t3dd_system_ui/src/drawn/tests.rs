@@ -42,6 +42,10 @@ struct Double {
     full_screen: Rc<Cell<bool>>,
     maximized: Rc<Cell<bool>>,
     unfocused: Rc<Cell<bool>>,
+    fixed: Rc<Cell<bool>>,
+    larger_px: Rc<Cell<u32>>,
+    /// How many times it was asked whether it is maximised.
+    reads: Rc<Cell<u32>>,
 }
 
 impl HeaderWindow for Double {
@@ -55,16 +59,20 @@ impl HeaderWindow for Double {
         self.full_screen.get()
     }
     fn maximized(&self) -> bool {
+        self.reads.set(self.reads.get() + 1);
         self.maximized.get()
     }
     fn display(&self) -> Option<DisplayKey> {
         None
     }
     fn size_px(&self) -> Option<[u32; PAIR_PARTS]> {
-        Some(SIZE_PX)
+        Some(SIZE_PX.map(|side| side + self.larger_px.get()))
     }
     fn focused(&self) -> bool {
         !self.unfocused.get()
+    }
+    fn resizable(&self) -> bool {
+        !self.fixed.get()
     }
 }
 
@@ -170,6 +178,11 @@ impl Held {
         self.shared.desktop.say(choices);
     }
 
+    fn changed(&mut self) {
+        let changed = HeaderMoment::Changed;
+        self.line.moment(self.id, changed, &self.window, Nanos(0));
+    }
+
     fn turn(&mut self) {
         self.line.serve(&mut self.window.clone(), Nanos(0));
     }
@@ -250,6 +263,7 @@ fn the_state_to_draw_is_said_when_it_changes() {
     held.line.pointer(held.id, None, &held.window);
     assert_eq!(held.drawn().hovered, None);
     held.window.maximized.set(true);
+    held.changed();
     held.desktop(|desktop| desktop.dark = Some(true));
     held.turn();
     assert!(held.drawn().restores);
@@ -320,6 +334,56 @@ fn the_edges_resize_a_window_that_has_its_own_size() {
     assert_eq!(held.press([0.5, 200.0]), HeaderPress::Passed);
 }
 
+/// Fault posed: the place of the pointer kept as the size changes → the button that came there is lit.
+#[test]
+fn nothing_is_under_a_pointer_that_rests_while_the_size_changes() {
+    let mut held = Held::new();
+    held.over([639.0, 200.0]);
+    assert_eq!(held.line.cursor(held.id), Some(CursorIcon::EwResize));
+    held.window.larger_px.set(100);
+    held.changed();
+    assert_eq!(held.line.cursor(held.id), None);
+    held.window.larger_px.set(0);
+    held.changed();
+    held.over(CLOSE);
+    held.changed();
+    assert_eq!(held.drawn().hovered, Some(WindowButton::Close), "same size");
+    held.window.larger_px.set(100);
+    held.changed();
+    assert_eq!(held.drawn().hovered, None);
+}
+
+/// Under X11 each such question waits for the server. Fault posed: asked at each move → red.
+#[test]
+fn a_move_of_the_pointer_does_not_ask_whether_the_window_is_maximised() {
+    let mut held = Held::new();
+    held.over(DRAG);
+    let reads = held.window.reads.get();
+    held.over(CONTENT);
+    held.over(DRAG);
+    held.turn();
+    assert_eq!(held.window.reads.get(), reads);
+    // Asked as it comes to a button: a manager may write it after the size.
+    held.window.maximized.set(true);
+    held.over(MAXIMIZE);
+    assert!(held.drawn().restores);
+    assert_eq!(held.window.reads.get(), reads + 1);
+}
+
+/// Fault posed: the edges kept on a window of a fixed size → a cursor that promises what the system
+/// refuses.
+#[test]
+fn a_window_of_a_fixed_size_is_neither_resized_nor_maximised() {
+    let mut held = Held::new();
+    held.window.fixed.set(true);
+    held.changed();
+    assert_eq!(layout(&held), ":minimize,close");
+    assert_eq!(held.press([639.0, 200.0]), HeaderPress::Passed);
+    assert_eq!(held.line.cursor(held.id), None);
+    assert_eq!(held.press(DRAG), HeaderPress::Drag);
+    assert_eq!(held.press(DRAG), HeaderPress::Drag, "no double click");
+}
+
 /// Fault posed: the maximise button maximises in full screen too → red.
 #[test]
 fn in_full_screen_the_buttons_stay_and_the_second_one_leaves_it() {
@@ -382,6 +446,14 @@ fn the_second_button_and_the_menu_part_open_the_menu() {
 /// Fault posed: the window kept after its close → its state answers for the next one.
 #[test]
 fn a_window_closed_is_forgotten_and_a_stop_ends_the_line() {
+    let mut stopped = Held::new();
+    stopped
+        .shared
+        .stopping
+        .store(true, core::sync::atomic::Ordering::SeqCst);
+    stopped.turn();
+    let left = stopped.shared.state(stopped.id);
+    assert_eq!(left, None, "the system frames it: nothing to draw");
     let mut held = Held::new();
     held.line
         .moment(held.id, HeaderMoment::Closing, &held.window, Nanos(0));

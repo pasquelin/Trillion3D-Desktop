@@ -84,3 +84,8 @@ pub(super) fn window_menu(window: &Window, at_px: [f64; PAIR_PARTS]) -> Result<(
 pub(super) fn under_own_header(attributes: WindowAttributes) -> WindowAttributes {
     attributes.with_decorations(false)
 }
+
+/// Not asked here: the system says the pointer again once a window moved under it.
+pub(super) fn pointer_px(_window: &Window) -> Option<[f64; PAIR_PARTS]> {
+    None
+}

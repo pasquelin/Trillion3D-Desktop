@@ -117,6 +117,10 @@ Choix du mainteneur (question 19) : « Les nôtres (Recommandé) ». Nous dessin
 11. **Menu de la fenêtre.** Sous Wayland, winit le demande au compositeur. Sous X11, winit n'a pas cet appel : le module envoie `_GTK_SHOW_WINDOW_MENU` par `x11rb`, au relâcher. Si le gestionnaire n'annonce pas ce message, le refus est `window.menu_unavailable`. `system_ui.status` le compte et le nomme.
 12. **`system_ui.status.available`** dit maintenant qu'une fenêtre `own` est possible. Le champ `buttons` dit qui dessine : `system`, `interface` ou `absent`. Les alertes, les boîtes et les surfaces gardent leurs champs.
 13. **Le curseur d'un bord** passe avant celui que l'interface demande. Le module rend ce dernier dès que le pointeur quitte le bord.
+14. **Un pointeur au repos sous une fenêtre qui bouge.** Sous X11, le système ne dit rien quand la fenêtre change de place ou de taille sous le pointeur. Au clic suivant, le module demande donc la place du pointeur au serveur. Après un changement de taille, aucun bouton n'est survolé avant le prochain mouvement.
+15. **« Agrandie » se lit seulement quand il le faut.** Sous X11, chaque lecture attend le serveur. Le module lit cet état aux moments de la fenêtre, à l'arrivée du pointeur sur un bouton ou un bord, et à l'appui sur un bord.
+16. **Une fenêtre à taille fixe** n'a ni bord actif, ni bouton d'agrandissement. Le double-clic ne l'agrandit pas.
+17. **Le module éteint pendant qu'une fenêtre `own` est ouverte.** La fenêtre reprend le cadre du système : la personne peut la déplacer et la fermer. Le module rallumé retire ce cadre. `window.get` dit toujours `decorations: false`.
 
 ### Ce qui n'est pas tenu
 
@@ -125,15 +129,13 @@ Choix du mainteneur (question 19) : « Les nôtres (Recommandé) ». Nous dessin
 - L'échange des deux bouts dans une langue de droite à gauche.
 - Les boutons que le compositeur Wayland ne sait pas servir : winit ne donne pas cette liste. Ils restent dessinés.
 - L'ombre d'une fenêtre sans cadre.
-- Un clic fait juste après un changement de taille, sans bouger le pointeur : le module agit sur la dernière place que le système a dite.
-- Le module éteint pendant qu'une fenêtre `own` est ouverte : elle garde son contenu, mais perd ses boutons et ses bords. Le gestionnaire de fenêtres peut encore la fermer.
 - L'emploi par l'éditeur : il ne tourne pas encore sous Linux (specs 242 et 357).
 - **Wayland n'est pas essayé dans une vraie fenêtre.** Une fenêtre sans image n'y est pas montrée, et le compositeur sans écran n'a pas de pointeur.
 - Les BSD : le module y répond « non disponible ».
 
 ### L'essai en vraie fenêtre
 
-`drawn_header` ouvre une vraie fenêtre sous un serveur X11 sans écran, sur la machine de GitHub. Le serveur lui-même bouge et presse le pointeur. Un portail joué par l'essai répond sur le bus. Le contrôle du lot le lance deux fois : avec `xfwm4`, qui a un menu de fenêtre, puis avec `openbox`, qui n'en a pas.
+`drawn_header` ouvre une vraie fenêtre sous un serveur X11 sans écran, sur la machine de GitHub. Le serveur lui-même bouge et presse le pointeur. Un portail joué par l'essai répond sur le bus. Le contrôle d'un lot qui touche les fenêtres le lance deux fois : avec `xfwm4`, qui a un menu de fenêtre, puis avec `openbox`, qui n'en a pas.
 
 Résultat du 2026-12-25 : l'essai passe avec les deux gestionnaires. Il voit, sur la vraie fenêtre :
 

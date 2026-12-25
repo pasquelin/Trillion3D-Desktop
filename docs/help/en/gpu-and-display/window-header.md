@@ -39,12 +39,14 @@ let buttons = ui.buttons(window);                      // keep buttons.rect_px()
   right side in a language written from right to left. Without a row, the buttons stay where the
   system puts them.
 - **The parts.** Each zone is `drag`, `content` or `window_menu`, in pixels. A press on a
-  `window_menu` zone opens the menu of the window under Linux; under macOS that press is yours. Where two zones cover each other, the
-  last one wins; outside every zone is content. Publish a small `content` zone over each of your
-  buttons that lies in a `drag` zone.
+  `window_menu` zone opens the menu of the window under Linux; under macOS that press is yours. Where
+  two zones cover each other, the last one wins; outside every zone is content. Publish a small
+  `content` zone over each of your buttons that lies in a `drag` zone.
 - **Deferred.** `publish` never waits. When it answers `Deferred`, publish again at the next image.
 - **Switched off, then on.** The service and the writer given before serve no more: `set_row` answers
-  `system_ui.unavailable`. Ask `system_ui(world)`, then the row and the writer again.
+  `system_ui.unavailable`. Ask `system_ui(world)`, then the row and the writer again. Under Linux the
+  windows open then take the frame of the system, so that the person can still move and close them;
+  they lose it again when the module is on again. `window.get` still says `decorations: false`.
 
 A program whose interface draws outside of the world, as the editor does, takes the service by the
 module it declares: `SystemUiModule::new(given)` calls `given` with the service at each start of the
@@ -77,13 +79,14 @@ if let Some(drawn) = ui.buttons(window).drawn {
 ```
 
 The component `t3dd_controls::widgets::WindowButton::draw` draws one, light or dark by its look.
-`drawn.dark` says what the person prefers. Without a row, the window has no button.
+`drawn.dark` says what the person prefers. Without a row, the window has no button. A window of a
+fixed size has no maximise button.
 
 | Gesture | Effect |
 |---------|--------|
 | click on a button | it acts as the button of the mouse comes up over it; elsewhere, nothing |
 | the maximise button in full screen | the window leaves the full screen |
-| press on an edge or a corner, then move | the manager of the windows resizes the window; not when it is maximised or in full screen |
+| press on an edge or a corner, then move | the manager of the windows resizes the window; not when it is maximised, in full screen, or of a fixed size |
 | press on a `drag` zone, then move | the manager of the windows moves the window |
 | double click on a `drag` zone | what the desktop says, else the window is maximised |
 | second button on a `drag` or `window_menu` zone | what the desktop says, else the menu of the window |
@@ -185,7 +188,8 @@ T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test window_header
 ```
 
 Under Linux, the same with a server of X11 without a screen, a manager of the windows, and a portal
-the test plays. GitHub runs it at each push of a lot, with `xfwm4`, then with `openbox`:
+the test plays. GitHub runs it at each push of a lot that touches the windows, with `xfwm4`, then
+with `openbox`:
 
 ```
 T3DD_WINDOW_LOOP_TESTS=1 dbus-run-session -- xvfb-run --auto-servernum \
@@ -194,8 +198,7 @@ T3DD_WINDOW_LOOP_TESTS=1 dbus-run-session -- xvfb-run --auto-servernum \
 
 ## For the developers of the engine
 
-`crates/t3dd_system_ui` (the module;
-`src/drawn/`, the header whose buttons are drawn; `src/desktop.rs`, the choices of the desktop),
-`crates/t3dd_platform/src/header.rs` (the contracts), `src/drawn_buttons.rs` (the place of drawn
-buttons and the edges),
+`crates/t3dd_system_ui` (the module; `src/drawn/`, the header whose buttons are drawn;
+`src/desktop.rs`, the choices of the desktop), `crates/t3dd_platform/src/header.rs` (the contracts),
+`src/drawn_buttons.rs` (the place of drawn buttons and the edges),
 `crates/t3dd_metal_bridge/src/window_buttons.rs` and `full_screen_head.rs` (the calls of AppKit).

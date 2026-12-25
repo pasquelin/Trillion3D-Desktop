@@ -170,6 +170,15 @@ impl ButtonLayout {
         Self::of_names(&words(left), &words(right))
     }
 
+    /// The same without `button`.
+    #[must_use]
+    pub fn without(mut self, button: WindowButton) -> Self {
+        for place in &mut self.places {
+            *place = place.filter(|(_, there)| *there != button);
+        }
+        self
+    }
+
     /// The buttons and their side, from left to right.
     pub fn buttons(&self) -> impl Iterator<Item = (HeaderSide, WindowButton)> + '_ {
         self.places.iter().flatten().copied()
@@ -338,6 +347,8 @@ mod tests {
         }
         let said = ButtonLayout::of_names(&["close"], &["minimize", "unknown", "maximize"]);
         assert_eq!(said.text(), "close:minimize,maximize");
+        let fixed = said.without(WindowButton::Minimize);
+        assert_eq!(fixed.text(), "close:maximize");
     }
 
     /// Fault posed: the gap after the last button kept → the right margin is wrong.

@@ -338,6 +338,14 @@ impl HeaderWindow for Entry {
     fn focused(&self) -> bool {
         self.focused
     }
+
+    fn resizable(&self) -> bool {
+        self.window.is_resizable()
+    }
+
+    fn pointer_px(&self) -> Option<[f64; PAIR_PARTS]> {
+        system::pointer_px(&self.window)
+    }
 }
 
 /// The refusal of a system without a menu of a window.

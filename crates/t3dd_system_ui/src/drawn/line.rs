@@ -34,8 +34,15 @@ struct Served {
     pointer_px: Option<[f64; PAIR_PARTS]>,
     /// The button that went down and did not come up yet.
     pressed: Option<WindowButton>,
-    /// The edge under the pointer.
+    /// The edge under the pointer, whether a press pulls it or not.
+    near_edge: Option<WindowEdge>,
+    /// The same, when a press pulls it.
     edge: Option<WindowEdge>,
+    /// Whether the window is maximised, as last read: under X11 each read waits for the server, so a
+    /// move of the pointer reads it only as it comes to a button or to an edge.
+    maximized: bool,
+    /// The size of the window as last told, in pixels.
+    size_px: Option<[u32; PAIR_PARTS]>,
     /// The last press on a part that drags, while a second may follow: when, and where in points.
     first_press: Option<(Nanos, [f64; PAIR_PARTS])>,
     said: Option<SystemButtonsState>,
@@ -64,12 +71,16 @@ impl Served {
             gap_pt: values.buttons.drawn_gap_pt,
         };
         let width_pt = f64::from(size[0]) / scale;
+        let mut layout = desktop.layout_used(values);
+        if !window.resizable() {
+            layout = layout.without(WindowButton::Maximize);
+        }
         let mut drawn = DrawnButtons {
-            buttons: placed_buttons(&desktop.layout_used(values), &row, sides, width_pt),
+            buttons: placed_buttons(&layout, &row, sides, width_pt),
             hovered: None,
             pressed: self.pressed,
             focused: window.focused(),
-            restores: window.maximized() || window.full_screen(),
+            restores: self.maximized || window.full_screen(),
             dark: desktop.dark,
         };
         drawn.hovered = self
@@ -99,9 +110,9 @@ impl Served {
             .map_or(WindowPart::Content, |at| shared.part_at(self.id, at))
     }
 
-    /// The edge under the pointer: none over a button, nor where the window has no size of its own.
-    fn edge(&self, window: &dyn HeaderWindow, values: &Values) -> Option<WindowEdge> {
-        if self.hovered().is_some() || window.full_screen() || window.maximized() {
+    /// The edge under the pointer: none over a button.
+    fn near_edge(&self, window: &dyn HeaderWindow, values: &Values) -> Option<WindowEdge> {
+        if self.hovered().is_some() {
             return None;
         }
         let scale = window.scale();
@@ -114,6 +125,12 @@ impl Served {
                 corner_pt: values.header.resize_corner_pt,
             },
         )
+    }
+
+    /// The edge a press would pull: none where the window takes the screen, or its size is fixed.
+    fn pulled_edge(&self, window: &dyn HeaderWindow) -> Option<WindowEdge> {
+        let free = !self.maximized && !window.full_screen() && window.resizable();
+        self.near_edge.filter(|_| free)
     }
 
     /// Whether a press at `now`, on a part that drags, is the second of a double click.
@@ -174,6 +191,12 @@ impl DrawnLine {
         look(one, window, &self.shared, &values, &self.tell);
         Some(done)
     }
+
+    /// The button and the edge under the pointer of the window `id`.
+    fn under_pointer(&self, id: WindowId) -> Option<(Option<WindowButton>, Option<WindowEdge>)> {
+        let one = self.windows.iter().find(|one| one.id == id)?;
+        Some((one.hovered(), one.near_edge))
+    }
 }
 
 /// Reads the buttons of `one` again, and says them to the other threads when they changed.
@@ -190,10 +213,15 @@ fn look(
         shared.say_state(one.id, state);
         tell(one.id);
     }
-    one.edge = one.edge(window, values);
+    one.near_edge = one.near_edge(window, values);
+    one.edge = one.pulled_edge(window);
 }
 
 impl HeaderLine for DrawnLine {
+    fn draws_buttons(&self) -> bool {
+        true
+    }
+
     fn moment(
         &mut self,
         id: WindowId,
@@ -211,7 +239,10 @@ impl HeaderLine for DrawnLine {
                     id,
                     pointer_px: None,
                     pressed: None,
+                    near_edge: None,
                     edge: None,
+                    maximized: false,
+                    size_px: None,
                     first_press: None,
                     said: None,
                 });
@@ -224,6 +255,13 @@ impl HeaderLine for DrawnLine {
             _ => {}
         }
         self.with(id, window, |one, _, _| {
+            one.maximized = window.maximized();
+            let size_px = window.size_px();
+            if core::mem::replace(&mut one.size_px, size_px) != size_px {
+                // The place last said is one of the window as it was: nothing is under the pointer
+                // until it is said again.
+                one.pointer_px = None;
+            }
             if moment == HeaderMoment::FocusLost {
                 one.pressed = None;
                 one.first_press = None;
@@ -237,7 +275,12 @@ impl HeaderLine for DrawnLine {
         at_px: Option<[f64; PAIR_PARTS]>,
         window: &dyn HeaderWindow,
     ) {
+        let before = self.under_pointer(id);
         self.with(id, window, |one, _, _| one.pointer_px = at_px);
+        let over = self.under_pointer(id);
+        if over != before && over.is_some_and(|(button, edge)| button.is_some() || edge.is_some()) {
+            self.with(id, window, |one, _, _| one.maximized = window.maximized());
+        }
     }
 
     fn pressed(&mut self, id: WindowId, window: &dyn HeaderWindow) -> HeaderPress {
@@ -247,7 +290,10 @@ impl HeaderLine for DrawnLine {
             if one.pressed.is_some() {
                 return HeaderPress::Taken;
             }
-            if let Some(edge) = one.edge {
+            if one.near_edge.is_some() {
+                one.maximized = window.maximized();
+            }
+            if let Some(edge) = one.pulled_edge(window) {
                 return HeaderPress::Resize(edge);
             }
             match one.part(shared) {
@@ -260,11 +306,13 @@ impl HeaderLine for DrawnLine {
                         return HeaderPress::Drag;
                     }
                     match shared.desktop.choices().double_click_used(values) {
-                        HeaderDoubleClick::System | HeaderDoubleClick::Maximize => {
+                        HeaderDoubleClick::System | HeaderDoubleClick::Maximize
+                            if window.resizable() =>
+                        {
                             HeaderPress::ToggleMaximized
                         }
                         HeaderDoubleClick::Minimize => HeaderPress::Minimize,
-                        HeaderDoubleClick::None => HeaderPress::Drag,
+                        _ => HeaderPress::Drag,
                     }
                 }
             }
@@ -334,7 +382,10 @@ impl HeaderLine for DrawnLine {
     fn serve(&mut self, windows: &mut dyn HeaderWindows, _now: Nanos) {
         let _zone = t3dd_profiling::cpu_zone!("system_ui.header.serve");
         if self.shared.stopping.load(Ordering::Acquire) {
-            self.windows.clear();
+            // The system frames these windows again: no button of ours is left to draw.
+            for one in self.windows.drain(..) {
+                self.shared.forget(one.id);
+            }
             self.ended = true;
             return;
         }

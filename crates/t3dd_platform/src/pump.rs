@@ -49,6 +49,9 @@ use crate::window::{Described, SlotState, WindowBoard, WindowTable, compact, fla
 struct OverHeader {
     /// Where it was last said, and in which window.
     at_px: Option<(NativeWindowId, [f64; PAIR_PARTS])>,
+    /// Whether that window moved or changed its size since: the pointer that rests is elsewhere in it,
+    /// and the system does not say so.
+    window_moved: bool,
     /// The window whose cursor its header holds, and which.
     cursor: Option<(NativeWindowId, CursorIcon)>,
     /// The window whose menu opens as the button comes up.
@@ -63,6 +66,13 @@ impl OverHeader {
         self.cursor
             .filter(|(of, _)| *of == window)
             .map(|(_, icon)| icon)
+    }
+
+    /// Takes note of `event`, when it moves or resizes the window under the pointer.
+    fn note(&mut self, event: &PlatformEvent<'_>) {
+        if let PlatformEvent::Resized { window, .. } | PlatformEvent::Moved { window, .. } = event {
+            self.window_moved |= self.at_px.is_some_and(|(of, _)| of == *window);
+        }
     }
 
     /// Where the pointer is in `window`; its corner when that was never said.
@@ -675,9 +685,13 @@ impl PumpCore {
         moment: HeaderMoment,
     ) {
         let clock = self.clock;
-        if let Some((id, line, window)) = self.header_of(out, native) {
-            line.moment(id, moment, window, clock.now());
-        }
+        let Some((id, line, window)) = self.header_of(out, native) else {
+            return;
+        };
+        line.moment(id, moment, window, clock.now());
+        // An edge may have gone from under a pointer that rests.
+        let cursor = line.cursor(id);
+        self.follow_header_cursor(out, native, cursor);
     }
 
     /// The pointer of the window `native`, told to the line of the headers when it serves that
@@ -694,7 +708,23 @@ impl PumpCore {
         line.pointer(id, at_px, window);
         let cursor = line.cursor(id);
         self.over_header.at_px = at_px.map(|at| (native, at));
+        self.over_header.window_moved = false;
         self.follow_header_cursor(out, native, cursor);
+    }
+
+    /// Tells the header of the window `native` where the pointer is now, when that window moved under
+    /// it since it was last said: a button used then would act on what was there before.
+    fn find_pointer(&mut self, out: &mut dyn NativeWindows, native: NativeWindowId) {
+        let Some((of, said)) = self.over_header.at_px else {
+            return;
+        };
+        if of != native || !self.over_header.window_moved {
+            return;
+        }
+        let now = out
+            .header_window(native)
+            .and_then(|window| window.pointer_px());
+        self.header_pointer(out, native, Some(now.unwrap_or(said)));
     }
 
     /// Gives the window `native` the cursor its header wants, `wanted`, or the one the interface
@@ -736,6 +766,7 @@ impl PumpCore {
         }) {
             return HeaderPress::Passed;
         }
+        self.find_pointer(out, native);
         let Some((id, line, window)) = self.header_of(out, native) else {
             return HeaderPress::Passed;
         };
@@ -842,7 +873,11 @@ impl PumpCore {
             return;
         };
         self.serve_header(out);
-        self.header = Some(maker());
+        let line = maker();
+        if line.draws_buttons() {
+            self.frame_own_windows(out, false);
+        }
+        self.header = Some(line);
         for slot in 0..self.table.len() {
             if let Some((native, id)) = self.table.open_at(slot) {
                 self.with_header(|line| line.opened(id));
@@ -872,8 +907,33 @@ impl PumpCore {
             },
             now,
         );
-        if line.ended() {
-            self.header = None;
+        if !line.ended() {
+            return;
+        }
+        let drew = line.draws_buttons();
+        self.header = None;
+        // The cursor of an edge goes back to the one the interface asked.
+        if let Some((native, _)) = self.over_header.cursor {
+            self.follow_header_cursor(out, native, None);
+        }
+        self.over_header = OverHeader::default();
+        if drew {
+            self.frame_own_windows(out, true);
+        }
+    }
+
+    /// Gives the frame of the system to the windows whose header is the interface's, or takes it off:
+    /// with no line to answer their buttons, the person could neither move nor close them.
+    fn frame_own_windows(&self, out: &mut dyn NativeWindows, framed: bool) {
+        for slot in 0..self.table.len() {
+            let own = self
+                .table
+                .described(slot)
+                .is_some_and(|window| window.flags & flag::OWN_HEADER != 0);
+            if own && let Some((native, _)) = self.table.open_at(slot) {
+                // Refused, the window stays as it is: nothing else to ask.
+                let _refused = out.change(native, &WindowChange::Decorations(framed));
+            }
         }
     }
 
@@ -898,6 +958,7 @@ impl PumpCore {
             self.start();
         }
         self.apply(event, at, end);
+        self.over_header.note(event);
         if let Some(line) = self.header.as_deref_mut() {
             let window = event.window().and_then(|native| self.table.find(native));
             line.event(window.map(|(_, id)| id), event);

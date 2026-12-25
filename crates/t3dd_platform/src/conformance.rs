@@ -173,6 +173,8 @@ pub struct ReferenceNatives {
     pub has_menu: bool,
     /// Whether it opens that menu as the button comes up.
     pub menu_on_release: bool,
+    /// Where the system answers that the pointer is, in any window; none, and it does not say.
+    pub pointer_px: Option<[f64; PAIR_PARTS]>,
 }
 
 /// Where a window of the reference realisation is, and its hold.
@@ -183,6 +185,8 @@ struct Place {
     size_px: [u32; PAIR_PARTS],
     maximized: bool,
     full_screen: bool,
+    /// As `ReferenceNatives::pointer_px`, when the window was last lent.
+    pointer_px: Option<[f64; PAIR_PARTS]>,
 }
 
 /// The window as the service of the headers reads it: no handle, at the scale of one.
@@ -210,6 +214,10 @@ impl HeaderWindow for Place {
     fn size_px(&self) -> Option<[u32; PAIR_PARTS]> {
         Some(self.size_px)
     }
+
+    fn pointer_px(&self) -> Option<[f64; PAIR_PARTS]> {
+        self.pointer_px
+    }
 }
 
 impl ReferenceNatives {
@@ -226,6 +234,7 @@ impl ReferenceNatives {
             gives_display: None,
             has_menu: true,
             menu_on_release: false,
+            pointer_px: None,
         }
     }
 
@@ -262,6 +271,7 @@ impl NativeWindows for ReferenceNatives {
             size_px: spec.size_px.unwrap_or_default(),
             maximized: false,
             full_screen: spec.mode != WindowMode::Windowed,
+            pointer_px: None,
         });
         Ok(NativeCreated {
             id,
@@ -328,10 +338,9 @@ impl NativeWindows for ReferenceNatives {
     }
 
     fn header_window(&mut self, id: NativeWindowId) -> Option<&dyn HeaderWindow> {
-        self.places
-            .iter()
-            .find(|place| place.id == id)
-            .map(|place| place as &dyn HeaderWindow)
+        let place = self.places.iter_mut().find(|place| place.id == id)?;
+        place.pointer_px = self.pointer_px;
+        Some(place)
     }
 
     /// A window without a frame: its two corners are one.
@@ -963,6 +972,7 @@ mod tests {
         release: Option<HeaderPress>,
         cursor: Option<CursorIcon>,
         refused: Vec<(HeaderPress, &'static str)>,
+        draws: bool,
         served: u32,
         leaves: bool,
         shows: bool,
@@ -983,6 +993,9 @@ mod tests {
         }
         fn pressed(&mut self, _: WindowId, _: &dyn HeaderWindow) -> HeaderPress {
             self.0.locked().press.unwrap_or(HeaderPress::Passed)
+        }
+        fn draws_buttons(&self) -> bool {
+            self.0.locked().draws
         }
         fn released(&mut self, _: WindowId, _: &dyn HeaderWindow) -> HeaderPress {
             self.0.locked().release.unwrap_or(HeaderPress::Passed)
@@ -1250,6 +1263,106 @@ mod tests {
         assert_eq!(icons(&driven).len(), 1, "the edge keeps it");
         over(&mut driven, None);
         assert_eq!(icons(&driven), [CursorIcon::NwseResize, CursorIcon::Text]);
+    }
+
+    /// A window maximised under a pointer that rests: the system says nothing of that pointer, and the
+    /// place last said is one of the window as it was. Fault posed: the place last said kept → the
+    /// press acts on what was there before.
+    #[test]
+    fn a_press_after_the_window_moved_acts_where_the_pointer_is_now() {
+        let (mut driven, _, told) = with_headers();
+        let window = Driven::native(1);
+        let mut host = RunningHost {
+            core: &mut driven.core,
+            end: &driven.end,
+        };
+        driven.natives.pointer_px = Some([50.0, 9.0]);
+        host.header_pointer(&mut driven.natives, window, Some([630.0, 9.0]));
+        let _taken = host.header_pressed(&mut driven.natives, window);
+        assert_eq!(told.locked().pointer, Some([630.0, 9.0]), "not asked");
+        let position_px = [40, 40];
+        for moved in [
+            PlatformEvent::Moved {
+                window,
+                position_px,
+            },
+            PlatformEvent::Resized {
+                window,
+                size_px: [900, 700],
+                minimized: None,
+            },
+        ] {
+            host.header_pointer(&mut driven.natives, window, Some([630.0, 9.0]));
+            host.on_event(&moved, Nanos(0));
+            let _taken = host.header_pressed(&mut driven.natives, window);
+            assert_eq!(told.locked().pointer, Some([50.0, 9.0]), "{moved:?}");
+        }
+        // Another window that moves changes nothing; a system that does not say leaves the last word.
+        host.header_pointer(&mut driven.natives, window, Some([630.0, 9.0]));
+        let other = Driven::native(0);
+        host.on_event(
+            &PlatformEvent::Moved {
+                window: other,
+                position_px,
+            },
+            Nanos(0),
+        );
+        let _taken = host.header_pressed(&mut driven.natives, window);
+        assert_eq!(told.locked().pointer, Some([630.0, 9.0]));
+        driven.natives.pointer_px = None;
+        host.on_event(
+            &PlatformEvent::Moved {
+                window,
+                position_px,
+            },
+            Nanos(0),
+        );
+        let _taken = host.header_pressed(&mut driven.natives, window);
+        assert_eq!(told.locked().pointer, Some([630.0, 9.0]));
+    }
+
+    /// The module switched off while a window without a frame is open: the person can still move and
+    /// close it. Fault posed: no frame given back → red; the cursor of an edge kept → the last look.
+    #[test]
+    fn a_window_takes_the_frame_of_the_system_back_when_its_buttons_go() {
+        let (mut driven, own, told) = with_headers();
+        let window = Driven::native(1);
+        let frames = |driven: &Driven| {
+            ops_of(driven, |op| match op {
+                NativeOp::Changed(id, WindowChange::Decorations(on)) => Some((*id, *on)),
+                _ => None,
+            })
+        };
+        told.locked().draws = true;
+        told.locked().cursor = Some(CursorIcon::EwResize);
+        RunningHost {
+            core: &mut driven.core,
+            end: &driven.end,
+        }
+        .header_pointer(&mut driven.natives, window, Some([1.0, 90.0]));
+        told.locked().ends = true;
+        driven.turn();
+        assert_eq!(frames(&driven), [(window, true)], "its header ours alone");
+        let text = WindowChange::CursorIcon(CursorIcon::Text);
+        assert!(driven.client.request_changes(own, &[text]).is_ok());
+        driven.turn();
+        let icons = ops_of(&driven, |op| match op {
+            NativeOp::Changed(_, WindowChange::CursorIcon(icon)) => Some(*icon),
+            _ => None,
+        });
+        assert_eq!(
+            icons,
+            [CursorIcon::EwResize, CursorIcon::Default, CursorIcon::Text]
+        );
+        // The module on again: its line draws the buttons again.
+        told.locked().ends = false;
+        let line = Arc::clone(&told);
+        let served = driven
+            .client
+            .serve_headers(Box::new(move || Box::new(TellingLine(line))));
+        assert!(served.is_ok());
+        driven.turn();
+        assert_eq!(frames(&driven), [(window, true), (window, false)]);
     }
 
     #[test]

@@ -59,25 +59,40 @@ pub(super) fn menu_on_release(event_loop: &ActiveEventLoop) -> bool {
 ///
 /// `window.menu_unavailable`: the manager has none; `window.system_refused`.
 pub(super) fn window_menu(window: &Window, at_px: [f64; PAIR_PARTS]) -> Result<(), WindowError> {
-    let handle = window
-        .window_handle()
-        .map_err(|error| system_refused(&error))?;
-    let id = match handle.as_raw() {
-        RawWindowHandle::Xlib(xlib) => u32::try_from(xlib.window).ok(),
-        RawWindowHandle::Xcb(xcb) => Some(xcb.window.get()),
-        _ => {
-            // The compositor opens it at the last press; one without a menu ignores the request, and
-            // says so to winit alone.
-            window.show_window_menu(PhysicalPosition::new(at_px[0], at_px[1]));
-            return Ok(());
-        }
+    let Some(id) = x11_window(window) else {
+        // The compositor opens it at the last press; one without a menu ignores the request, and says
+        // so to winit alone.
+        window.show_window_menu(PhysicalPosition::new(at_px[0], at_px[1]));
+        return Ok(());
     };
-    let id = id.ok_or_else(|| system_refused(&"the window has no number of X11"))?;
     if x11_menu(id).map_err(|error| system_refused(&error))? {
         Ok(())
     } else {
         Err(no_window_menu("the manager of the windows has none"))
     }
+}
+
+/// The number of `window` under X11; none under Wayland.
+fn x11_window(window: &Window) -> Option<u32> {
+    match window.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Xlib(xlib) => u32::try_from(xlib.window).ok(),
+        RawWindowHandle::Xcb(xcb) => Some(xcb.window.get()),
+        _ => None,
+    }
+}
+
+/// Where the pointer is in `window` now. X11 says nothing of a pointer that rests while its window
+/// moves or changes its size, and winit has no call that asks it; a compositor of Wayland says it.
+pub(super) fn pointer_px(window: &Window) -> Option<[f64; PAIR_PARTS]> {
+    x11_pointer(x11_window(window)?).ok()
+}
+
+/// Asks the server where the pointer is in the window `window`, by a connection of its own, closed
+/// after.
+fn x11_pointer(window: u32) -> Result<[f64; PAIR_PARTS], Box<dyn core::error::Error>> {
+    let (x11, _) = x11rb::connect(None)?;
+    let place = x11.query_pointer(window)?.reply()?;
+    Ok([place.win_x, place.win_y].map(f64::from))
 }
 
 /// Asks the menu of the window `window` where the pointer is, by a connection of its own, closed

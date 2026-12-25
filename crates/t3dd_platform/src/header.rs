@@ -222,6 +222,15 @@ pub trait HeaderWindow {
     fn focused(&self) -> bool {
         true
     }
+    /// Whether the person can resize it.
+    fn resizable(&self) -> bool {
+        true
+    }
+    /// Where the pointer is in it now, in pixels from its top-left corner, asked of the system at this
+    /// call; `None` where the system does not say, whose moves of the pointer are then the last word.
+    fn pointer_px(&self) -> Option<[f64; PAIR_PARTS]> {
+        None
+    }
 }
 
 /// The windows whose header is ours, lent to a line at a batch of requests.
@@ -300,6 +309,11 @@ pub trait HeaderLine {
         at_px: Option<[f64; PAIR_PARTS]>,
         window: &dyn HeaderWindow,
     );
+    /// Whether the interface draws the buttons of the windows it serves: they have no frame of the
+    /// system, which they take back once the line ends.
+    fn draws_buttons(&self) -> bool {
+        false
+    }
     /// The main button went down where the pointer was last said.
     fn pressed(&mut self, id: WindowId, window: &dyn HeaderWindow) -> HeaderPress;
     /// The main button came up, whose press the header took, where the pointer was last said.

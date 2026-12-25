@@ -77,3 +77,8 @@ pub(super) fn window_menu(_window: &Window, _at_px: [f64; PAIR_PARTS]) -> Result
 pub(super) fn under_own_header(attributes: WindowAttributes) -> WindowAttributes {
     attributes.with_decorations(false)
 }
+
+/// Not asked here: the pointer that rests is said again.
+pub(super) fn pointer_px(_window: &Window) -> Option<[f64; PAIR_PARTS]> {
+    None
+}

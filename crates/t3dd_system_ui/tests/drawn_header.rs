@@ -31,13 +31,13 @@ mod x11 {
     use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
     use t3dd_base::{HostKind, HostSet};
     use t3dd_math::{PAIR_PARTS, Rect};
-    use t3dd_module::PresentModule;
+    use t3dd_module::{PresentModule, Switch, SwitchSense};
     use t3dd_platform::test_support::outcome::Ran;
     use t3dd_platform::test_support::{WINDOW_LOOP_NOT_ASKED, window_loop_tests_asked};
     use t3dd_platform::winit_backend::WinitBackend;
     use t3dd_platform::{
-        HeaderSide, SystemButtonsRow, WindowButton, WindowClient, WindowHeader, WindowId,
-        WindowPart, WindowPartZone,
+        HeaderSide, SystemButtonsRow, WindowButton, WindowChange, WindowClient, WindowHeader,
+        WindowId, WindowPart, WindowPartZone,
     };
     use t3dd_system_ui::{DrawnButtons, SystemUi, system_ui};
     use x11rb::connection::Connection as _;
@@ -175,7 +175,8 @@ mod x11 {
         }
 
         /// Puts the pointer over `button`, aimed again at each look: a size the manager gave may not
-        /// have come to the module yet.
+        /// have come to the module yet. One pixel aside every other time: a pointer already there makes
+        /// no event.
         fn goes_over(
             &self,
             ui: &SystemUi,
@@ -183,8 +184,11 @@ mod x11 {
             button: WindowButton,
             what: &str,
         ) -> Done<()> {
+            let mut aside = 0.0;
             let came = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
-                let there = middle(ui, window, button).and_then(|at| self.moves(at));
+                aside = 1.0 - aside;
+                let there =
+                    middle(ui, window, button).and_then(|[x, y]| self.moves([x + aside, y]));
                 std::thread::sleep(TEST_PAUSE);
                 there.is_ok()
                     && ui
@@ -235,6 +239,13 @@ mod x11 {
             }
             std::thread::sleep(core::time::Duration::from_millis(100));
             self.button(MAIN_BUTTON, false)
+        }
+
+        /// How thick the frame of the system is around the window: left, right, top, bottom.
+        fn system_frame(&self) -> Done<Option<Vec<u32>>> {
+            let name = b"_NET_FRAME_EXTENTS";
+            let name = self.x11.intern_atom(false, name)?.reply()?.atom;
+            Ok(words(&self.x11, self.window, name))
         }
 
         /// The windows shown on the screen: a menu is one more.
@@ -418,6 +429,29 @@ mod x11 {
             |frame| frame.is_some_and(|(_, size)| size[0] > small[0] && size[1] > small[1]),
         )?;
 
+        // Put by the program under a pointer that rests on the content: the press is on the header
+        // that came there, which the system did not say.
+        hand.rests_at(&ui, window, [head[0], 100.0 * scale])?;
+        let (at, size) = hand.frame()?;
+        let down = (100.0 * scale - head[1]).round() as i16;
+        let under = [at[0], at[1] + down];
+        let place = WindowChange::Position(under.map(i32::from));
+        once_free(|| client.request_changes(window, core::slice::from_ref(&place)))?;
+        waits(
+            "put under the pointer",
+            || {
+                let said = client.window(window).map(|view| view.position_px).ok();
+                (hand.frame().ok(), said)
+            },
+            |seen| *seen == (Some((under, size)), Some(under.map(i32::from))),
+        )?;
+        hand.drags(head)?;
+        waits(
+            "moved from under a pointer that rested",
+            || hand.frame().ok(),
+            |frame| *frame == Some((under.map(|part| part + DRAG_PX), size)),
+        )?;
+
         // The menu of the window, or its refusal said.
         let has_menu = hand.manager_has_menu()?;
         let before = hand.shown()?;
@@ -462,6 +496,32 @@ mod x11 {
             "{}",
             hosted.call("system_ui.buttons.get", &args(window, ""))
         );
+
+        // The module off: the window has the frame of the system, by which the person closes it.
+        let off = Switch {
+            sense: SwitchSense::Off { cascade: false },
+            admin: true,
+            invocation: 0,
+        };
+        let board = hosted.host.board();
+        let _asked = board
+            .request(t3dd_system_ui::MODULE_NAME.0, off)
+            .map_err(|error| error.to_string())?;
+        hosted.serves_until("the module stops", |hosted| {
+            system_ui(&hosted.world).is_none()
+        });
+        waits(
+            "the frame of the system",
+            || hand.system_frame().ok().flatten(),
+            |frame| {
+                frame
+                    .as_ref()
+                    .is_some_and(|sides| sides.get(2).is_some_and(|top| *top > 0))
+            },
+        )?;
+        if ui.buttons(window).drawn.is_some() {
+            return Err("two rows of buttons: ours and the system's".into());
+        }
         Ok(())
     }
 

@@ -94,3 +94,8 @@ pub(super) fn menu_on_release(_event_loop: &ActiveEventLoop) -> bool {
 pub(super) fn window_menu(_window: &Window, _at_px: [f64; PAIR_PARTS]) -> Result<(), WindowError> {
     Err(no_window_menu("this system has none"))
 }
+
+/// Not asked here: AppKit says the place of the pointer with each press.
+pub(super) fn pointer_px(_window: &Window) -> Option<[f64; PAIR_PARTS]> {
+    None
+}
