@@ -9,9 +9,9 @@ use windows::Win32::Graphics::Dwm::{
     DwmGetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HGDIOBJ, ReleaseDC, SRCCOPY,
-    SelectObject,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CLR_INVALID, CreateCompatibleBitmap,
+    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetPixel,
+    HGDIOBJ, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::MARGINS;
@@ -203,6 +203,27 @@ impl Window {
             bottom: bounds.bottom,
         };
         (area.left < area.right && area.top < area.bottom).then_some(area)
+    }
+
+    /// The colour the screen shows in the middle of the window, as the system packs it.
+    pub fn middle(&self) -> Result<u32, ProbeError> {
+        let mut place = RECT::default();
+        // SAFETY: the window is open and `place` lives through the call.
+        unsafe { GetWindowRect(self.handle, &raw mut place) }.map_err(failed("GetWindowRect"))?;
+        let (x, y) = (
+            i32::midpoint(place.left, place.right),
+            i32::midpoint(place.top, place.bottom),
+        );
+        // SAFETY: no window asks for the whole screen; the context goes back below.
+        let screen = unsafe { GetDC(None) };
+        // SAFETY: the context is held; a point outside it answers `CLR_INVALID`.
+        let color = unsafe { GetPixel(screen, x, y) };
+        // SAFETY: the context came from `GetDC` with no window.
+        unsafe { ReleaseDC(None, screen) };
+        if color.0 == CLR_INVALID {
+            return Err(refused("GetPixel"));
+        }
+        Ok(color.0)
     }
 
     /// The pixels of the screen under the window.

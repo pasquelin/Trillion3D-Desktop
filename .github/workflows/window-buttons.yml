@@ -58,12 +58,13 @@ jobs:
             --target-dir target/bench/prep-boutons-windows -- --trial --output target/trial.json
           jq '.result | {machine, pictures, against_frameless}' target/trial.json
           jq -r '
-            "| Form | Size | Pace | Delay ms (median) | IQR | p95 | Waiting | Read / presented | Modes | Refused |",
-            "|---|---|---|---:|---:|---:|---:|---|---|---|",
+            "| Form | Size | Pace | Delay ms (median) | IQR | p95 | Seen ms (median) | IQR | p95 | Waiting | Read / presented | Modes | Refused |",
+            "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---|",
             (.result.cases[] | [.form, .size, .pace, .delay_ms.median, .delay_ms.iqr, .delay_ms.p95,
+              .seen_ms.median, .seen_ms.iqr, .seen_ms.p95,
               .images_waiting.median, "\(.images_read) / \(.images_presented)",
               (.modes | to_entries | map(select(.value > 0) | "\(.key) \(.value)") | join(", ")),
-              (.refusals[0] // "")]
+              (.refusals[0] // .unread // "")]
               | map(tostring) | "| " + join(" | ") + " |")
           ' target/trial.json | tee -a "$GITHUB_STEP_SUMMARY"
       # One run for each form and size, so that each file of PresentMon holds one of them; the
@@ -77,20 +78,14 @@ jobs:
           curl --fail --silent --show-error --location --retry 3 --output "$tool" \
             "https://github.com/GameTechDev/PresentMon/releases/download/v$PRESENTMON_VERSION/PresentMon-$PRESENTMON_VERSION-x64.exe"
           echo "$PRESENTMON_SHA256 *$tool" | sha256sum --check
-          for form in frameless system-buttons drawn-buttons opaque-visual; do
-            for size in window screen; do
-              name="$form-$size"
-              "$tool" --process_name prep-boutons-windows.exe --stop_existing_session \
-                --terminate_on_proc_exit --no_console_stats \
-                --output_file "target/presentmon/$name.csv" > "target/presentmon/$name.log" 2>&1 &
-              sleep 3
-              env -u HOME T3DD_PREP_BOUTONS_WINDOWS_FORMS="$form" \
-                T3DD_PREP_BOUTONS_WINDOWS_SIZES="$size" \
-                "$PROGRAM" --trial --output "target/presentmon/$name.json"
-              timeout 60 tail --pid=$! -f /dev/null || echo "PresentMon still runs: $name"
-            done
-          done
-          head -n 3 target/presentmon/*.csv
+          "$tool" --stop_existing_session --timed 30 --terminate_after_timed --no_console_stats \
+            --output_file target/presentmon/all.csv > target/presentmon/all.log 2>&1 &
+          sleep 3
+          env -u HOME T3DD_PREP_BOUTONS_WINDOWS_PACES=refresh \
+            T3DD_PREP_BOUTONS_WINDOWS_SIZES=window \
+            "$PROGRAM" --trial --output target/presentmon/all.json
+          timeout 40 tail --pid=$! -f /dev/null || echo "PresentMon still runs"
+          cut -d, -f1,3,4,5,6,7 target/presentmon/all.csv | sort | uniq -c | sort -rn | head -n 20
       - uses: actions/upload-artifact@v7
         if: always()
         with:

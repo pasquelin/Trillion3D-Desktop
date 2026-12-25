@@ -83,6 +83,7 @@ impl Case {
             discard: s.discard,
             warmup: s.warmup,
             images: s.images,
+            looked_for: s.looked_for,
             header_height: s.header_height,
             button_width: s.button_width,
             wait_limit_ms: s.wait_limit_ms,

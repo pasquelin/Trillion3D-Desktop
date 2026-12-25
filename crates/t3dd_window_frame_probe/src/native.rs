@@ -7,6 +7,9 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
+/// Fixed (math): the milliseconds in one second.
+const MS_PER_SECOND: i64 = 1000;
+
 /// Opens the window of `request`, presents its images, closes the window.
 pub fn run(request: &Request) -> Result<Run, ProbeError> {
     let window = Window::open(request, request.surface != Surface::Window)?;
@@ -44,6 +47,19 @@ pub fn run(request: &Request) -> Result<Run, ProbeError> {
         unsafe { DwmFlush() }.map_err(failed("DwmFlush"))?;
         note(device.shown(), &mut presented, refresh_ticks);
     }
+    let unread = presented
+        .iter()
+        .all(|(_, image)| image.shown.is_none())
+        .then(|| device.unread());
+    let mut seen = Vec::new();
+    for number in total..total.saturating_add(request.looked_for) {
+        seen.push(look_for(
+            &window,
+            &mut device,
+            number,
+            request.wait_limit_ms,
+        )?);
+    }
     let picture = request.picture.then(|| window.picture()).transpose()?;
     drop(device);
     drop(window);
@@ -54,10 +70,43 @@ pub fn run(request: &Request) -> Result<Run, ProbeError> {
             .skip(request.warmup as usize)
             .map(|(_, image)| image)
             .collect(),
+        seen,
+        unread,
         ticks_per_second: ticks_per_second()?,
         refresh_ticks,
         picture,
     })
+}
+
+/// Presents image `number` once the image before is on the screen, then reads the screen until its
+/// middle changes; the ticks it took. Every image starts just after the screen changed, so two forms
+/// are read at the same point of a refresh.
+fn look_for(
+    window: &Window,
+    device: &mut Device,
+    number: u32,
+    limit_ms: u32,
+) -> Result<i64, ProbeError> {
+    device.wait()?;
+    window.pump();
+    let buffer = device.draw(number)?;
+    let before = window.middle()?;
+    let limit = ticks_per_second()?.saturating_mul(i64::from(limit_ms)) / MS_PER_SECOND;
+    let presented = clock()?;
+    device.present(buffer)?;
+    loop {
+        let changed = window.middle()? != before;
+        let took = clock()? - presented;
+        if changed {
+            return Ok(took);
+        }
+        if took > limit {
+            return Err(ProbeError {
+                step: "the look at the screen",
+                message: format!("image {number} not seen after {limit_ms} ms"),
+            });
+        }
+    }
 }
 
 /// Writes what the system said of the last image shown on that image, the first time.

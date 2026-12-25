@@ -24,12 +24,18 @@ pub struct Record {
     waiting: Vec<f64>,
     /// The median delay of each round, in milliseconds.
     round_medians: Vec<f64>,
+    /// The delays until the image was read on the screen itself, in milliseconds.
+    seen: Vec<f64>,
+    /// Their median in each round, in milliseconds.
+    seen_medians: Vec<f64>,
     /// The images presented.
     presented: usize,
     /// The images shown of each mode, in the order of [`MODES`].
     modes: [usize; MODES.len()],
     /// The refresh the compositor says, in milliseconds.
     refresh_ms: Option<f64>,
+    /// What the system answers when it says of no image that it was shown.
+    unread: Option<String>,
     /// The runs that stopped, each with what the system said.
     pub refusals: Vec<String>,
 }
@@ -97,11 +103,12 @@ impl Record {
             self.round_medians.push(median_iqr(&sorted(&delays)).0);
         }
         self.delays.extend(delays);
-    }
-
-    /// The median of the medians of the rounds, and their interquartile range.
-    fn rounds(&self) -> (f64, f64) {
-        median_iqr(&sorted(&self.round_medians))
+        let seen: Vec<f64> = run.seen.iter().map(|ticks| ms(*ticks as f64)).collect();
+        if !seen.is_empty() {
+            self.seen_medians.push(median_iqr(&sorted(&seen)).0);
+        }
+        self.seen.extend(seen);
+        self.unread.clone_from(&run.unread);
     }
 
     /// The case as the result writes it.
@@ -120,24 +127,33 @@ impl Record {
             "images_read": self.delays.len(),
             "delay_ms": spread(&self.delays),
             "delay_ms_of_rounds": self.round_medians,
+            "seen_ms": spread(&self.seen),
+            "seen_ms_of_rounds": self.seen_medians,
             "images_waiting": spread(&self.waiting),
             "refreshes_between_images": spread(&self.steps),
             "modes": modes,
+            "unread": self.unread,
             "refusals": self.refusals,
         })
     }
 
     /// This case against `reference`, the same pace and size without the frame.
     pub fn against(&self, case: &Case, reference: &Record) -> Value {
-        let (own, theirs) = (self.rounds(), reference.rounds());
-        let more_ms = own.0 - theirs.0;
+        let gap = |own: &[f64], theirs: &[f64]| {
+            let (own, theirs) = (median_iqr(&sorted(own)), median_iqr(&sorted(theirs)));
+            let more_ms = own.0 - theirs.0;
+            json!({
+                "more_ms": more_ms,
+                "more_refreshes": self.refresh_ms.map(|refresh| more_ms / refresh),
+                "verdict": noise_gap(own, theirs, None).words("less delay", "more delay"),
+            })
+        };
         json!({
             "form": case.form.name,
             "size": case.size,
             "pace": case.pace,
-            "more_delay_ms": more_ms,
-            "more_delay_refreshes": self.refresh_ms.map(|refresh| more_ms / refresh),
-            "verdict": noise_gap(own, theirs, None).words("less delay", "more delay"),
+            "delay": gap(&self.round_medians, &reference.round_medians),
+            "seen": gap(&self.seen_medians, &reference.seen_medians),
         })
     }
 }
@@ -195,6 +211,8 @@ mod tests {
                     mode: Some(Mode::Composed),
                 })
                 .collect(),
+            seen: vec![late; 3],
+            unread: None,
             ticks_per_second: TICKS_PER_SECOND,
             refresh_ticks: REFRESH_TICKS,
             picture: None,
@@ -233,9 +251,11 @@ mod tests {
             late.add(&run(25_000));
         }
         let gap = late.against(&case(), &reference);
-        assert_eq!(gap["more_delay_ms"], 10.0);
-        assert_eq!(gap["more_delay_refreshes"], 1.0);
-        assert_eq!(gap["verdict"], "more delay");
+        for read in ["delay", "seen"] {
+            assert_eq!(gap[read]["more_ms"], 10.0);
+            assert_eq!(gap[read]["more_refreshes"], 1.0);
+            assert_eq!(gap[read]["verdict"], "more delay");
+        }
     }
 
     /// A case the system refused has no delay, and its comparison says it was not measured.
@@ -244,7 +264,7 @@ mod tests {
         let mut reference = Record::default();
         reference.add(&run(15_000));
         let gap = Record::default().against(&case(), &reference);
-        assert_eq!(gap["verdict"], "not measured");
+        assert_eq!(gap["delay"]["verdict"], "not measured");
     }
 
     /// The colours are those of the area alone.

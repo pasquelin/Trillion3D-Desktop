@@ -343,6 +343,16 @@ impl Device {
         })
     }
 
+    /// Why the system says of no image that it was shown.
+    pub fn unread(&self) -> String {
+        let mut read = DXGI_FRAME_STATISTICS::default();
+        // SAFETY: the swap chain is held and `read` lives through the call.
+        match unsafe { self.swap_chain.GetFrameStatistics(&raw mut read) } {
+            Ok(()) => format!("GetFrameStatistics gives no known image: {read:?}"),
+            Err(error) => format!("GetFrameStatistics: {error}"),
+        }
+    }
+
     /// How the system says it shows the images; none where the swap chain does not say it.
     fn mode(&self) -> Option<Mode> {
         let mut read = DXGI_FRAME_STATISTICS_MEDIA::default();

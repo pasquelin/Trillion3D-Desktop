@@ -65,6 +65,8 @@ pub struct Request {
     pub warmup: u32,
     /// The images presented and kept.
     pub images: u32,
+    /// The images presented after those, one at a time, each looked for on the screen itself.
+    pub looked_for: u32,
     /// The height of the header, in pixels.
     pub header_height: u32,
     /// The width of one drawn button, in pixels.
@@ -154,6 +156,10 @@ pub struct Run {
     pub facts: Facts,
     /// The images kept, in the order presented.
     pub images: Vec<Image>,
+    /// The ticks from the present of an image looked for to its first pixel read on the screen.
+    pub seen: Vec<i64>,
+    /// What the system answers when it says of no image that it was shown.
+    pub unread: Option<String>,
     /// The ticks of the clock in one second.
     pub ticks_per_second: i64,
     /// The ticks between two refreshes the compositor says.

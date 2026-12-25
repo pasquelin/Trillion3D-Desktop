@@ -17,6 +17,8 @@ const ROUNDS_VAR: &str = "T3DD_PREP_BOUTONS_WINDOWS_ROUNDS";
 const IMAGES_VAR: &str = "T3DD_PREP_BOUTONS_WINDOWS_IMAGES";
 /// The images presented first and left out.
 const WARMUP_VAR: &str = "T3DD_PREP_BOUTONS_WINDOWS_WARMUP_IMAGES";
+/// The images looked for on the screen itself after those.
+const LOOKED_FOR_VAR: &str = "T3DD_PREP_BOUTONS_WINDOWS_LOOKED_FOR_IMAGES";
 /// The images of the swap chain.
 const BUFFERS_VAR: &str = "T3DD_PREP_BOUTONS_WINDOWS_BUFFERS";
 /// The images the system may hold.
@@ -46,6 +48,8 @@ const DEFAULT_IMAGES: u64 = 240;
 /// Setting default (prep_boutons_windows.warmup_images): one second at 60 images per second, the
 /// time the system takes to choose how it shows a new window.
 const DEFAULT_WARMUP: u64 = 60;
+/// Setting default (prep_boutons_windows.looked_for_images): one second at 60 images per second.
+const DEFAULT_LOOKED_FOR: u64 = 60;
 /// Setting default (prep_boutons_windows.buffers): the least a flip swap chain takes.
 const DEFAULT_BUFFERS: u64 = 2;
 /// Setting default (prep_boutons_windows.frame_latency): one image, the lowest delay.
@@ -81,6 +85,8 @@ pub struct Settings {
     pub images: u32,
     /// The images left out first.
     pub warmup: u32,
+    /// The images looked for on the screen itself.
+    pub looked_for: u32,
     /// The images of the swap chain.
     pub buffers: u32,
     /// The images the system may hold.
@@ -111,6 +117,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         rounds: mode_setting(ROUNDS_VAR, trial, DEFAULT_ROUNDS, DEFAULT_TRIAL_ROUNDS, 1)?,
         images: length(IMAGES_VAR, DEFAULT_IMAGES, 1)?,
         warmup: length(WARMUP_VAR, DEFAULT_WARMUP, 0)?,
+        looked_for: length(LOOKED_FOR_VAR, DEFAULT_LOOKED_FOR, 0)?,
         buffers: length(BUFFERS_VAR, DEFAULT_BUFFERS, DEFAULT_BUFFERS)?,
         frame_latency: length(LATENCY_VAR, DEFAULT_LATENCY, 1)?,
         discard: length(DISCARD_VAR, DEFAULT_DISCARD, 0)? != 0,
@@ -143,6 +150,7 @@ impl Settings {
             "rounds": self.rounds,
             "images": self.images,
             "warmup_images": self.warmup,
+            "looked_for_images": self.looked_for,
             "buffers": self.buffers,
             "frame_latency": self.frame_latency,
             "discard": self.discard,
