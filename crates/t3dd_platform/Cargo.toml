@@ -85,6 +85,12 @@ arc-swap = { workspace = true }
 [target.'cfg(not(any(target_os = "tvos", target_os = "visionos")))'.dependencies]
 winit = { workspace = true }
 
+# The menu of a window under X11, which winit does not ask of the manager of the windows
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md): the
+# client of X11 winit pulls in already, on the same targets.
+[target.'cfg(all(unix, not(any(target_vendor = "apple", target_os = "android", target_os = "emscripten", target_os = "redox"))))'.dependencies]
+x11rb = { workspace = true }
+
 # For the tests only: the waits of a test (t3dd_base); a scheduler on a machine given rather than
 # read (t3dd_tasks, t3dd_topology); the host of the modules and its registry of commands, as the
 # facade builds them (t3dd_module, t3dd_command); the world of the state of the module (t3dd_ecs);

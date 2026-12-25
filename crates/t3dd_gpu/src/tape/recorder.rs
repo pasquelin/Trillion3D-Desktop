@@ -337,6 +337,8 @@ pub struct PassRecorder<'d> {
     /// Whether a range of timing was begun.
     timed: bool,
     names_upload_ring: bool,
+    /// What its pushed data take of the upload ring at the encoding, each block on the step of a slice.
+    pushed_bytes: u32,
     /// The sorts its commands serve, and the sorts of the cuts no command of their sort follows
     /// yet (§3.9, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1 (a)).
     serves: PassKinds,
@@ -429,6 +431,7 @@ impl<'d> PassRecorder<'d> {
             writes_readback: false,
             timed: false,
             names_upload_ring: false,
+            pushed_bytes: 0,
             serves: PassKinds::NONE,
             owes: PassKinds::NONE,
             cuts_inside: RenderCuts::opened(false, false),
@@ -650,6 +653,10 @@ impl<'d> PassRecorder<'d> {
             });
         }
         let length = t3dd_base::saturated_u32(bytes.len());
+        let taken = u64::from(length).next_multiple_of(self.device.upload_align().max(1));
+        self.pushed_bytes = self
+            .pushed_bytes
+            .saturating_add(t3dd_base::saturated_u32_of(taken));
         self.command(Opcode::PushData, 1 + words, |sink| {
             sink.word(length);
             pushed_words(bytes, |word| sink.word(word));
@@ -1197,6 +1204,7 @@ impl<'d> PassRecorder<'d> {
                 changes: self.changes,
                 exit_at: self.exit_at,
             },
+            pushed_bytes: self.pushed_bytes,
             owns_chunks: true,
             encoded: AtomicBool::new(false),
         })
@@ -1335,6 +1343,9 @@ pub(crate) struct TapeShape {
 pub struct CommandTape {
     pool: Arc<ChunkPool>,
     shape: TapeShape,
+    /// What its pushed data take of the upload ring at the encoding: zero for the tape the service
+    /// point reads a part through, which no image encodes.
+    pushed_bytes: u32,
     /// Whether its drop gives its chunks back: false for a kept tape whose part holds them, and
     /// for the tape the service point reads a part through.
     owns_chunks: bool,
@@ -1350,6 +1361,7 @@ impl CommandTape {
         Self {
             pool,
             shape,
+            pushed_bytes: 0,
             owns_chunks: false,
             encoded: AtomicBool::new(false),
         }
@@ -1408,6 +1420,12 @@ impl CommandTape {
     /// Its words: the cost of its encoding, cuts and pushed data included.
     pub fn words(&self) -> u64 {
         self.shape.words
+    }
+
+    /// The most bytes its pushed data take, at each encoding, of the region of the upload ring of its
+    /// image: what the image must still have there (`GpuDevice::upload_room`).
+    pub fn pushed_bytes(&self) -> u64 {
+        u64::from(self.pushed_bytes)
     }
 
     /// Its commands.

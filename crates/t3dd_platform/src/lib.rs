@@ -26,6 +26,7 @@ pub(crate) mod commands;
 pub mod conformance;
 pub mod cursor;
 pub mod display;
+pub mod drawn_buttons;
 pub mod event_line;
 pub(crate) mod facts;
 pub mod full_screen_exit;
@@ -63,6 +64,10 @@ pub use cursor::{CursorIcon, CursorMode};
 pub use display::{
     DisplayInfo, DisplayKey, DisplayListView, DisplayReadOutcome, DisplayReads, DisplaySource,
     DisplayTable, HdrCaps,
+};
+pub use drawn_buttons::{
+    ButtonLayout, DrawnButton, DrawnButtonSize, EdgeBand, HeaderSide, WINDOW_BUTTONS, WindowButton,
+    WindowEdge, edge_at, placed_buttons, side_group,
 };
 pub use event_line::{EventLine, EventLineMaker, EventWindows, WindowFrame};
 pub use full_screen_exit::{GiveBackOnExit, bar_window_to_put_away};
@@ -113,5 +118,8 @@ pub mod codes {
         /// This system puts no menu nor tooltip over a window where it is asked: draw it inside the
         /// window.
         pub CHILD_UNAVAILABLE = "window.child_unavailable";
+        /// This system, or what manages its windows, has no menu of a window to open: its entries are
+        /// the commands of the window (`window.set`).
+        pub MENU_UNAVAILABLE = "window.menu_unavailable";
     }
 }

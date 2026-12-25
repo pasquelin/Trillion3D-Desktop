@@ -13,12 +13,12 @@ mod set {
         Applied, CommandError, ControlCtx, HandlerResult, NoArgs, ObserveCtx, Plan,
     };
     use t3dd_math::Rect;
-    use t3dd_platform::{SystemButtonsRow, WindowId};
+    use t3dd_platform::{DrawnButton, SystemButtonsRow, WindowButton, WindowId};
 
     use crate::codes::{HEADER_NOT_OWN, ROW_INVALID, UNAVAILABLE};
     use crate::module::SystemUiState;
     use crate::notification::NotificationRefusal;
-    use crate::state::{ExitAsked, SystemUi};
+    use crate::state::{DrawnButtons, ExitAsked, SystemUi};
 
     /// Read from `t3dd_base::RAW_HANDLE_TEXT_BYTES`: the longest identifier of a window.
     pub(crate) const WINDOW_MAX_BYTES: u32 =
@@ -75,6 +75,15 @@ mod set {
         /// Why it is not; absent when it is.
         #[reflect(trusted)]
         pub reason: Option<String>,
+        /// Who draws the buttons of a window whose header is `own`: `system`, `interface`, or
+        /// `absent` where no such window is made.
+        #[reflect(trusted)]
+        pub buttons: String,
+        /// The presses of a header the system refused: a move, a resize, the menu of the window.
+        pub header_presses_refused: u64,
+        /// The code of the last one: `window.menu_unavailable` where the system has no such menu.
+        #[reflect(trusted)]
+        pub header_press_refusal: Option<String>,
         /// The way an alert takes: `system`, or `absent` where the interface shows its own dialog.
         #[reflect(trusted)]
         pub alert: String,
@@ -127,6 +136,15 @@ mod set {
         pub full_screen_exits_asked: Vec<ExitEntry>,
     }
 
+    /// Fixed (format): who draws the buttons of a window whose header is ours, in a command.
+    fn buttons_path(ui: &SystemUi) -> &'static str {
+        if ui.draws_buttons() {
+            "interface"
+        } else {
+            path_name(ui.available())
+        }
+    }
+
     /// What the status says of an exit asked.
     fn exit_entry((window, exit): &(WindowId, ExitAsked)) -> ExitEntry {
         ExitEntry {
@@ -145,10 +163,18 @@ mod set {
             let counts = &state.ui.shared.counts;
             let count = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
             let available = state.ui.available();
+            let served = state.ui.header_available();
             let popups = state.ui.popups.state();
             Status {
-                available,
-                reason: (!available).then(|| UNAVAILABLE.as_str().to_owned()),
+                available: served,
+                reason: (!served).then(|| UNAVAILABLE.as_str().to_owned()),
+                buttons: buttons_path(&state.ui).to_owned(),
+                header_presses_refused: count(&counts.presses_refused),
+                header_press_refusal: state
+                    .ui
+                    .shared
+                    .press_refused()
+                    .map(|code| code.as_str().to_owned()),
                 alert: path_name(available).to_owned(),
                 alerts_waiting: state.ui.alerts.waiting(),
                 file_dialog: file_dialog_path(available).to_owned(),
@@ -223,6 +249,40 @@ mod set {
         })
     }
 
+    /// One button the interface draws.
+    #[t3dd_command::command_result]
+    #[reflect(name = "system_ui.drawn_button", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct Drawn {
+        /// `close`, `minimize` or `maximize`.
+        #[reflect(trusted)]
+        pub button: String,
+        /// The end of the header it is on: `left` or `right`.
+        #[reflect(trusted)]
+        pub side: String,
+        /// Its rectangle, in points: left, top, width, height.
+        pub rect_pt: Vec<f64>,
+        /// Whether it is under the pointer.
+        pub hovered: bool,
+        /// Whether it is held down.
+        pub pressed: bool,
+        /// Whether it gives the window back rather than maximising it.
+        pub restores: bool,
+    }
+
+    impl Drawn {
+        fn of(drawn: &DrawnButtons, one: &DrawnButton) -> Self {
+            Self {
+                button: one.button.name().to_owned(),
+                side: one.side.name().to_owned(),
+                rect_pt: numbers(one.rect_pt),
+                hovered: drawn.hovered == Some(one.button),
+                pressed: drawn.pressed == Some(one.button),
+                restores: drawn.restores && one.button == WindowButton::Maximize,
+            }
+        }
+    }
+
     /// What `system_ui.buttons.get` answers.
     #[t3dd_command::command_result]
     #[reflect(name = "system_ui.buttons_result", default)]
@@ -232,7 +292,8 @@ mod set {
         /// where the system puts them, `none`, or `unplaced` when the system refused the row.
         #[reflect(trusted)]
         pub placement: String,
-        /// The rectangle of the three on the row, in points: left, top, width, height.
+        /// The rectangle of the three on the row, in points: left, top, width, height; absent when
+        /// they are on both ends of it.
         pub rect_pt: Option<Vec<f64>>,
         /// The same in pixels.
         pub rect_px: Option<Vec<f64>>,
@@ -245,6 +306,10 @@ mod set {
         pub bar: Option<String>,
         /// Whether close and zoom show their signs, in full screen.
         pub signs_shown: bool,
+        /// The buttons the interface draws, from left to right; none where the system draws them.
+        pub drawn: Vec<Drawn>,
+        /// Whether those buttons are drawn for a window with the focus.
+        pub focused: Option<bool>,
     }
 
     /// The three buttons of the system in a window: where they are, and the row asked.
@@ -271,6 +336,11 @@ mod set {
                 unplaced: said.unplaced,
                 bar: said.bar.map(|bar| bar.name().to_owned()),
                 signs_shown: state.ui.shared.signs(window),
+                drawn: said.drawn.map_or_else(Vec::new, |drawn| {
+                    let buttons = drawn.buttons.iter().flatten();
+                    buttons.map(|one| Drawn::of(&drawn, one)).collect()
+                }),
+                focused: said.drawn.map(|drawn| drawn.focused),
             })
         })?
     }
@@ -374,7 +444,7 @@ mod set {
     #[reflect(name = "system_ui.header_zone", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct Zone {
-        /// `content` or `drag`.
+        /// `content`, `drag` or `window_menu`.
         #[reflect(trusted)]
         pub part: String,
         /// Its rectangle in pixels: left, top, width, height.
@@ -448,7 +518,9 @@ mod set {
         })?
     }
 
-    /// The buttons of the system of a window moved, or the band above its header changed.
+    /// The buttons of a window moved, or the band above its header changed.
+    ///
+    /// Where the interface draws them, the one under the pointer, the one pressed or the focus too.
     ///
     /// Its words: the slot and the generation of the window; `system_ui.buttons.get` says the rest.
     /// The signs shown under the pointer make no event.
