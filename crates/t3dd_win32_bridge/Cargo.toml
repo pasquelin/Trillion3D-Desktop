@@ -20,7 +20,7 @@ test-support = []
 # The frame of a window and its three buttons, which the compositor of Windows draws and answers by
 # calls that are not safe Rust; the handle of the window
 # (docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md,
-# « Frontière non Rust de la part Windows »). Every other system builds an empty crate.
+# « Le dossier de l'`unsafe` »). Every other system builds an empty crate.
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = { workspace = true }
 t3dd_math = { path = "../t3dd_math" }

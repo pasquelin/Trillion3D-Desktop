@@ -96,7 +96,7 @@ Choix du mainteneur (question 19) : « Les nôtres (Recommandé) ». Nous dessin
 
 | Morceau | Où | Qui l'emploie |
 |---------|----|---------------|
-| Contrats : zones, appuis, moments | `t3dd_platform/src/header.rs` | macOS, Linux |
+| Contrats : zones, appuis, moments | `t3dd_platform/src/header.rs` | macOS, Linux, Windows |
 | Plan pur : boutons, places, bords | `t3dd_platform/src/drawn_buttons.rs` | Linux ; Windows, quand l'interface dessine |
 | Ligne des boutons dessinés, sans appel au système | `t3dd_system_ui/src/drawn/line.rs` | Linux ; Windows |
 | Dessin d'un bouton | `WindowButton::draw` de `t3dd_controls` | toute interface qui dessine l'en-tête |
@@ -124,7 +124,7 @@ Choix du mainteneur (question 19) : « Les nôtres (Recommandé) ». Nous dessin
 
 ### Les réglages, la commande et les champs neufs
 
-Les dix réglages ont la portée utilisateur, sauf `system_ui.header.desktop_answer_ms`, global. Seule l'interface qui dessine les boutons les emploie, aujourd'hui sous Linux.
+Les dix réglages ont la portée utilisateur, sauf `system_ui.header.desktop_answer_ms`, global. Seule l'interface qui dessine les boutons les emploie : sous Linux, et sous Windows quand les nôtres servent.
 
 | Réglage | Type | Défaut | Bornes ou choix | Prise d'effet |
 |---------|------|--------|-----------------|---------------|
@@ -213,9 +213,11 @@ Un autre défaut se voit seulement avec un vrai gestionnaire. `openbox` prend le
 
 Le menu d'ancrage du système s'ouvre au survol d'« agrandir ». Sous Vulkan, les nôtres servent.
 
-**Le retard mesuré** est de 0,01 ms en fenêtre et de 0,04 ms en plein écran, avec un bruit de 0,98 ms. Le passage GitHub 51714959362 l'a mesuré, sur une machine sans vraie carte graphique. Le banc est sur la branche `lot/boutons-windows-mesure-retard`.
+**Le retard mesuré** est de 0,01 ms en fenêtre et de 0,04 ms en plein écran, avec un bruit de 0,98 ms. Le passage GitHub 51714959362 l'a mesuré, sur une machine sans vraie carte graphique. Le banc est sur la branche `lot/boutons-windows-mesure-retard`, mesurée au commit `ff940d6c9`.
 
-**Mesure due** : la même, sur un vrai PC. Si elle montre un retard, le défaut du réglage change.
+**Limite de ce chiffre** : il vaut seulement quand Windows assemble lui-même les fenêtres. Sur un vrai PC, une fenêtre opaque peut s'afficher sans cet assemblage. Les boutons de Windows l'empêcheraient : le calcul du banc donne alors une perte possible d'une image environ. Ce cas n'est pas mesuré.
+
+**Mesure due** : la même, sur un vrai PC, affichage direct compris. Si elle montre un retard, le défaut du réglage change.
 
 ### Qui dessine les boutons
 
@@ -298,6 +300,9 @@ Les essais nommés en 14.3 `window_header_drags_and_keeps_system_buttons`, `snap
 
 ### Ce qui n'est pas tenu sous Windows
 
+- **Les signes et les tailles que Windows publie** pour nos boutons (14.3, voie B). Les nôtres sont aujourd'hui ceux de Linux, en plein écran aussi. La promesse reste due.
+- **Les bords inactifs pendant qu'une surgissante est ouverte** (14.3). Le module n'ouvre aucune surgissante sous Windows.
+- **Alt+Espace** (14.3) : l'aide le nomme, aucun essai ne le prouve. L'essai ouvre le menu à la souris seulement.
 - **Une image transparente.** Aucun afficheur du moteur ne la donne : `t3dd_gpu_d3d12` est vide. Aujourd'hui, l'interface dessine donc les boutons de toute fenêtre qui montre une image.
 - **Le menu d'ancrage vu par une personne.** L'essai prouve la réponse donnée à Windows, pas le menu.
 - **Le temps du double-clic et le choix clair ou sombre de Windows.** Le module ne les lit pas.
@@ -326,7 +331,7 @@ Les essais nommés en 14.3 `window_header_drags_and_keeps_system_buttons`, `snap
 
 ## Attend
 
-- Question 12, répondue le 2026-12-24 : « Ceux de Windows (Recommandé) ». Windows dessine ses vrais boutons dans notre en-tête. Mesure le retard sur une machine Windows avant de coder ; s'il est réel, reviens au mainteneur avec le chiffre. Avec Vulkan, nous dessinons les boutons.
+- Question 12, répondue le 2026-12-24 : « Ceux de Windows (Recommandé) ». Windows dessine ses vrais boutons dans notre en-tête. Avec Vulkan, nous dessinons les boutons. La mesure demandée avant le code est remplacée par le choix du 2026-12-25 : écrire, avec un réglage. La mesure sur un vrai PC reste due.
 - Question 19, répondue le 2026-12-24 : « Les nôtres (Recommandé) ». Sous Linux, nous dessinons les boutons, à l'ordre et à la place que règle le bureau.
 
 ## Rapport
@@ -360,6 +365,16 @@ La relecture porte sur la tête `3e39549aa`.
 | Passage GitHub 51755880883 | tâche Windows verte ; le passage entier dit « annulé », car sa tâche macOS l'a été |
 | Fautes posées | 17 vues rouges, dont 11 dans une vraie fenêtre (voir « L'essai en vraie fenêtre ») |
 
+### La relecture de la part Windows
+
+La relecture complète a pris deux tours. Elle porte sur le code de la tête `08447889f`.
+
+| Contrôle | Résultat |
+|----------|----------|
+| Passages GitHub 51797338452 et 51797338053, avant la réunion de `develop` | verts sur les trois systèmes, vraies fenêtres X11 et Windows comprises |
+| Passage GitHub 51801586547, sur la tête | vraie fenêtre Windows verte ; un seul essai rouge, étranger au lot (#393) |
+| Fautes posées | 21 vues rouges |
+
 ### Ce qui reste
 
 - Les manques de la part Windows (« Ce qui n'est pas tenu sous Windows »), et sa mesure due sur un vrai PC.
@@ -368,7 +383,7 @@ La relecture porte sur la tête `3e39549aa`.
 
 La ligne 405 du plan reste ouverte. Elle porte aussi ces promesses des parties 14.3 et 14.8, non tenues :
 
-- **Bords inactifs pendant qu'une surgissante est ouverte** (14.3). Le module n'ouvre aucune surgissante sous Linux.
+- **Bords inactifs pendant qu'une surgissante est ouverte** (14.3). Le module n'ouvre aucune surgissante sous Linux ni sous Windows.
 - **Capacité `[window_menu]`** dans `system_ui.status` et `system_ui.header.get` (14.8). Aujourd'hui, la personne lit un refus seulement après un appui.
 - **État du fil de `zbus`** dans `system_ui.status` (14.8).
 - **Choix `auto` de `system_ui.header.resize_border_pt`** (14.8) : la largeur lue du système, là où il la donne.
