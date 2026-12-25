@@ -9,6 +9,7 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::NSView;
 use objc2_foundation::NSString;
 use raw_window_handle::{RawWindowHandle, WindowHandle};
+use t3dd_math::PAIR_PARTS;
 
 use crate::BridgeError;
 use crate::surface::{appkit_view, view_of};
@@ -46,7 +47,7 @@ pub fn set_system_tip(
 pub fn pointer_in_window(
     window: &WindowHandle<'_>,
     _main: MainThreadMarker,
-) -> Result<Option<[f64; 2]>, BridgeError> {
+) -> Result<Option<[f64; PAIR_PARTS]>, BridgeError> {
     let view = view(window)?;
     Ok(view.window().map(|shown| {
         let at = view.convertPoint_fromView(shown.mouseLocationOutsideOfEventStream(), None);
