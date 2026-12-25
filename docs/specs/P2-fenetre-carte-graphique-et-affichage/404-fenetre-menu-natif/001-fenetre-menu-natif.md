@@ -68,7 +68,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 7. **Le choix arrive par deux voies** : une file bornée que lit l'interface (`next_menu_choice`), et un événement. L'anneau d'entrée du fil principal (`entrees-porte`) n'existe pas encore : le choix y passera quand il existera. Un choix que personne ne lit à temps est perdu : `system_ui.status` le compte (`menu_choices_lost`).
 8. **L'origine** dit une personne ou une commande. Une commande choisit une ligne par `system_ui.menu.simulate`. Une ligne grisée est refusée, comme à une personne.
 9. **Les images des lignes** se donnent en Rust seulement. Une commande ne les porte pas. Une image dont les pixels ne remplissent pas le carré est refusée.
-10. **Le temps du fil principal** est dit par `system_ui.status` (`context_menu_held_ms`), et non par `window.main_busy_ms` (14.7) : cette mesure n'existe pas, et le module `window` appartient à un autre lot.
+10. **Le temps du fil principal** est dit par `system_ui.status` (`context_menu_held_ms`), et non par `window.main_busy_ms` (14.7) : cette mesure n'existe pas, et le module `window` appartient à un autre lot. **Limite** : `context_menu_held_ms` compte les menus du clic droit seuls. Le temps tenu par un menu de la barre n'est pas compté. La promesse de 14.7 (« Ce temps est compté ») reste due par cette spec, pour tout menu du système.
 11. **Le réglage `system_ui.app_menu.layout`** (14.8) n'est pas déclaré : il ne sert que Windows et Linux, et viendra avec leur part.
 12. **Aucun `unsafe` neuf.** `muda` ouvre un menu en un point par un appel `unsafe`. Le service reprend donc le menu à AppKit : il le pose comme barre, le relit, puis remet la barre d'avant, dans le même tour. AppKit l'ouvre ensuite par un appel sûr.
 13. **Le menu reste sur l'écran** qui contient le point demandé : son coin est ramené dans la partie visible.
@@ -113,7 +113,7 @@ Ce lot n'écrit aucun code pour Windows ni pour Linux. Sa ligne du plan reste ou
 | Critère de fin | Résultat |
 |----------------|----------|
 | 1. Le menu du clic droit et la barre, d'une seule table | tenu : la barre et le menu sont relus dans AppKit (`tests/system_menus.rs`) ; le menu s'ouvre au-dessus d'une vraie fenêtre (`tests/context_menu.rs`, passage 51663375140) |
-| 2. Essais nommés, faute vue rouge | les quatre essais sont verts, `context_menu_keeps_presenting` compris (passage 51663375140). **La promesse des images présentées à l'écran (14.7) est non tenue** : aucun essai n'a présenté par Metal pendant un menu. Les machines de GitHub n'ont pas de carte au niveau minimal du moteur. Le même jeu y est vert sur la réalisation de référence (`an_open_menu_keeps_the_images_presented`), sans image à l'écran |
+| 2. Essais nommés, faute vue rouge | les quatre essais sont verts, `context_menu_keeps_presenting` compris (passage 51663375140). **La promesse des images présentées à l'écran (14.7) est non tenue** : aucun essai n'a présenté par Metal pendant un menu. Les machines de GitHub n'ont pas de carte au niveau minimal du moteur. Le même jeu y est vert sur la réalisation de référence (`an_open_menu_keeps_the_images_presented`), sans image à l'écran. **La faute de `context_menu_keeps_presenting` n'a pas été vue rouge** ; la faute voisine l'a été sur `an_open_menu_keeps_the_images_presented` (0 image en 2 s, même passage) |
 | 3. Rien au repos | tenu : `a_menu_at_rest_calls_nothing_and_allocates_nothing` ; le coût exact est en précision 22 |
 | 4. Aucun `unsafe` neuf | tenu |
 | 5. Windows et Linux | tenu : tout compile, essai `menus_answer_on_every_system` |
@@ -186,4 +186,4 @@ Ces nombres montrent que le menu ne retient pas les images. Ils ne mesurent pas 
 11. Tiens un menu de la barre ouvert. Demande un menu par `system_ui.context_menu.create`. Vérifie que le programme répond encore et que la barre reste entière.
 12. Ouvre un menu du clic droit, puis arrête le jeu par une commande. Vérifie que le menu se ferme et que le programme finit.
 
-**Reste** : la passe à la main, dont les images à l'écran par Metal ; les parts Windows et Linux, à écrire selon « Choix du mainteneur » ; l'emploi par l'éditeur (spec 358).
+**Reste** : la passe à la main, dont les images à l'écran par Metal ; la faute de `context_menu_keeps_presenting` à voir rouge ; le temps tenu par un menu de la barre, à compter ; les parts Windows et Linux, à écrire selon « Choix du mainteneur » ; l'emploi par l'éditeur (spec 358).

@@ -12,6 +12,11 @@
 4. Choisir la place du sélecteur de couleur : la réserve, ou une fenêtre de l'éditeur (précision 9 de la spec 407). Le mainteneur choisit.
 5. Essayer une liste sur deux écrans réels d'échelles différentes.
 
+## Reçu de la spec 404 (menu natif)
+
+1. **Un seul menu.** L'éditeur emploie les menus de `system_ui`. `crates/t3dd_editor/src/sysmenu.rs` est retiré (DEC-265).
+2. **La barre de menus.** L'éditeur la donne par `system_ui.app_menu.set`.
+3. **Le choix d'une personne.** L'éditeur lit les clics par le service. Aujourd'hui, un menu ouvert par commande dans l'éditeur se dit fermé sans choix, même quand la personne a choisi une ligne.
 
 ## Rapport
 
