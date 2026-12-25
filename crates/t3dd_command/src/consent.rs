@@ -1,6 +1,6 @@
 //! The accord a person gives a program for the session (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2, « Choix du mainteneur » of 2026-12-23): the calls of the classes
 //! `control`, `edit` and `persist`, in the project, no longer wait for a person, for one client
-//! alone, until it is taken back or the host stops. Kept in memory: no setting nor file holds it.
+//! alone, until it is taken back, the host stops or another project opens. Kept in memory: no setting nor file holds it.
 //!
 //! It never covers a class `destroy` or `external`, what asks the scope `admin` (a write of a
 //! setting marked `admin` included), a tool newer than what the client saw, a command that is not
@@ -462,6 +462,14 @@ impl Registry {
     /// `needs_confirmation`.
     pub fn show_confirmations(&self, rings: Box<dyn Fn() + Send + Sync>) {
         self.accords.bell.store(Some(Arc::new(PersonBell(rings))));
+    }
+
+    /// Takes back every accord given for the session, as its project is left by a host that goes on
+    /// with this registry.
+    pub fn end_accords(&self) {
+        if self.accords.take_back(None) > 0 {
+            self.ring_person();
+        }
     }
 
     /// Says that no person sees the confirmations any more.

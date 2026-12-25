@@ -135,7 +135,7 @@ Les trois dernières crates s'ajoutent à la liste de départ. Sans les deux pre
 - L'arrêt de l'ancien moteur coupe la liaison de l'IA. Le nouveau moteur ouvre la sienne, avec un nouveau secret.
 - Le relais `t3dd` (terminal, MCP, UTCP) se rattache seul au même programme. Il lit l'étape jusqu'à la fin, puis rend l'issue : faite, ou en erreur. Il n'envoie jamais deux fois l'ouverture.
 - Sa borne est `cli.call_timeout_ms`. Passé ce délai, il rend la réponse `pending`, qui nomme la lecture.
-- Un accord donné à l'IA pour l'ancien moteur ne passe pas au nouveau : elle le redemande.
+- Un accord donné à l'IA pour l'ancien moteur ne passe pas au nouveau : elle le redemande. Il ne passe pas non plus après un projet qui ne s'est pas ouvert. Choix du mainteneur du 2026-12-25, par questionnaire (spec 006 des commandes, §3.9.2, « Sa durée »).
 - Les droits que la personne a retirés aux IA pendant qu'un moteur servait (`link.grants`, `link.confirm_classes`) restent retirés dans les moteurs suivants, dès l'ouverture de leur liaison. Ils le restent jusqu'à ce qu'elle les redonne. Un droit ajouté ne passe pas. `link.confirm_classes` vaut pour toutes les connexions. Une classe qui y est retirée ou ajoutée l'est aussi pour les terminaux, sauf si `link.terminal_grants` l'accorde déjà. Un refus qui vient des réglages de départ de l'ancien projet ne passe pas non plus. Pour chaque classe d'effet, le plus strict vaut, entre ce retrait et les réglages du nouveau projet : refusé, puis à confirmer, puis accordé. Les réglages du nouveau moteur le disent, avec la source `session`. Si l'éditeur ne peut pas les écrire, la liaison ne s'ouvre pas.
 - Après un échec, l'éditeur ouvre la liaison sur son propre registre. L'IA lit l'erreur et peut réessayer. Cette liaison a son fil dédié, `t3dd_link::THREAD_NAME`, joint à sa fermeture. Raison : aucun ordonnanceur ne tourne alors. Si l'éditeur n'a jamais eu de moteur, elle ne s'ouvre pas.
 - Cette liaison garde les droits que la personne a retirés aux IA pendant que le moteur tournait. Si elle ne s'ouvre pas, l'essai suivant la rouvre.
@@ -310,6 +310,7 @@ Fautes posées à la relecture, sur une branche supprimée depuis :
 | Écart | Correction | Essai |
 |---|---|---|
 | Une IA reprenait, dans le moteur suivant, les droits retirés pour la séance | le retrait passe, avant l'ouverture de la liaison | `the_agents_are_allowed_no_more_in_the_next_project`, `only_what_was_taken_back_goes_from_engine_to_engine`, `a_project_that_does_not_start_is_said_and_another_opens`, `the_agents_of_the_next_host_are_allowed_what_both_allow` |
+| Un accord donné sans moteur, après un échec, servait encore au projet essayé ensuite | il part avec la liaison de l'éditeur | `an_accord_for_the_session_ends_with_its_project` |
 | Un dossier illisible, un moteur présent, ne se disait qu'au journal | un avis le dit à la personne | aucun : il demande une vraie fenêtre |
 | La scène de départ était refusée pendant la fermeture de la scène d'avant | elle attend cette fin | `the_first_scene_waits_for_the_one_before_to_close` |
 | La liaison d'un moteur fini hors délai effaçait les fichiers de la suivante | une liaison n'efface que les fichiers qu'aucune autre n'a repris | `an_endpoint_that_ends_late_leaves_the_files_of_the_next` |
@@ -325,6 +326,8 @@ Fautes posées sous macOS, chacune puis retirée. Toutes sont rouges :
 | Un refus des réglages de départ passe | `only_what_was_taken_back_goes_from_engine_to_engine` |
 | Un droit redonné « à confirmer » devient accordé | `only_what_was_taken_back_goes_from_engine_to_engine` |
 | La scène de départ est demandée aussitôt | `the_first_scene_waits_for_the_one_before_to_close` |
+| Un accord du premier projet sert dans le second | `an_accord_for_the_session_ends_with_its_project` |
+| Un accord donné sans moteur reste au projet suivant | `an_accord_for_the_session_ends_with_its_project` |
 | Les fichiers s'effacent par leur seul nom | `an_endpoint_that_ends_late_leaves_the_files_of_the_next` |
 
 - **Dû** : `discard` ne demande un accord que par MCP. Par le terminal ou la liaison, `editor.project.open` et

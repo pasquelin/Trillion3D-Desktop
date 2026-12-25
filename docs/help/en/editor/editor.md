@@ -302,7 +302,7 @@ wakes for it, and draws nothing more when nothing changes. The status bar says w
 point serves: « AI: bridge on » while a terminal or an agent can reach the editor, « AI: bridge
 off » otherwise (no host, the host still starting, its entry point switched off or stopped). Once
 you accepted an agent for the session, it says « AI: session approved ✕ »: click it to take that
-approval back, and the agent asks again for each change.
+approval back, and the agent asks again for each change. It also ends when another project opens.
 
 Not yet: the events of the editor (a choice, the scene, the layout, the document changed), the list
 of the windows, the layout read and applied, the history listed, a capture of another window than the

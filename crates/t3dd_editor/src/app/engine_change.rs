@@ -113,7 +113,9 @@ impl OwnLink {
         self.entry.as_ref().is_some_and(OwnEntry::serves)
     }
 
-    /// Closes it, if it is open: another may take its name in the private folder.
+    /// Closes it, if it is open: another may take its name in the private folder. What the person
+    /// accepted for the session of the agents goes with it: another project is asked, or the editor
+    /// closes.
     pub(super) fn close(&mut self) {
         if let Some(entry) = self.entry.as_mut() {
             entry.close();
@@ -507,7 +509,9 @@ mod tests {
     use super::*;
     use crate::engine_host::arguments;
     use crate::engine_settings::EngineSettings;
-    use crate::link::tests::{announced_whole, announcement_under, answered_by, answered_to_agent};
+    use crate::link::tests::{
+        announced_whole, announcement_under, answered_by, answered_on, answered_to_agent, client_of,
+    };
     use crate::session::StepRate;
     use crate::swarm::BASE_ENTITIES;
     use crate::test_kit::{HostTestFolder, box_made, chosen, host_turn, played, until};
@@ -901,6 +905,66 @@ mod tests {
             assert_eq!(values, said, "{read}");
         });
         assert!(kept, "the session as it was");
+    }
+
+    /// What the person accepted for the session of an agent ends with its project: the same agent is
+    /// asked again in the next one, whether its engine starts or not. Faults posed: the accords of
+    /// every registry kept together → an accord of the first project serves in the second; the entry
+    /// point of the editor closed with its accords kept → one given without an engine serves in the
+    /// project tried after.
+    #[test]
+    fn an_accord_for_the_session_ends_with_its_project() {
+        let mut turn = host_turn();
+        let (first, second) = (turn.alone(), turn.alone());
+        let runtime = first.runtime();
+        let (_, _) = in_a_loop(|tell, said| {
+            let announced = || {
+                assert!(until(|| announced_whole(&runtime).is_some()));
+                announced_whole(&runtime).unwrap_or_default()
+            };
+            let opens = r#"{"panel":0,"open":true}"#;
+            let needs = t3dd_command::codes::NEEDS_CONFIRMATION.as_str();
+            let asks = |at: &Path| {
+                let mut agent = client_of("secret", at);
+                answered_on(&mut agent, "editor.panel.set", opens)["error"]["code"] == needs
+            };
+            let accept = |at: &Path| {
+                // Held until the person answered: a request goes with its connection.
+                let mut agent = client_of("secret", at);
+                let asked = answered_on(&mut agent, "editor.panel.set", opens);
+                assert_eq!(asked["error"]["code"], needs, "asked first: {asked}");
+                let token = &asked["error"]["details"]["token"];
+                let args = serde_json::json!({ "token": token, "session": true }).to_string();
+                let approved = answered_by(at, "confirmation.approve", &args);
+                assert_eq!(approved["error"], serde_json::Value::Null, "{approved}");
+                assert!(!asks(at), "accepted for the session");
+            };
+            let _told = tell.send(Told::Open(first.project(), first.facts_with_runtime()));
+            let _first = serves(said);
+            let served = announced();
+            for (name, value) in [
+                ("link.confirm_classes", r#"["control"]"#),
+                ("link.grants", r#"["observe"]"#),
+            ] {
+                let args = serde_json::json!({ "name": name, "value": value }).to_string();
+                let set = answered_by(&served, "setting.set", &args);
+                assert_eq!(set["status"], "done", "{set}");
+            }
+            assert!(until(|| asks(&served)), "the engine follows");
+            accept(&served);
+            let _told = tell.send(Told::Open(second.project(), first.facts_with_runtime()));
+            let _second = serves(said);
+            accept(&announced());
+            let missing = second.project().join("no-such-folder");
+            for _ in 0..2 {
+                let _told = tell.send(Told::Open(missing.clone(), first.facts_with_runtime()));
+                match said.recv_timeout(TEST_WAIT_LIMIT) {
+                    Ok(Said::Failed(_)) => accept(&announced()),
+                    Ok(Said::Serves(..)) => panic!("the start is refused"),
+                    Err(error) => panic!("the loop says it: {error}"),
+                }
+            }
+        });
     }
 
     /// The first scene of a project waits for the scene of the one before to close, then is asked.

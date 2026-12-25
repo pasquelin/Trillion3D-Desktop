@@ -221,7 +221,7 @@ at the launch of the tool.
 When the host is an editor, a command of the host under confirmation is asked to the person in
 front of it: an alert says in plain words what the agent wants to do, and the call waits for the
 answer. « Accept » runs this call. « Accept for this session » runs it, and lets the same agent
-change the project without asking again until the editor closes; the status bar then says so, and a
+change the project without asking again until the editor closes or another project opens; the status bar then says so, and a
 click on it takes that approval back. « Refuse », the first button, answers `command.cancelled`.
 Without an answer within `command.confirmation_ttl_ms`, the agent reads
 `command.confirmation_expired`. The approval of a session never covers the classes `destroy` and

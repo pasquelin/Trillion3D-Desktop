@@ -247,6 +247,7 @@ impl OwnEntry {
         if let Some((handle, thread)) = self.serving.take() {
             handle.stop();
             let _ended = thread.join();
+            self.registry.end_accords();
         }
     }
 }
@@ -393,20 +394,40 @@ pub(crate) mod tests {
         answered_to(false, announcement, (name, args))
     }
 
+    /// The connection of the agent of the secret `key`, as a client says it on each of its own.
+    pub(crate) fn client_of(key: &str, announcement: &Path) -> LinkClient {
+        let session = t3dd_command::ClientSession { key: key.into() };
+        attached((false, Some(session)), announcement)
+    }
+
     /// What the host of `announcement` answers a call, of a terminal or of an agent.
     fn answered_to(terminal: bool, announcement: &Path, (name, args): (&str, &str)) -> Value {
-        let answered = HostAnnouncement::read(announcement).and_then(|announcement| {
+        answered_on(&mut attached((terminal, None), announcement), name, args)
+    }
+
+    /// A connection to the host of `announcement`, of a terminal or of an agent, with its session.
+    fn attached(
+        (terminal, session): (bool, Option<t3dd_command::ClientSession>),
+        announcement: &Path,
+    ) -> LinkClient {
+        let attached = HostAnnouncement::read(announcement).and_then(|announcement| {
             let token = announcement.read_token()?;
             let identity = ClientIdentity {
                 client: String::from("client of the test"),
                 terminal,
+                session,
                 ..ClientIdentity::default()
             };
-            let mut client = LinkClient::attach_as(&announcement, &token, &identity)?;
+            let client = LinkClient::attach_as(&announcement, &token, &identity)?;
             client.set_read_timeout(Some(TEST_WAIT_LIMIT))?;
-            client.call(&ClientCall::new(name, args))
+            Ok(client)
         });
-        match answered {
+        attached.unwrap_or_else(|error| panic!("a client attaches: {error}"))
+    }
+
+    /// What the host answers to `name` with `args`, called on the connection `client`.
+    pub(crate) fn answered_on(client: &mut LinkClient, name: &str, args: &str) -> Value {
+        match client.call(&ClientCall::new(name, args)) {
             Ok(envelope) => said(&envelope),
             Err(error) => panic!("{name}: {error}"),
         }
