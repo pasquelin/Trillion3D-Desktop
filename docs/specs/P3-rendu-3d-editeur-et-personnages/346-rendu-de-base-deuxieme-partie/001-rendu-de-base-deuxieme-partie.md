@@ -43,6 +43,7 @@
 | pages d'instances, dernière forme d'un nom | 2 | 51516738597 |
 | encodage des dessins, maillage généré (2), instance d'une entité, politique (2), groupes, sorties, places à rendre, noms (2), bits des shaders, comptes des images | 13 | 51524339793 |
 | les six commandes jouées par le registre | 6 | 51525938659 |
+| relecture : comptes des images (3), nom sans place, instances d'un nom (2), valeurs des shaders, étapes de l'éditeur, images en vol | 9 | 51720849123 |
 
 - `slangc` compile tous les shaders, et les fichiers générés sont ceux de l'outil. La carte louée par GitHub est
   trop ancienne pour `sealed-draw` : une personne lance donc cette étape sur un Mac.
@@ -82,6 +83,7 @@
 | un nom enregistré comptait comme une instance de son maillage | seules les instances comptent |
 | `render.mesh.get`, avec une place et un nom, répondait pour l'un ou l'autre | les deux doivent convenir ; la réponse donne aussi le monde |
 | l'éditeur montrait trois passes neuves en anglais, hors de l'étape qui trouve le visible | la table des étapes les connaît |
+| la liste des noms publics de l'éditeur n'avait pas les deux réglages neufs : son essai serait devenu rouge sur `develop` | les deux noms y sont |
 | l'éclairage lisait les réglages de surface à chaque pixel, même sans surface à deux faces | il les lit seulement quand la face tourne le dos |
 
 ### Ce qui reste

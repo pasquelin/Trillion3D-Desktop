@@ -1023,6 +1023,8 @@ setting project.vcs.prepare
 setting project.vcs.program
 setting reflect.descriptions
 setting reflect.pattern.program_capacity
+setting render.cull.backface_cone
+setting render.cull.small_meshlets
 setting render.cull.visible_capacity
 setting render.helpers.capacity
 setting render.helpers.grid_fade_gone_px
