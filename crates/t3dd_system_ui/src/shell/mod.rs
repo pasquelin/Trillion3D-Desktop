@@ -11,6 +11,7 @@ pub(crate) mod header;
 pub(crate) mod line;
 pub(crate) mod popup;
 pub(crate) mod sheet;
+pub(crate) mod tips;
 
 use t3dd_base::Nanos;
 use t3dd_platform::{HeaderWindow, HeaderWindows, PlatformEvent, WindowId};
@@ -19,6 +20,8 @@ use t3dd_platform::{HeaderWindow, HeaderWindows, PlatformEvent, WindowId};
 pub(crate) trait SystemPart {
     /// The window `window` is about to close: what is attached to it goes before it.
     fn closing(&mut self, window: WindowId);
+    /// The same, with the window itself, for what the system keeps on it.
+    fn let_go(&mut self, _id: WindowId, _window: &dyn HeaderWindow) {}
     /// The window `window` opened, or was open already.
     fn opened(&mut self, _window: WindowId) {}
     /// An event of the system, of the window `window` when it is one of ours. Allocates nothing

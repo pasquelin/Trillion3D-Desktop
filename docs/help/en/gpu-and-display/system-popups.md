@@ -61,7 +61,7 @@ its owner. A press in it takes the keyboard, and the module gives it back at onc
 A surface closes with the one it is raised over. The key Escape and the press still reach the interface:
 a press on the button of an open list closes the list first.
 
-A bubble of the system itself is another thing: this module shows none yet.
+A bubble of help the system draws is another thing: [the bubbles of help of the system](system-tooltips.md).
 
 ## From Rust
 

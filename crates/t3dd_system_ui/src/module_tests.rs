@@ -204,6 +204,7 @@ fn system_ui_off_costs_nothing() {
             && std::sync::Arc::strong_count(&kept.alerts) == 1
             && std::sync::Arc::strong_count(&kept.file_dialogs) == 1
             && std::sync::Arc::strong_count(&kept.popups) == 1
+            && std::sync::Arc::strong_count(&kept.tips) == 1
     };
     assert!(!line_gone());
     let _ = hosted
@@ -233,6 +234,9 @@ fn system_ui_off_costs_nothing() {
     let anchor = t3dd_math::Rect::of([0.0; 4]);
     let list = crate::RaisedWindowRequest::new(own, anchor, [10, 10]);
     let refused = kept.open_popup(list).map_err(|error| error.code);
+    assert_eq!(refused, Err(crate::codes::UNAVAILABLE));
+    let refused = kept.set_tip(own, t3dd_math::Rect::of([0.0, 0.0, 9.0, 9.0]), "Save");
+    let refused = refused.map_err(|error| error.code);
     assert_eq!(refused, Err(crate::codes::UNAVAILABLE));
     assert_own_refused(&hosted, t3dd_platform::codes::HEADER_NEEDS_SYSTEM_UI);
 }
@@ -564,4 +568,60 @@ fn a_surface_answers_on_every_system() {
     hosted.serves_until("the pool is whole", |_| {
         ui.popups.state().pool.len() == kept
     });
+}
+
+/// Where the system is served, a bubble of help is asked, listed and taken back by commands. Elsewhere it is
+/// refused, and the status says who draws them.
+#[test]
+fn a_bubble_of_help_answers_on_every_system() {
+    let mut hosted = Hosted::new();
+    let raw = hosted.window(WindowHeader::System).raw();
+    let window = format!("{}v{}", raw.index(), raw.generation());
+    let asked = |parts: &str, text: &str| {
+        format!("{{\"window\":\"{window}\",\"rect_px\":[{parts}],\"text\":\"{text}\"}}")
+    };
+    let (path, served) = if cfg!(target_os = "macos") {
+        ("system", true)
+    } else if cfg!(target_os = "windows") {
+        ("blocked", false)
+    } else {
+        ("interface", false)
+    };
+    let said = format!("\"tooltip\":\"{path}\"");
+    let status = hosted.call("system_ui.status", "{}");
+    assert!(status.contains(&said), "{status}");
+    let part = "40.0,80.0,120.0,24.0";
+    for (code, wrong) in [
+        (
+            crate::codes::TOOLTIP_INVALID,
+            asked("40.0,80.0,0.0,24.0", "Save"),
+        ),
+        (
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            asked("40.0,80.0", "Save"),
+        ),
+        (t3dd_command::codes::INVALID_ARGUMENTS, asked(part, "")),
+    ] {
+        let refused = hosted.call("system_ui.tooltip.set", &wrong);
+        assert!(refused.contains(code.as_str()), "{refused}");
+    }
+    let save = asked(part, "Save the level");
+    let answer = hosted.call("system_ui.tooltip.set", &save);
+    if served {
+        assert!(answer.contains("\"had\":false"), "{answer}");
+        let again = hosted.call("system_ui.tooltip.set", &save);
+        assert!(again.contains("\"had\":true"), "{again}");
+        let list = hosted.call("system_ui.tooltip.list", "{}");
+        assert_eq!(list.matches("Save the level").count(), 1, "{list}");
+        let status = hosted.call("system_ui.status", "{}");
+        assert!(status.contains("\"tooltips\":1"), "{status}");
+    } else {
+        let code = crate::codes::UNAVAILABLE.as_str();
+        assert!(answer.contains(code), "{answer}");
+    }
+    let of = format!("{{\"window\":\"{window}\"}}");
+    let cleared = hosted.call("system_ui.tooltip.clear", &of);
+    assert!(cleared.contains(&format!("\"had\":{served}")), "{cleared}");
+    let list = hosted.call("system_ui.tooltip.list", "{}");
+    assert!(!list.contains("Save the level"), "{list}");
 }

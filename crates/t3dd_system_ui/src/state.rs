@@ -23,6 +23,7 @@ use crate::file_dialog::FileDialogShared;
 use crate::notification::NotificationShared;
 use crate::popup::PopupShared;
 use crate::settings::{BandFill, Values};
+use crate::tip::TipShared;
 
 /// Where the buttons of a window are.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -365,6 +366,7 @@ pub struct SystemUi {
     pub(crate) file_dialogs: Arc<FileDialogShared>,
     pub(crate) notifications: Arc<NotificationShared>,
     pub(crate) popups: Arc<PopupShared>,
+    pub(crate) tips: Arc<TipShared>,
     pub(crate) windows: WindowClient,
     pub(crate) available: bool,
 }

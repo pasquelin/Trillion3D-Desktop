@@ -6,7 +6,9 @@
 //! its boxes of files
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers/001-fenetre-boites-de-fichiers.md`);
 //! the windows its lists and its bubbles open in
-//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/407-fenetre-surfaces/001-fenetre-surfaces.md`).
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/407-fenetre-surfaces/001-fenetre-surfaces.md`);
+//! the bubbles of help of the system
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/408-fenetre-bulles-du-systeme/001-fenetre-bulles-du-systeme.md`).
 //!
 //! The interface draws its header in a window created with `header: own`. It says here where the row
 //! of the buttons is ([`SystemUi::set_row`]) and by which parts the window is dragged
@@ -25,6 +27,9 @@
 //! A surface ([`SystemUi::open_popup`]) is a window of ours raised over another: a list, a chooser of
 //! colours, a bubble. It is taken from one pool, placed by the work area of its screen, and closed by
 //! what closes a list.
+//!
+//! A bubble of help ([`SystemUi::set_tip`]) is a text the system shows over a part of a window, while
+//! the pointer rests on it. Where the system has none, the interface draws its own in a surface.
 //!
 //! Under Linux the interface draws the buttons too: the module says which, where and in which state
 //! ([`SystemButtonsState::drawn`]), as the desktop chose them ([`SystemUi::desktop`]), and answers
@@ -69,6 +74,8 @@ pub mod state;
     any(test, all(feature = "test-support", debug_assertions))
 ))]
 pub mod test_support;
+pub mod tip;
+pub(crate) mod tip_commands;
 
 pub use alert::{
     AlertAnswer, AlertButton, AlertLevel, AlertOrigin, AlertRequest, AlertRole, AlertState,
@@ -88,6 +95,7 @@ pub use settings::{
     HeaderSettings, NotificationSettings, OsDialogSettings, PopupSettings,
 };
 pub use state::{ButtonsPlace, DrawnButtons, FullScreenBar, SystemButtonsState, SystemUi};
+pub use tip::{TipState, TipView};
 
 /// Fixed (format): the topic of an exit from the full screen given up; its words: the slot and the
 /// generation of the window, then how many times it was sent.
@@ -130,5 +138,7 @@ pub mod codes {
         pub POPUP_UNKNOWN = "system_ui.popup.unknown";
         /// The window the surface is asked over is hidden, minimised, or not on the screen yet.
         pub POPUP_OWNER_NOT_SHOWN = "system_ui.popup.owner_not_shown";
+        /// The request does not make a bubble of help: its part of the window or its text is not one.
+        pub TOOLTIP_INVALID = "system_ui.tooltip.invalid";
     }
 }

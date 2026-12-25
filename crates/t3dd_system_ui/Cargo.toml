@@ -141,5 +141,11 @@ name = "window_popup"
 path = "tests/window_popup.rs"
 harness = false
 
+# The bubble of help of the system over a real window; run only when asked.
+[[test]]
+name = "window_tip"
+path = "tests/window_tip.rs"
+harness = false
+
 [lints]
 workspace = true

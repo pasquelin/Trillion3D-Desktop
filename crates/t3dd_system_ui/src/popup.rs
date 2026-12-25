@@ -993,6 +993,7 @@ pub(crate) mod tests {
                 Box::new(|_| {}),
             )),
             popups: Arc::clone(popups),
+            tips: Arc::default(),
             windows: client.clone(),
             available: true,
         }

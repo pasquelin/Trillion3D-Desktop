@@ -93,6 +93,7 @@ with the paths of the code it describes, for the developers of the engine.
 | [The alerts and the notifications of the system](gpu-and-display/system-alerts.md) | the module `system_ui`: ask a person a question in an alert of the system (macOS), who may answer, the notifications and why they are refused, the settings `system_ui.os_dialog.*` and `system_ui.notification.*` |
 | [The boxes of files of the system](gpu-and-display/system-file-dialogs.md) | the module `system_ui`: ask a person for files to open, a file to save to or a folder, in the box of the system (macOS); what an AI may do with it |
 | [Lists, bubbles and choosers over a window](gpu-and-display/system-popups.md) | the module `system_ui`: raise a small window over a window (macOS), what closes it, the pool of its windows, the settings `system_ui.popup.*`, the fact `platform.appearance.scrollbars` |
+| [The bubbles of help of the system](gpu-and-display/system-tooltips.md) | the module `system_ui`: a text the system shows over a part of a window (macOS), when it goes, who draws it elsewhere, its commands |
 | [Presentation](gpu-and-display/present.md) | the module present, what happens to the surface of a window, its commands, events and settings, the test of a real window |
 
 ### Rendering
