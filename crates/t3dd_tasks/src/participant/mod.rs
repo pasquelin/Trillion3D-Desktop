@@ -290,7 +290,7 @@ pub(crate) struct SlotState {
     /// When its worker made what it keeps, its arena and its cache (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) — `0` not
     /// yet, `1` before the engine posed a class on its thread, `2` after (a worker born under
     /// its own class): what `task.worker.list` says, and the tests read. A helper of preparation
-    /// writes `1` there.
+    /// writes `1` there, which the tests alone read.
     pub(crate) provisioned: AtomicU8,
     /// Tests only: its worker of service is held at its rest while this is set, woken and not
     /// at work yet, as a loaded machine keeps it off the cores there.
@@ -1065,8 +1065,8 @@ pub(crate) struct Shared {
     pub(crate) waited_test: WaitedTestHooks,
     /// Tests only, of this crate and of the crates that start a scheduler: the hold a test gives
     /// the thread that starts its scheduler, which that scheduler's workers of service, waited
-    /// ones aside, wait on once they made what they keep, before they pose their class — never
-    /// out of their birth, they search nothing while it is set (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
+    /// ones aside, and its helpers of preparation wait on once they made what they keep, before
+    /// they pose their class — never out of their birth, they search nothing while it is set (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     pub(crate) service_held_before_class: Option<std::sync::Arc<AtomicBool>>,
     /// Tests only: the refusal of a class by the system, forced (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).

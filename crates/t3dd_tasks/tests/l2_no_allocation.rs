@@ -3,6 +3,7 @@
 //! The counting allocator of t3dd_alloc sees every allocation of the process; one test in
 //! this program, so that no other test allocates while its window is open.
 
+mod born;
 #[path = "l2_common/machine.rs"]
 mod machine;
 
@@ -69,6 +70,7 @@ fn run() -> Result<usize, TaskError> {
     let mut config = quiet_config();
     config.arena_initial_bytes = Some(64 << 10);
     let scheduler = Scheduler::start(&config, &one_level(4))?;
+    born::wait_until_born(&scheduler);
     let mut me = scheduler
         .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
     let started = Instant::now();

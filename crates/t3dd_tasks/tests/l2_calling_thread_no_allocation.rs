@@ -5,6 +5,7 @@
 //! allocator of t3dd_alloc sees every allocation of the process; one test in this program, so
 //! that no other test allocates while its window is open.
 
+mod born;
 #[path = "l2_common/frame_runners.rs"]
 mod frame_runners;
 #[path = "l2_common/machine.rs"]
@@ -141,10 +142,12 @@ fn run() -> Result<[(&'static str, Readings); 4], TaskError> {
     let started = Instant::now();
     // A frame worker; the service never helps it.
     let scheduler = Scheduler::start(&one_frame_worker_alone(), &one_level(4))?;
+    born::wait_until_born(&scheduler);
     read_on_a_worker(&scheduler, ON_FRAME_WORKER, started)?;
     drop(scheduler);
     // No frame worker: the worker of service runs the frame bands.
     let scheduler = Scheduler::start(&service_runs_the_frame(), &one_level(4))?;
+    born::wait_until_born(&scheduler);
     read_on_a_worker(&scheduler, ON_HELPING_SERVICE, started)?;
     // A task of the frame bound to this thread, attached as a participant, run at its pump.
     let mut me = scheduler

@@ -32,7 +32,7 @@ pub(crate) struct HelperSetState {
     /// The number of its birth: a helper born under another leaves.
     generation: AtomicU32,
     /// Each helper asleep, by its index.
-    pub(super) asleep: Box<[AtomicBool]>,
+    pub(crate) asleep: Box<[AtomicBool]>,
     /// The helpers born and not left.
     alive: AtomicU32,
     /// Each place claimed by a birth or held by a helper, by its index: taken by one exchange.
@@ -55,7 +55,7 @@ impl HelperSetState {
     }
 
     /// The helpers born and not left.
-    pub(super) fn alive(&self) -> u32 {
+    pub(crate) fn alive(&self) -> u32 {
         self.alive.load(Ordering::Acquire)
     }
 
@@ -361,6 +361,11 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
     // Said before its priority, the lowest of the system in play, which may keep it off the cores
     // from here on.
     slot.state.provisioned.store(1, Ordering::Release);
+    #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+    crate::participant::wait_let_go(
+        shared.service_held_before_class.as_deref(),
+        &shared.stopping,
+    );
     // Its priority, posed by itself, once: it never raises it (amendment 72 point 4 (a)).
     super::priority::pose(shared, start.set, start.thread_place, group);
     crate::priming::play_born(shared, place, start.published);
