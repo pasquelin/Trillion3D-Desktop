@@ -170,7 +170,7 @@ impl PopupsLine {
             drop(state);
             if before.is_none() && read.is_some() {
                 // The pool may lack an owner until now.
-                self.popups.note_changed();
+                self.popups.note_short();
             }
             if before.is_some() && before != read {
                 self.close(|open| {

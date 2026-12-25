@@ -425,3 +425,31 @@ fn hidden_pool_costs_no_wake() {
     let _ = bench.client.windows(&mut all);
     assert_eq!(all.len(), places + 2);
 }
+
+/// A program that refuses the windows of the pool, as the editor does over its own: they are asked
+/// once for each surface raised, and the surface is told closed. Fault seen failing: a window refused
+/// asked again at each turn, which wakes the loop for ever.
+#[test]
+fn a_window_refused_is_not_asked_again_until_the_next_surface() {
+    let mut bench = Bench::new(PopupSettings::default());
+    let own = bench.windows.clone();
+    for _ in 0..2 {
+        let (list, _) = bench.open(own[0], |_| {});
+        let mut asked = 0;
+        for _ in 0..10 {
+            bench.serve(0);
+            let state = bench.popups.state();
+            let raised = state.open.iter().map(|open| open.placed.window);
+            let kept = state.pool.iter().map(|kept| kept.window);
+            let refused: Vec<WindowId> = raised.chain(kept).collect();
+            drop(state);
+            asked += refused.len();
+            for window in refused {
+                let _ = bench.client.request_destroy(window);
+                bench.line.closed(window);
+            }
+        }
+        assert_eq!(asked, PopupSettings::default().places());
+        assert_eq!(bench.closed(), [(list, CloseCause::WindowLost)]);
+    }
+}

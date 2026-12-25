@@ -9,7 +9,8 @@ bubble. It may go past the edges of its window, and it stays whole on the screen
 | Windows, Linux and the others | not available yet: `system_ui.unavailable`; the list stays closed, set the value by its field or its command |
 
 A new project does not take the module; it requires `window`. The editor does not use these surfaces yet:
-it opens its own.
+it opens its own, and refuses those of a program: one raised over a window of the editor closes at once, with
+the cause 8.
 
 ## Raise a list
 
@@ -118,7 +119,8 @@ Each is taken at once, `pool` comprised.
 ## Cost
 
 No window before the first surface, unless `prewarm` is on. Then the pool: hidden windows, which wake
-nothing. A surface raised from the pool makes no window and allocates nothing. The loop of the windows wakes
+nothing. A surface raised from the pool makes no window and allocates nothing. The windows the pool lacks are
+asked once for each surface raised; one the system refuses is not asked again before the next surface. The loop of the windows wakes
 once, after `keep_ms`, to take back the images of a hidden window.
 
 ## The test that raises surfaces

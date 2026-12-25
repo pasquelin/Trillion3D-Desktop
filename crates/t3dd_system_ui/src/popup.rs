@@ -335,6 +335,9 @@ pub(crate) struct PopupShared {
     state: Mutex<Popups>,
     /// The main thread has something to look at.
     changed: AtomicBool,
+    /// The pool may lack windows: a surface was raised, a window came to raise them over, or a
+    /// setting changed. Never set by a window that went, or one refused would be asked for ever.
+    short: AtomicBool,
     /// A surface is raised: the presses and the keys count.
     any_open: AtomicBool,
     tell: Box<dyn Fn(PopupTold) + Send + Sync>,
@@ -352,6 +355,7 @@ impl PopupShared {
         Self {
             state: Mutex::default(),
             changed: AtomicBool::new(true),
+            short: AtomicBool::new(false),
             any_open: AtomicBool::new(false),
             tell,
         }
@@ -373,6 +377,12 @@ impl PopupShared {
     /// The main thread looks at its next turn.
     pub(crate) fn note_changed(&self) {
         self.changed.store(true, Ordering::Release);
+    }
+
+    /// The main thread makes the windows the pool lacks at its next turn, once.
+    pub(crate) fn note_short(&self) {
+        self.short.store(true, Ordering::Release);
+        self.note_changed();
     }
 
     /// Whether something changed since the last look: one load while nothing did.
@@ -446,6 +456,7 @@ impl PopupShared {
             lost: false,
         });
         self.noted(&state);
+        self.note_short();
         drop(state);
         self.tell(PopupTold::Opened(id, window));
         Ok((id, placed))
@@ -597,7 +608,9 @@ impl PopupShared {
         let mut reclaimed = Vec::new();
         let mut state = self.state();
         let mut waits = state.settle(windows, settings);
-        state.fill(windows, settings);
+        if self.short.swap(false, Ordering::AcqRel) && !state.fill(windows, settings) {
+            self.short.store(true, Ordering::Release);
+        }
         let most = state.bytes_most(settings);
         let mut held = state.pool_bytes();
         for kept in state.pool.iter_mut().filter(|kept| kept.drawn) {
@@ -692,13 +705,14 @@ impl Popups {
             .map(|at| at.saturating_add(settings.keep()))
     }
 
-    /// Makes the hidden windows the pool lacks, once it served or when it is made ahead.
-    fn fill(&mut self, windows: &WindowClient, settings: &PopupSettings) {
+    /// Asks the hidden windows the pool lacks, once it served or when it is made ahead. False when it
+    /// is too early to ask them.
+    fn fill(&mut self, windows: &WindowClient, settings: &PopupSettings) -> bool {
         if self.last == 0 && !settings.prewarm {
-            return;
+            return false;
         }
         let Some(owner) = self.owners.first().copied() else {
-            return;
+            return false;
         };
         while self.open.len() + self.pool.len() < settings.places() {
             let raise = WindowRaise {
@@ -707,9 +721,9 @@ impl Popups {
                 size_px: [1; PAIR_PARTS],
                 place: WindowPlace::InParent([0; PAIR_PARTS]),
             };
-            // A table of windows full, or a busy loop: the next look tries again.
+            // A table of windows full, or a busy loop: the next surface raised tries again.
             let Ok(window) = windows.request_create(&spec(&raise, false)) else {
-                return;
+                break;
             };
             let hidden = Pooled {
                 window,
@@ -721,6 +735,7 @@ impl Popups {
             };
             self.pool.insert(0, hidden);
         }
+        true
     }
 }
 

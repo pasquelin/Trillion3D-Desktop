@@ -73,6 +73,8 @@ Une « surface » est une petite fenêtre sans cadre, au-dessus d'une fenêtre d
 21. **`system_ui.popup.destroy` ne rend pas la cause de la fermeture** : l'événement la donne, pour cette surface comme pour les autres.
 22. **`system_ui.popup.list` ne donne pas la taille des fenêtres en réserve**, et `system_ui.status` ne donne pas le nombre de fils. 14.8 les demandait : la part Windows et Linux les ajoute, ou dit pourquoi non.
 23. **Les enregistrements `SystemUiAnswer`, `RaisedPlaced` et `RaisedClosed` de 14.1 n'existent pas** : les événements du service les remplacent.
+24. **La réserve demande ses fenêtres une fois par surface ouverte**, par fenêtre propriétaire neuve et par réglage changé. Une fenêtre refusée n'est jamais redemandée d'elle-même.
+25. **L'éditeur refuse encore toute surface de ce service** : il ne prête que ses propres fenêtres. La surface se ferme aussitôt, avec la cause 8 (sa fenêtre a disparu). La spec 358 ouvre ce passage.
 
 ## Sources (macOS, API publiques seulement)
 
@@ -98,4 +100,5 @@ PAS FAIT ; la part macOS est faite. Relecture complète et conformité faites le
 - **Contrôles** : 51623539675 (macOS et Linux verts), 51639161762 (Windows et Linux verts).
 - **Fautes vues rouges** : 51623548211. Treize fautes rouges sans fenêtre, trois rouges avec de vraies fenêtres sous macOS.
 - **Vraie fenêtre sous macOS** : `window_popup` vert six fois sur six, dans le même passage.
+- **Défaut corrigé après la fusion** : une fenêtre refusée relançait la réserve, qui la redemandait à chaque tour, sans fin (précision 24). Essai : `a_window_refused_is_not_asked_again_until_the_next_surface`.
 - **Reste** : Windows, Linux, le banc B11, l'essai sur deux écrans, le dessin dans les surfaces (spec 358).
