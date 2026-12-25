@@ -1046,6 +1046,18 @@ fn drawn_ids() -> Result<t3dd_base::IdSource, String> {
 }
 
 impl Session {
+    /// What a gesture under way showed was put back on the world, not by a command: the history
+    /// reads again where the entity it moved is, and forgets the gesture when it is back where it
+    /// began.
+    pub(crate) fn gesture_put_back(&mut self) {
+        let history = &mut self.editor.history;
+        if let Some(entity) = history.dragged()
+            && let Some(values) = self.swarm.read(entity)
+        {
+            history.drag(entity, values.position.at, values.position.at);
+        }
+    }
+
     /// The size the debugging of the engine shows at: its panel open, else its pill while the
     /// switch of the measures is on.
     pub(crate) fn debug_shown(&self) -> crate::debug::Shown {

@@ -84,7 +84,7 @@ const PARTS: [Label; PART_COUNT] = [
 
 /// Fixed (standard): the bytes of a kibibyte (IEC 80000-13), and each unit of a size so many of
 /// the one before.
-const KIBI: f64 = 1024.0;
+pub(crate) const KIBI: f64 = 1024.0;
 
 /// Fixed (math): milliseconds in a second (and millihertz in a hertz). The one writing of the
 /// thousand, read by the other modules.

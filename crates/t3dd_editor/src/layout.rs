@@ -458,6 +458,42 @@ mod tests {
         assert_eq!(railed(&layout, PanelZone::RightBottom).len(), 6);
     }
 
+    /// A layout kept before the panel of the debugging was made shows its icon on the rail all the same,
+    /// after the others of its column, as a new layout does, and each panel has a sign of its own. Fault
+    /// to see failing: an icon missing until the layout is made again, or that of the effects.
+    #[test]
+    fn the_debugging_has_its_icon_on_a_new_layout_and_on_one_kept_before_it() {
+        let opening = Layout::opening();
+        let text = written(&opening, &[false; PANEL_COUNT], ReadoutMode::default());
+        let name = PanelId::NAMES[PanelId::Debug.rank()];
+        let older: String = text
+            .lines()
+            .filter(|line| !line.split_whitespace().any(|word| word == name))
+            .flat_map(|line| [line, "\n"])
+            .collect();
+        assert_ne!(older, text, "{text}");
+        let kept = match read(&older) {
+            Ok((layout, ..)) => layout,
+            Err(why) => panic!("an older layout is read: {why}"),
+        };
+        for layout in [&opening, &kept] {
+            assert_eq!(
+                railed(layout, PanelZone::RightBottom).last(),
+                Some(&PanelId::Debug)
+            );
+        }
+        let icon = crate::shell::panel_icon;
+        for panel in PanelId::ALL {
+            assert!(
+                PanelId::ALL
+                    .iter()
+                    .all(|other| *other == panel || icon(*other) != icon(panel)),
+                "{panel:?}"
+            );
+        }
+        assert_eq!(icon(PanelId::Debug), t3dd_controls::icons::Icon::Bug);
+    }
+
     #[test]
     fn a_panel_taken_off_its_rail_keeps_its_zone_and_comes_back_at_its_place() {
         let mut layout = Layout::opening();

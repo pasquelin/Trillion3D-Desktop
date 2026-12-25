@@ -2778,12 +2778,21 @@ pub(crate) fn clear(canvas: &mut Canvas, area: Rect) {
 
 /// A fingerprint of the pixels of `viewport` in `canvas`: one in [`FINGERPRINT_STRIDE`] across and
 /// down. Two images that differ in what the view shows differ in it, but for a change smaller than
-/// its stride.
+/// its stride. What lies in `live` is not read: it follows the time, not the view (the pill of the
+/// debugging, whose numbers are those of the images).
 #[cfg(any(test, feature = "self-test"))]
-pub(crate) fn fingerprint(canvas: &Canvas, viewport: Rect) -> u64 {
+pub(crate) fn fingerprint(canvas: &Canvas, viewport: Rect, live: Option<Rect>) -> u64 {
+    let lives = |x: i64, y: i64| {
+        live.is_some_and(|live| {
+            (live.x..live.right()).contains(&x) && (live.y..live.bottom()).contains(&y)
+        })
+    };
     let mut hash = t3dd_base::Fnv::start();
     for y in (viewport.y..viewport.bottom()).step_by(FINGERPRINT_STRIDE) {
         for x in (viewport.x..viewport.right()).step_by(FINGERPRINT_STRIDE) {
+            if lives(x, y) {
+                continue;
+            }
             hash = hash.bytes(&canvas.pixel(x, y).unwrap_or_default());
         }
     }
@@ -4624,14 +4633,23 @@ mod tests {
         }
     }
 
+    /// Fault posed: the live area read too, and a number of the pill makes a view still another one.
     #[test]
     fn the_fingerprint_sees_a_change_in_the_view() {
         let mut image = canvas();
-        let before = fingerprint(&image, VIEW);
+        let before = fingerprint(&image, VIEW, None);
         image.fill(10, 20, 10, 10, RED);
-        assert_ne!(fingerprint(&image, VIEW), before);
+        assert_ne!(fingerprint(&image, VIEW, None), before);
         image.fill(10, 20, 10, 10, Pixel::default());
-        assert_eq!(fingerprint(&image, VIEW), before);
+        assert_eq!(fingerprint(&image, VIEW, None), before);
+        // A number that follows the time changes in its place alone, which is not read; what
+        // changes beside it is.
+        let live = Some(Rect::new(40, 40, 30, 20));
+        let still = fingerprint(&image, VIEW, live);
+        image.fill(45, 45, 20, 10, RED);
+        assert_eq!(fingerprint(&image, VIEW, live), still);
+        image.fill(80, 45, 10, 10, RED);
+        assert_ne!(fingerprint(&image, VIEW, live), still);
     }
 }
 

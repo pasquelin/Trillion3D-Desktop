@@ -54,7 +54,7 @@ Hidden, the panel costs nothing: it has no thread, no pass and no buffer, and it
 | `debug_panel.visible` | `true` | | whether the panel is shown |
 | `debug_panel.refresh_ms` | 500 | 100 to 2000 | how often the figures change while the window draws |
 | `debug_panel.window_ms` | 1000 | 250 to 10000 | the time the images per second, the mean and the worst are taken over |
-| `debug_panel.rest_gap_ms` | 250 | 50 to 5000 | the time past which a window with nothing new to show was at rest |
+| `debug_panel.rest_gap_ms` | 250 | 50 to 5000 | the time past which a window with nothing new to show was at rest; a painter that says its rests itself (`Lead`) needs no such time |
 | `debug_panel.dot_px` | 2 | 1 to 8 | the size of the letters: the side of one of their dots, before the scale of the window |
 | `debug_panel.margin_dots` | 6 | 0 to 100 | the dots between the panel and the corner of its window, or the sides of the 3D view of the editor |
 | `debug_panel.ground_color` | `[0.055, 0.063, 0.078]` | 0 to 1 each | the red, the green and the blue of the ground, as the screen takes them |
@@ -62,6 +62,34 @@ Hidden, the panel costs nothing: it has no thread, no pass and no buffer, and it
 | `debug_panel.name_color` | `[0.588, 0.659, 0.729]` | 0 to 1 each | those of the names of the lines and of the note |
 
 The page "Debug" of the settings of the editor shows them.
+
+## The Debug panel of the editor
+
+The editor has a panel of its own (Window › Show › Engine debugging), which reads the same figures and says in a
+sentence what limits the image. `editor.debug.get` gives a program all it says.
+
+- **In motion**, the line of the graphics card is the mean of the last images; the slowest step is that
+  of the last image measured.
+- **The chart of the images**, in the panel and in the pill, shows the images a second, or the time of each
+  with `editor.debug.image_unit` (`images_per_second` by default, `milliseconds`).
+- **A pause** longer than `editor.debug.follow_ms` (25 ms by default, 5 to 250) ends a movement: the time
+  before the next image is a rest, never a slow image.
+- **At rest**, both are of the last image. The card gives the time of an image a few images late: the
+  panel reads that time alone until the last image, `editor.debug.card_readings` times at most (8 by
+  default, 0 to 64; 0 reads none). It asks for no image. The sentence is written from the lines shown.
+- **Hidden**, the window draws nothing: the panel says "paused, window hidden", and `editor.debug.get`
+  answers `limited_by: "hidden"`. Shown again, it is at rest until the view moves.
+
+| `limited_by` | What it means |
+|--------------|---------------|
+| `gpu`, `cpu`, `both` | the graphics card, the processor or both take more than the time of an image |
+| `display` | both end in time, and the image waits for its turn on the screen |
+| `memory` | the memory of the graphics card is nearly full |
+| `nothing` | the image keeps the rate of the screen |
+| `still` | the view is at rest: the sentence, and `last_limited_by` by the words of this table, say what limited its last images |
+| `hidden` | the window is hidden: the editor draws nothing |
+| `stopped` | the engine stopped: nothing is measured |
+| `unknown` | not enough measures yet |
 
 ## What it does not change
 

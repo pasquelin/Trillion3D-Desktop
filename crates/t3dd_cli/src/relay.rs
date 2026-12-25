@@ -83,6 +83,17 @@ struct Asks {
     admin: bool,
 }
 
+/// What the host may wait for before it answers a relayed call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Waits {
+    /// A person: the call changes something, and the host, when it shows her its requests, may ask
+    /// her for reasons of its own (its classes under confirmation, a setting marked `admin`).
+    person: bool,
+    /// The end of the job of a call that reads (an image of the view, for one): its caller asks
+    /// once and gets it.
+    read: bool,
+}
+
 /// The catalogue of today, merged, and what the scopes of a relayed call are read against.
 struct Merged {
     /// The pair of generations it was made for: the tool's, the host's.
@@ -200,7 +211,8 @@ static SCRIPT_NOT_READ: MessageTemplate = MessageTemplate::checked(
 
 /// The refusal of a call with no answer in time.
 static NO_ANSWER: MessageTemplate = MessageTemplate::checked(
-    "the host gave no answer to {command} within cli.call_timeout_ms; it may still apply it",
+    "the host gave no answer to {command} within cli.call_timeout_ms, nor within the time a person \
+     has to accept it when it waits for one; it may still apply it",
     &["command"],
     Some("read the state before calling again, or raise cli.call_timeout_ms"),
     Some("job.list"),
@@ -513,10 +525,19 @@ impl ToolHost {
     }
 
     /// The refusal of a relayed call of `name` with `args` by the scopes of the surface, when they
-    /// do not admit it or a command it holds.
-    fn judged(&self, name: &str, args: &Value) -> Result<(), CommandError> {
+    /// do not admit it or a command it holds; else what the host may wait for. A class under
+    /// confirmation goes to a host that shows it to a person, which judges it by the same scopes.
+    fn judged(&self, name: &str, args: &Value) -> Result<Waits, CommandError> {
         let Some(grants) = self.surface_grants.as_ref().map(|grants| grants()) else {
-            return Ok(());
+            return Ok(Waits::default());
+        };
+        let asks_person = || {
+            let wait = self.remote.as_ref().map(RemoteHost::person_wait_now);
+            wait.flatten().is_some()
+        };
+        let mut waits = Waits {
+            person: false,
+            read: true,
         };
         let mut names = Vec::new();
         reached_names(name, args, &mut names)?;
@@ -530,8 +551,11 @@ impl ToolHost {
                 ));
             };
             let effect = asks.effect.as_str().to_owned();
+            waits.read &= asks.effect == Effect::Observe;
+            waits.person |= asks.effect != Effect::Observe;
             match grants.admits(asks.effect) {
                 Some(false) => {}
+                Some(true) if asks_person() => waits.person = true,
                 Some(true) => {
                     return Err(refusal_of(
                         codes::NEEDS_CONFIRMATION,
@@ -555,12 +579,13 @@ impl ToolHost {
                 ));
             }
         }
-        Ok(())
+        Ok(waits)
     }
 
     /// Relays `call` to `remote`, judged first by the scopes of the surface through the command
     /// `called` it reaches, with `called_args`. A call its client cancelled before it is sent is
-    /// never sent, and answers nothing; once sent, its job is cancelled by `job.cancel`, which the
+    /// never sent, and answers nothing. Once sent, one that may wait for a person is cut
+    /// ([`RemoteHost::cancel`]); the job of any other is cancelled by `job.cancel`, which the
     /// server of MCP calls and which is relayed as any call.
     fn relay(
         &self,
@@ -569,16 +594,29 @@ impl ToolHost {
         called: &str,
         called_args: &Value,
     ) -> Vec<u8> {
-        if let Err(refused) = self.judged(called, called_args) {
-            return self.refused(refused);
-        }
+        let waits = match self.judged(called, called_args) {
+            Ok(waits) => waits,
+            Err(refused) => return self.refused(refused),
+        };
         if call
             .cancelled
             .is_some_and(|cancelled| cancelled.load(std::sync::atomic::Ordering::Acquire))
         {
             return Vec::new();
         }
-        match remote.call(&ClientCall::new(call.name, call.args)) {
+        let read = if waits.read {
+            remote.timeout()
+        } else {
+            std::time::Duration::ZERO
+        };
+        let sent = ClientCall {
+            wait_ms: u32::try_from(read.as_millis()).unwrap_or(u32::MAX),
+            client: call.client,
+            ..ClientCall::new(call.name, call.args)
+        };
+        // A call that reads is not cut: its answer names its job, which the cancellation needs.
+        let person = waits.person.then_some(call.cancelled);
+        match remote.call_waiting(&sent, read, person) {
             Ok(envelope) => envelope,
             Err(error) => self.link_failed(called, error),
         }
@@ -753,6 +791,9 @@ impl McpHost for ToolHost {
 
     fn call_cancelled(&self, cancelled: &AtomicBool) {
         self.local.call_cancelled(cancelled);
+        if let Some(remote) = &self.remote {
+            remote.cancel(cancelled);
+        }
     }
 }
 

@@ -35,7 +35,7 @@ pub const CALL_BY_NAME: &str = "command.call";
 pub const RUN_BATCH: &str = "command.run_batch";
 
 /// The key of a reference to the result of an earlier step.
-const STEP_KEY: &str = "$step";
+pub(crate) const STEP_KEY: &str = "$step";
 
 /// What a key written before `STEP_KEY` escapes it, once for each: `$$step` is the key `$step`
 /// of the arguments, `$$$step` the key `$$step`; the doubled dollar of the formats that read a

@@ -78,6 +78,11 @@ tenue ou non : le geste qui tient le vol garde la souris ; hors d'un vol, elle f
 `the_key_of_the_boost_chosen_makes_the_flight_faster` pour l'accélération ; la pression pendant un vol, l'auto-essai
 la joue par les événements de la fenêtre, au pas `PressInFlight` : le vol continue).
 
+**Un réglage changé dans l'hôte est suivi à l'image suivante**, d'où qu'il vienne (fenêtre, terminal, programme) :
+il n'attend aucune commande (essai `a_setting_moved_in_the_host_is_followed_with_no_command`). **Un réglage
+d'`editor.navigation.*` changé pendant un vol ne coupe pas le vol** : le bouton ou les touches qui le tiennent le
+finissent quand on les lâche (l'auto-essai le joue : le réglage change entre deux pas `PressInFlight`).
+
 **Point 4 — le grisé.** La fenêtre des réglages grise, avec sa raison, toute ligne d'un ensemble du moteur que
 l'éditeur ne lit pas (tous sauf ceux du registre, de l'éditeur et des composants), et la ligne « Réduire les
 animations » (point 2) ; les ensembles de l'outil `t3dd_project` restent dans `LEFT_OUT` jusqu'à la demande du

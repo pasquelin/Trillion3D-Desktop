@@ -80,6 +80,7 @@ mod boundary;
 mod catalog;
 pub mod codes;
 mod commands;
+mod consent;
 mod context;
 mod decl;
 #[cfg(doctest)]
@@ -94,6 +95,7 @@ mod gate;
 pub mod grammar;
 mod history;
 mod ids;
+mod image;
 mod jobs;
 pub mod persist;
 mod play;
@@ -136,10 +138,13 @@ pub use catalog::{
     JSON_MEDIA_TYPE, catalog_to_openapi, take_catalog_commands, take_catalog_hints, texts_present,
 };
 pub use commands::{
-    COMMAND_DESCRIBE, COMMAND_LIST, COMMAND_SEARCH, CONFIRMATION_LIST, CORE_SET, EVENT_LIST_TOPICS,
-    EVENT_READ, EVENT_SUBSCRIBE, EVENT_UNSUBSCRIBE, JOB_CANCEL, JOB_WAIT, JobReport, NoArgs,
-    NoResult, SESSION_INFO,
+    AccordArgs, AccordEntry, AccordList, ApproveArgs, COMMAND_DESCRIBE, COMMAND_LIST,
+    COMMAND_SEARCH, CONFIRMATION_APPROVE, CONFIRMATION_LIST, CONFIRMATION_REJECT,
+    CONFIRMATION_SESSION_LIST, CONFIRMATION_SESSION_REMOVE, CORE_SET, ConfirmationEntry,
+    ConfirmationList, EVENT_LIST_TOPICS, EVENT_READ, EVENT_SUBSCRIBE, EVENT_UNSUBSCRIBE,
+    JOB_CANCEL, JOB_WAIT, JobReport, NoArgs, NoResult, SESSION_INFO, TokenArgs,
 };
+pub use consent::{ClientSession, FORGETS_WORK, texts_to_read};
 pub use context::{
     CallSite, ControlCtx, DestroyCtx, EditCtx, ExternalCtx, JobCtx, LendRefusal, LentReads,
     LentWorlds, ObserveCtx, PersistCtx, PlayCtx, WorldAccess, WorldRead, published, with_resource,
@@ -179,6 +184,7 @@ pub use ids::{
     AppliedAt, Author, AuthorId, AuthorKind, BatchId, CallOrigin, DocumentId, GestureId,
     InvocationId, JobId, Revision, SourceId, StepGroup, StepNumber, StepScope,
 };
+pub use image::ImageAnswer;
 pub use jobs::{
     BackgroundRunner, Checkpoint, JobControl, JobInfo, JobPoll, JobState, JobTask, NearestWait,
     SpawnRefused, Waiting,

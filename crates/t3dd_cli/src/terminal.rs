@@ -190,7 +190,8 @@ pub(crate) fn global_arguments(command: Command) -> Command {
                 .global(true)
                 .value_name("HOST")
                 .help(
-                    "The host to reach: the number of its process, or the file of its announcement",
+                    "The host to reach: its project (its editor first), the number of its process, or \
+                     the file of its announcement",
                 ),
         )
         .arg(

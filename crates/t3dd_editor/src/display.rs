@@ -20,8 +20,9 @@
 //! those entities are on the card, not before; and when the render cannot draw, the module gives the
 //! window the reason, for its log.
 //!
-//! The windows that float (lists, bubbles, palettes) keep their own presenter: the module `window`
-//! holds the main window alone.
+//! The other windows (lists, bubbles, palettes, settings) keep their own presenter: the editor lends them
+//! to the module `window` as drawn by their program (`WindowPlacement::own_surface`), and the engine
+//! gives them no output.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -74,6 +75,7 @@ static MAIN: MainOutput = MainOutput {
     undrawn: ArcSwapOption::const_empty(),
     wake: ArcSwapOption::const_empty(),
     view_came: AtomicBool::new(false),
+    capture: ArcSwapOption::const_empty(),
 };
 
 /// What the module and the window share.
@@ -89,6 +91,49 @@ struct MainOutput {
     wake: ArcSwapOption<WakeSender>,
     /// Raised when the window has an image to compose for the view; lowered by its loop.
     view_came: AtomicBool,
+    /// What a capture of the window takes, as the last image was laid out.
+    capture: ArcSwapOption<CaptureShape>,
+}
+
+/// A part of an image: its corner, then its width and height, in pixels.
+pub(crate) type CaptureArea = ([u32; t3dd_gpu::EXTENT_AXES], [u32; t3dd_gpu::EXTENT_AXES]);
+
+/// What a capture of the main window takes: said by its loop, read by the job of
+/// `editor.capture`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct CaptureShape {
+    /// The pane of the scene, its corner then its width and height, in the pixels of the window;
+    /// `None` while another document is in front.
+    pub(crate) view: Option<CaptureArea>,
+    /// The longest side of the image answered (`editor.capture_side_most`).
+    pub(crate) side_most: u32,
+}
+
+/// Says where the pane of the scene is in the main window, if it is there, and the longest side of
+/// a capture: kept only when one of them changed.
+pub(crate) fn say_capture(view: Option<Rect>, side_most: u32) {
+    let shape = CaptureShape {
+        view: view
+            .map(area_of)
+            .map(|area| ([area.x, area.y], [area.w, area.h])),
+        side_most,
+    };
+    if MAIN.capture.load().as_deref() != Some(&shape) {
+        MAIN.capture.store(Some(Arc::new(shape)));
+    }
+}
+
+/// Says that the main window shows nothing (covered, put away): its last image is older than what
+/// the commands did since, and no capture takes it.
+pub(crate) fn say_nothing_shown() {
+    if MAIN.capture.load().is_some() {
+        MAIN.capture.store(None);
+    }
+}
+
+/// What a capture of the main window takes; `None` while it shows nothing.
+pub(crate) fn capture_shape() -> Option<CaptureShape> {
+    MAIN.capture.load().as_deref().copied()
 }
 
 /// Where the view of the window is opened, and who is asked once its entities changed.
@@ -427,7 +472,7 @@ impl RunningModule for Display {
             let follow = present.follow_outputs(self.opener.service_requester());
             self.following = Some((Arc::clone(&present), follow));
         }
-        // The editor lends its main window alone: the one output there is.
+        // The main window alone has an output: the editor draws in the others by itself (`own_surface`).
         let main = present.outputs().first().cloned();
         // The failure of a record is its last one, kept once the output started again: its state says
         // what it is now.
@@ -909,6 +954,14 @@ impl MainPresenter {
             last_handed_at: CACurrentMediaTime(),
         };
         Ok(true)
+    }
+
+    /// Says to the engine what came before the image presented next: its own presenter measures nothing
+    /// of it.
+    pub(crate) fn say_lead(&self, lead: t3dd_present::Lead) {
+        if let Some(engine) = &self.engine {
+            engine.layer.say_lead(lead);
+        }
     }
 
     /// What was sent so far.
