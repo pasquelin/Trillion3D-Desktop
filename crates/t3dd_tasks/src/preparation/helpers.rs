@@ -357,11 +357,12 @@ fn helper_main(shared: &Arc<Shared>, start: HelperStart) {
     let mut stage = crate::participant::Stage::now(shared);
     // The first read of its class allocates: made here too, as a worker of service does.
     t3dd_topology::ready_class_read_back();
+    let group = super::priority::ready_group(shared, start.set);
     // Said before its priority, the lowest of the system in play, which may keep it off the cores
     // from here on.
     slot.state.provisioned.store(1, Ordering::Release);
     // Its priority, posed by itself, once: it never raises it (amendment 72 point 4 (a)).
-    super::priority::pose(shared, start.set, start.thread_place);
+    super::priority::pose(shared, start.set, start.thread_place, group);
     crate::priming::play_born(shared, place, start.published);
     let mut frontier = Frontier::born();
     loop {
