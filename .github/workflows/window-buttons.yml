@@ -1,0 +1,70 @@
+# The bench of the caption buttons of Windows (bench/prep-boutons-windows, spec 403), on a machine
+# of GitHub: the check of a lot (lot.yml) reads only the lock of a bench. This one builds it, lints
+# it, runs its tests, then runs it as a trial and keeps the result and the pictures of the screen.
+#
+# A hosted machine has no graphics card and no screen: the trial says which way of presenting the
+# system takes and that Windows draws its buttons in our header. Its delays are no measure
+# (docs/regles/08-machine-de-reference.md): the card of the bench says what they are worth.
+name: window buttons
+
+on:
+  push:
+    branches: ["lot/windows-boutons**"]
+  workflow_dispatch:
+
+concurrency:
+  group: window-buttons-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  BENCH: bench/prep-boutons-windows
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  buttons:
+    name: Check of the bench, then its trial (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update --profile minimal
+      # No cache: GitHub keeps 10 GB of caches for the whole repository, which those of develop
+      # need (issue #305).
+      # The arguments of `dev.bench.check` for one project.
+      - name: Format, lints and tests of the bench
+        run: |
+          cargo fmt --manifest-path "$BENCH/Cargo.toml" --check
+          cargo clippy --locked --manifest-path "$BENCH/Cargo.toml" --all-targets -- -D warnings
+          cargo test --locked --manifest-path "$BENCH/Cargo.toml"
+      - name: The trial
+        env:
+          T3DD_PREP_BOUTONS_WINDOWS_ROUNDS: "5"
+        run: |
+          cargo run --release --locked --manifest-path "$BENCH/Cargo.toml" \
+            --target-dir target/bench/prep-boutons-windows -- --trial --output target/trial.json
+          jq '.result | {machine, pictures, against_frameless}' target/trial.json
+          jq -r '
+            "| Form | Size | Pace | Delay ms (median) | IQR | p95 | Waiting | Read / presented | Modes | Refused |",
+            "|---|---|---|---:|---:|---:|---:|---|---|---|",
+            (.result.cases[] | [.form, .size, .pace, .delay_ms.median, .delay_ms.iqr, .delay_ms.p95,
+              .images_waiting.median, "\(.images_read) / \(.images_presented)",
+              (.modes | to_entries | map(select(.value > 0) | "\(.key) \(.value)") | join(", ")),
+              (.refusals[0] // "")]
+              | map(tostring) | "| " + join(" | ") + " |")
+          ' target/trial.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: prep-boutons-windows
+          path: |
+            target/trial.json
+            bench/resultats/brut/prep-boutons-windows/
+          if-no-files-found: error

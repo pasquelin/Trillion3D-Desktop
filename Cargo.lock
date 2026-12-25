@@ -4424,6 +4424,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3dd_window_frame_probe"
+version = "0.0.0"
+dependencies = [
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "t3dd_world"
 version = "0.0.0"
 
