@@ -295,6 +295,21 @@ mod real_window {
             Ok(())
         }
 
+        /// Something is drawn in `place`, where the interface draws nothing: more than one colour.
+        fn signs_drawn(&self, what: &str, place: Rect) -> Done<()> {
+            waits(
+                what,
+                || {
+                    let mut seen = self.hand.colours(place, 1);
+                    seen.sort_unstable();
+                    seen.dedup();
+                    seen.len()
+                },
+                |colours| *colours > 1,
+            )?;
+            Ok(())
+        }
+
         /// The buttons of Windows, in the same header, once the image lets them be seen.
         fn windows_draws(&self) -> Done<()> {
             let place = self.ui.buttons(self.window).rect_px();
@@ -310,21 +325,43 @@ mod real_window {
             {
                 return Err(format!("not at the end of the header: {there:?}, {place:?}").into());
             }
+            let parts = || {
+                [
+                    WindowButton::Minimize,
+                    WindowButton::Maximize,
+                    WindowButton::Close,
+                ]
+                .map(|button| {
+                    let at = self.middle(button).ok()?;
+                    self.hand.part_said(at)
+                })
+            };
+            let whole = |said: &[Option<usize>; 3]| {
+                *said == [Some(MINIMIZES), Some(MAXIMIZES), Some(CLOSES)]
+            };
+            waits("the parts Windows says of its buttons", parts, whole)?;
+            self.change(WindowChange::Maximized(true))?;
+            let maximized = waits(
+                "the window maximised",
+                || self.ui.buttons(self.window).rect_px(),
+                |now| now.is_some_and(|now| now.right() > there.right()),
+            )?;
+            waits("their parts there", parts, whole)?;
+            // The middle of the sign that closes is where the place says it is.
+            let place = maximized.ok_or("a place")?;
+            let sign = Rect {
+                left: place.left + place.width * 5.0 / 6.0 - 6.0,
+                top: place.centre()[1] - 6.0,
+                width: 12.0,
+                height: 12.0,
+            };
+            self.goes([200.0, 300.0])?;
+            self.signs_drawn("the sign that closes, there", sign)?;
+            self.change(WindowChange::Maximized(false))?;
             waits(
-                "the parts Windows says of its buttons",
-                || {
-                    [
-                        WindowButton::Minimize,
-                        WindowButton::Maximize,
-                        WindowButton::Close,
-                    ]
-                    .map(|button| {
-                        self.middle(button)
-                            .ok()
-                            .and_then(|at| self.hand.part_said(at))
-                    })
-                },
-                |said| *said == [Some(MINIMIZES), Some(MAXIMIZES), Some(CLOSES)],
+                "the window as it was",
+                || self.ui.buttons(self.window).rect_px(),
+                |now| *now == Some(there),
             )?;
             // Their signs on the screen: more than one colour, where nothing else is drawn.
             let close = Rect {
@@ -333,16 +370,7 @@ mod real_window {
                 ..there
             };
             self.goes([200.0, 200.0])?;
-            waits(
-                "the colours of the sign that closes",
-                || {
-                    let mut seen = self.hand.colours(close, 1);
-                    seen.sort_unstable();
-                    seen.dedup();
-                    seen.len()
-                },
-                |colours| *colours > 1,
-            )?;
+            self.signs_drawn("the sign that closes", close)?;
             self.maximizes_and_back("maximised by the button of Windows, and back")?;
             self.clicks(WindowButton::Minimize)?;
             let minimized = || {

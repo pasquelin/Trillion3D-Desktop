@@ -25,10 +25,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, HTMAXBUTTON, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY,
-    WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMOUSELEAVE,
-    WM_NCMOUSEMOVE, WM_NCRBUTTONDBLCLK, WM_NCRBUTTONDOWN, WM_NCRBUTTONUP, WM_RBUTTONDOWN,
-    WM_RBUTTONUP,
+    GetWindowRect, HTCLOSE, HTMAXBUTTON, HTMINBUTTON, IsZoomed, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_NCDESTROY, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP,
+    WM_NCMOUSELEAVE, WM_NCMOUSEMOVE, WM_NCRBUTTONDBLCLK, WM_NCRBUTTONDOWN, WM_NCRBUTTONUP,
+    WM_RBUTTONDOWN, WM_RBUTTONUP,
 };
 
 /// Fixed (format): the number of our procedure among those added to a window.
@@ -181,39 +181,63 @@ impl Caption {
     /// draws none, or the window is gone.
     pub fn system_buttons_px(&self) -> Option<Rect> {
         asked(self.window)?;
-        let mut bounds = RECT::default();
-        // SAFETY: the window is alive: its entry goes as it does. The attribute is a `RECT`, and the
-        // size given is that of `bounds`, which lives through the call.
-        unsafe {
-            DwmGetWindowAttribute(
-                self.window,
-                DWMWA_CAPTION_BUTTON_BOUNDS,
-                (&raw mut bounds).cast::<core::ffi::c_void>(),
-                size_of_u32::<RECT>(),
-            )
-        }
-        .ok()?;
-        if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
-            return None;
-        }
-        // The system counts from the corner of the window, which a window maximised has out of the
-        // screen; its content starts further.
-        let mut frame = RECT::default();
-        // SAFETY: the window is alive, as above; `frame` lives through the call.
-        unsafe { GetWindowRect(self.window, &raw mut frame) }.ok()?;
-        let mut content = POINT::default();
-        // SAFETY: the window is alive, as above; `content` lives through the call.
-        if !unsafe { ClientToScreen(self.window, &raw mut content) }.as_bool() {
-            return None;
-        }
-        let (left, top) = (content.x - frame.left, content.y - frame.top);
-        Some(Rect {
-            left: f64::from(bounds.left - left),
-            top: f64::from(bounds.top - top),
-            width: f64::from(bounds.right - bounds.left),
-            height: f64::from(bounds.bottom - bounds.top),
-        })
+        system_place(self.window)
     }
+}
+
+/// Where Windows draws its three buttons in `window`, in pixels of its content.
+fn system_place(window: HWND) -> Option<Rect> {
+    let mut bounds = RECT::default();
+    // SAFETY: `window` is alive: its callers read its entry in the table, which goes as it does, or
+    // answer a message to it. The attribute is a `RECT`, and the size given is that of `bounds`,
+    // which lives through the call.
+    unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_CAPTION_BUTTON_BOUNDS,
+            (&raw mut bounds).cast::<core::ffi::c_void>(),
+            size_of_u32::<RECT>(),
+        )
+    }
+    .ok()?;
+    if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+        return None;
+    }
+    // The system counts from the corner of the window, which a window maximised has out of the
+    // screen; its content starts further.
+    let mut frame = RECT::default();
+    // SAFETY: the window is alive, as above; `frame` lives through the call.
+    unsafe { GetWindowRect(window, &raw mut frame) }.ok()?;
+    let mut content = POINT::default();
+    // SAFETY: the window is alive, as above; `content` lives through the call.
+    if !unsafe { ClientToScreen(window, &raw mut content) }.as_bool() {
+        return None;
+    }
+    let (left, top) = (content.x - frame.left, content.y - frame.top);
+    Some(Rect {
+        left: f64::from(bounds.left - left),
+        // Maximised, the system says them that much too high, and draws them from the top of the
+        // content (seen on the Windows of GitHub, 2026-12-25).
+        top: f64::from((bounds.top - top).max(0)),
+        width: f64::from(bounds.right - bounds.left),
+        height: f64::from(bounds.bottom - bounds.top),
+    })
+}
+
+/// Which button of the system is at `point` of the content of `window`, by its code: the three share
+/// their place evenly, the one that closes last.
+fn system_button_at(window: HWND, point: POINT) -> Option<u32> {
+    /// Fixed (format): the codes of the three, from the left, and where each ends, in parts of the
+    /// whole.
+    const ENDS: [(u32, f64); 3] = [
+        (HTMINBUTTON, 1.0 / 3.0),
+        (HTMAXBUTTON, 2.0 / 3.0),
+        (HTCLOSE, 1.0),
+    ];
+    let place = system_place(window).filter(|place| holds(Some(*place), point))?;
+    let along = (f64::from(point.x) - place.left) / place.width;
+    let mut ends = ENDS.iter();
+    ends.find(|(_, end)| along < *end).map(|(code, _)| *code)
 }
 
 impl Drop for Caption {
@@ -318,12 +342,22 @@ extern "system" fn procedure(
     answer.unwrap_or_else(|| next(window, message, wide, long))
 }
 
-/// What the compositor answers of its own buttons: it reads each message first.
+/// What the compositor answers of its own buttons: it reads each message first. Over those of a window
+/// maximised it answers nothing (seen on the Windows of GitHub, 2026-12-25): said here, the system does
+/// the rest.
 fn by_system(window: HWND, message: u32, wide: WPARAM, long: LPARAM) -> Option<LRESULT> {
     let mut answer = LRESULT::default();
     // SAFETY: the system gives these values for this window; `answer` lives through the call.
     let handled = unsafe { DwmDefWindowProc(window, message, wide, long, &raw mut answer) };
-    handled.as_bool().then_some(answer)
+    if handled.as_bool() {
+        return Some(answer);
+    }
+    // SAFETY: the call reads the state of a window, which the system checks.
+    if message != WM_NCHITTEST || !unsafe { IsZoomed(window) }.as_bool() {
+        return None;
+    }
+    let code = system_button_at(window, in_content(window, point_of(long)))?;
+    Some(LRESULT(code as isize))
 }
 
 /// What is answered over our button that maximises, at `maximize_px`: Windows is told it is one, for
