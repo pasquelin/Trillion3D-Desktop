@@ -1372,6 +1372,11 @@ struct Running {
     change_ask_due: bool,
     /// (with the number of the call whose project did not open).
     change_ask: Option<(Pending<asks::Keep>, u64)>,
+    /// What says to the person that a folder could not be read, the project before still open,
+    /// while it shows.
+    change_notice: Option<Pending<()>>,
+    /// Whether the first scene of the project is still to be asked.
+    first_scene_due: bool,
     /// The box of the system that names the file a scene is saved to asked, until it is shown
     /// (with what closes the scene once written, if anything); then the box shown.
     save_box_due: Option<Option<Leaving>>,
@@ -4010,8 +4015,8 @@ impl Running {
         let change = &mut self.session.editor.change;
         if change.reads(folder) {
             change.fail(why);
-            // Without an engine, the person is still asked what follows.
-            self.change_ask_due = change.no_engine() && !self.quiet;
+            // Said to the person, who is asked what follows without an engine.
+            self.change_ask_due = !self.quiet;
         }
     }
 
@@ -4156,6 +4161,7 @@ impl Running {
             || self.scene_ask.is_some()
             || self.rescue_ask.is_some()
             || self.change_ask.is_some()
+            || self.change_notice.is_some()
             || self.consent_shown()
     }
 
@@ -10403,13 +10409,12 @@ impl App {
             consent: std::cell::OnceCell::new(),
             left_alert: consent::LeftAlert::default(),
             wake,
-            own_link: engine_change::OwnLink {
-                entry: None,
-                values: entry,
-            },
+            own_link: engine_change::OwnLink::of(entry),
             change_asked: None,
             change_ask_due: false,
             change_ask: None,
+            change_notice: None,
+            first_scene_due: false,
             save_box_due: None,
             save_box: None,
             launch_project: Some(project.display().to_string()),
@@ -13505,6 +13510,7 @@ impl App {
             running.read_answer();
             running.follow_files();
             running.read_files();
+            running.follow_first_scene();
             running.follow_project_box();
             running.read_project_box();
             running.follow_change_ask();

@@ -863,8 +863,8 @@ impl Endpoint {
         let files = private::prepare(set.as_deref(), fallback_root, pid, &fits)?;
         let mut made = MadeFiles::new();
         let token = SessionToken::draw().map_err(|_| LinkError::NoRandom)?;
+        made.takes(&files.token);
         private::write_private_file(&files.token, token.to_text().as_bytes())?;
-        made.made(files.token.clone());
         let (mut listener, transport) = listen(settings.local_transport(), &files, &mut made)?;
         match &mut listener {
             #[cfg(unix)]
@@ -892,8 +892,8 @@ impl Endpoint {
             token_file: files.token.clone(),
             max_message_bytes: settings.max_message_bytes(),
         };
+        made.takes(&files.announcement);
         private::write_private_file(&files.announcement, &announcement.to_json()?)?;
-        made.made(files.announcement.clone());
         let hot = HotSettings::of(settings);
         let registry_keys_bounds = registry.request_keys_bounds();
         Ok(Self {
@@ -2410,10 +2410,10 @@ fn listen_unix(
 ) -> Result<(Listener, AnnouncedTransport), String> {
     use std::os::unix::fs::PermissionsExt as _;
 
+    made.takes(&files.socket);
     private::remove_if_there(&files.socket).map_err(|error| error.to_string())?;
     let listener =
         mio::net::UnixListener::bind(&files.socket).map_err(|error| error.to_string())?;
-    made.made(files.socket.clone());
     std::fs::set_permissions(
         &files.socket,
         std::fs::Permissions::from_mode(private::PRIVATE_FILE_MODE),

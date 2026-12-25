@@ -34,7 +34,7 @@ use std::time::Duration;
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule};
 use t3dd_command::{
     AuthorKind, BoundaryBudget, CallOrigin, CallRequest, CallTicket, Effect, Envelope, EventsRead,
-    Grants, InvocationId, LocalSource, NoDocuments, PlayLimits, Registry, ServiceWaker,
+    Grants, InvocationId, LocalSource, NoDocuments, PlayLimits, Registry, ServiceWaker, Status,
     SubscriptionId, TopicId, WorldAccess, WorldRead,
 };
 use t3dd_engine::{
@@ -454,11 +454,23 @@ impl ServiceWaker for WindowWaker {
 
 /// What the bridge is told by the window, on the channel whose last order, or end, stops it.
 enum BridgeOrder {
-    /// The session of the window took the main track: the entry point of the host opens.
-    TrackTaken,
+    /// The session of the window took the main track: the entry point of the host opens. With it,
+    /// the way of [`Self::Answered`].
+    TrackTaken(Sender<BridgeOrder>),
+    /// An answer came to the source of calls of the bridge.
+    Answered,
     /// The end of the host: the bridge stops, whether or not the window still holds an opener of
     /// the track it never opened (a test, a launch that stops early).
     Stop,
+}
+
+/// Tells the bridge that an answer came to its source.
+struct BridgeWaker(Sender<BridgeOrder>);
+
+impl ServiceWaker for BridgeWaker {
+    fn wake(&self) {
+        let _ = self.0.send(BridgeOrder::Answered);
+    }
 }
 
 /// What opens the main track of the host for the window, when the editor holds it (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
@@ -509,7 +521,8 @@ impl HeldTrack {
     /// call from a terminal or an agent finds the commands of the editor served. Once.
     pub(crate) fn open_link(&mut self) {
         if let Some(order) = self.opens_link.take() {
-            let _ = order.send(BridgeOrder::TrackTaken);
+            let answers = order.clone();
+            let _ = order.send(BridgeOrder::TrackTaken(answers));
         }
     }
 
@@ -989,8 +1002,25 @@ fn bridge(
     let values = crate::link::EntryValues::of(served);
     serve_the_editor(served, follow, (wake, opens_link, values.clone()), ready);
     let mut entry = None;
-    while let Ok(BridgeOrder::TrackTaken) = orders.recv() {
+    loop {
+        let answers = match orders.recv() {
+            Ok(BridgeOrder::TrackTaken(answers)) => answers,
+            Ok(BridgeOrder::Answered) => continue,
+            Ok(BridgeOrder::Stop) | Err(_) => break,
+        };
         if entry.is_none() {
+            // Before the first agent is served, and the change of any setting `link.*` followed.
+            let taken_back = values.as_ref().and_then(|values| values.taken_back(served));
+            if let Some(taken_back) = taken_back
+                && let Err(why) = write_for_the_session(served, &taken_back, (answers, orders))
+            {
+                let Some(why) = why else { break };
+                t3dd_base::say_error!(
+                    "t3dd-editor: the host of the engine opens no entry point, what was taken back \
+                     from the agents not kept: {why}"
+                );
+                continue;
+            }
             let opened = crate::link::LinkServing::open(served, values.as_ref(), wake);
             entry = opened.unwrap_or_else(|why| {
                 // An editor that let go of the track meanwhile, for another project or its close,
@@ -1006,6 +1036,51 @@ fn bridge(
             });
         }
     }
+}
+
+/// Writes `values` in the settings of the host `served`, for the session, and waits for each on the
+/// thread of the bridge, whose `orders` say by `answers` that one is answered. Why one was refused;
+/// none when the bridge was told to stop meanwhile.
+fn write_for_the_session(
+    served: &ServedBy,
+    values: &[(&str, String)],
+    (answers, orders): (Sender<BridgeOrder>, &Receiver<BridgeOrder>),
+) -> Result<(), Option<String>> {
+    let commands = served.commands();
+    let mut source = commands
+        .open_local_source(
+            CallOrigin::Local,
+            Grants::NONE.grant(Effect::Control).grant_admin(),
+            (AuthorKind::Person, 0),
+            Box::new(BridgeWaker(answers)),
+        )
+        .map_err(|error| Some(format!("a source of calls of the bridge: {error}")))?;
+    let written = values.iter().try_for_each(|(name, value)| {
+        let args = serde_json::json!({ "name": name, "value": value }).to_string();
+        let set = crate::settings_target::Level::Trial.set_command();
+        let envelope = match source.call(&commands, CallRequest::json(set, &args)) {
+            CallTicket::Ready(envelope) => envelope,
+            CallTicket::Queued(asked) => loop {
+                match source.next_answer(&commands) {
+                    Some(envelope) if envelope.invocation == asked => break envelope,
+                    Some(envelope) => source.give_back(envelope),
+                    None => match orders.recv() {
+                        Ok(BridgeOrder::Answered | BridgeOrder::TrackTaken(_)) => {}
+                        Ok(BridgeOrder::Stop) | Err(_) => return Err(None),
+                    },
+                }
+            },
+        };
+        match envelope.status {
+            Status::Done | Status::Unchanged => Ok(()),
+            _ => {
+                let why = envelope.error.as_ref().map(ToString::to_string);
+                Err(Some(format!("{name}: {}", why.unwrap_or_default())))
+            }
+        }
+    });
+    let _closed = source.close(&commands);
+    written
 }
 
 /// On the thread of the server: the followers of the sets the editor follows given, then the

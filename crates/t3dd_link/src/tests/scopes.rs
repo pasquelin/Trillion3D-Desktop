@@ -328,3 +328,32 @@ fn a_call_waits_for_the_person_in_front_of_the_host() -> Outcome {
     )?;
     Ok(())
 }
+
+/// The next host allows the agents what both it and the one before allow, by the strictest: a scope
+/// taken back stays so, one added is not passed on, a class made to wait for a person still waits.
+/// Its other settings stand, and its settings say it as a command writes it.
+#[test]
+fn the_agents_of_the_next_host_are_allowed_what_both_allow() {
+    let own = LinkSettings::default();
+    let same = own.clone().agents_within(&LinkSettings::default());
+    assert_eq!(same, own, "nothing taken back, nothing changed");
+    let before = LinkSettings {
+        grants: SettingList::of(&[LinkScope::Observe, LinkScope::Destroy, LinkScope::Admin]),
+        confirm_classes: SettingList::of(&[LinkClass::Edit]),
+        ..LinkSettings::default()
+    };
+    let next = own.clone().agents_within(&before);
+    let grants = next.grants_of(false);
+    assert_eq!(grants.admits(Effect::Observe), Some(false));
+    assert_eq!(grants.admits(Effect::Control), None, "taken back");
+    assert_eq!(grants.admits(Effect::Edit), Some(true), "once confirmed");
+    assert_eq!(grants.admits(Effect::Destroy), Some(true), "not added");
+    assert_eq!(grants.admits(Effect::External), None, "refused before");
+    assert!(!grants.admin(), "not added");
+    assert_eq!(next.grants_of(true), own.grants_of(true), "a terminal's");
+    let said = [
+        ("link.grants", r#"["observe"]"#.to_owned()),
+        ("link.confirm_classes", r#"["edit", "destroy"]"#.to_owned()),
+    ];
+    assert_eq!(next.agents_said(), said);
+}

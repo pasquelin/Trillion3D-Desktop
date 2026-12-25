@@ -48,6 +48,23 @@ impl EntryValues {
             .map(|settings| Self(Arc::new(Mutex::new(settings))))
     }
 
+    /// The agents are allowed no more than `before` allowed them: what the person took back for the
+    /// session stays taken back in the engine that takes the place of another, what she added is
+    /// not passed on. Before its entry point opens.
+    pub(crate) fn keep_within(&self, before: &Self) {
+        let before = before.now();
+        let mut kept = self.0.locked();
+        *kept = kept.clone().agents_within(&before);
+    }
+
+    /// What the host `served` is to be told, each setting with its value, for its own settings to
+    /// say what these allow the agents; none when they say it already.
+    pub(crate) fn taken_back(&self, served: &ServedBy) -> Option<[(&'static str, String); 2]> {
+        let own = Self::of(served)?.now();
+        let kept = self.now();
+        (own.grants_of(false) != kept.grants_of(false)).then(|| kept.agents_said())
+    }
+
     /// The values the next opening takes.
     fn now(&self) -> LinkSettings {
         self.0.locked().clone()

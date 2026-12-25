@@ -92,10 +92,22 @@ pub(super) struct OwnLink {
     pub(super) entry: Option<OwnEntry>,
     /// What the last engine opened its own with; none before the first one, or without the module
     /// `link`: no entry point opens then.
-    pub(super) values: Option<EntryValues>,
+    values: Option<EntryValues>,
+    /// Those of the last engine that opened one: what the agents of the next one are allowed at
+    /// most.
+    last: Option<EntryValues>,
 }
 
 impl OwnLink {
+    /// That of an engine whose entry point opens with `values`.
+    pub(super) fn of(values: Option<EntryValues>) -> Self {
+        Self {
+            entry: None,
+            last: values.clone(),
+            values,
+        }
+    }
+
     /// Whether the entry point is open.
     pub(super) fn serves(&self) -> bool {
         self.entry.as_ref().is_some_and(OwnEntry::serves)
@@ -225,6 +237,15 @@ pub(super) fn engine_window_of(link: &EngineHostLink, system_ui_on: bool) -> Opt
         .ok()
 }
 
+/// Asks the scene the project opens with, when `due`, once nothing refuses it any more: the scene of
+/// the project before may still be closing.
+pub(super) fn open_first_scene_once(due: &mut bool, host: &mut Host, session: &Session) {
+    if *due && session.editor.edits_refused().is_none() {
+        *due = false;
+        open_first_scene(host, session);
+    }
+}
+
 /// Asks the scene a project opens with (`editor.scene_file.open_at_start`, `--scene`), if it names
 /// one, by its command: refused as a call is.
 pub(super) fn open_first_scene(host: &mut Host, session: &Session) {
@@ -242,26 +263,32 @@ pub(super) fn open_first_scene(host: &mut Host, session: &Session) {
     }
 }
 
-/// Serves `session` and `host` with the host of `link` from now on: its registry, then its settings.
+/// Serves `session` and `host` with the host of `link` from now on: its registry, then its settings,
+/// the agents allowed no more than the last entry point, of `before`, allowed them.
 /// The entry point of the editor, closed, with what the next one of its own opens with; why the
 /// host cannot be joined otherwise.
 fn serve_with(
     (host, session): (&mut Host, &mut Session),
     (link, served): (&mut EngineHostLink, &mut Served),
-    wake: &Arc<HostWake>,
+    (wake, before): (&Arc<HostWake>, &OwnLink),
     language: Language,
 ) -> Result<OwnLink, String> {
     let track = served
         .track
         .take()
         .ok_or_else(|| Label::EngineHostAbsent.text(language).to_owned())?;
+    // Read by the bridge once the track is taken, which joining the host does.
+    if let (Some(values), Some(before)) = (&served.entry, &before.last) {
+        values.keep_within(before);
+    }
     host.join_engine(session, track, wake)?;
     let settings = &mut session.settings;
     settings.serve_on(Arc::clone(&served.follows), served.system_ui_on);
     settings.serve(link);
+    let values = served.entry.take();
     Ok(OwnLink {
-        entry: None,
-        values: served.entry.take(),
+        last: values.clone().or_else(|| before.last.clone()),
+        ..OwnLink::of(values)
     })
 }
 
@@ -330,7 +357,7 @@ impl Running {
         let joined = serve_with(
             (&mut self.host, &mut self.session),
             (&mut link, &mut served),
-            &self.wake,
+            (&self.wake, &self.own_link),
             self.language,
         );
         match joined {
@@ -357,7 +384,7 @@ impl Running {
         self.session.editor.change.serves(project.clone(), false);
         self.show_change();
         self.note_project_open(project);
-        open_first_scene(&mut self.host, &self.session);
+        self.first_scene_due = true;
         self.follow_engine_window();
         Some(engine)
     }
@@ -367,6 +394,7 @@ impl Running {
     fn change_failed(&mut self, why: String) {
         self.log_project_refused(&why);
         self.session.settings.leave_host(why.clone());
+        self.first_scene_due = false;
         self.session.editor.change.fail(why);
         self.change_ask_due = !self.quiet;
         let registry = self.host.shared_registry();
@@ -377,10 +405,24 @@ impl Running {
         self.show_change();
     }
 
+    /// Asks the first scene of the project, when it is due.
+    pub(super) fn follow_first_scene(&mut self) {
+        open_first_scene_once(&mut self.first_scene_due, &mut self.host, &self.session);
+    }
+
     /// Asks the person what follows a project that did not open, once no other box or question of
     /// the system is open, and does it: open it again, go back to the project before, or go on
-    /// without an engine.
+    /// without an engine. When the engine of the project before still serves, only says it.
     pub(super) fn follow_change_ask(&mut self) {
+        if self
+            .change_notice
+            .as_mut()
+            .and_then(Pending::answer)
+            .is_some()
+        {
+            self.change_notice = None;
+            self.woken = true;
+        }
         if let Some((answer, asked)) = answered(&mut self.change_ask) {
             self.woken = true;
             let change = &self.session.editor.change;
@@ -407,11 +449,18 @@ impl Running {
         }
         let language = self.language;
         let filled = |label: Label, word: &str| labels::filled(label.text(language), &[word]);
+        let title = filled(
+            Label::ProjectFailedTitle,
+            &Project::named(std::path::Path::new(change.project())).name,
+        );
+        if !change.no_engine() {
+            let close = Label::SetOk.text(language);
+            let said = (title.as_str(), change.error());
+            self.change_notice = Some(asks::notice(said, close, &self.window));
+            return;
+        }
         let question = asks::SaveQuestion {
-            title: filled(
-                Label::ProjectFailedTitle,
-                &Project::named(std::path::Path::new(change.project())).name,
-            ),
+            title,
             message: filled(Label::ProjectFailedMessage, change.error()),
             save: Label::TryAgain.text(language),
             discard: Label::ProjectBack.text(language),
@@ -524,7 +573,7 @@ mod tests {
                     self.own_link = serve_with(
                         (&mut self.host, &mut self.session),
                         (&mut link, &mut served),
-                        &self.wake,
+                        (&self.wake, &self.own_link),
                         Language::English,
                     )?;
                     self.link = Some(link);
@@ -721,10 +770,7 @@ mod tests {
         let values = |dir: &Path| Some(EntryValues::in_folder(dir.display().to_string()));
         let registry = crate::session::own_registry(RATE_HZ).unwrap_or_else(|why| panic!("{why}"));
         let wake = HostWake::new();
-        let mut own = OwnLink {
-            entry: None,
-            values: values(&taken),
-        };
+        let mut own = OwnLink::of(values(&taken));
         assert!(own.open(&registry, &wake).is_err(), "a file, not a folder");
         assert!(!own.serves());
         own.values = values(&folder.path().join("run"));
@@ -783,7 +829,79 @@ mod tests {
             let next = announced_whole(&runtime).unwrap_or_default();
             let settings = answered_by(&next, "setting.list", r#"{"limit":1}"#);
             assert!(settings["result"].is_object(), "the engine's: {settings}");
+            assert!(!reads(&next), "taken back in the engine after it too");
         });
         assert!(kept, "the session as it was");
+    }
+    /// What the person took back from the agents for the session stays taken back in the engine of
+    /// the next project, from the first agent its entry point serves on, and in its settings; what
+    /// she added is not passed on. Faults posed: the values of the engine before not read → the agent
+    /// writes again; the grants of the engine before passed on as they are → the class added is
+    /// granted; the settings of the engine not told → they say the scopes of its launch.
+    #[test]
+    fn the_agents_are_allowed_no_more_in_the_next_project() {
+        let mut turn = host_turn();
+        let (first, second) = (turn.alone(), turn.alone());
+        let names = r#"{"names":["link.grants","link.confirm_classes"]}"#;
+        let (kept, _) = in_a_loop(|tell, said| {
+            let _told = tell.send(Told::Open(first.project(), first.facts_with_runtime()));
+            let _first = serves(said);
+            assert!(until(|| announced_whole(&first.runtime()).is_some()));
+            let served = announced_whole(&first.runtime()).unwrap_or_default();
+            for (name, value) in [
+                // `control`, `edit` and `persist` taken back, `external` added.
+                ("link.grants", r#"["observe","external"]"#),
+                ("link.confirm_classes", r#"["persist","destroy"]"#),
+            ] {
+                let args = serde_json::json!({ "name": name, "value": value }).to_string();
+                let set = answered_by(&served, "setting.set", &args);
+                assert_eq!(set["status"], "done", "{set}");
+            }
+            let writes = |at: &Path| {
+                let args = r#"{"name":"setting.list_page_size","value":"50"}"#;
+                answered_to_agent(at, "setting.set", args)["status"] != "failed"
+            };
+            assert!(until(|| !writes(&served)), "the engine follows");
+            let _told = tell.send(Told::Open(second.project(), second.facts_with_runtime()));
+            let _second = serves(said);
+            assert!(until(|| announced_whole(&second.runtime()).is_some()));
+            let next = announced_whole(&second.runtime()).unwrap_or_default();
+            assert!(!writes(&next), "from the first agent on");
+            let read = answered_to_agent(&next, "setting.get", names);
+            let values: Vec<_> = read["result"]["settings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|state| (state["value"].as_str(), state["position"].as_str()))
+                .collect();
+            let said = [
+                (Some(r#"["observe"]"#), Some("session")),
+                (Some(r#"["persist","destroy","external"]"#), Some("session")),
+            ];
+            assert_eq!(values, said, "{read}");
+        });
+        assert!(kept, "the session as it was");
+    }
+
+    /// The first scene of a project waits for the scene of the one before to close. Fault posed: the
+    /// scene asked at once → refused (`editor.making`), and never asked again.
+    #[test]
+    fn the_first_scene_waits_for_the_one_before_to_close() {
+        let swarm = Swarm::new(BASE_ENTITIES, Some(RATE_HZ))
+            .unwrap_or_else(|error| panic!("a world: {error}"));
+        let rate = StepRate {
+            hz: RATE_HZ,
+            follows_assumed: false,
+        };
+        let settings = EngineSettings::without_host("not yet".to_owned());
+        let (mut host, mut session) = Host::open(swarm, (rate, settings), None, &HostWake::new())
+            .unwrap_or_else(|why| panic!("the session: {why}"));
+        let mut due = true;
+        session.editor.making = Some(1);
+        open_first_scene_once(&mut due, &mut host, &session);
+        assert!(due, "still to ask");
+        session.editor.making = None;
+        open_first_scene_once(&mut due, &mut host, &session);
+        assert!(!due, "asked once");
     }
 }

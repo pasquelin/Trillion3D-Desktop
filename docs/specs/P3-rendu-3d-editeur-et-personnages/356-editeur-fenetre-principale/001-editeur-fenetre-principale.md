@@ -1,7 +1,7 @@
 # 356 — `editeur-fenetre`
 
 - **Famille** : P3b
-- **État** : FAIT (premiers pas fusionnés le 2026-12-23) ; trois points de plus sur les branches des lots (2026-12-24)
+- **État** : EN PARTIE. Premiers pas fusionnés le 2026-12-23 ; trois points de plus sur les branches des lots (2026-12-24). Restent en partie : les fils dédiés du §5, et la mémoire de la carte graphique après un changement de projet
 - **Ce que c'est** : pas 8
 
 ## Ce que la spec 357 laisse à celle-ci
@@ -116,6 +116,9 @@ Les trois dernières crates s'ajoutent à la liste de départ. Sans les deux pre
 - L'alerte d'une IA, d'une copie de secours ou d'un projet qui ne s'est pas ouvert ne retient rien : personne n'est peut-être là pour répondre.
 - Une alerte d'IA reste ouverte après le départ de son moteur. Si la personne accepte, l'éditeur lui dit que rien n'est fait.
 - La scène de `--scene` s'ouvre seulement dans le projet du lancement, au retour aussi.
+- La scène de départ attend que la scène d'avant ait fini de se fermer. L'éditeur la demande alors.
+- Un dossier illisible ne change rien : l'ancien moteur sert toujours. Un avis dit la raison à la personne. Sans moteur, les trois choix se montrent.
+- Les valeurs d'essai des réglages partent avec le moteur. Seuls les droits retirés aux IA restent (« Réponse à une IA »).
 
 ### Travail non enregistré
 
@@ -133,6 +136,7 @@ Les trois dernières crates s'ajoutent à la liste de départ. Sans les deux pre
 - Le relais `t3dd` (terminal, MCP, UTCP) se rattache seul au même programme. Il lit l'étape jusqu'à la fin, puis rend l'issue : faite, ou en erreur. Il n'envoie jamais deux fois l'ouverture.
 - Sa borne est `cli.call_timeout_ms`. Passé ce délai, il rend la réponse `pending`, qui nomme la lecture.
 - Un accord donné à l'IA pour l'ancien moteur ne passe pas au nouveau : elle le redemande.
+- Les droits que la personne a retirés aux IA pour la séance (`link.grants`, `link.confirm_classes`) restent retirés dans le moteur suivant, dès l'ouverture de sa liaison. Un droit ajouté pour la séance ne passe pas. Pour chaque classe d'effet, le plus strict des deux moteurs vaut : refusé, puis à confirmer, puis accordé. Les réglages du nouveau moteur le disent, avec la source `session`. Si l'éditeur ne peut pas les écrire, la liaison ne s'ouvre pas.
 - Après un échec, l'éditeur ouvre la liaison sur son propre registre. L'IA lit l'erreur et peut réessayer. Cette liaison a son fil dédié, `t3dd_link::THREAD_NAME`, joint à sa fermeture. Raison : aucun ordonnanceur ne tourne alors. Si l'éditeur n'a jamais eu de moteur, elle ne s'ouvre pas.
 - Cette liaison garde les droits que la personne a retirés aux IA pendant que le moteur tournait. Si elle ne s'ouvre pas, l'essai suivant la rouvre.
 
@@ -268,7 +272,7 @@ Fautes posées sur une branche supprimée depuis, sous Linux et macOS. Toutes so
 - **GitHub** : le passage de la tête de la branche dit l'état final, sous macOS, Linux et Windows.
 - **Pas essayé** : aucune fenêtre n'a été ouverte. La mémoire de la carte graphique n'a pas été mesurée. Les essais
   9 à 17 ci-dessus restent à faire dans l'éditeur ouvert.
-- **Relecture complète** : faite par un agent neuf, en quatre tours. **Conformité** : à faire par un agent neuf.
+- **Relecture complète** : faite par un agent neuf, en quatre tours. **Conformité** : faite par un agent neuf ; ses écarts sont corrigés plus bas.
 - **Défauts trouvés à la relecture et corrigés** :
   - un dossier relu avant la demande faisait avancer le changement ;
   - la scène de `--scene` s'ouvrait dans un autre projet ;
@@ -278,8 +282,11 @@ Fautes posées sur une branche supprimée depuis, sous Linux et macOS. Toutes so
   - une alerte d'IA sans réponse retenait le changement sans fin ;
   - après un échec, l'éditeur gardait en mémoire l'ancien moteur, par le service de son en-tête ;
   - la liaison de l'ancien moteur finissait après lui, et effaçait les fichiers de la liaison suivante ;
-  - une fenêtre cachée ne finissait pas le changement après la fermeture d'une boîte.
-- **Établi par lecture seule**, sans essai : l'alerte d'IA et la fenêtre cachée.
+  - une fenêtre cachée ne finissait pas le changement après la fermeture d'une boîte ;
+  - après un dossier illisible, l'éditeur sans moteur ne montrait plus les trois choix ;
+  - un moteur quitté avant l'ouverture de sa liaison disait une erreur au journal, sans qu'aucune n'existe.
+- **Établi par lecture seule**, sans essai : l'alerte d'IA, la fenêtre cachée, les trois choix après un dossier
+  illisible et l'erreur tue du moteur quitté. Les trois premiers demandent une vraie fenêtre.
 
 Fautes posées à la relecture, sur une branche supprimée depuis :
 
@@ -297,3 +304,16 @@ Fautes posées à la relecture, sur une branche supprimée depuis :
 | Le service de l'en-tête de l'ancien moteur est gardé | `a_project_that_does_not_start_is_said_and_another_opens` |
 | La fin du fil de la liaison n'est pas attendue | le même essai, dans 5 passages sur 30 |
 | Le dossier de la liaison suit un réglage qui attend un redémarrage | `the_values_kept_follow_all_but_the_folder` |
+
+**Écarts de la conformité corrigés, 2026-12-25.**
+
+| Écart | Correction | Essai |
+|---|---|---|
+| Une IA reprenait, dans le moteur suivant, les droits retirés pour la séance | le plus strict des deux moteurs vaut, avant l'ouverture de la liaison | `the_agents_are_allowed_no_more_in_the_next_project`, `a_project_that_does_not_start_is_said_and_another_opens`, `the_agents_of_the_next_host_are_allowed_what_both_allow` |
+| Un dossier illisible, un moteur présent, ne se disait qu'au journal | un avis le dit à la personne | aucun : il demande une vraie fenêtre |
+| La scène de départ était refusée pendant la fermeture de la scène d'avant | elle attend cette fin | `the_first_scene_waits_for_the_one_before_to_close` |
+| La liaison d'un moteur fini hors délai effaçait les fichiers de la suivante | une liaison n'efface que les fichiers qu'aucune autre n'a repris | `an_endpoint_that_ends_late_leaves_the_files_of_the_next` |
+
+- **Dû** : `discard` ne demande un accord que par MCP. Par le terminal ou la liaison, `editor.project.open` et
+  `editor.scene.open` perdent le travail non enregistré sans accord. La promesse de « Travail non enregistré »
+  reste due ; une issue est à ouvrir.

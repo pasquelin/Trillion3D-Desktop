@@ -324,7 +324,8 @@ measure and are never saved.
   windows stay; the view says « Closing the previous project… », then « Opening the project… »,
   while one engine stops and the next starts. If the project does not open, the editor stays open
   without an engine, says why, and offers to try again, to go back to the previous project or to go
-  on without an engine. Opening the project already open only reads its folder again.
+  on without an engine. If the folder cannot be read, a notice says why and the project before stays
+  open. Opening the project already open only reads its folder again.
 - **Open a project from a program**: `editor.project.open` answers `pending` at once, and
   `editor.project.get_change` says where the change is: `reading`, `stopping`, `starting`, then
   `ready`, or `failed` with its `error`. The link of the program is cut while the engine changes,
@@ -334,7 +335,10 @@ measure and are never saved.
   its `invocation` is not the number your answer gave, another project was asked since. While a box
   of the system about the scene is open, or a world is made, the change waits: `reading`, and
   `waits_for` says `box` or `world`. An
-  approval given to an agent does not pass from one engine to the next.
+  approval given to an agent does not pass from one engine to the next. The values in Trial of the
+  settings go with their engine too, except one thing: the scopes you took back from the agents for
+  the session (`link.grants`, `link.confirm_classes`) stay taken back. A scope you added is not
+  passed on.
 - **Open a scene**: a double click on it in the file browser (`editor.scene.open`), or
   `--scene <file>` at the launch (`editor.scene_file.open_at_start` for the session). The file is
   read away from the images; its entities then show in the tree of the scene and in the view, the
@@ -530,7 +534,7 @@ module in this project (`settings/project.toml`, for the whole team, versioned w
 preference of the editor in Global (for you, in all your projects, on this machine). This project
 keeps a preference of the editor in the file of the player of this project, out of the project: a
 preference never enters the versioned project. Trial keeps the value in the session, lost when the
-editor closes. A line the session does not hold is greyed while Trial is chosen, and says why: a trial never falls back to a file. Global is the file `<folder of configuration>/t3dd/all-projects.toml` of the person (the setting
+editor closes or another project opens. A line the session does not hold is greyed while Trial is chosen, and says why: a trial never falls back to a file. Global is the file `<folder of configuration>/t3dd/all-projects.toml` of the person (the setting
 `setting.all_projects_file`), read by a host of development only, never by a game shipped. A tooltip
 says where a value goes when it is elsewhere than the target means (the nearest level the setting
 takes).

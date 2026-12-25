@@ -5,9 +5,14 @@
 //! ones; the socket and the file of the token are made in 0600 too. Nothing is left behind:
 //! the files of an endpoint go when it goes.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use t3dd_base::sync::MutexThroughPoison as _;
 
 use crate::error::LinkError;
 
@@ -249,27 +254,47 @@ pub(crate) fn remove_if_there(path: &Path) -> io::Result<()> {
     }
 }
 
-/// The files an endpoint made, removed when it goes, whatever ends it.
+/// Which of the endpoints of this process holds each of its files, by the number of its
+/// [`MadeFiles`]: their names say the process alone, and one endpoint may still end once the next
+/// one serves.
+static HOLDERS: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
+/// The number the next [`MadeFiles`] takes.
+static NEXT_HOLDER: AtomicU64 = AtomicU64::new(0);
+
+/// The files of an endpoint, removed when it goes, whatever ends it; those another took meanwhile
+/// stay.
 #[derive(Debug)]
 pub(crate) struct MadeFiles {
     paths: Vec<PathBuf>,
+    holder: u64,
 }
 
 impl MadeFiles {
     /// No file yet.
     pub(crate) fn new() -> Self {
-        Self { paths: Vec::new() }
+        Self {
+            paths: Vec::new(),
+            holder: NEXT_HOLDER.fetch_add(1, Ordering::Relaxed),
+        }
     }
 
-    /// `path` was made: it goes with the endpoint.
-    pub(crate) fn made(&mut self, path: PathBuf) {
-        self.paths.push(path);
+    /// `path` is about to be made: it goes with the endpoint, and no more with one before.
+    pub(crate) fn takes(&mut self, path: &Path) {
+        HOLDERS.locked().insert(path.to_owned(), self.holder);
+        self.paths.push(path.to_owned());
     }
 }
 
 impl Drop for MadeFiles {
     fn drop(&mut self) {
+        // Held to the end: none is taken between the look and the removal.
+        let mut holders = HOLDERS.locked();
         for path in self.paths.drain(..).rev() {
+            if holders.get(&path) != Some(&self.holder) {
+                continue;
+            }
+            holders.remove(&path);
             if let Err(error) = remove_if_there(&path) {
                 t3dd_journal::journal!(
                     warn,
@@ -332,13 +357,31 @@ mod tests {
         // A file of the host is the user's alone, and goes with what made it.
         let mut made = MadeFiles::new();
         let token = good.join(token_file_name(7));
+        made.takes(&token);
         write_private_file(&token, b"a token of the test")?;
-        made.made(token.clone());
         assert_eq!(
             fs::metadata(&token)?.permissions().mode() & RIGHTS_MASK,
             PRIVATE_FILE_MODE
         );
         drop(made);
+        assert!(!token.exists());
+        Ok(())
+    }
+
+    /// An endpoint that ends once the next one of the process serves leaves its files. Fault
+    /// caught: the files removed by their name alone, the next endpoint no longer found.
+    #[test]
+    fn an_endpoint_that_ends_late_leaves_the_files_of_the_next() -> Outcome {
+        let scratch = crate::tests::new_folder("late");
+        let token = scratch.path().join(token_file_name(7));
+        let (mut before, mut next) = (MadeFiles::new(), MadeFiles::new());
+        for made in [&mut before, &mut next] {
+            made.takes(&token);
+            write_private_file(&token, b"a token of the test")?;
+        }
+        drop(before);
+        assert!(token.exists(), "the next one's");
+        drop(next);
         assert!(!token.exists());
         Ok(())
     }

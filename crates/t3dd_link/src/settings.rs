@@ -11,7 +11,8 @@ use t3dd_command::{Effect, Grants};
 use t3dd_reflect::{Reflect, Reflected as _, value_as};
 use t3dd_settings::fact_names::USER_RUNTIME_DIR;
 use t3dd_settings::{
-    CombinationError, FactView, SettingChoice, SettingList, SettingSetValue, SettingValue, Settings,
+    CombinationError, FactView, SettingChoice, SettingList, SettingSetValue, SettingType,
+    SettingValue, Settings,
 };
 
 // The bound of `link.socket_dir`, the cell of a path of `t3dd_command` in the width of a
@@ -213,6 +214,16 @@ impl ScopeWord {
     }
 }
 
+/// The list of the choices of `T` whose rank `takes` admits.
+fn listed<T: SettingType>(takes: impl Fn(usize) -> bool) -> SettingList<T> {
+    let taken: Vec<T> = (0..LIST_BITS)
+        .filter_map(|rank| u8::try_from(rank).ok())
+        .filter(|rank| takes(usize::from(*rank)))
+        .filter_map(|rank| T::from_value(&SettingValue::Choice(rank)).ok())
+        .collect();
+    SettingList::of(&taken)
+}
+
 /// The bits of a list of choices whose first bit is `first`.
 fn list_bits(values: &[SettingValue], first: u32) -> u64 {
     values.iter().fold(0, |bits, value| match value {
@@ -411,5 +422,37 @@ impl LinkSettings {
     /// comes only with a terminal, by `link.terminal_grants`.
     pub fn grants_of(&self, terminal: bool) -> Grants {
         ScopeWord::of(self).grants(terminal)
+    }
+
+    /// These settings, a connection out of a terminal allowed no more than `before` allowed it
+    /// (`Grants::within`): what a host started in place of another opens with, so that a scope a
+    /// person took back for the session stays taken back.
+    #[must_use]
+    pub fn agents_within(self, before: &Self) -> Self {
+        let own = self.grants_of(false);
+        let both = own.within(before.grants_of(false));
+        if both == own {
+            return self;
+        }
+        Self {
+            grants: listed(|rank| match Effect::from_rank(rank) {
+                Some(effect) => both.grants(effect),
+                None => rank == Effect::ALL.len() && both.admin(),
+            }),
+            confirm_classes: listed(|rank| {
+                Effect::from_rank(rank).is_some_and(|effect| both.confirms(effect))
+            }),
+            ..self
+        }
+    }
+
+    /// The settings that say what a connection out of a terminal is allowed, each with its value as
+    /// a command writes it (`setting.set`).
+    pub fn agents_said(&self) -> [(&'static str, String); 2] {
+        let (granted, confirmed) = self.grants_of(false).words();
+        [
+            (Self::GRANTS_NAME, format!("{granted:?}")),
+            (Self::CONFIRM_CLASSES_NAME, format!("{confirmed:?}")),
+        ]
     }
 }
