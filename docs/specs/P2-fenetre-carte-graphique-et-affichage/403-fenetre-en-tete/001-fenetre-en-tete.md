@@ -262,9 +262,27 @@ La crate-frontière `t3dd_win32_bridge` emploie donc `windows` 0.62.2, déjà da
 | `SetWindowSubclass`, `RemoveWindowSubclass`, `DefSubclassProc` | sur le fil de la fenêtre ; aucun pointeur donné au système ; l'état part à la destruction de la fenêtre |
 | `DwmDefWindowProc` | reçoit le message tel quel ; la réponse vit pendant l'appel |
 | `DwmExtendFrameIntoClientArea`, `DwmGetWindowAttribute` | la valeur vit pendant l'appel ; sa taille est celle de son type |
-| `GetWindowRect`, `ClientToScreen`, `ScreenToClient`, `TrackMouseEvent` | la valeur vit pendant l'appel ; Windows vérifie le numéro de la fenêtre |
+| `GetWindowRect`, `ClientToScreen`, `ScreenToClient`, `IsZoomed`, `TrackMouseEvent` | la valeur vit pendant l'appel ; Windows vérifie le numéro de la fenêtre |
 
 L'aide aux essais emploie aussi `FindWindowW`, `SendMessageTimeoutW`, `SendInput`, `SetCursorPos`, `SetForegroundWindow`, `GetDC`, `GetPixel` et `ReleaseDC`. Elle est absente de toute version livrée.
+
+### L'essai en vraie fenêtre
+
+`caption_buttons` ouvre une vraie fenêtre sur la machine Windows de GitHub. Il déplace le pointeur du système et clique. Il est vert de bout en bout (passage GitHub 51780860174).
+
+| Étape | Ce qui est vérifié |
+|-------|--------------------|
+| Nos boutons | survol, appui, relâchement ailleurs, agrandir et retour ; Windows reçoit « agrandir » sur ce bouton seul |
+| L'en-tête, sous les deux sortes de boutons | déplacer, tirer un coin, double-clic, menu de la fenêtre |
+| Les boutons de Windows | place, parts, signe dessiné, agrandir et retour, réduire, fermer |
+| Plein écran | les nôtres, puis ceux de Windows au retour |
+| Module éteint, puis rallumé | barre de titre du système, puis notre en-tête |
+
+L'essai a montré trois défauts, corrigés ici :
+
+1. Fenêtre agrandie, Windows dit ses boutons 8 pixels trop haut. Il ne répond pas non plus à la question « quelle part est sous ce point ? ». La crate-frontière corrige la place et répond.
+2. `window.get` ne disait pas `maximized` quand le système agrandit la fenêtre lui-même. Il le dit maintenant sous Windows. Sous macOS et Linux, il dit encore le dernier état demandé.
+3. `window.get` ne disait pas `minimized` pour une fenêtre sans cadre, car elle garde une taille sous Windows.
 
 ### Ce qui n'est pas tenu sous Windows
 

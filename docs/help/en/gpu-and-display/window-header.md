@@ -115,7 +115,7 @@ shadow of its own.
 
 | `interface_because` of `system_ui.buttons.get` | Who draws, and why |
 |------------------------------------------------|--------------------|
-| absent, with `rect_px` | Windows draws them, at the top right of the window |
+| `null`, with `rect_px` | Windows draws them, at the top right of the window |
 | `chosen` | the interface: the setting says `interface` |
 | `image_opaque` | the interface: the image of the window hides what is under it |
 | `full_screen` | the interface: Windows draws no button in full screen |

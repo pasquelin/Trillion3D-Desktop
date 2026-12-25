@@ -352,7 +352,8 @@ mod real_window {
             let maximized = waits(
                 "the window maximised",
                 || self.ui.buttons(self.window).rect_px(),
-                |now| now.is_some_and(|now| now.right() > there.right()),
+                // Whole inside the content, whose top is the one of the screen.
+                |now| now.is_some_and(|now| now.right() > there.right() && now.top >= 0.0),
             )?;
             waits("their parts there", parts, whole)?;
             let place = maximized.ok_or("a place")?;
