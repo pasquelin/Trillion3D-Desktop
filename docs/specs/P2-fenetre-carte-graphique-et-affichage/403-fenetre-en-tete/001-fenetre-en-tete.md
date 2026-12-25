@@ -269,12 +269,12 @@ L'aide aux essais emploie aussi `FindWindowW`, `SendMessageTimeoutW`, `SendInput
 
 ### L'essai en vraie fenêtre
 
-`caption_buttons` ouvre une vraie fenêtre sur la machine Windows de GitHub. Il déplace le pointeur du système et clique. Il est vert de bout en bout (passage GitHub 51780860174).
+`caption_buttons` ouvre une vraie fenêtre sur la machine Windows de GitHub. Il déplace le pointeur du système et clique. Il est vert de bout en bout (passages GitHub 51780860174 et 51800146641).
 
 | Étape | Ce qui est vérifié |
 |-------|--------------------|
 | Nos boutons | survol, appui, relâchement ailleurs, agrandir et retour ; Windows reçoit « agrandir » sur ce bouton seul |
-| Changement sous le pointeur | Windows prend les boutons, puis les rend ; le départ du pointeur est encore dit |
+| Changement sous le pointeur | Windows prend les boutons, puis les rend ; le pointeur sorti entre-temps n'est plus sur notre bouton |
 | L'en-tête, sous les deux sortes de boutons | déplacer, tirer un coin, double-clic, menu de la fenêtre |
 | Les boutons de Windows | place, parts, signe dessiné, agrandir et retour, réduire, fermer |
 | Plein écran | les nôtres, puis ceux de Windows au retour |
@@ -286,13 +286,13 @@ L'essai a montré trois défauts, corrigés ici :
 2. `window.get` ne disait pas `maximized` quand le système agrandit la fenêtre lui-même. Il le dit maintenant sous Windows. Sous macOS et Linux, il dit encore le dernier état demandé (#390).
 3. `window.get` ne disait pas `minimized` pour une fenêtre sans cadre, car elle garde une taille sous Windows.
 
-**Fautes posées** : 19, chacune seule, toutes vues rouges (passages GitHub 51782099449 et 51786165638).
+**Fautes posées** : 21, chacune seule, toutes vues rouges (passages GitHub 51782099449, 51786165638, 51793877290 et 51800146641).
 
 | Où | Fautes |
 |----|--------|
 | Ligne des boutons (9) | image, plein écran ou réglage non lus ; refus pris pour un dessin ; appui gardé ; fenêtre ou crochet non rendus ; raison non dite ; en-tête muet |
-| État de la fenêtre (1) | `maximized` du système perdu |
-| Vraie fenêtre (9) | mouvement, départ ou part de notre bouton non dits ; départ du contenu non retenu ; place et parts d'une fenêtre agrandie ; Windows non consulté ; `maximized` et `minimized` non lus |
+| État de la fenêtre (2) | `maximized` du système perdu ; « agrandir » laissé actif dans une fenêtre de taille fixe |
+| Vraie fenêtre (10) | départ de notre bouton perdu quand Windows prend les boutons ; mouvement, départ ou part de notre bouton non dits ; départ du contenu non retenu ; place et parts d'une fenêtre agrandie ; Windows non consulté ; `maximized` et `minimized` non lus |
 
 Les essais nommés en 14.3 `window_header_drags_and_keeps_system_buttons`, `snap_menu_hit_is_the_maximize_button` et `double_click_follows_the_system_preference` sont des étapes de `caption_buttons`. Du troisième, seul l'agrandissement est essayé.
 
