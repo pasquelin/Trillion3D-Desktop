@@ -332,8 +332,7 @@ mod x11 {
             .flatten()
             .find(|one| one.button == button);
         let rect = one.ok_or("this button is not drawn")?.rect_pt;
-        Ok([rect.left + rect.width / 2.0, rect.top + rect.height / 2.0]
-            .map(|part| part * state.scale))
+        Ok(rect.centre().map(|part| part * state.scale))
     }
 
     fn drive(client: WindowClient) -> Done<()> {

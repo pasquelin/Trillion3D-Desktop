@@ -770,7 +770,9 @@ impl PumpCore {
         let Some((id, line, window)) = self.header_of(out, native) else {
             return HeaderPress::Passed;
         };
-        let (asked, maximized) = (ask(line, id, window), window.maximized());
+        let asked = ask(line, id, window);
+        // Read for the one that needs it: under X11 each read waits for the server.
+        let maximized = asked == HeaderPress::ToggleMaximized && window.maximized();
         self.header_does(out, (native, id), asked, maximized);
         asked
     }

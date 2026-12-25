@@ -59,8 +59,26 @@ impl WindowButton {
         }
     }
 
-    /// Draws the button centred in `within`, where the host placed it: the one drawing of a button of
-    /// a window, light or dark by `look`.
+    /// The one drawing of a button of a window, its corner at `at`: light or dark by `look`.
+    fn draw_at(
+        self,
+        canvas: &mut Canvas,
+        (text, look): (&Text, &Look),
+        at: (i64, i64),
+        state: &ButtonState,
+        (pressed, restores): (bool, bool),
+    ) {
+        ToolButton::draw_kept(
+            canvas,
+            (text, look),
+            (ToolHost::Header, self.icon(restores)),
+            at,
+            state,
+            (false, pressed, None),
+        );
+    }
+
+    /// Draws the button centred in `within`, where the host placed it.
     pub fn draw(
         self,
         canvas: &mut Canvas,
@@ -74,13 +92,12 @@ impl WindowButton {
         } else {
             ButtonState::hovering(how.hovered)
         };
-        ToolButton::draw_kept(
+        self.draw_at(
             canvas,
             (text, look),
-            (ToolHost::Header, self.icon(how.restores)),
             (within.centred_x(side), within.centred_y(side)),
             &state,
-            (false, how.pressed && how.hovered, None),
+            (how.pressed && how.hovered, how.restores),
         );
     }
 }
@@ -266,15 +283,8 @@ impl WindowHead {
         }
         for (index, (state, button)) in self.buttons.iter().zip(BUTTONS).enumerate() {
             if let Some(rect) = self.button_rect(look, width, index) {
-                let host = (ToolHost::Header, button.icon(false));
-                ToolButton::draw_kept(
-                    canvas,
-                    (text, look),
-                    host,
-                    (rect.x, rect.y),
-                    state,
-                    (false, false, None),
-                );
+                let at = (rect.x, rect.y);
+                button.draw_at(canvas, (text, look), at, state, (false, false));
             }
         }
     }

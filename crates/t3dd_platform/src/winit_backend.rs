@@ -1048,6 +1048,14 @@ impl Natives<'_> {
         self.front || self.windows.values().any(|entry| entry.focused)
     }
 
+    /// The window `id`; refused when winit no longer holds it.
+    fn open_window(&self, id: NativeWindowId) -> Result<&Window, WindowError> {
+        self.windows
+            .get(&winit_id(id))
+            .map(|entry| &*entry.window)
+            .ok_or_else(|| system_refused(&"the window is no longer open"))
+    }
+
     /// The inner area of the window `id` on the desktop; `None` where the system does not say it
     /// (Wayland) or for a window it no longer holds.
     fn inner_area(&self, id: winit::window::WindowId) -> Option<Area> {
@@ -1438,23 +1446,13 @@ impl NativeWindows for Natives<'_> {
     }
 
     fn drag(&mut self, id: NativeWindowId) -> Result<(), WindowError> {
-        let entry = self
-            .windows
-            .get(&winit_id(id))
-            .ok_or_else(|| system_refused(&"the window is no longer open"))?;
-        entry
-            .window
+        self.open_window(id)?
             .drag_window()
             .map_err(|error| system_refused(&error))
     }
 
     fn drag_edge(&mut self, id: NativeWindowId, edge: WindowEdge) -> Result<(), WindowError> {
-        let entry = self
-            .windows
-            .get(&winit_id(id))
-            .ok_or_else(|| system_refused(&"the window is no longer open"))?;
-        entry
-            .window
+        self.open_window(id)?
             .drag_resize_window(match edge {
                 WindowEdge::North => ResizeDirection::North,
                 WindowEdge::South => ResizeDirection::South,
@@ -1473,11 +1471,7 @@ impl NativeWindows for Natives<'_> {
         id: NativeWindowId,
         at_px: [f64; PAIR_PARTS],
     ) -> Result<(), WindowError> {
-        let entry = self
-            .windows
-            .get(&winit_id(id))
-            .ok_or_else(|| system_refused(&"the window is no longer open"))?;
-        system::window_menu(&entry.window, at_px)
+        system::window_menu(self.open_window(id)?, at_px)
     }
 
     fn window_menu_on_release(&self) -> bool {

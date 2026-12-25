@@ -230,13 +230,13 @@ impl DesktopChoices {
                 });
             }
             DesktopKey::Scheme => {
-                /// Fixed (format): what the desktop writes for dark, and for light.
-                const DARK_LIGHT: [u32; PAIR_PARTS] = [1, 2];
+                /// Fixed (format): what the desktop writes for dark.
+                const DARK: u32 = 1;
+                /// Fixed (format): what it writes for light.
+                const LIGHT: u32 = 2;
                 self.dark = match value {
-                    Some(DesktopValue::Number(scheme)) => DARK_LIGHT
-                        .iter()
-                        .position(|known| known == scheme)
-                        .map(|at| at == 0),
+                    Some(DesktopValue::Number(DARK)) => Some(true),
+                    Some(DesktopValue::Number(LIGHT)) => Some(false),
                     _ => None,
                 };
             }

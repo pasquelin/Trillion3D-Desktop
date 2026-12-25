@@ -85,7 +85,7 @@ impl Served {
         };
         drawn.hovered = self
             .pointer_px
-            .and_then(|at| drawn.button_at(at.map(|part| part / scale)));
+            .and_then(|at| drawn.button_at(points(at, scale)));
         let place = match (drawn.buttons[0], window.full_screen()) {
             (None, _) => return bare,
             (Some(_), true) => ButtonsPlace::FullScreen,
@@ -116,10 +116,9 @@ impl Served {
             return None;
         }
         let scale = window.scale();
-        let points = |parts: [f64; PAIR_PARTS]| parts.map(|part| part / scale);
         edge_at(
-            points(self.pointer_px?),
-            points(window.size_px()?.map(f64::from)),
+            points(self.pointer_px?, scale),
+            points(window.size_px()?.map(f64::from), scale),
             EdgeBand {
                 border_pt: values.header.resize_border_pt,
                 corner_pt: values.header.resize_corner_pt,
@@ -135,7 +134,7 @@ impl Served {
 
     /// Whether a press at `now`, on a part that drags, is the second of a double click.
     fn second_press(&mut self, now: Nanos, scale: f64, values: &Values) -> bool {
-        let Some(at) = self.pointer_px.map(|at| at.map(|part| part / scale)) else {
+        let Some(at) = self.pointer_px.map(|at| points(at, scale)) else {
             return false;
         };
         let within = NanoDuration::from_millis(u64::from(values.header.double_click_ms));
@@ -197,6 +196,11 @@ impl DrawnLine {
         let one = self.windows.iter().find(|one| one.id == id)?;
         Some((one.hovered(), one.near_edge))
     }
+}
+
+/// `parts_px` in points, at `scale` pixels to the point.
+fn points(parts_px: [f64; PAIR_PARTS], scale: f64) -> [f64; PAIR_PARTS] {
+    parts_px.map(|part| part / scale)
 }
 
 /// Reads the buttons of `one` again, and says them to the other threads when they changed.

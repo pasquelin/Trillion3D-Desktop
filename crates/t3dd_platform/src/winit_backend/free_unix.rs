@@ -104,8 +104,7 @@ fn x11_menu(window: u32) -> Result<bool, Box<dyn core::error::Error>> {
     /// Fixed (format): the words of a message are of 32 bits.
     const WORD_BITS: u8 = 32;
     let (x11, _) = x11rb::connect(None)?;
-    let atoms = [SUPPORTED, MENU].map(|name| x11.intern_atom(false, name));
-    let [supported, menu] = atoms;
+    let [supported, menu] = [SUPPORTED, MENU].map(|name| x11.intern_atom(false, name));
     let (supported, menu) = (supported?.reply()?.atom, menu?.reply()?.atom);
     let place = x11.query_pointer(window)?.reply()?;
     let words = u32::try_from(x11.maximum_request_bytes())?;
@@ -119,8 +118,7 @@ fn x11_menu(window: u32) -> Result<bool, Box<dyn core::error::Error>> {
         return Ok(false);
     }
     // The first word is the pointer that asks: 0, the manager takes the main one.
-    let at = [place.root_x, place.root_y].map(|part| u32::try_from(part.max(0)));
-    let [x, y] = at;
+    let [x, y] = [place.root_x, place.root_y].map(|part| u32::try_from(part.max(0)));
     let event = ClientMessageEvent::new(WORD_BITS, window, menu, [0, x?, y?, 0, 0]);
     let managers = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
     x11.send_event(false, place.root, managers, event)?

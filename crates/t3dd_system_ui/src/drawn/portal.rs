@@ -28,9 +28,7 @@ const NOT_SAID: &str = "org.freedesktop.portal.Error.NotFound";
 
 /// Follows the desktop until the module stops; `changed` is called after each change written.
 pub(crate) fn follow(shared: &Shared, answer_within: Duration, changed: &dyn Fn()) {
-    let said = zbus::block_on(until_stopped(shared, async {
-        watch(shared, answer_within, changed).await
-    }));
+    let said = zbus::block_on(until_stopped(shared, watch(shared, answer_within, changed)));
     // The desktop left, or there is no bus: what it said last does not hold any more.
     if let Some(why) = said {
         shared.desktop.say(DesktopChoices {

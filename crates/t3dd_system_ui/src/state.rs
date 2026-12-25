@@ -95,13 +95,9 @@ pub struct DrawnButtons {
 impl DrawnButtons {
     /// The button under `at_pt`.
     pub fn button_at(&self, at_pt: [f64; PAIR_PARTS]) -> Option<WindowButton> {
-        let [x, y] = at_pt;
         let mut buttons = self.buttons.iter().flatten();
         buttons
-            .find(|one| {
-                let rect = one.rect_pt;
-                x >= rect.left && x < rect.right() && y >= rect.top && y < rect.top + rect.height
-            })
+            .find(|one| one.rect_pt.contains(at_pt))
             .map(|one| one.button)
     }
 

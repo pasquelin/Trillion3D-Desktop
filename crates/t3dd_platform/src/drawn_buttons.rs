@@ -125,49 +125,39 @@ impl ButtonLayout {
     /// The layout whose left and right ends hold the buttons these names name. A name that is none of
     /// the three is passed over, as is a button named again.
     pub fn of_names(left: &[&str], right: &[&str]) -> Self {
-        let mut layout = Self::default();
-        let mut free = 0;
-        for (side, names) in [(HeaderSide::Left, left), (HeaderSide::Right, right)] {
-            for button in names.iter().filter_map(|name| WindowButton::of_name(name)) {
-                if layout.buttons().any(|(_, there)| there == button) {
-                    continue;
-                }
-                if let Some(place) = layout.places.get_mut(free) {
-                    *place = Some((side, button));
-                    free += 1;
-                }
-            }
-        }
-        layout
+        let left = left.iter().map(|name| (HeaderSide::Left, *name));
+        let right = right.iter().map(|name| (HeaderSide::Right, *name));
+        Self::of_sides(left.chain(right))
     }
 
     /// The layout `text` writes: the names of the left end, a colon, those of the right end, each list
     /// cut by commas (`close:minimize,maximize`). Without a colon, all are on the left.
     pub fn of_text(text: &str) -> Self {
         let (left, right) = text.split_once(':').unwrap_or((text, ""));
-        let names = |side: &str| -> [Option<WindowButton>; WINDOW_BUTTONS] {
-            let mut named = [None; WINDOW_BUTTONS];
-            let found = side
-                .split(',')
-                .filter_map(|name| WindowButton::of_name(name.trim()));
-            let mut free = 0;
-            for button in found {
-                if named.contains(&Some(button)) {
-                    continue;
-                }
-                if let Some(place) = named.get_mut(free) {
-                    *place = Some(button);
-                    free += 1;
-                }
+        let left = left.split(',').map(|name| (HeaderSide::Left, name.trim()));
+        let right = right
+            .split(',')
+            .map(|name| (HeaderSide::Right, name.trim()));
+        Self::of_sides(left.chain(right))
+    }
+
+    /// The layout of these names, each with its side: those of the left first.
+    fn of_sides<'a>(named: impl Iterator<Item = (HeaderSide, &'a str)>) -> Self {
+        let mut layout = Self::default();
+        let mut free = 0;
+        for (side, name) in named {
+            let Some(button) = WindowButton::of_name(name) else {
+                continue;
+            };
+            if layout.buttons().any(|(_, there)| there == button) {
+                continue;
             }
-            named
-        };
-        let (left, right) = (names(left), names(right));
-        // An empty place names no button: passed over.
-        let words = |side: [Option<WindowButton>; WINDOW_BUTTONS]| {
-            side.map(|button| button.map_or("", WindowButton::name))
-        };
-        Self::of_names(&words(left), &words(right))
+            if let Some(place) = layout.places.get_mut(free) {
+                *place = Some((side, button));
+                free += 1;
+            }
+        }
+        layout
     }
 
     /// The same without `button`.

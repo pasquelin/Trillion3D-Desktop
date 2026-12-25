@@ -3,6 +3,8 @@
 
 use std::thread::JoinHandle;
 
+#[cfg(target_os = "linux")]
+use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 use t3dd_base::{ErrorCode, HostKind, HostSet};
 use t3dd_module::PresentModule;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -129,23 +131,16 @@ fn the_buttons_to_draw_are_read_by_a_command() {
     let own = hosted.window(WindowHeader::Own);
     let _set = hosted.call("system_ui.buttons.set", &args(own, ROW));
     let mut said = String::new();
-    for _ in 0..LOOKS {
+    until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
         said = hosted.call("system_ui.buttons.get", &args(own, ""));
-        if said.contains("\"button\":\"close\"") {
-            break;
-        }
-        std::thread::sleep(core::time::Duration::from_millis(5));
-    }
+        said.contains("\"button\":\"close\"")
+    });
     assert!(said.contains("\"button\":\"close\""), "{said}");
     assert!(said.contains("\"placement\":\"placed\""), "{said}");
     let status = hosted.call("system_ui.status", "{}");
     assert!(status.contains("\"buttons\":\"interface\""), "{status}");
     assert!(status.contains("\"alert\":\"absent\""), "{status}");
 }
-
-/// The looks at what another thread writes, before a test gives up: two seconds.
-#[cfg(target_os = "linux")]
-const LOOKS: u32 = 400;
 
 #[test]
 fn what_the_desktop_chose_is_said_on_every_system() {
