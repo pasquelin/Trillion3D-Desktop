@@ -357,8 +357,8 @@ mod desktop {
         // A name that is no text is said, never another path.
         zenity(programs, "printf '/a/\\377.png\\n'")?;
         let request = boxes.asks("")?;
-        let reason = codes::FILE_DIALOG_PATH_NOT_TEXT;
-        boxes.ends(request, &["\"answered\"", "\"person\"", reason.as_str()])?;
+        let not_text = codes::FILE_DIALOG_PATH_NOT_TEXT.as_str();
+        boxes.ends(request, &["\"answered\"", "\"person\"", not_text])?;
 
         // Closed by a command: the program ends, with the one it started, which holds its words open.
         let pid = programs.join("pid");

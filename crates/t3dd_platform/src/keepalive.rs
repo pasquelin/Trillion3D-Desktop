@@ -21,7 +21,8 @@ pub trait HeldWindow: HasWindowHandle + HasDisplayHandle + Send + Sync {}
 impl<T: HasWindowHandle + HasDisplayHandle + Send + Sync> HeldWindow for T {}
 
 /// The shared hold of one native window: cloned by the surface made on it, dropped by the surface
-/// as it ends, on the main thread where the system asks it.
+/// as it ends, on the main thread where the system asks it; cloned under Linux by the thread of a box of
+/// files too, which drops it itself.
 #[derive(Clone)]
 pub struct WindowKeepAlive {
     window: Arc<dyn HeldWindow>,
@@ -33,7 +34,7 @@ impl WindowKeepAlive {
         Self { window }
     }
 
-    /// The holders of the window now: the realisation's, and each surface's.
+    /// The holders of the window now: the realisation's, each surface's, and that of a box of files.
     pub fn holders(&self) -> u32 {
         t3dd_base::saturated_u32(Arc::strong_count(&self.window))
     }
