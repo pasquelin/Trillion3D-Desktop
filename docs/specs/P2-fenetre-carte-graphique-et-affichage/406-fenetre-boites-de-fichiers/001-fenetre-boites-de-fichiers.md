@@ -146,8 +146,22 @@ La ligne du plan reste ouverte pour Linux : sa boîte native est à écrire.
 
 ## Rapport
 
-**Les boîtes de fichiers sont faites sous macOS. Les parts Windows et Linux ne sont pas faites** : la ligne du plan reste ouverte pour elles.
+**Les boîtes de fichiers sont faites sous macOS et sous Windows. La part Linux n'est pas faite** : la ligne du plan reste ouverte pour elle.
+
+### macOS
 
 - **Relecture complète** : faite par un agent neuf. Ses défauts sont corrigés : une attente recréée sans fin, un arrêt du moteur retardé, une boîte posée sur la mauvaise fenêtre.
 - **Conformité** : aucun écart bloquant. Les écarts relevés sont corrigés, ou écrits dans les précisions.
 - **Contrôles sur GitHub** : 51602292248 (macOS et Linux) ; 51584922165 (macOS, Linux et Windows) ; 51580516317 (essais en vraie fenêtre sous macOS, et six fautes vues rouges).
+
+### Windows
+
+- **Relecture complète et conformité** : pas encore faites. Un agent neuf les fait.
+- **Essai en vraie fenêtre** : 51853764480 et 51858462016, sur la machine Windows de GitHub. L'essai ouvre, enregistre et choisit un dossier. Il prend un ou deux fichiers, abandonne, et ferme la boîte par la commande, par la fenêtre et par le module.
+- **Quatorze fautes vues rouges sur dix-sept** : 51854574032, 51857188073 et 51858462016.
+  - En vraie fenêtre : la fenêtre n'est pas rendue ; aucun message ne ferme la boîte ; le dossier garde l'écriture de `canonicalize` ; le filtre ne donne pas son extension ; l'abandon dit « système » ; un seul fichier est rendu sur deux ; aucune question avant de remplacer un fichier ; la boîte s'ouvre sur le fil des fenêtres ; le module éteint la laisse ouverte ; `status` dit `blocked` ; la boîte n'attend pas l'alerte.
+  - Sans fenêtre : un filtre sans nom, les séparateurs, un dossier partagé.
+- **Trois fautes restées vertes** :
+  - `FOS_OVERWRITEPROMPT` ne changeait rien : Windows la met par défaut. Le code ne l'écrit plus.
+  - `FOS_NOCHANGEDIR` : l'essai ne voit pas la boîte changer le dossier de travail. L'option reste, comme garantie.
+  - `FOS_FORCEFILESYSTEM` : l'essai ne choisit aucun lieu sans chemin. L'option reste, comme garantie.
