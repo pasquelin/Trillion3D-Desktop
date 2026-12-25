@@ -159,12 +159,12 @@ La part macOS n'écrit aucun code pour Windows ni pour Linux. La part Windows é
 
 ## Attend
 
-- Question 13 : répondue le 2026-12-24 (voir « Choix du mainteneur »). La part Windows et Linux reste à écrire.
+- Question 13 : répondue le 2026-12-24 (voir « Choix du mainteneur »). Le menu du clic droit de Windows est écrit. Le reste est à écrire (précision 36).
 - Ce lot et `apple-pont-L1` et `win32-pont-L1` se partagent `src/shell/**` des deux ponts (`002-boucle-d-image` A14, selon le tableau des fichiers possédés).
 
 ## Rapport
 
-**La part macOS est codée. Des menus se sont ouverts et fermés dans une vraie fenêtre, sur une machine macOS de GitHub.** Aucune image n'est encore allée à l'écran par Metal pendant qu'un menu était ouvert. Les parts Windows et Linux ne sont pas faites : le mainteneur a choisi leur forme le 2026-12-24 (« Choix du mainteneur »). Là, le service répond « non disponible » par son nom.
+**La part macOS est codée. Des menus se sont ouverts et fermés dans une vraie fenêtre, sur une machine macOS de GitHub.** Aucune image n'est encore allée à l'écran par Metal pendant qu'un menu était ouvert. La part Windows est faite pour le seul menu du clic droit (« Rapport de la part Windows »). La part Linux n'est pas faite : le mainteneur a choisi sa forme le 2026-12-24 (« Choix du mainteneur »). Là, le service répond « non disponible » par son nom.
 
 | Critère de fin | Résultat |
 |----------------|----------|
@@ -227,7 +227,55 @@ Ces nombres montrent que le menu ne retient pas les images. Ils ne mesurent pas 
 - Une alerte demandée pendant un menu du clic droit restait cachée jusqu'à la fermeture du menu (précision 25). Essai : `a_box_of_the_system_closes_the_menu_of_the_right_click`.
 - Aucun essai ne prouvait que les objets d'AppKit d'un menu sont rendus. `tests/system_menus.rs` le prouve maintenant pour un menu fait puis lâché, sans l'ouvrir : le menu, son sous-menu et leurs lignes.
 
-### L'essai à faire dans une vraie fenêtre
+### Rapport de la part Windows
+
+**Sous Windows, de vrais menus du clic droit se sont ouverts et fermés sur une machine de GitHub.** Deux touches envoyées par l'essai ont choisi une ligne, comme une personne. Le passage est 51737508224, sur la branche de mesure, jamais fusionnée.
+
+La boucle présente encore des images pendant qu'un menu est ouvert (`an_open_menu_keeps_the_images_presented`) :
+
+| Pendant 2 s, sous Windows | Images présentées | Plus long temps sans image |
+|---------------------------|-------------------|----------------------------|
+| menu fermé | 128 | 17,9 ms |
+| menu ouvert | 128 | 17,7 ms |
+
+**Ces images vont à la réalisation de référence, sans écran.** Il n'existe pas encore de réalisation Direct3D 12. L'essai prouve que le menu ne retient pas la boucle. Il ne prouve pas qu'une carte graphique présente à l'écran.
+
+**Le menu ouvert ne prend presque pas de processeur.** Le total du programme passe de 0,06 s à 0,09 s pendant la seconde où le menu est ouvert (`context_menu_keeps_presenting`, même passage).
+
+**Fautes vues rouges sous Windows**, toutes au passage 51737508224 :
+
+| Faute posée | Essai |
+|-------------|-------|
+| un menu fermé avant son ouverture se montre | `a_menu_closed_before_it_opens_never_shows` |
+| la fermeture d'une demande ferme le menu d'une autre | `the_menu_open_alone_is_closed` |
+| une ligne grisée reste active | `the_rows_read_back_from_windows_are_those_of_the_table` |
+| le service se dit absent sous Windows | `menus_answer_on_every_system` |
+| un en-tête à nous est accepté | `a_header_of_ours_is_said_unavailable` |
+| la lecture de la fenêtre attend le menu (717 ms sans image) | `context_menu_keeps_presenting` |
+| la fermeture ne poste rien | `context_menu_keeps_presenting` : il reste bloqué, la limite de 400 s l'arrête |
+| le choix de la personne n'est pas rendu | `context_menu_keeps_presenting` |
+| le fil qui présente attend le menu (0 image en 2 s) | `an_open_menu_keeps_the_images_presented` |
+
+**Limites connues** :
+
+- Si Windows demande de repeindre la fenêtre pendant un menu, `winit` 0.30.13 redemande la peinture en boucle jusqu'à la fermeture (`event_loop.rs`, `WM_PAINT`). Le fil principal prendrait alors un cœur du processeur. C'est une lecture du code : aucun essai ne l'a produit. Un jeu ne demande pas de peinture : ses images viennent d'un autre fil.
+- **L'éditeur n'est pas essayé avec un menu de Windows.** Il dessine sur le fil principal, à la demande (`request_redraw`). Ses images attendent donc la fermeture du menu, et la limite d'avant peut le toucher. Remède : dessiner l'éditeur hors du fil principal, ou corriger `winit`.
+- Si un menu se termine à l'instant où une commande le ferme, `WM_CANCELMODE` arrive après lui. Hors d'un menu, ce message arrête seulement une capture de la souris en cours.
+- Les limites de `muda` sont en précision 34.
+
+**L'essai à faire sur un vrai Windows** :
+
+1. Lance `cargo test -p t3dd_system_ui --test context_menu` avec `T3DD_WINDOW_LOOP_TESTS=1`. Ne touche ni la souris ni le clavier.
+2. Lance un jeu qui prend `system_ui`. Demande un menu par `system_ui.context_menu.create`.
+3. Vérifie que le menu a l'aspect de Windows, en thème clair et en thème sombre.
+4. Vérifie que son coin est sous le pointeur, à 100 %, à 150 % et sur deux écrans d'échelles différentes.
+5. Ouvre un menu près du bord bas et du bord droit. Vérifie qu'il reste entier à l'écran.
+6. Choisis une ligne à la souris, puis une autre au clavier. Vérifie la ligne rendue par `system_ui.context_menu.wait`.
+7. Clique hors du menu, puis appuie sur Échap. Vérifie que chaque menu se ferme sans choix.
+8. Ferme un menu ouvert par `system_ui.context_menu.destroy`.
+9. Quand Direct3D 12 existe, vérifie que l'image bouge encore pendant le menu.
+
+### L'essai à faire dans une vraie fenêtre (macOS)
 
 1. Sur un Mac avec un écran et une carte au niveau minimal du moteur, lance `T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test context_menu`. Lance ensuite `T3DD_WINDOW_LOOP_TESTS=1 cargo test -p p2-fenetre --test menu_keeps_presenting`. Vérifie qu'il écrit « the images go to the screen, by Metal ».
 2. Ne touche ni la souris ni le clavier. Un menu s'ouvre une seconde, se ferme, puis un second s'ouvre et se ferme.

@@ -7,6 +7,7 @@ use core::num::NonZeroIsize;
 use muda::ContextMenu as _;
 use muda::dpi::PhysicalPosition;
 use raw_window_handle::{RawWindowHandle, WindowHandle};
+use t3dd_math::PAIR_PARTS;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CANCELMODE};
 
@@ -42,7 +43,7 @@ impl MenuOwner {
 ///
 /// Called on the thread of the window, which it holds until then. A handle of another kind than
 /// Win32 opens nothing.
-pub fn pop_up_menu(window: &WindowHandle<'_>, menu: &muda::Menu, at_px: [f64; 2]) -> bool {
+pub fn pop_up_menu(window: &WindowHandle<'_>, menu: &muda::Menu, at_px: [f64; PAIR_PARTS]) -> bool {
     let Some(MenuOwner(owner)) = MenuOwner::of(window) else {
         return false;
     };
