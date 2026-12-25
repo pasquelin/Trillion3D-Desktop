@@ -30,6 +30,8 @@ const NAME: &str = "window_file_dialog";
 
 #[cfg(all(debug_assertions, any(target_os = "macos", windows)))]
 mod real_window {
+    use core::time::Duration;
+
     use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
     use t3dd_base::{HostKind, HostSet};
     use t3dd_module::PresentModule;
@@ -46,6 +48,9 @@ mod real_window {
 
     /// The words of every box of the test.
     pub(crate) const TITLE: &str = "The test of the boxes of files closes it by itself.";
+
+    /// Fixed (test): how long a box is seen waiting under an alert: ten of its tries.
+    const UNDER_ALERT: Duration = Duration::from_millis(500);
 
     static SYSTEM_UI: PresentModule = PresentModule::new(
         t3dd_system_ui::MODULE_NAME,
@@ -168,10 +173,9 @@ mod real_window {
             ui.alert(alert) == Some(AlertState::Open)
         })?;
         let request = asked(&ui, window, FileDialogKind::Open)?;
-        // Two windows opened one after the other since the box was asked: the loop came to the box in
-        // between, and left it to its turn.
-        let others = [(); 2].map(|()| hosted.window(WindowHeader::System));
-        if ui.file_dialog(request) != Some(FileDialogState::Asked) {
+        if until_within(UNDER_ALERT, TEST_PAUSE, &mut || {
+            ui.file_dialog(request) != Some(FileDialogState::Asked)
+        }) {
             return Err("the box did not wait for the alert".to_owned());
         }
         ui.close_alert(alert)
@@ -179,11 +183,9 @@ mod real_window {
         until("the box shows after the alert", || {
             ui.file_dialog(request) == Some(FileDialogState::Open)
         })?;
-        for closing in others.into_iter().chain([window]) {
-            client
-                .request_destroy(closing)
-                .map_err(|error| format!("{error:?}"))?;
-        }
+        client
+            .request_destroy(window)
+            .map_err(|error| format!("{error:?}"))?;
         cancelled(&ui, request, AnswerOrigin::System)?;
         until("the window closes", || client.window(window).is_err())?;
         eprintln!("{}", hosted.call("system_ui.status", "{}"));
