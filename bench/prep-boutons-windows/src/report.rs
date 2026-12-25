@@ -147,12 +147,12 @@ pub fn colors_in(picture: &Picture, area: Area) -> usize {
     let inside = |position: usize, first: i32, last: i32| {
         i32::try_from(position).is_ok_and(|position| (first..last).contains(&position))
     };
-    let mut colors: Vec<&[u8]> = picture
+    let mut colors: Vec<&[u8; PIXEL_BYTES]> = picture
         .rgb
         .chunks_exact(picture.width as usize * PIXEL_BYTES)
         .enumerate()
         .filter(|(row, _)| inside(*row, area.top, area.bottom))
-        .flat_map(|(_, row)| row.chunks_exact(PIXEL_BYTES).enumerate())
+        .flat_map(|(_, row)| row.as_chunks::<PIXEL_BYTES>().0.iter().enumerate())
         .filter(|(column, _)| inside(*column, area.left, area.right))
         .map(|(_, pixel)| pixel)
         .collect();

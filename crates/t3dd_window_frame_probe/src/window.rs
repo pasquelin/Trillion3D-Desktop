@@ -274,8 +274,10 @@ impl Window {
             return Err(refused("GetDIBits"));
         }
         let rgb = bytes
-            .chunks_exact(PICTURE_BYTES)
-            .flat_map(|pixel| pixel.iter().take(PICTURE_BYTES - 1).rev().copied())
+            .as_chunks::<PICTURE_BYTES>()
+            .0
+            .iter()
+            .flat_map(|[blue, green, red, _]| [*red, *green, *blue])
             .collect();
         Ok(Picture {
             width: self.size.0,
