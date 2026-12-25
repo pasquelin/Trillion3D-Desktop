@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 use t3dd_engine::MainThreadEngine;
 use t3dd_math::PAIR_PARTS;
+use t3dd_metal_bridge::{closes_release_no_window, main_thread};
 use t3dd_platform::winit_backend::WinitBackend;
 use t3dd_platform::{
     DisplayKey, DisplaySource, HeaderMoment, HeaderWindow, LoopWaker, NativeCreated,
@@ -460,8 +461,13 @@ impl PumpHost for Hosted<'_> {
         self.leaves
     }
 
+    /// The bar of menus is the editor's own, with an engine or without: the glass of a menu of it
+    /// still fading out is a window of AppKit, which the end of the loop must not free.
     fn leaving(&mut self) {
         self.host.leaving();
+        if let Ok(main) = main_thread() {
+            closes_release_no_window(main);
+        }
     }
 
     /// The editor closes first, its files written while the engine still serves; then the module

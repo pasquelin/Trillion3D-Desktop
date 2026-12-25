@@ -332,8 +332,7 @@ mod apple {
         let (count, gap) = presented(&output, image);
         let hidden_before = windows.window(window).is_ok_and(|view| view.occluded);
         eprintln!(
-            "the menu shut: {count} images presented, the longest time without one {gap:?}, the window hidden: {}",
-            hidden_before
+            "the menu shut: {count} images presented, the longest time without one {gap:?}, the window hidden: {hidden_before}"
         );
 
         let row = MenuRow {

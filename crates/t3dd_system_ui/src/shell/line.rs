@@ -95,10 +95,12 @@ impl HeaderLine for SystemLine {
         self.header.ended() && self.parts.iter().all(|part| part.ended())
     }
 
-    fn leaving(&mut self) {
+    fn at_loop_end(&self) -> Option<Box<dyn Fn()>> {
         // The glass of a menu still fading out is a window of AppKit.
-        if let Ok(main) = main_thread() {
-            closes_release_no_window(main);
-        }
+        Some(Box::new(|| {
+            if let Ok(main) = main_thread() {
+                closes_release_no_window(main);
+            }
+        }))
     }
 }

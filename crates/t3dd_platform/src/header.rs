@@ -293,10 +293,14 @@ pub trait HeaderLine {
     fn due(&self) -> Option<Nanos>;
     /// Whether the line gave everything back and is let go.
     fn ended(&self) -> bool;
-    /// The last call: the line is let go, or the loop is about to end. The library of windows then
-    /// closes every window of the application, those the system made for the line comprised: under
-    /// macOS, such a close must free none the system still holds.
-    fn leaving(&mut self) {}
+    /// What to call just before the loop ends, even once the line is let go: asked once, as the line
+    /// takes its place, and called at each turn that ends the loop (`PumpHost::leaving`). The library of windows then closes every window of the application, those the
+    /// system made for the line comprised: under macOS, such a close must free none the system still
+    /// holds. Never called while the loop goes on: a window closed later must be freed as its owner
+    /// meant.
+    fn at_loop_end(&self) -> Option<Box<dyn Fn()>> {
+        None
+    }
 }
 
 /// What makes the line, on the main thread: what it holds of the system never changes thread.

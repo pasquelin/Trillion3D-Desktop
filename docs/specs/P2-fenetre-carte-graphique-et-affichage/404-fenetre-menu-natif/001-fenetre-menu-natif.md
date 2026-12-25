@@ -38,7 +38,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 | `crates/t3dd_system_ui/`, au lot seul | `src/menu.rs`, `src/menu_commands.rs`, `src/shell/menu/`, `tests/system_menus.rs`, `tests/context_menu.rs` |
 | `crates/t3dd_system_ui/`, partagés avec les specs 403, 405, 406 et 407 | `Cargo.toml`, `src/lib.rs`, `src/module.rs`, `src/module_tests.rs`, `src/state.rs`, `src/settings.rs`, `src/commands.rs`, `src/test_support.rs`, `src/shell/mod.rs` ; pour l'attente commune : `src/asked.rs`, `src/alert_commands.rs`, `src/file_dialog_commands.rs`, `src/shell/sheet.rs` ; pour fermer les surfaces : `src/popup.rs`, `src/popup_commands.rs`, `src/alert.rs`, `src/file_dialog.rs`, `src/shell/popup/tests.rs` |
 | `crates/t3dd_metal_bridge/` | `src/system_menu.rs`, `src/windows_at_exit.rs`, `tests/windows_at_exit.rs`, leurs lignes dans `src/lib.rs`, les options de `Cargo.toml` |
-| `crates/t3dd_platform/` et `crates/t3dd_editor/` | l'appel avant la fin de la boucle (`leaving`) : `src/backend.rs`, `src/header.rs`, `src/pump.rs`, `src/winit_backend.rs`, `src/conformance.rs` ; `src/app/hosted.rs` |
+| `crates/t3dd_platform/` et `crates/t3dd_editor/` | l'appel avant la fin de la boucle (`leaving`, `at_loop_end`) : `src/backend.rs`, `src/header.rs`, `src/pump.rs`, `src/winit_backend.rs`, `src/conformance.rs` ; `src/app/hosted.rs` |
 | `crates/t3dd_system_ui/` | `src/shell/line.rs` (le même appel) |
 | `examples/p2-fenetre/` | `tests/menu_keeps_presenting.rs`, `Cargo.toml` (dépendances d'essai) |
 | Éditeur, la section des réglages seulement | `src/engine_settings.rs`, `tests/fixtures/declared-names.txt`, `tests/fixtures/engine-sets.txt` |
@@ -86,7 +86,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 23. **Le contrôle d'une branche Windows** (accepté par l'agent qui conduit). Une branche `lot/windows-<nom>` tourne seulement sous Windows. Avant, elle tournait aussi sous macOS et Linux, que la branche `lot/<nom>` contrôle déjà. Fichier : `.github/workflows/lot.yml`. La règle est écrite dans la spec 008.
 24. **Un menu du clic droit ferme les surfaces** (spec 407), comme une alerte. L'événement `system_ui.os_box_opened` le dit : 2, un menu. Demandé sur une surface, le menu s'ouvre au même endroit de l'écran, sur la fenêtre au-dessous. Il s'ouvre un tour après, pour que la boucle cache d'abord les surfaces. **Limite** : un menu de la barre, ouvert par la personne, ne ferme pas les surfaces. L'avis d'AppKit demanderait un `unsafe`.
 25. **Une alerte ou une boîte de fichiers ferme le menu du clic droit ouvert.** Le menu tient le fil principal, qui montre la boîte : sans cela, la boîte attendait la fermeture du menu. Le menu se dit « fermé sans choix ».
-26. **La fin de la boucle ne libère plus les fenêtres d'AppKit.** winit ferme toutes les fenêtres de l'application quand sa boucle finit, même celles qu'il n'a pas faites. Sous macOS 27, le cadre d'un menu tient une fenêtre de verre, que sa fermeture libère une fois de trop. Le programme plantait alors (SIGSEGV), si un menu venait de se fermer. Juste avant la fin, la boucle le dit maintenant à `system_ui` (`HeaderLine::leaving`), qui demande qu'aucune fermeture ne libère une fenêtre (`closes_release_no_window`). Il le demande aussi quand le module s'arrête. **Limite** : « Quitter » d'AppKit (`terminate:`) ferme aussi les fenêtres, sans passer par ce point ; le processus finit aussitôt.
+26. **La fin de la boucle ne libère plus les fenêtres d'AppKit.** winit ferme toutes les fenêtres de l'application quand sa boucle finit, même celles qu'il n'a pas faites. Sous macOS 27, le cadre d'un menu tient une fenêtre de verre, que sa fermeture libère une fois de trop. Le programme plantait alors (SIGSEGV), si un menu venait de se fermer. Juste avant la fin, la boucle fait maintenant l'appel que `system_ui` lui a donné (`HeaderLine::at_loop_end`) : aucune fermeture ne libère plus une fenêtre (`closes_release_no_window`). La boucle garde cet appel quand le module s'arrête, et ne le fait qu'à sa vraie fin. Elle le refait à chaque tour jusqu'à son retour : un menu de la barre tenu ouvert la fait encore tourner, et winit ferme de nouveau les fenêtres. Dans l'éditeur, la boucle continue après l'arrêt du moteur : l'appel fait trop tôt garderait en mémoire les fenêtres d'AppKit fermées ensuite. L'éditeur fait lui-même l'appel, avec ou sans moteur : la barre de menus est la sienne. **Limites** : un jeu sans `system_ui` garde la barre de winit et n'a pas cet appel (issue 396) ; « Quitter » d'AppKit (`terminate:`) ferme aussi les fenêtres, sans passer par ce point ; le processus finit aussitôt.
 
 ## Sources (macOS, API publiques seulement ; lues le 2026-12-24)
 
@@ -149,6 +149,7 @@ Ces nombres montrent que le menu ne retient pas les images. Ils ne mesurent pas 
 |-------------|-------|---------|
 | le fil qui présente attend le menu (0 image en 2 s) | `an_open_menu_keeps_the_images_presented` | 51663375140 |
 | la fin de la boucle libère une fenêtre que son propriétaire tient (l'appel `leaving` retiré) | `the_end_of_the_loop_frees_no_window_another_owner_holds` | 51834777812 |
+| l'appel de la fin jamais fait ; fait dès l'arrêt du module ; perdu avec la vie du module ; fait au premier tour seulement | `the_line_of_the_headers_is_told_the_loop_ends` | sur la machine de travail, 2026-12-25 |
 | le refus d'un choix nomme la table de la barre | `the_menu_that_waits_is_listed_with_its_rows` | 51663375140 |
 | le menu qui attend n'est pas dans la liste | `the_menu_that_waits_is_listed_with_its_rows` | 51663375140 |
 | une fenêtre pas encore faite ferme le menu ; elle n'est pas regardée de nouveau | `a_menu_waits_for_a_window_that_is_not_made_yet` | 51663375140 |
@@ -190,6 +191,16 @@ Ces nombres montrent que le menu ne retient pas les images. Ils ne mesurent pas 
 11. Tiens un menu de la barre ouvert. Demande un menu par `system_ui.context_menu.create`. Vérifie que le programme répond encore et que la barre reste entière.
 12. Ouvre un menu du clic droit, puis arrête le jeu par une commande. Vérifie que le menu se ferme et que le programme finit.
 
-**Le plantage du 2026-12-25**, sur un Mac sous macOS 27.2 : SIGSEGV 3 fois sur 3 à l'arrêt du jeu, juste après la fermeture d'un menu (précision 26). GitHub n'a que macOS 26, où le même essai ne plante pas, même sans la correction. La preuve de GitHub porte donc sur la cause seule : la fermeture faite par winit. **À relancer sur ce Mac** : `menu_keeps_presenting`, plusieurs fois.
+**Le plantage du 2026-12-25**, sur un Mac sous macOS 27.2 : SIGSEGV 3 fois sur 3 à l'arrêt du jeu, juste après la fermeture d'un menu (précision 26). GitHub n'a que macOS 26, où le même essai ne plante pas, même sans la correction. La preuve de GitHub porte donc sur la cause seule : la fermeture faite par winit.
+
+**L'essai sur ce Mac, avec la correction** (2026-12-25 à 22 h 28, macOS 27.2, Apple M2 Max, tête `35b9a5e65`) : `menu_keeps_presenting`, avec `T3DD_WINDOW_LOOP_TESTS=1`, 6 lancements, 6 verts. Avant la correction, la même suite donnait 3 SIGSEGV sur 6.
+
+| Menu ouvert, pendant 2 s | Sur les 6 lancements |
+|--------------------------|----------------------|
+| images présentées | 239 à 241 |
+| plus long temps sans image | 13,5 à 16,2 ms |
+| fenêtre cachée | jamais |
+
+Depuis cette tête, la relecture a changé le moment de l'appel : à la vraie fin de la boucle seulement (précision 26). Une fenêtre découverte pendant qu'un menu est ouvert reste au repos jusqu'à sa fermeture : issue 395. **À relancer sur ce Mac** : `menu_keeps_presenting`, plusieurs fois.
 
 **Reste** : la passe à la main, dont les images à l'écran par Metal ; la faute de `context_menu_keeps_presenting` à voir rouge ; le temps tenu par un menu de la barre, à compter ; les parts Windows et Linux, à écrire selon « Choix du mainteneur » ; l'emploi par l'éditeur (spec 358).
