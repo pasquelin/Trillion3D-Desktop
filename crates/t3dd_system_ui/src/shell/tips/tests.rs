@@ -197,7 +197,7 @@ fn a_press_the_wheel_or_a_key_puts_the_bubble_away_until_the_pointer_leaves() {
 }
 
 /// With no bubble asked, a turn and an event ask nothing of the system; the same bubble asked at each turn
-/// allocates nothing. Fault seen failing: the pointer read at each turn.
+/// is given once and allocates nothing. Fault seen failing: taken for another at each turn.
 #[test]
 fn no_bubble_asked_costs_nothing() {
     let mut bench = Bench::new();

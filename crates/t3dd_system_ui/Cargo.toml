@@ -105,10 +105,11 @@ harness = false
 x11rb = { workspace = true, features = ["xtest"] }
 zbus = { workspace = true, features = ["service"] }
 
-# What the tests read in the boxes of AppKit, and the keys they press.
+# What the tests read in the boxes of AppKit, the keys they press, and the pointer they put on a window.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 dispatch2 = { workspace = true, features = ["alloc"] }
-objc2-app-kit = { workspace = true, features = ["NSGraphicsContext"] }
+objc2-app-kit = { workspace = true, features = ["NSGraphicsContext", "NSScreen"] }
+objc2-core-graphics = { workspace = true, features = ["CGError", "CGRemoteOperation"] }
 objc2-foundation = { workspace = true, features = ["NSGeometry"] }
 
 # The alerts of the system made and read back on the main thread: none shown.

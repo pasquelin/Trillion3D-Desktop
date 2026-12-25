@@ -1,8 +1,8 @@
 //! The bubble of help of the system over a real window, without the harness: it lives on the main thread
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/408-fenetre-bulles-du-systeme/001-fenetre-bulles-du-systeme.md`).
 //!
-//! **Run only when asked**: it opens a window under the pointer, which it never moves, and closes it
-//! itself. Leave the mouse and the keyboard alone meanwhile. To run it, on a machine with a screen:
+//! **Run only when asked**: it opens a window, puts the pointer on it, and closes it itself. Leave the
+//! mouse and the keyboard alone meanwhile. To run it, on a machine with a screen:
 //!
 //! ```text
 //! T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test window_tip
@@ -27,7 +27,8 @@ mod apple {
     use dispatch2::DispatchQueue;
     use objc2::MainThreadMarker;
     use objc2::rc::Retained;
-    use objc2_app_kit::{NSApplication, NSEvent, NSWindow};
+    use objc2_app_kit::{NSApplication, NSScreen, NSWindow};
+    use objc2_core_graphics::{CGError, CGWarpMouseCursorPosition};
     use objc2_foundation::NSPoint;
     use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
     use t3dd_base::{HostKind, HostSet};
@@ -100,22 +101,25 @@ mod apple {
         })
     }
 
-    /// A window whose middle is under the pointer.
+    /// A window, the pointer put at its middle.
     fn under_the_pointer(hosted: &mut Hosted, client: &WindowClient) -> Result<WindowId, String> {
         let window = hosted.window(WindowHeader::System);
         until("the window shows", || {
             client.window(window).is_ok_and(|view| view.visible)
         })?;
-        on_main(|main| {
-            let at = NSEvent::mouseLocation();
-            for window in shown(main) {
-                let size = window.frame().size;
-                window.setFrameOrigin(NSPoint::new(
-                    at.x - size.width / 2.0,
-                    at.y - size.height / 2.0,
-                ));
-            }
+        let put = on_main(|main| {
+            // AppKit counts from the bottom of the first screen, the pointer from its top.
+            let screen = NSScreen::screens(main).to_vec().first()?.frame();
+            let frame = shown(main).first()?.frame();
+            let middle = NSPoint::new(
+                frame.origin.x + frame.size.width / 2.0,
+                screen.size.height - frame.origin.y - frame.size.height / 2.0,
+            );
+            Some(CGWarpMouseCursorPosition(middle) == CGError::Success)
         })?;
+        if put != Some(true) {
+            return Err("the pointer was not put on the window".to_owned());
+        }
         Ok(window)
     }
 
@@ -147,7 +151,10 @@ mod apple {
 
         // Its part becomes the first pixel, the pointer in the middle: AppKit lets the bubble go, and its text.
         let corner = ",\"rect_px\":[0.0,0.0,1.0,1.0],\"text\":\"Save the level\"";
-        eprintln!("{}", hosted.call("system_ui.tooltip.set", &args(window, corner)));
+        eprintln!(
+            "{}",
+            hosted.call("system_ui.tooltip.set", &args(window, corner))
+        );
         until("the bubble goes as its part leaves the pointer", || {
             state(&ui) == Some(TipState::Waiting)
                 && text_kept() == Ok(None)
