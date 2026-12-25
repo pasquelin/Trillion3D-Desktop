@@ -559,10 +559,32 @@ pub struct UploadRing {
     /// Whether the journal said a growth held since the last change of the buffer or the last
     /// growth point the budget did not hold.
     growth_held_said: AtomicBool,
-    /// Whether the last service point that read a refusal found no larger ring for it: the budget
-    /// held it, the realization refused it, or a region is as large as it may be. Written by the
-    /// service point alone; false again once a larger buffer is made.
-    at_most: AtomicBool,
+    /// The last look of the service point for a larger ring ([`RingLook`]). Written by the service
+    /// point alone.
+    look: AtomicU64,
+}
+
+/// What the service point last found as it looked for a ring larger than a refusal met
+/// ([`UploadRing::look`]): an odd word while it found none, another one at each such look.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RingLook(u64);
+
+impl RingLook {
+    /// Whether no larger ring was found: the budget held it, the realization refused it, or a region
+    /// is as large as it may be. False again once a larger buffer is on its way.
+    const fn found_none(self) -> bool {
+        self.0 & 1 != 0
+    }
+
+    /// The look after this one, which finds none.
+    const fn none_again(self) -> Self {
+        Self(self.0.wrapping_add(1) | 1)
+    }
+
+    /// This look, forgotten when it found none.
+    const fn over(self) -> Self {
+        Self(self.0.wrapping_add(self.0 & 1))
+    }
 }
 
 /// Fixed (format): the bits of the generation in the word of a buffer of the ring, its low half;
@@ -770,7 +792,7 @@ impl UploadRing {
             switch_refusal_said: AtomicBool::new(false),
             growth_held: AtomicU64::new(0),
             growth_held_said: AtomicBool::new(false),
-            at_most: AtomicBool::new(false),
+            look: AtomicU64::new(0),
         })
     }
 
@@ -1059,8 +1081,7 @@ impl UploadRing {
         // Relaxed: as `UploadRing::wanted_bytes`.
         self.ahead.store(0, Ordering::Relaxed);
         if self.wanted.load(Ordering::Relaxed) != 0 {
-            // Relaxed: as in `UploadRing::makes_room`.
-            self.at_most.store(true, Ordering::Relaxed);
+            self.note_none_larger();
         }
         // Relaxed: counts written by the service point alone, read by the commands.
         self.switch_refused.fetch_add(1, Ordering::Relaxed);
@@ -1083,19 +1104,42 @@ impl UploadRing {
             .is_ok_and(|held| held.refused_slices.load(Ordering::Relaxed) != 0)
     }
 
+    /// The last look of the service point for a larger ring: what whoever is refused keeps from its
+    /// first refusal, for [`UploadRing::makes_room`]. One load.
+    pub fn look(&self) -> RingLook {
+        // Relaxed: a word written by the service point; read one image late at worst.
+        RingLook(self.look.load(Ordering::Relaxed))
+    }
+
     /// Whether what the region `region` refused since its opening waits for a larger ring, which a
     /// service point is to make: whoever was refused sends it again later, and is not at fault.
-    /// `false` when the region refused nothing, and once a service point found the ring as large as
-    /// it may be: the refusal then lasts. Two loads.
-    pub fn makes_room(&self, region: u32) -> bool {
-        // Relaxed: a word written by the service point; read one image late at worst.
-        self.has_refused(region) && !self.at_most.load(Ordering::Relaxed)
+    /// `since` is the look at its first refusal in a row: one older says nothing of the memory left
+    /// now. `false` when the region refused nothing, and once a service point looked since then and
+    /// found no larger ring: the refusal then lasts. Two loads.
+    pub fn makes_room(&self, region: u32, since: RingLook) -> bool {
+        let look = self.look();
+        self.has_refused(region) && (!look.found_none() || look == since)
+    }
+
+    /// Notes that the service point looked for a larger ring and found none: whether the look before
+    /// had found one. At the service point.
+    fn note_none_larger(&self) -> bool {
+        let before = self.look();
+        // Relaxed: as `UploadRing::look`.
+        self.look.store(before.none_again().0, Ordering::Relaxed);
+        !before.found_none()
+    }
+
+    /// Forgets a look that found no larger ring: one is on its way, or served. At the service point.
+    fn forget_none_larger(&self) {
+        // Relaxed: as `UploadRing::look`.
+        self.look.store(self.look().over().0, Ordering::Relaxed);
     }
 
     /// Notes that no region larger than the current ones exists for the `needed` bytes one refused,
     /// and says it in the journal, once until the ring changes. At the service point.
     fn note_at_most(&self, needed: u64) {
-        if !self.at_most.swap(true, Ordering::Relaxed) {
+        if self.note_none_larger() {
             journal!(
                 warn,
                 GPU_CHANNEL,
@@ -1541,8 +1585,9 @@ impl GpuDevice {
         self.objects.upload.region_bytes().saturating_sub(taken)
     }
 
-    /// Counts `bytes` of pushed data the region `region` has no room for, their tape not encoded: the
-    /// ring grows for them as for an upload it refused.
+    /// Counts `bytes` of pushed data the region `region` has no room for, none of them taken yet: those
+    /// of the tape refused, and of the tapes of its image counted before it. The ring grows for them as
+    /// for an upload it refused.
     pub fn refuse_pushed(&self, region: u32, bytes: u64) {
         let ring = &self.objects.upload;
         if let Ok(held) = ring.region(region) {
@@ -1598,7 +1643,8 @@ impl GpuDevice {
                 )
             }
             (Some(_), None) if shrinking => {
-                self.make_upload_buffer(ring.set_bytes, None);
+                // Refused, it is counted, and asked again.
+                let _ = self.make_upload_buffer(ring.set_bytes, None);
                 (true, 0)
             }
             (Some(wanted), None) => {
@@ -1679,7 +1725,7 @@ impl GpuDevice {
             Ok(Growth::Held { permitted }) => {
                 // Relaxed: counts written by the service point alone, read by the commands.
                 ring.growth_held.fetch_add(1, Ordering::Relaxed);
-                ring.at_most.store(true, Ordering::Relaxed);
+                ring.note_none_larger();
                 if !ring.growth_held_said.swap(true, Ordering::Relaxed) {
                     journal!(
                         warn,
@@ -1705,7 +1751,12 @@ impl GpuDevice {
             Ok(Growth::To { bytes, footprint }) => {
                 // A point the budget did not hold ends the run of the held ones.
                 ring.growth_held_said.store(false, Ordering::Relaxed);
-                self.make_upload_buffer(bytes, Some(footprint));
+                let made = self.make_upload_buffer(bytes, Some(footprint));
+                if made.is_err() && wanted > needed && needed > current {
+                    // The realization refused more than the need: the need alone, at once. Left to the
+                    // next point, whoever is refused meanwhile would be at fault for a ring that grows.
+                    self.grow_upload_ring(needed, current);
+                }
             }
             Err((bytes, error)) => {
                 ring.growth_held_said.store(false, Ordering::Relaxed);
@@ -1809,7 +1860,7 @@ impl GpuDevice {
             return self.switch_upload_buffer(coming, self.upload_align());
         }
         if self.give_back_left_buffer() {
-            self.make_upload_buffer(ring.region_bytes(), None);
+            let _ = self.make_upload_buffer(ring.region_bytes(), None);
         }
         false
     }
@@ -1892,16 +1943,22 @@ impl GpuDevice {
     /// alive. The budget takes its footprint now, asked of the realization when `measured` does not
     /// give it; the service is asked again. A new buffer the realization did not make is counted
     /// ([`UploadRing::switch_refused`]) and said in the journal once per run of refusals.
-    fn make_upload_buffer(&self, bytes: u64, measured: Option<u64>) {
+    ///
+    /// # Errors
+    ///
+    /// What the realization refused; a change that waits is no error.
+    fn make_upload_buffer(&self, bytes: u64, measured: Option<u64>) -> Result<(), GpuError> {
         let ring = &self.objects.upload;
         let backend = self.backend_ref();
+        // On its way, however long a lease holds it: a look before that found none is over.
+        ring.forget_none_larger();
         if ring.background_ready() < ring.background_regions() {
             // Relaxed: a count read by the commands.
             ring.switch_waiting.fetch_add(1, Ordering::Relaxed);
-            return;
+            return Ok(());
         }
         if !backend.upload_idle() {
-            return;
+            return Ok(());
         }
         let desc = ring.buffer_desc(bytes);
         let made = measured
@@ -1930,10 +1987,13 @@ impl GpuDevice {
                 coming.region_bytes.store(bytes, Ordering::Relaxed);
                 coming.footprint.store(footprint, Ordering::Relaxed);
                 coming.slot.store(slot_word(slot), Ordering::Relaxed);
-                ring.at_most.store(false, Ordering::Relaxed);
                 self.objects.ask_service();
+                Ok(())
             }
-            Err(error) => ring.note_switch_refused(bytes, &error),
+            Err(error) => {
+                ring.note_switch_refused(bytes, &error);
+                Err(error)
+            }
         }
     }
 
@@ -2050,7 +2110,7 @@ impl GpuDevice {
         // A refusal, and a growth held, after this change are said again.
         ring.switch_refusal_said.store(false, Ordering::Relaxed);
         ring.growth_held_said.store(false, Ordering::Relaxed);
-        ring.at_most.store(false, Ordering::Relaxed);
+        ring.forget_none_larger();
         ring.open_background(backend, objects.queues.native(QueueRole::Main), align);
         true
     }
@@ -3191,26 +3251,40 @@ mod tests {
         let device = budgeted_ring(&BUDGET, device_with_budget);
         let ring = device.upload_ring();
         let set = ring.region_bytes();
-        // An image that asks twice a region, then is lost.
-        let refuse = || {
+        // An image that asks twice a region, then is lost, the first refusal of its row at `since`.
+        let refuse = |since: RingLook| {
             assert!(device.hold_image_region(0));
-            assert!(!ring.has_refused(0) && !ring.makes_room(0));
+            assert!(!ring.has_refused(0) && !ring.makes_room(0, ring.look()));
             assert!(matches!(
                 device.take_upload_chunk(0, set * 2, &mut write_nothing),
                 Err(GpuError::UploadFull { .. })
             ));
             assert!(ring.has_refused(0));
-            let waits = ring.makes_room(0);
+            let waits = ring.makes_room(0, since);
             device.abandon_upload_region(0);
             waits
         };
-        assert!(refuse(), "no service point looked yet");
+        let first = ring.look();
+        assert!(refuse(first), "no service point looked yet");
         leave_room_served(&device, &BUDGET, 1);
         assert_eq!((ring.region_bytes(), ring.growth_held()), (set, 1));
-        assert!(!refuse(), "the budget holds the ring");
+        assert!(!refuse(first), "the budget holds the ring");
+        // A later row of refusals: no service point looked for it yet, nor said what memory is left.
+        let later = ring.look();
+        assert!(refuse(later), "an old look accuses no one");
+        leave_room_served(&device, &BUDGET, 1);
+        assert_eq!((ring.region_bytes(), ring.growth_held()), (set, 2));
+        assert!(!refuse(later), "the budget holds it still");
+        // The budget open again, a lease holds the change: the ring is to grow all the same.
+        let held = device
+            .begin_background_region()
+            .unwrap_or_else(|error| panic!("a background region: {error}"));
+        open_budget(&device, &BUDGET, false);
+        assert_eq!(ring.region_bytes(), set, "the lease holds the change");
+        assert!(refuse(later), "a larger ring is on its way");
+        drop(held);
         open_budget(&device, &BUDGET, false);
         assert!(ring.region_bytes() >= set * 2);
-        assert!(!ring.at_most.load(Ordering::Relaxed));
     }
 
     #[test]

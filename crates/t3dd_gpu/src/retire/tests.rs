@@ -244,6 +244,8 @@ pub(crate) const RING_IN_USE_OPENED: u8 = 4;
 /// Fixed (test): a `Probe` answers `Opened` to a switch to the ring in use once, as
 /// [`RING_IN_USE_OPENED`], then refuses every switch, as [`RING_NOT_SWITCHED`].
 pub(crate) const RING_IN_USE_OPENED_THEN_NOT_SWITCHED: u8 = 5;
+/// Fixed (test): a `Probe` refuses to make a buffer of the upload ring once, then refuses no step.
+pub(crate) const RING_NOT_MADE_ONCE: u8 = 6;
 
 /// Fixed (test): what an `EndLog` says of a device dropped.
 pub(crate) const DEVICE_ENDED: &str = "device";
@@ -939,7 +941,13 @@ impl ObjectBackend for ProbeDevice {
                 ..
             }
         );
-        if ring && self.refuses_ring(RING_NOT_MADE) {
+        let once = |refused: &AtomicU8| {
+            let (from, to) = (RING_NOT_MADE_ONCE, RING_CHANGES);
+            refused
+                .compare_exchange(from, to, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        };
+        if ring && (self.refuses_ring(RING_NOT_MADE) || self.rings_refused.is_some_and(once)) {
             return Err(GpuError::NativeRefused {
                 object: "a buffer of the upload ring the test refused",
             });
@@ -2782,8 +2790,9 @@ fn a_refused_change_of_the_ring_is_counted_and_said_once() {
     assert_eq!(device.memory_status().taken_bytes, taken, "nothing kept");
 }
 
-/// A buffer twice the size the realization refuses is not asked again: the ring takes at the next
-/// service points what was refused alone. Fault not posed yet: the double asked at each point.
+/// A buffer twice the size the realization refuses is not asked again: the ring takes at the same
+/// service point what was refused alone, and an image refused meanwhile still waits for it. Fault to
+/// see failing: the need left to the next point, the ring said as large as it may be.
 #[test]
 fn a_double_the_card_refuses_leaves_the_need() {
     static REFUSED: AtomicU8 = AtomicU8::new(RING_CHANGES);
@@ -2799,10 +2808,17 @@ fn a_double_the_card_refuses_leaves_the_need() {
     let grown = ring.region_bytes();
     let past = grown + grown / 4;
     refuse_past(&device, past);
-    REFUSED.store(RING_NOT_MADE, Ordering::SeqCst);
+    REFUSED.store(RING_NOT_MADE_ONCE, Ordering::SeqCst);
+    let first = ring.look();
     device.serve_upload_ring(false);
     assert_eq!((ring.region_bytes(), ring.switch_refused()), (grown, 1));
-    REFUSED.store(RING_CHANGES, Ordering::SeqCst);
+    assert!(device.hold_image_region(0));
+    assert!(matches!(
+        device.take_upload_chunk(0, past, &mut no_write),
+        Err(GpuError::UploadFull { .. })
+    ));
+    assert!(ring.makes_room(0, first), "what it needs is on its way");
+    device.abandon_upload_region(0);
     serve_ring_steps(&device, false);
     let now = ring.region_bytes();
     assert!(now >= past && now < grown * 2, "{now}");
@@ -3000,6 +3016,7 @@ fn a_region_never_passes_the_view_of_the_card() {
     let ring = device.upload_ring();
     device.serve_upload_ring(false);
     let before = t3dd_journal::newest_sequence();
+    let first = ring.look();
     for _ in 0..2 {
         refuse_past(&device, set * 4);
         serve_ring_steps(&device, false);
@@ -3016,7 +3033,7 @@ fn a_region_never_passes_the_view_of_the_card() {
         device.take_upload_chunk(0, set * 4, &mut no_write),
         Err(GpuError::UploadFull { .. })
     ));
-    assert!(ring.has_refused(0) && !ring.makes_room(0));
+    assert!(ring.has_refused(0) && !ring.makes_room(0, first));
 }
 
 /// Fixed (test): the threads that take slices of one region at once.

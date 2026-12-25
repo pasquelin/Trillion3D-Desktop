@@ -602,8 +602,8 @@ impl Section {
 
     /// Sends it by the upload ring and copies its rectangles into `to`, which holds `extent`
     /// texels: whether it is recorded. `false` when the ring has no room: too small, it grows at the
-    /// next points of service, which the graph asks, and the next images send it again. No fault: the form would be given
-    /// up for it.
+    /// next points of service, which the graph asks, and the next images send it again. No fault: the
+    /// form would be given up for it.
     fn send(
         &self,
         ctx: &mut PassContext<'_>,

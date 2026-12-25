@@ -163,14 +163,17 @@ service, jamais pendant une image. Une machine chargée perd donc plusieurs imag
 3. L'anneau ne peut plus grandir dans trois cas : le budget retient sa croissance, la carte refuse son tampon,
    ou une région a sa taille la plus grande. La faute accuse alors la forme, comme toute autre. Le journal (canal
    `gpu`) en dit la raison et, s'il y en a un, le réglage à monter.
+   Seul un point de service passé depuis le premier refus de la suite accuse (`UploadRing::look`). Un constat plus
+   ancien ne dit rien de la mémoire libre d'aujourd'hui. Une croissance qui attend un envoi de fond n'accuse pas non plus.
 4. Les données poussées d'une bande prennent leur place dans l'anneau à l'encodage, après les envois. Le graphe
    compare donc, au rassemblement, leurs octets (`CommandTape::pushed_bytes`) à la place qui reste
    (`GpuDevice::upload_room`). Une bande sans place est refusée avant de partir, par `gpu.upload_full`, et l'anneau
-   grandit pour elle. Encodée, la carte sauterait ses commandes : une image fausse s'afficherait, et la forme serait accusée.
+   grandit pour elle et pour les bandes comptées avant elle. Encodée, la carte sauterait ses commandes : une image fausse s'afficherait, et la forme serait accusée.
 5. Une passe qui dit `gpu.upload_full` sans que l'anneau lui ait rien refusé reste en faute.
 
 Essais `a_pass_that_waits_for_a_larger_ring_blames_no_form`,
-`an_image_without_room_for_its_pushed_data_never_leaves`, `a_ring_said_full_that_refused_nothing_blames_the_form`,
+`an_image_without_room_for_its_pushed_data_never_leaves`, `the_ring_grows_for_the_pushed_data_of_every_pass`,
+`only_a_look_since_the_first_refusal_blames_the_form`, `a_ring_said_full_that_refused_nothing_blames_the_form`,
 `a_refusal_waits_until_no_larger_ring_comes`.
 
 **Ce que la passe en faute dit** (2026-12-20). L'enregistrement rend le code de ce qui l'arrête : la

@@ -1,7 +1,7 @@
 //! The tests of the graph of an image on the reference backend (`docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/002-architecture.md`
 //! §3.5, §3.13, §12), each named by the fault it catches.
 
-use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use t3dd_base::sync::MutexThroughPoison;
@@ -250,6 +250,15 @@ impl Rig {
         block_bytes: u32,
         record: impl FnOnce(&RigWords<'_>, ImageBlockId) -> Box<dyn PassRecord>,
     ) -> Self {
+        Self::followed_by(None, block_bytes, record)
+    }
+
+    /// The same, a second pass recorded by `over` drawing over the first one, where there is one.
+    fn followed_by(
+        over: Option<Box<dyn PassRecord>>,
+        block_bytes: u32,
+        record: impl FnOnce(&RigWords<'_>, ImageBlockId) -> Box<dyn PassRecord>,
+    ) -> Self {
         let (scheduler, device) = reference();
         let access = device
             .image_access()
@@ -266,6 +275,11 @@ impl Rig {
             seen: &seen,
         };
         clear_pass(&mut builder, "clear", out, record(&words, camera));
+        if let Some(over) = over {
+            let mut pass = builder.pass(name_key("over"));
+            pass.color(out, LoadAction::Load, StoreAction::Store);
+            pass.record(over);
+        }
         let set = declared(builder);
         let form = compile(
             &[set],
@@ -491,6 +505,17 @@ fn opening_region_bytes() -> u64 {
     reference().1.upload_ring().region_bytes()
 }
 
+/// The bytes of an upload no region of the ring holds at its opening: twice a region.
+fn past_a_region() -> usize {
+    usize::try_from(opening_region_bytes() * 2).unwrap_or(usize::MAX)
+}
+
+/// One point of service of `device`.
+#[track_caller]
+fn serve(device: &GpuDevice) {
+    service_point(device).unwrap_or_else(|error| panic!("a service point: {error}"));
+}
+
 /// Plays [`GROWING_IMAGES`] images of `rig`, a service point of the device after each, as the
 /// module has them, and whether each said `word`.
 fn images_that_say(rig: &mut Rig, word: &str) -> Vec<bool> {
@@ -498,7 +523,7 @@ fn images_that_say(rig: &mut Rig, word: &str) -> Vec<bool> {
         .map(|_| {
             let said = rig.image().contains(&word);
             assert!(rig.owner.asked(), "an image lost asks the service too");
-            service_point(&rig._device).unwrap_or_else(|error| panic!("a service point: {error}"));
+            serve(&rig._device);
             said
         })
         .collect()
@@ -525,7 +550,7 @@ fn grows_once(rig: &mut Rig, word: &str) {
 /// kept as taken, every region held in turn.
 #[test]
 fn an_upload_refused_grows_the_ring_under_a_graph_with_blocks() {
-    let bytes = usize::try_from(opening_region_bytes() * 2).unwrap_or(usize::MAX);
+    let bytes = past_a_region();
     for (fails, word) in [(false, "sent"), (true, "notice")] {
         let mut rig = Rig::of(64, |rig, block| {
             Box::new(Sends {
@@ -542,7 +567,7 @@ fn an_upload_refused_grows_the_ring_under_a_graph_with_blocks() {
 /// A pass that uploads `bytes` in the region of its image, reads no image block, and asks the point
 /// of service nothing itself.
 struct AsksRoom {
-    bytes: usize,
+    bytes: Arc<AtomicUsize>,
     /// Whether an upload refused fails the pass, and loses its image.
     fails: bool,
 }
@@ -553,7 +578,8 @@ impl PassRecord for AsksRoom {
         ctx: &mut PassContext<'_>,
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
-        match ctx.recorder().upload(self.bytes, &mut |_| {}) {
+        let bytes = self.bytes.load(Ordering::Relaxed);
+        match ctx.recorder().upload(bytes, &mut |_| {}) {
             Err(error) if self.fails => Err(RecordFault { code: error.code() }),
             _ => Ok(()),
         }
@@ -567,14 +593,12 @@ impl PassRecord for AsksRoom {
 /// on a slow machine (#381).
 #[test]
 fn a_pass_that_waits_for_a_larger_ring_blames_no_form() {
-    let bytes = usize::try_from(opening_region_bytes() * 2).unwrap_or(usize::MAX);
+    let bytes = past_a_region();
     for fails in [true, false] {
+        let bytes = Arc::new(AtomicUsize::new(bytes));
         let mut rig = Rig::of(0, |_, _| Box::new(AsksRoom { bytes, fails }));
         let device = Arc::clone(&rig._device);
-        let serve = || {
-            service_point(&device).unwrap_or_else(|error| panic!("served: {error}"));
-        };
-        serve();
+        serve(&device);
         let held = device
             .begin_background_region()
             .unwrap_or_else(|error| panic!("a background region: {error}"));
@@ -587,12 +611,12 @@ fn a_pass_that_waits_for_a_larger_ring_blames_no_form() {
             }
             let blamed = (outcome.lost_images(), outcome.gives_up());
             assert_eq!(blamed, (0, false), "image {image}");
-            serve();
+            serve(&device);
         }
         assert_eq!(device.upload_ring().switched(), 0, "held all along");
         drop(held);
         for _ in 0..GROWING_IMAGES {
-            serve();
+            serve(&device);
             let _ = rig.image();
         }
         assert_eq!(device.upload_ring().switched(), 1);
@@ -600,8 +624,57 @@ fn a_pass_that_waits_for_a_larger_ring_blames_no_form() {
     }
 }
 
-/// A pass that fills the region of its image to its last byte, then pushes data to a shader.
-struct FillsThenPushes(usize);
+/// A pass the ring cannot grow for is at fault once a service point looked, its first image never;
+/// and a look of long ago accuses no one: the memory given back since, the images that ask again wait
+/// for the next look, however late it comes. Fault to see failing: the last look kept for ever, the
+/// form of a second heavy load given up before any service point (#381).
+#[test]
+fn only_a_look_since_the_first_refusal_blames_the_form() {
+    let past = past_a_region();
+    let asked = Arc::new(AtomicUsize::new(past));
+    let mut rig = Rig::of(0, |_, _| {
+        Box::new(AsksRoom {
+            bytes: Arc::clone(&asked),
+            fails: true,
+        })
+    });
+    let device = Arc::clone(&rig._device);
+    let open = t3dd_gpu::GpuMemorySettings::default();
+    device.set_memory_settings(&t3dd_gpu::GpuMemorySettings {
+        warning_permille: 0,
+        critical_permille: 0,
+        ..open.clone()
+    });
+    let mut losses = Vec::new();
+    for _ in 0..=LOST_IMAGES {
+        let _ = rig.image();
+        losses.push(rig.outcome.last().lost);
+        serve(&device);
+    }
+    assert_eq!(losses[0], Some(ImageLoss::NoReserve), "no one looked yet");
+    assert!(
+        losses[1..]
+            .iter()
+            .all(|lost| *lost == Some(ImageLoss::PassFault)),
+        "{losses:?}"
+    );
+    assert!(rig.outcome.gives_up(), "the budget holds the ring");
+    device.set_memory_settings(&open);
+    asked.store(0, Ordering::Relaxed);
+    assert!(rig.image().contains(&"notice"), "a light image leaves");
+    asked.store(past, Ordering::Relaxed);
+    for image in 0..=LOST_IMAGES {
+        let _ = rig.image();
+        assert_eq!(
+            (rig.outcome.last().lost, rig.outcome.lost_images()),
+            (Some(ImageLoss::NoReserve), 0),
+            "image {image}"
+        );
+    }
+}
+
+/// A pass that uploads as many bytes, when there are some, then pushes as many blocks of data.
+struct FillsThenPushes(usize, u32);
 
 impl PassRecord for FillsThenPushes {
     fn record(
@@ -610,11 +683,16 @@ impl PassRecord for FillsThenPushes {
         _items: core::ops::Range<u32>,
     ) -> Result<(), RecordFault> {
         let recorder = ctx.recorder();
-        let sent = recorder.upload(self.0, &mut |_| {});
-        assert!(sent.is_ok(), "the region holds them: {sent:?}");
-        recorder
-            .push_data(&[0; 16])
-            .map_err(|error| RecordFault { code: error.code() })
+        if self.0 > 0 {
+            let sent = recorder.upload(self.0, &mut |_| {});
+            assert!(sent.is_ok(), "the region holds them: {sent:?}");
+        }
+        for _ in 0..self.1 {
+            recorder
+                .push_data(&[0; 16])
+                .map_err(|error| RecordFault { code: error.code() })?;
+        }
+        Ok(())
     }
 }
 
@@ -624,14 +702,40 @@ impl PassRecord for FillsThenPushes {
 #[test]
 fn an_image_without_room_for_its_pushed_data_never_leaves() {
     let bytes = usize::try_from(opening_region_bytes()).unwrap_or(usize::MAX);
-    let mut rig = Rig::of(0, |_, _| Box::new(FillsThenPushes(bytes)));
+    waits_for_its_pushed_data(Rig::of(0, |_, _| Box::new(FillsThenPushes(bytes, 1))));
+}
+
+/// The same when the pushed data of two passes fit one without the other: the ring grows for both.
+/// Fault to see failing: the data of the pass refused counted alone, which a region of the same size
+/// holds, the ring said as large as it may be and the form given up.
+#[test]
+fn the_ring_grows_for_the_pushed_data_of_every_pass() {
+    let step = reference()
+        .1
+        .capabilities()
+        .profile()
+        .limits
+        .upload_align_bytes;
+    // Three blocks are left, two passes push two each.
+    let bytes = opening_region_bytes() - 3 * u64::from(step);
+    let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+    let over = Box::new(FillsThenPushes(0, 2));
+    waits_for_its_pushed_data(Rig::followed_by(Some(over), 0, |_, _| {
+        Box::new(FillsThenPushes(bytes, 2))
+    }));
+}
+
+/// The images of `rig` wait for the room of their pushed data, then leave, their form never blamed.
+#[track_caller]
+fn waits_for_its_pushed_data(mut rig: Rig) {
     assert_eq!(rig.image(), ["head"], "nothing leaves");
     assert_eq!(rig.outcome.last().lost, Some(ImageLoss::NoReserve));
     assert_eq!(rig.outcome.lost_images(), 0);
     assert!(rig.owner.asked(), "the ring grows at a point of service");
     for _ in 0..GROWING_IMAGES {
-        service_point(&rig._device).unwrap_or_else(|error| panic!("served: {error}"));
+        serve(&rig._device);
         let _ = rig.image();
+        assert_eq!(rig.outcome.lost_images(), 0);
     }
     assert_eq!(rig._device.upload_ring().switched(), 1);
     assert!(rig.image().contains(&"notice"), "the image leaves");
@@ -731,7 +835,7 @@ fn an_image_whose_blocks_no_shader_reads_yet_is_lost() {
     open_upload_regions(&device);
     assert_ne!(image.plan(None), ExclusiveOutcome::Continue);
     assert!(seen.locked().is_none(), "nothing recorded");
-    service_point(&device).unwrap_or_else(|error| panic!("a service point: {error}"));
+    serve(&device);
     let _ = play(&image, &device, false);
     assert!(seen.locked().is_some(), "the next image goes");
 }
