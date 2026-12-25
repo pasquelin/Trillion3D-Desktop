@@ -437,6 +437,40 @@ fn the_list_says_where_a_box_of_files_starts() {
     }
 }
 
+/// A desktop known to have neither a portal nor `zenity` shows no box: it is blocked, by its name, and
+/// nothing is asked. The choice of one way alone counts that way alone.
+#[cfg(target_os = "linux")]
+fn no_desktop_box_is_blocked(hosted: &mut Hosted) {
+    use crate::settings::LinuxFileBox::{Auto, Portal, Zenity};
+
+    let ui = crate::system_ui(&hosted.world).unwrap_or_else(|| panic!("the module runs"));
+    let ways = &ui.shared.file_ways;
+    hosted.serves_until("the desktop is looked at", |_| ways.looked());
+    ways.say(false, true);
+    assert_eq!(
+        [Auto, Portal, Zenity].map(|way| ways.lack(way)),
+        [false, true, false]
+    );
+    ways.say(true, false);
+    assert_eq!(
+        [Auto, Portal, Zenity].map(|way| ways.lack(way)),
+        [false, false, true]
+    );
+    ways.say(false, false);
+    let reason = crate::codes::FILE_DIALOG_NO_DESKTOP_BOX;
+    for command in ["system_ui.status", "system_ui.file_dialog.create"] {
+        let said = hosted.call(command, "{}");
+        assert!(said.contains("\"blocked\""), "{said}");
+        assert!(said.contains(reason.as_str()), "{said}");
+    }
+    assert!(ui.file_dialogs().is_empty(), "nothing asked");
+    let refused = ui.open_file_dialog(crate::FileDialogRequest::default());
+    assert_eq!(refused.map_err(|error| error.code), Err(reason));
+    // Each of the two asked another look, which must not write over what follows.
+    hosted.serves_until("the desktop is looked at again", |_| ways.at_rest());
+    ways.say(true, false);
+}
+
 /// Where the system is served, a box of files is asked, and one that cannot show (the windows of the
 /// reference loop are none of the system) is cancelled by the system. Elsewhere it is blocked, by its
 /// name, and nothing is asked.
@@ -444,6 +478,8 @@ fn the_list_says_where_a_box_of_files_starts() {
 fn a_box_of_files_answers_on_every_system() {
     let mut hosted = Hosted::new();
     let _window = hosted.window(WindowHeader::System);
+    #[cfg(target_os = "linux")]
+    no_desktop_box_is_blocked(&mut hosted);
     let served = cfg!(any(target_os = "macos", target_os = "linux"));
     let path = if served { "system" } else { "blocked" };
     let status = hosted.call("system_ui.status", "{}");

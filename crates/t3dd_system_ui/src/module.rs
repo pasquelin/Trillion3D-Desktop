@@ -150,7 +150,8 @@ struct Prepared {
     notification_refused: TopicEmitter,
     popups: PopupEvents,
     facts: FactOutbox,
-    /// What starts the thread that follows the desktop, and one for each box of files.
+    /// What starts the thread that follows the desktop, one for each box of files, and the
+    /// one that looks what the desktop has to show them.
     #[cfg(target_os = "linux")]
     opener: t3dd_module::ModuleOpener,
 }
@@ -369,7 +370,7 @@ fn serve(
 
     use crate::desktop::{DesktopChoices, DesktopSource};
     use crate::drawn::{line::DrawnLine, portal};
-    use crate::shell::file_dialog::desktop::DesktopBoxes;
+    use crate::shell::file_dialog::desktop::{DesktopBoxes, look::WaysLine};
     use crate::shell::line::SystemLine;
     use crate::shell::sheet::SheetsLine;
 
@@ -384,6 +385,10 @@ fn serve(
         .serve_headers(Box::new(move || {
             let boxes = DesktopBoxes::new(Arc::clone(&shared), opener.clone());
             let file_dialogs = SheetsLine::new(file_dialogs, Arc::clone(&shared), Box::new(boxes));
+            let ways = WaysLine {
+                shared: Arc::clone(&shared),
+                opener: opener.clone(),
+            };
             let followed = Arc::clone(&shared);
             let follow = move || {
                 let within = followed.values.load().header.desktop_answer_ms;
@@ -417,7 +422,7 @@ fn serve(
             );
             Box::new(SystemLine {
                 header: Box::new(header),
-                parts: vec![Box::new(file_dialogs)],
+                parts: vec![Box::new(file_dialogs), Box::new(ways)],
             })
         }))
         .map_err(|error| error.0)
@@ -490,6 +495,8 @@ impl RunningModule for Running {
         self.client.headers_absent();
         self.shared.stopping.store(true, Ordering::SeqCst);
         self.shared.desktop.follower.wake();
+        #[cfg(target_os = "linux")]
+        self.shared.file_ways.wake();
         self.alerts.end();
         self.file_dialogs.end();
         self.client.wake_loop();

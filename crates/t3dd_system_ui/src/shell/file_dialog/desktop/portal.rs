@@ -8,9 +8,8 @@ use core::future::poll_fn;
 use core::pin::pin;
 use core::task::Poll;
 use core::time::Duration;
-use std::ffi::OsString;
 use std::io::ErrorKind;
-use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 
 use ashpd::desktop::ResponseError;
@@ -29,13 +28,40 @@ use zbus::names::WellKnownName;
 use zbus::wire::serialized::Context;
 use zbus::wire::{LE, to_bytes};
 
-use super::{Closing, Ended, Shown};
+use super::{Closing, Ended, Shown, shown_filter, whole_path};
 use crate::codes;
 use crate::drawn::portal::SERVICE;
 use crate::file_dialog::{FileDialogKind, FileDialogRequest, FileFilter};
 
 /// Fixed (format): the first version of the portal that lets a person choose a folder.
 const FOLDERS_SINCE: u32 = 3;
+
+/// Whether the bus of the session has a portal, or can start one, each question answered `within`; asks
+/// nothing of the portal, and does not start it. A bus that does not say it leaves the portal to be asked.
+pub(super) async fn is_here(within: Duration) -> bool {
+    let Ok(connection) = connection(within).await else {
+        return false;
+    };
+    let here = named(&connection).await;
+    let _closed = connection.close().await;
+    here.unwrap_or(true)
+}
+
+/// Whether a program has the name of the portal on `connection`, or the bus may start one.
+async fn named(connection: &Connection) -> fdo::Result<bool> {
+    let bus = DBusProxy::new(connection).await?;
+    let name = WellKnownName::try_from(SERVICE)?;
+    if bus.name_has_owner(name.into()).await? {
+        return Ok(true);
+    }
+    let startable = bus.list_activatable_names().await?;
+    Ok(startable.iter().any(|name| name.as_str() == SERVICE))
+}
+
+/// A connection to the bus of the session, each question answered `within`.
+async fn connection(within: Duration) -> zbus::Result<Connection> {
+    Builder::session().method_timeout(within).build().await
+}
 
 /// Asks `dialog` of the portal over the window `hold`, each question answered `within`, and waits for
 /// the person; none once the box is closed.
@@ -46,8 +72,8 @@ pub(super) async fn ask(
     within: Duration,
 ) -> Option<Shown> {
     let closed = || closing.closed();
-    let connecting = Builder::session().method_timeout(within).build();
-    let Ok(connection) = closing.sleeper.unless(closed, connecting).await? else {
+    let connecting = closing.sleeper.unless(closed, connection(within));
+    let Ok(connection) = connecting.await? else {
         // No bus of the session: no desktop to ask.
         return Some(Err(codes::FILE_DIALOG_NO_DESKTOP_BOX));
     };
@@ -135,7 +161,7 @@ async fn chosen(
     parent: Option<&WindowIdentifier>,
     dialog: &FileDialogRequest,
 ) -> Result<SelectedFiles, Error> {
-    let filters = dialog.filters.iter().map(shown_filter);
+    let filters = dialog.filters.iter().map(of_portal);
     let folder = dialog.start_dir.as_deref().map(on_the_bus).transpose()?;
     let request = if dialog.kind == FileDialogKind::Save {
         let name = Some(dialog.name.as_str()).filter(|name| !name.is_empty());
@@ -166,28 +192,10 @@ fn on_the_bus(folder: &Path) -> Result<FilePath, Error> {
 }
 
 /// `filter` as the portal shows it.
-fn shown_filter(filter: &FileFilter) -> ShownFilter {
-    let ends = filter.extensions.iter();
-    ends.fold(ShownFilter::new(&filter.name), |shown, end| {
-        shown.glob(&pattern_of(end))
-    })
-}
-
-/// The pattern of the files that end by `extension`, in small letters or in capitals: the desktop tells
-/// them apart, and a person does not.
-pub(super) fn pattern_of(extension: &str) -> String {
-    let mut pattern = "*.".to_owned();
-    for letter in extension.chars() {
-        let (small, capital) = (letter.to_ascii_lowercase(), letter.to_ascii_uppercase());
-        if small != capital {
-            pattern.extend(['[', small, capital, ']']);
-        } else if letter == '[' {
-            pattern.push_str("[[]");
-        } else {
-            pattern.push(letter);
-        }
-    }
-    pattern
+fn of_portal(filter: &FileFilter) -> ShownFilter {
+    let (name, patterns) = shown_filter(filter);
+    let empty = ShownFilter::new(&name);
+    patterns.iter().fold(empty, |shown, one| shown.glob(one))
 }
 
 /// The paths `files` name, whole; none when there is no file, or one is not a path of this machine.
@@ -216,8 +224,7 @@ fn path_of(file: &str) -> Option<PathBuf> {
         const BASE: u32 = 16;
         bytes.push(u8::from_str_radix(digits, BASE).ok()?);
     }
-    let path = PathBuf::from(OsString::from_vec(bytes));
-    Path::is_absolute(&path).then_some(path)
+    whole_path(bytes)
 }
 
 /// Why the portal showed no box, by its name.

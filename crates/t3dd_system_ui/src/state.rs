@@ -221,6 +221,9 @@ pub(crate) struct Shared {
     press_refused: ArcSwapOption<ErrorCode>,
     /// What the last box of files was asked of, where the system has several ways.
     file_box_way: ArcSwapOption<&'static str>,
+    /// What the desktop has to show a box of files.
+    #[cfg(target_os = "linux")]
+    pub(crate) file_ways: crate::shell::file_dialog::desktop::look::FileWays,
 }
 
 impl Shared {
@@ -233,6 +236,8 @@ impl Shared {
             desktop: DesktopShared::default(),
             press_refused: ArcSwapOption::empty(),
             file_box_way: ArcSwapOption::empty(),
+            #[cfg(target_os = "linux")]
+            file_ways: Default::default(),
         }
     }
 

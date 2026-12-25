@@ -36,7 +36,7 @@ No field is needed: the first line asks for one file to open. The usual cases:
 | `kind` | `open` (the default), `save`, or `folder` |
 | `many` | several files may be chosen; with `open` alone |
 | `title` | what the choice is for, in a few words |
-| `filters` | the files that may be chosen: each has a `name` and its `extensions`, without the point; none for every file. macOS greys the other files and shows no name. It reads an extension as a kind of file: `jpg` lets `jpeg` through too. Linux lists the names, and the person takes one at a time |
+| `filters` | the files that may be chosen: each has a `name` and its `extensions`, without the point; none for every file. Without a name, Linux shows the extensions. macOS greys the other files and shows no name. It reads an extension as a kind of file: `jpg` lets `jpeg` through too. Linux lists the names, and the person takes one at a time |
 | `start_dir` | the folder shown first, by its whole path; absent, the last one the person used |
 | `name` | the name written first; with `save` alone |
 | `parent` | the window the box is attached to; absent, the window in use, else that of the last alert that waits, else of the last box of files, else the first one a person sees |
@@ -44,8 +44,11 @@ No field is needed: the first line asks for one file to open. The usual cases:
 `create` answers at once: the number of the request, and `path`.
 
 - `system`: the system shows the box.
-  Under Linux the desktop may still have none: `wait` then says `cancelled`, with its `reason`.
-- `blocked`: the engine shows none on this system yet. There is no request, and `reason` says why.
+  Under Linux the portal may still refuse it: `wait` then says `cancelled`, with its `reason`.
+- `blocked`: there is no box to show here. There is no request, and `reason` says why:
+  `system_ui.unavailable`, the engine shows none on this system yet;
+  `system_ui.file_dialog.no_desktop_box`, this desktop of Linux has no portal and no `zenity`. Install
+  one, then ask twice: the box refused makes the engine look again, and the next one shows.
 
 `wait` answers one of three states.
 
@@ -64,6 +67,10 @@ The engine asks the portal of the desktop (`xdg-desktop-portal`), which shows th
 of another. It asks `zenity` when the portal shows none. The box is attached to the window, under X11 as
 under Wayland; under Wayland, that of `zenity` stands alone. `system_ui.status` says the way of the last
 box in `file_dialog_way`: `portal` or `zenity`.
+
+The engine looks once, as the module starts, whether the desktop has a portal or `zenity`; it starts none
+of them. `system_ui.status` says `blocked` in `file_dialog` when there is neither, and why in
+`file_dialog_reason`.
 
 | `reason` | Meaning | What to do |
 |----------|---------|------------|
@@ -106,7 +113,7 @@ An answer wakes the loop: read it at each turn, and wait for nothing.
 |---------|--------|
 | `system_ui.file_dialog.create`, `.wait`, `.destroy` | ask a box, await its answer, close it with nothing chosen |
 | `system_ui.file_dialog.list` | the boxes that wait: what they ask, the first folder (`start_dir`) and the first name (`name`) included, and where they stand |
-| `system_ui.status` | `file_dialog`: `system` or `blocked`; `file_dialog_way` under Linux; `file_dialogs_waiting` |
+| `system_ui.status` | `file_dialog`: `system` or `blocked`, with `file_dialog_reason`; `file_dialog_way` under Linux; `file_dialogs_waiting` |
 
 | Event | Its words |
 |-------|-----------|
@@ -135,7 +142,8 @@ apart. Two more serve Linux; the next box takes them.
 ## Cost
 
 Nothing at rest: no thread, no timer, no allocation. A turn of the main thread reads one flag.
-Under Linux, a box open has one thread, asleep until the answer.
+Under Linux, a short thread looks at the desktop as the module starts, then ends; a box open has one
+thread, asleep until the answer.
 
 ## The test that shows boxes
 

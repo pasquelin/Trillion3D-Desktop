@@ -5,6 +5,7 @@
 //! ends with the box: the main thread starts it and closes it, and waits for it never. It holds the
 //! window meanwhile, whose handle the desktop attaches the box to.
 
+pub(crate) mod look;
 mod portal;
 #[cfg(test)]
 mod tests;
@@ -12,6 +13,8 @@ mod zenity;
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt as _;
 use std::path::PathBuf;
 use std::process::Child;
 use std::sync::{Arc, Mutex};
@@ -24,7 +27,7 @@ use t3dd_tasks::{DedicatedContext, DedicatedSpec};
 
 use crate::asked::AnswerOrigin;
 use crate::codes;
-use crate::file_dialog::FileDialogRequest;
+use crate::file_dialog::{FileDialogRequest, FileFilter};
 use crate::settings::{LinuxFileBox, OsDialogSettings};
 use crate::shell::sheet::{Chosen, Opening, SheetsBridge};
 use crate::sleeper::Sleeper;
@@ -121,6 +124,54 @@ const fn ways(chosen: LinuxFileBox) -> &'static [LinuxFileBox] {
     }
 }
 
+/// How long the portal has for each question before it shows a box.
+fn portal_within(rules: &OsDialogSettings) -> Duration {
+    Duration::from_millis(u64::from(rules.portal_answer_ms))
+}
+
+/// The path written by `bytes`; none for one that is not whole.
+fn whole_path(bytes: Vec<u8>) -> Option<PathBuf> {
+    let path = PathBuf::from(OsString::from_vec(bytes));
+    path.is_absolute().then_some(path)
+}
+
+/// The name of `filter` for the person, then its patterns: a filter without a name, which the portal
+/// refuses, is named by its patterns.
+fn shown_filter(filter: &FileFilter) -> (String, Vec<String>) {
+    let patterns: Vec<_> = filter
+        .extensions
+        .iter()
+        .map(|end| pattern_of(end))
+        .collect();
+    let mut name = filter.name.trim().to_owned();
+    if name.is_empty() {
+        let ends: Vec<_> = filter
+            .extensions
+            .iter()
+            .map(|end| format!("*.{end}"))
+            .collect();
+        name = ends.join(", ");
+    }
+    (name, patterns)
+}
+
+/// The pattern of the files that end by `extension`, in small letters or in capitals: the desktop tells
+/// them apart, and a person does not.
+fn pattern_of(extension: &str) -> String {
+    let mut pattern = "*.".to_owned();
+    for letter in extension.chars() {
+        let (small, capital) = (letter.to_ascii_lowercase(), letter.to_ascii_uppercase());
+        if small != capital {
+            pattern.extend(['[', small, capital, ']']);
+        } else if letter == '[' {
+            pattern.push_str("[[]");
+        } else {
+            pattern.push(letter);
+        }
+    }
+    pattern
+}
+
 /// Asks `dialog` of the desktop over the window `hold`, and waits for its end, by each way `rules` let
 /// it take; none once the box is closed.
 fn asked(
@@ -144,7 +195,7 @@ fn asked(
             continue;
         }
         shared.say_file_box_way(way.name());
-        let within = Duration::from_millis(u64::from(rules.portal_answer_ms));
+        let within = portal_within(rules);
         match zbus::block_on(portal::ask(dialog, hold, closing, within))? {
             Ok(ended) => return Some(ended),
             Err(refusal) => why = refusal,
@@ -167,6 +218,15 @@ impl DesktopBoxes {
             shared,
             opener,
             open: Vec::new(),
+        }
+    }
+}
+
+/// The loop left, a box still open: its thread would wait for the person for ever.
+impl Drop for DesktopBoxes {
+    fn drop(&mut self) {
+        for (_, closing) in &self.open {
+            closing.close();
         }
     }
 }

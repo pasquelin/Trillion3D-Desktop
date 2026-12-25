@@ -111,8 +111,8 @@ mod set {
     pub(crate) struct FileDialogCreateResult {
         /// The number of the request, which the other commands name; absent when it is blocked.
         pub request: Option<u64>,
-        /// `system`: the system shows it; `blocked`: the engine shows none on this system yet, and
-        /// nothing was asked.
+        /// `system`: the system shows it; `blocked`: there is none to show on this system, and nothing
+        /// was asked.
         #[reflect(trusted)]
         pub path: String,
         /// Why it is blocked.
@@ -139,17 +139,17 @@ mod set {
     ) -> HandlerResult {
         let dialog = args.dialog()?;
         *result = ctx.with_module_state::<SystemUiState, _>(|state| {
-            let available = state.ui.file_dialogs_available();
-            let request = if available {
-                state.ui.open_file_dialog(dialog).map(Some)
+            let refusal = state.ui.file_dialogs_refusal();
+            let request = if refusal.is_none() {
+                state.ui.ask_file_dialog(dialog).map(Some)
             } else {
-                state.ui.checked_file_dialog(&dialog).map(|_| None)
+                state.ui.refused_file_dialog(&dialog).map(|()| None)
             };
             request
                 .map(|request| FileDialogCreateResult {
                     request,
-                    path: file_dialog_path(available).to_owned(),
-                    reason: (!available).then(|| UNAVAILABLE.as_str().to_owned()),
+                    path: file_dialog_path(refusal.is_none()).to_owned(),
+                    reason: refusal.map(|code| code.as_str().to_owned()),
                 })
                 .map_err(CommandError)
         })??;
@@ -164,16 +164,17 @@ mod set {
     ) -> Result<Plan, CommandError> {
         let dialog = args.dialog()?;
         let shows = ctx.with_module_state::<SystemUiState, _>(|state| {
+            let shows = state.ui.file_dialogs_available();
             state
                 .ui
-                .checked_file_dialog(&dialog)
-                .map(|_| state.ui.file_dialogs_available())
+                .checked_file_dialog(&dialog, shows)
+                .map(|_| shows)
                 .map_err(CommandError)
         })??;
         Ok(planned(if shows {
             "the system would show the box of files over its window"
         } else {
-            "nothing would show: the engine shows no box of files on this system yet"
+            "nothing would show: this system has no box of files; system_ui.status says why"
         }))
     }
 

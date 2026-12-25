@@ -2,15 +2,14 @@
 
 use std::ffi::OsString;
 use std::io::Read as _;
-use std::os::unix::ffi::OsStringExt as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
 use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use t3dd_platform::WindowKeepAlive;
 
-use super::portal::pattern_of;
-use super::{Closing, Ended};
+use super::{Closing, Ended, shown_filter, whole_path};
 use crate::codes;
 use crate::file_dialog::{FileDialogKind, FileDialogRequest};
 
@@ -26,6 +25,19 @@ const CLOSED: i32 = 10;
 
 /// Fixed (format): what cuts two paths: no whole path has it.
 const BETWEEN: &str = "//";
+
+/// Whether the program is here, as [`started`] finds it.
+pub(super) fn is_here() -> bool {
+    /// Fixed (format): the marks of a file that may be run.
+    const RUNS: u32 = 0o111;
+    // Without the list of the folders, the system has its own.
+    std::env::var_os("PATH").is_none_or(|folders| {
+        std::env::split_paths(&folders).any(|folder| {
+            let found = std::fs::metadata(folder.join(PROGRAM));
+            found.is_ok_and(|file| file.is_file() && file.permissions().mode() & RUNS != 0)
+        })
+    })
+}
 
 /// Starts the program that shows `dialog` over the window `hold`; none where it is not here.
 pub(super) fn started(dialog: &FileDialogRequest, hold: &WindowKeepAlive) -> Option<Child> {
@@ -104,14 +116,10 @@ pub(super) fn arguments(dialog: &FileDialogRequest, window: Option<u64>) -> Vec<
         asked.push(first);
     }
     for filter in &dialog.filters {
+        let (name, patterns) = shown_filter(filter);
         // The name ends where the program reads the patterns.
-        let name = filter.name.replace('|', " ");
-        let ends: Vec<_> = filter
-            .extensions
-            .iter()
-            .map(|end| pattern_of(end))
-            .collect();
-        asked.push(format!("--file-filter={name} | {}", ends.join(" ")).into());
+        let name = name.replace('|', " ");
+        asked.push(format!("--file-filter={name} | {}", patterns.join(" ")).into());
     }
     asked
 }
@@ -129,9 +137,8 @@ pub(super) fn paths_in(said: &[u8], many: bool) -> Option<Vec<PathBuf>> {
         rest = &rest[at + BETWEEN.len()..];
     }
     paths.push(rest);
-    let whole = |path: &[u8]| {
-        let path = PathBuf::from(OsString::from_vec(path.to_vec()));
-        path.is_absolute().then_some(path)
-    };
-    paths.into_iter().map(whole).collect()
+    paths
+        .into_iter()
+        .map(|path| whole_path(path.to_vec()))
+        .collect()
 }

@@ -42,10 +42,10 @@
 //! the world takes the service by `SystemUiModule::new`.
 //!
 //! At rest it costs nothing: no timer, no point of service; under Linux, from the first window whose
-//! buttons are drawn, one thread that sleeps until the desktop says a change, and one more for each box
-//! of files open; the loop of the windows
-//! wakes for it only while a change of the full screen settles, while a box cannot show yet, or once to
-//! take back what draws a window hidden for long.
+//! buttons are drawn, one thread that sleeps until the desktop says a change, one more for each box of
+//! files open, and a short one, as the module starts, that looks what the desktop has to show them; the
+//! loop of the windows wakes for it only while a change of the full screen settles, while a box cannot
+//! show yet, or once to take back what draws a window hidden for long.
 
 pub mod alert;
 pub(crate) mod alert_commands;

@@ -2,14 +2,17 @@
 //! real window and a portal are in `tests/desktop_file_dialog.rs`.
 
 use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt as _;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use t3dd_base::sync::MutexThroughPoison as _;
 use zbus::fdo;
 
-use super::portal::{paths_of, pattern_of, refusal_of_bus};
-use super::ways;
+use super::portal::{paths_of, refusal_of_bus};
 use super::zenity::{arguments, paths_in};
+use super::{Answering, Ended, pattern_of, shown_filter, ways};
+use crate::asked::AnswerOrigin;
 use crate::codes;
 use crate::file_dialog::{FileDialogKind, FileDialogRequest, FileFilter};
 use crate::settings::LinuxFileBox::{Auto, Portal, Zenity};
@@ -24,6 +27,25 @@ fn a_box_takes_the_ways_the_person_chose() {
     assert_eq!(ways(Auto), [Portal, Zenity]);
     assert_eq!(ways(Portal), [Portal]);
     assert_eq!(ways(Zenity), [Zenity]);
+}
+
+/// A box whose thread never starts is answered all the same, by its name; one that ran says its own end.
+#[test]
+fn a_box_whose_thread_never_starts_is_answered() {
+    let first = |says: fn(&Answering)| {
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let hears = Arc::clone(&heard);
+        let answering = Answering(Box::new(move |choice, origin| {
+            hears.locked().push((choice, origin));
+        }));
+        says(&answering);
+        drop(answering);
+        heard.locked().first().cloned()
+    };
+    let lost = Some(Err(codes::FILE_DIALOG_NOT_STARTED));
+    assert_eq!(first(|_| ()), Some((lost, AnswerOrigin::System)));
+    let given_up = first(|answering| answering.says(Ended::GivenUp));
+    assert_eq!(given_up, Some((None, AnswerOrigin::Person)));
 }
 
 /// The addresses the portal gives are paths again, whatever their letters.
@@ -43,6 +65,9 @@ fn the_address_of_a_file_is_its_path() {
         assert_eq!(of(&["file:///a", wrong]), None, "{wrong}");
     }
     assert_eq!(of(&[]), None, "no file is no choice");
+    // A name in the bytes of no text stays the same file.
+    let bytes = PathBuf::from(OsString::from_vec(b"/a/\xff\n".to_vec()));
+    assert_eq!(of(&["file:///a/%FF%0A"]), Some(vec![bytes]));
 }
 
 /// A name in capitals is one of the same files; a letter the desktop reads as a rule is itself.
@@ -50,6 +75,18 @@ fn the_address_of_a_file_is_its_path() {
 fn a_filter_takes_small_letters_and_capitals() {
     assert_eq!(pattern_of("t3dd"), "*.[tT]3[dD][dD]");
     assert_eq!(pattern_of("[1"), "*.[[]1");
+}
+
+/// The portal refuses the whole box for a filter without a name.
+#[test]
+fn a_filter_without_a_name_is_named_by_its_files() {
+    let named = |name: &str| {
+        let extensions = vec!["png".to_owned(), "jpg".to_owned()];
+        let name = name.to_owned();
+        shown_filter(&FileFilter { name, extensions }).0
+    };
+    assert_eq!(named("Images"), "Images");
+    assert_eq!(named(" "), "*.png, *.jpg");
 }
 
 #[test]
@@ -60,7 +97,7 @@ fn zenity_is_asked_all_that_the_box_says() {
     };
     let open = FileDialogRequest {
         many: true,
-        title: "Choose".to_owned(),
+        title: "-- \"$(id)\" ; *".to_owned(),
         filters: vec![FileFilter {
             name: "Images | all".to_owned(),
             extensions: vec!["png".to_owned(), "jpg".to_owned()],
@@ -69,7 +106,7 @@ fn zenity_is_asked_all_that_the_box_says() {
     };
     assert_eq!(
         asked(&open, Some(42)),
-        "--file-selection\n--modal\n--attach=42\n--title=Choose\n--multiple\n--separator=//\n\
+        "--file-selection\n--modal\n--attach=42\n--title=-- \"$(id)\" ; *\n--multiple\n--separator=//\n\
          --file-filter=Images   all | *.[pP][nN][gG] *.[jJ][pP][gG]"
     );
     let save = FileDialogRequest {

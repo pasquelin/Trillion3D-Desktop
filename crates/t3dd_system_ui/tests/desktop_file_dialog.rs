@@ -24,7 +24,7 @@ const NAME: &str = "desktop_file_dialog";
 
 #[cfg(all(debug_assertions, target_os = "linux"))]
 mod desktop {
-    use core::sync::atomic::{AtomicBool, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::collections::HashMap;
     use std::error::Error;
     use std::os::unix::fs::PermissionsExt as _;
@@ -88,7 +88,14 @@ mod desktop {
         asked: Arc<Mutex<Vec<Asked>>>,
         /// Whether it takes a question and never answers.
         silent: Arc<AtomicBool>,
+        /// Whether it refuses every question.
+        refuses: Arc<AtomicBool>,
+        version: Arc<AtomicU32>,
     }
+
+    /// Fixed (test): the version of a portal that lets choose a folder, and of one too old for it.
+    const NOW: u32 = 4;
+    const BEFORE_FOLDERS: u32 = 2;
 
     impl Portal {
         async fn take(
@@ -102,6 +109,9 @@ mod desktop {
                 core::future::pending::<()>().await;
             }
             let failed = |why: &str| fdo::Error::Failed(why.to_owned());
+            if self.refuses.load(Ordering::Relaxed) {
+                return Err(fdo::Error::AccessDenied("refused".to_owned()));
+            }
             let sender = header.sender().ok_or_else(|| failed("no sender"))?;
             let token = match options.get("handle_token").map(|token| &**token) {
                 Some(Variant::Str(token)) => token.as_str(),
@@ -136,7 +146,7 @@ mod desktop {
     impl Portal {
         #[zbus(property, name = "version")]
         fn version(&self) -> u32 {
-            4
+            self.version.load(Ordering::Relaxed)
         }
 
         async fn open_file(
@@ -227,12 +237,17 @@ mod desktop {
     }
 
     impl Boxes {
-        /// Asks the box of `fields` by the command: the number of its request.
-        fn asks(&mut self, fields: &str) -> Done<u64> {
-            let said = self.hosted.call(
+        /// What the command answers to the box of `fields`.
+        fn creates(&mut self, fields: &str) -> String {
+            self.hosted.call(
                 "system_ui.file_dialog.create",
                 &format!("{{\"parent\":\"{}\"{fields}}}", self.window),
-            );
+            )
+        }
+
+        /// Asks the box of `fields` by the command: the number of its request.
+        fn asks(&mut self, fields: &str) -> Done<u64> {
+            let said = self.creates(fields);
             has(&said, &["\"path\":\"system\""])?;
             let number = said.split("\"request\":\"").nth(1);
             let number = number.and_then(|rest| rest.split('"').next());
@@ -271,6 +286,11 @@ mod desktop {
             has(&self.hosted.call("system_ui.status", "{}"), &[words])
         }
 
+        /// Waits until the status has `words`.
+        fn status_becomes(&mut self, words: &str) -> Done<()> {
+            until(words, || self.status_has(words).is_ok())
+        }
+
         /// The loop of the windows goes on: another window opens, answers a command, and closes.
         fn loop_goes_on(&mut self) -> Done<()> {
             let other = self.hosted.window(WindowHeader::System);
@@ -302,10 +322,15 @@ mod desktop {
 
     /// Without a portal: nothing at all, then the program.
     fn without_a_portal(boxes: &mut Boxes, programs: &Path) -> Done<()> {
-        let request = boxes.asks("")?;
-        boxes.lost(request, codes::FILE_DIALOG_NO_DESKTOP_BOX)?;
+        boxes.status_becomes("\"file_dialog\":\"blocked\"")?;
+        let reason = codes::FILE_DIALOG_NO_DESKTOP_BOX;
+        let said = boxes.creates("");
+        has(&said, &["\"path\":\"blocked\"", reason.as_str()])?;
 
+        // Installed meanwhile: the box refused asks another look.
         zenity(programs, "printf '/a b/1.png///c/2.png\\n'")?;
+        boxes.creates("");
+        boxes.status_becomes("\"file_dialog\":\"system\"")?;
         let request = boxes.asks(",\"many\":true,\"title\":\"Images\"")?;
         boxes.ends(
             request,
@@ -344,7 +369,30 @@ mod desktop {
         boxes.ends(request, &["\"cancelled\"", "\"origin\":\"command\""])?;
         let runs = PathBuf::from(format!("/proc/{}", runs.trim()));
         until("the program ended", || !runs.exists())?;
+        // Gone since the look: the box is asked, and says it.
         std::fs::remove_file(programs.join("zenity"))?;
+        let request = boxes.asks("")?;
+        boxes.lost(request, reason)
+    }
+
+    /// A portal too old for the folders, then one that refuses: said, or the program shows the box.
+    fn refused_by_the_portal(boxes: &mut Boxes, portal: &Portal, programs: &Path) -> Done<()> {
+        portal.version.store(BEFORE_FOLDERS, Ordering::Relaxed);
+        let request = boxes.asks(",\"kind\":\"folder\"")?;
+        boxes.lost(request, codes::FILE_DIALOG_PORTAL_REFUSED)?;
+        zenity(programs, "printf '/levels\\n'")?;
+        let request = boxes.asks(",\"kind\":\"folder\"")?;
+        boxes.ends(request, &["\"answered\"", "\"/levels\""])?;
+        std::fs::remove_file(programs.join("zenity"))?;
+        portal.version.store(NOW, Ordering::Relaxed);
+        if !portal.asked.locked().is_empty() {
+            return Err("a portal too old is asked a folder".into());
+        }
+
+        portal.refuses.store(true, Ordering::Relaxed);
+        let request = boxes.asks("")?;
+        boxes.lost(request, codes::FILE_DIALOG_PORTAL_REFUSED)?;
+        portal.refuses.store(false, Ordering::Relaxed);
         Ok(())
     }
 
@@ -412,8 +460,10 @@ mod desktop {
         without_a_portal(&mut boxes, programs)?;
 
         let portal = Portal::default();
+        portal.version.store(NOW, Ordering::Relaxed);
         let bus = served(&portal)?;
         by_the_portal(&mut boxes, &portal, &bus)?;
+        refused_by_the_portal(&mut boxes, &portal, programs)?;
 
         // Its window closes: the box goes with it.
         let first = boxes.window;

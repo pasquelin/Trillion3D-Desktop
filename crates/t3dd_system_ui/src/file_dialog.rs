@@ -245,7 +245,41 @@ impl SystemUi {
     /// Whether the system shows a box of files here: a sheet under macOS, the box of the desktop under
     /// Linux.
     pub fn file_dialogs_available(&self) -> bool {
-        self.available || cfg!(target_os = "linux")
+        self.file_dialogs_refusal().is_none()
+    }
+
+    /// Why the system shows no box of files here; none where it does. `system_ui.unavailable`: its part is
+    /// not written yet; `system_ui.file_dialog.no_desktop_box`: this desktop of Linux has no box that
+    /// `system_ui.os_dialog.linux_file_box` lets take.
+    ///
+    /// Under Linux a thread looks at the desktop as the module starts; until it said what it found, a box
+    /// is taken for one that shows, and its answer says what the desktop had.
+    pub fn file_dialogs_refusal(&self) -> Option<ErrorCode> {
+        #[cfg(target_os = "linux")]
+        {
+            let chosen = self.shared.values.load().os_dialog.linux_file_box;
+            let lack = self.shared.file_ways.lack(chosen);
+            lack.then_some(codes::FILE_DIALOG_NO_DESKTOP_BOX)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            (!self.available).then_some(codes::UNAVAILABLE)
+        }
+    }
+
+    /// The check of a box that cannot show: the refusals of [`Self::open_file_dialog`] before its own.
+    /// Under Linux the desktop is looked at again: the next box finds what was installed meanwhile.
+    pub(crate) fn refused_file_dialog(
+        &self,
+        dialog: &FileDialogRequest,
+    ) -> Result<(), EngineError> {
+        self.checked_file_dialog(dialog, false)?;
+        #[cfg(target_os = "linux")]
+        {
+            self.shared.file_ways.look_again();
+            self.windows.wake_loop();
+        }
+        Ok(())
     }
 
     /// Asks a box of files and returns at once: the number of the request. The system shows it over
@@ -256,18 +290,24 @@ impl SystemUi {
     ///
     /// # Errors
     ///
-    /// `system_ui.unavailable` where the system shows none ([`SystemUi::file_dialogs_available`]), and
-    /// once the module is off; `system_ui.file_dialog.invalid`; `system_ui.busy`; the refusals of
+    /// Those of [`SystemUi::file_dialogs_refusal`]; `system_ui.unavailable` once the module is off;
+    /// `system_ui.file_dialog.invalid`; `system_ui.busy`; the refusals of
     /// `WindowClient::window`.
     pub fn open_file_dialog(&self, dialog: FileDialogRequest) -> Result<u64, EngineError> {
-        let parent = self.checked_file_dialog(&dialog)?;
-        if !self.file_dialogs_available() {
+        if let Some(refusal) = self.file_dialogs_refusal() {
+            self.refused_file_dialog(&dialog)?;
             return Err(EngineError::new(
-                codes::UNAVAILABLE,
-                t3dd_base::message!("the engine does not show the boxes of files of this system yet";
-                    hint = "give the path to the command that opens or saves"),
+                refusal,
+                t3dd_base::message!("no box of files shows on this system";
+                    hint = "give the path to the command that opens or saves; under Linux, install xdg-desktop-portal or zenity"),
             ));
         }
+        self.ask_file_dialog(dialog)
+    }
+
+    /// As [`Self::open_file_dialog`], where [`Self::file_dialogs_refusal`] refused nothing.
+    pub(crate) fn ask_file_dialog(&self, dialog: FileDialogRequest) -> Result<u64, EngineError> {
+        let parent = self.checked_file_dialog(&dialog, true)?;
         let state = FileDialogState::Asked;
         let request =
             self.file_dialogs
@@ -277,18 +317,19 @@ impl SystemUi {
         Ok(request)
     }
 
-    /// The checks of [`SystemUi::open_file_dialog`] but whether the system shows it, nothing asked:
-    /// the window it would be attached to.
+    /// The checks of [`SystemUi::open_file_dialog`] but whether the system shows it, which `shows` says,
+    /// nothing asked: the window it would be attached to.
     pub(crate) fn checked_file_dialog(
         &self,
         dialog: &FileDialogRequest,
+        shows: bool,
     ) -> Result<Option<WindowId>, EngineError> {
         self.running()?;
         dialog.checked()?;
         let queue = self.shared.values.load().os_dialog.queue;
         self.file_dialogs.has_room(queue)?;
         let parent = self.parent_of(dialog.parent)?;
-        if parent.is_none() && self.file_dialogs_available() {
+        if parent.is_none() && shows {
             return Err(EngineError::new(
                 codes::FILE_DIALOG_INVALID,
                 t3dd_base::message!("no window is open to attach the box of files to";

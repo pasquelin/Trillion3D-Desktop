@@ -39,7 +39,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 | 14.8 | Commandes `system_ui.file_dialog.create`, `.wait` et `.destroy` ; leurs deux événements ; `system_ui.status` dit le chemin pris. |
 | 14.16 | Chaque réponse porte son origine. |
 
-**Fichiers** : `crates/t3dd_system_ui/` (`src/file_dialog.rs`, `src/file_dialog_commands.rs`, `src/test_support.rs`, `src/asked.rs`, `src/shell/sheet.rs`, `src/shell/appkit.rs`, `src/shell/file_dialog/`, `tests/system_file_dialogs.rs`, `tests/window_file_dialog.rs`) ; `crates/t3dd_metal_bridge/src/system_sheet.rs` ; `docs/help/en/gpu-and-display/system-file-dialogs.md` ; `tools/crates.tsv` et la carte des crates ; `crates/t3dd_editor/src/engine_settings.rs` (l'éditeur suit les réglages communs aux boîtes, page « Général ») ; dans `crates/t3dd_platform/src/`, `header.rs` et `pump.rs` (la ligne du module apprend la fin de chaque fenêtre, même à en-tête du système, et sait si une fenêtre demandée n'est pas encore faite : une feuille part ainsi avant sa fenêtre), et `conformance.rs` (l'essai de cette fin). Part Linux : `src/shell/file_dialog/desktop/` (le portail, `zenity`), `src/sleeper.rs` (ce qui réveille un fil en attente du bureau), `tests/desktop_file_dialog.rs`, et `HeaderWindow::keep_alive` dans `crates/t3dd_platform/src/header.rs`.
+**Fichiers** : `crates/t3dd_system_ui/` (`src/file_dialog.rs`, `src/file_dialog_commands.rs`, `src/test_support.rs`, `src/asked.rs`, `src/shell/sheet.rs`, `src/shell/appkit.rs`, `src/shell/file_dialog/`, `tests/system_file_dialogs.rs`, `tests/window_file_dialog.rs`) ; `crates/t3dd_metal_bridge/src/system_sheet.rs` ; `docs/help/en/gpu-and-display/system-file-dialogs.md` ; `tools/crates.tsv` et la carte des crates ; `crates/t3dd_editor/src/engine_settings.rs` (l'éditeur suit les réglages communs aux boîtes, page « Général ») ; dans `crates/t3dd_platform/src/`, `header.rs` et `pump.rs` (la ligne du module apprend la fin de chaque fenêtre, même à en-tête du système, et sait si une fenêtre demandée n'est pas encore faite : une feuille part ainsi avant sa fenêtre), et `conformance.rs` (l'essai de cette fin). Part Linux : `src/shell/file_dialog/desktop/` (le portail, `zenity`), dont `look.rs` (le regard sur le bureau), `src/sleeper.rs` (ce qui réveille un fil en attente du bureau), `tests/desktop_file_dialog.rs`, et `HeaderWindow::keep_alive` dans `crates/t3dd_platform/src/header.rs`.
 
 **Dépend de** : `fenetre-alertes-notifications` (spec 405) : les réglages communs, la ligne du fil principal, la file des demandes.
 
@@ -85,17 +85,21 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
     | La personne ferme la boîte | personne | aucune |
     | Une commande ferme la boîte | commande | aucune |
     | La fenêtre se ferme, ou le module s'éteint | système | aucune |
-    | Ni portail, ni `zenity` | système | `system_ui.file_dialog.no_desktop_box` |
+    | Ni portail, ni `zenity`, vu seulement à la demande | système | `system_ui.file_dialog.no_desktop_box` |
     | Le portail ne répond pas à temps | système | `system_ui.file_dialog.portal_silent` |
     | Le portail refuse, ou rend autre chose qu'un chemin | système | `system_ui.file_dialog.portal_refused` |
     | Le portail finit la boîte sans le dire, ou s'arrête | système | `system_ui.file_dialog.portal_ended` |
     | `zenity` échoue | système | `system_ui.file_dialog.zenity_failed` |
     | Le fil de la boîte ne peut pas partir | système | `system_ui.file_dialog.not_started` |
 
-21. **`create` répond toujours `system` sous Linux.** Le moteur sait seulement après la demande si le bureau a une boîte : le savoir avant bloquerait le fil principal. `system_ui.status` dit ensuite la voie de la dernière boîte (`file_dialog_way` : `portal` ou `zenity`). La réponse `blocked` de 14.8 devient donc une boîte annulée, avec sa raison.
+21. **Un fil court regarde le bureau au départ du module**, puis finit. Il demande au bus si un portail tourne ou peut partir, sans le lancer. Il cherche aussi le programme `zenity`. Le fil principal n'attend rien.
+    - **Ni portail, ni `zenity`** : `create` répond `blocked` et sa raison, comme 14.8 le promet. Aucune demande ne part. `system_ui.status` le dit aussi (`file_dialog`, `file_dialog_reason`). Le réglage `linux_file_box` compte : `portal` seul ne regarde que le portail.
+    - **Un refus fait regarder de nouveau.** Une boîte installée entre-temps sert donc à la demande suivante.
+    - **`system` ne promet pas la voie.** Avant la fin du premier regard, `create` répond `system`. Un portail peut aussi être là sans boîte de fichiers : seule la demande le montre. La boîte est alors annulée, avec sa raison (précision 20).
+    - `system_ui.status` dit la voie de la dernière boîte (`file_dialog_way` : `portal` ou `zenity`). `create` ne peut pas la dire : le portail peut encore refuser.
 22. **La fenêtre parente** se nomme par son numéro sous X11, et par un nom que Wayland donne (`xdg-foreign`). Si le bureau ne sait pas la nommer, la boîte s'ouvre sans parente. `zenity` ne reçoit de parente que sous X11 ; sa version 4 l'ignore.
 23. **Un dossier demande la version 3 du portail.** Un portail plus ancien ferait choisir un fichier : le moteur passe alors à `zenity`.
-24. **Les filtres se choisissent un à la fois sous Linux**, par leur nom. Une extension vaut en minuscules et en majuscules.
+24. **Les filtres se choisissent un à la fois sous Linux**, par leur nom. Une extension vaut en minuscules et en majuscules. Un filtre sans nom prend ses extensions pour nom (`*.png, *.jpg`) : le portail refuse un nom vide.
 25. **Le nom `zenity` n'est pas un réglage** : une commande qui l'écrirait lancerait n'importe quel programme. Le système le trouve comme tout programme de la personne.
 26. **`ashpd` gardé à côté de `zbus`.** Il accepte la version 6.5.0 déjà là, avec le même moteur d'attente, sans `tokio`. Il ajoute un seul paquet (MIT, 136 Ko). L'appel direct suffirait sous X11. Sous Wayland, il demanderait un `unsafe` à nous pour nommer la fenêtre.
 
