@@ -291,9 +291,14 @@ fn the_end_takes_every_alert_away() {
     let mut tried = Tried::new();
     let request = ask(&tried.alerts, 0, delete(true));
     tried.serve_at(5);
+    tried.system(|system| system.refuses = Some(Opening::Busy));
+    let _waits = ask(&tried.alerts, 1, delete(false));
+    tried.serve_at(5);
+    assert!(tried.line.due().is_some());
     tried.alerts.end();
     tried.serve_at(5);
     assert!(tried.line.ended());
+    assert_eq!(tried.line.due(), None, "no turn asked for one that never shows");
     assert!(tried.shown().is_empty());
     assert_eq!(tried.state(request), answered(1, AlertOrigin::System));
 }

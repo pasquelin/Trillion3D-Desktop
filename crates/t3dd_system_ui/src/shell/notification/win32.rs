@@ -174,7 +174,7 @@ impl NotificationBridge for Win32Center {
         let wait = self.shared.values.load().notification.stop_wait_ms;
         let until = *self
             .until
-            .get_or_insert(now.saturating_add(NanoDuration::from_millis(wait)));
+            .get_or_insert(now.saturating_add(NanoDuration::from_millis(u64::from(wait))));
         self.over
             .take_if(|over| now >= until || over.try_recv() == Err(TryRecvError::Disconnected));
         self.over.is_none()

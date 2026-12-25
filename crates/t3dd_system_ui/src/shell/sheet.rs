@@ -143,6 +143,7 @@ impl<R: Shown> SystemPart for SheetsLine<R> {
             for (request, _) in self.open.drain(..) {
                 self.bridge.close(request);
             }
+            self.again = None;
             self.ended = true;
             return;
         }
