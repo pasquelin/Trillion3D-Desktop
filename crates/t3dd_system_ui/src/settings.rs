@@ -42,7 +42,7 @@ pub struct ButtonsSettings {
     /// No effect elsewhere: macOS draws its own, Linux has none to draw.
     #[reflect(editor(title = "Who draws the buttons of a window", category = "general"))]
     #[setting(default = ButtonsDrawnBy::System, machine = none,
-              origin = "decision: the maintainer, 2026-12-24, asked again on 2026-12-25 (403-fenetre-en-tete, question 12)",
+              origin = "reasoning: every window of the system has its buttons, as the maintainer chose (403-fenetre-en-tete, question 12)",
               scope = user, sources = "user, session", writer = player)]
     pub drawn_by: ButtonsDrawnBy,
 
