@@ -212,7 +212,7 @@ objc2-foundation = { workspace = true, features = ["NSDate"] }
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 objc2-app-kit = { workspace = true, features = ["NSAlert", "block2", "NSEvent", "NSGraphicsContext"] }
 winit = { workspace = true }
-t3dd_platform = { path = "../t3dd_platform" }
+t3dd_platform = { path = "../t3dd_platform", features = ["test-support"] }
 # The reading of the arguments of the two test binaries without the harness, the choice, the run on
 # the main thread and the report of their tests (the runner they include; docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md
 # `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`).
@@ -231,6 +231,13 @@ harness = false
 [[test]]
 name = "window_buttons"
 path = "tests/window_buttons.rs"
+harness = false
+
+# The end of the loop of winit with a window of another owner alive, on the main thread: the loop is
+# made once per process, hence a program of its own.
+[[test]]
+name = "windows_at_exit"
+path = "tests/windows_at_exit.rs"
 harness = false
 
 # The lints of the workspace, every one, with the one exception a boundary crate is allowed

@@ -92,6 +92,8 @@ mod table;
 mod times;
 mod upload;
 mod window_buttons;
+#[cfg(target_os = "macos")]
+mod windows_at_exit;
 
 // The surface of the crate: the functions of the audit it holds (F1 to F39) and the types
 // they take and give; nothing else is public.
@@ -166,6 +168,8 @@ pub use upload::{
 pub use window_buttons::{
     ButtonsPlacement, TitleBarPlace, place_system_buttons, restore_system_buttons,
 };
+#[cfg(target_os = "macos")]
+pub use windows_at_exit::closes_release_no_window;
 
 /// Keeps a native object until the end of the process: a count of it is taken and never
 /// given back. For what the GPU may still read or write when its owner dies (P4).

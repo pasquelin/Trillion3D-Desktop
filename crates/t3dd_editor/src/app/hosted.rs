@@ -224,6 +224,8 @@ impl PumpHost for Alone {
         false
     }
 
+    fn leaving(&mut self) {}
+
     fn exiting(&mut self, _: &mut dyn NativeWindows) {}
 }
 
@@ -456,6 +458,10 @@ impl PumpHost for Hosted<'_> {
     /// The editor alone leaves: the module that asks it stopped, and the editor goes on.
     fn leave_asked(&self) -> bool {
         self.leaves
+    }
+
+    fn leaving(&mut self) {
+        self.host.leaving();
     }
 
     /// The editor closes first, its files written while the engine still serves; then the module

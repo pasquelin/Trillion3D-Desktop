@@ -832,6 +832,7 @@ impl ApplicationHandler for App<'_> {
             self.level_children();
         }
         if self.host.leave_asked() {
+            self.host.leaving();
             event_loop.exit();
             return;
         }

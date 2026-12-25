@@ -563,6 +563,7 @@ impl WindowBackend for ReferenceBackend {
         self.passage(host);
         loop {
             if host.leave_asked() {
+                host.leaving();
                 host.exiting(&mut self.natives);
                 return Ok(());
             }
@@ -926,6 +927,7 @@ mod tests {
         shown: Vec<WindowId>,
         due: Option<Nanos>,
         ends: bool,
+        last_calls: u32,
     }
 
     /// The line of the headers of the tests: writes what it is told.
@@ -957,6 +959,9 @@ mod tests {
         }
         fn ended(&self) -> bool {
             self.0.locked().ends
+        }
+        fn leaving(&mut self) {
+            self.0.locked().last_calls += 1;
         }
     }
 
@@ -1154,6 +1159,21 @@ mod tests {
         let served = told.locked().served;
         driven.turn();
         assert_eq!(told.locked().served, served);
+        assert_eq!(told.locked().last_calls, 1, "told as it is let go");
+    }
+
+    /// winit closes the windows of the system as its loop ends: the line that made some is told just
+    /// before. Fault seen failing: the end of the loop never told.
+    #[test]
+    fn the_line_of_the_headers_is_told_the_loop_ends() {
+        let (mut driven, _, told) = with_headers();
+        assert_eq!(told.locked().last_calls, 0, "never while the loop goes on");
+        RunningHost {
+            core: &mut driven.core,
+            end: &driven.end,
+        }
+        .leaving();
+        assert_eq!(told.locked().last_calls, 1);
     }
 
     /// What the line of the events of the tests was told, by words, and what it answers.

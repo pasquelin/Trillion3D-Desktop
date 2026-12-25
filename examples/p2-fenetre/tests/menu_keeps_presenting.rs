@@ -328,8 +328,13 @@ mod apple {
             output.show(Some(image));
             OutputCounters::read(&output.counters.presented) > 0
         })?;
+        // `present` rests while nobody can see the window: images missing then are no fault of the menu.
         let (count, gap) = presented(&output, image);
-        eprintln!("the menu shut: {count} images presented, the longest time without one {gap:?}");
+        let hidden_before = windows.window(window).is_ok_and(|view| view.occluded);
+        eprintln!(
+            "the menu shut: {count} images presented, the longest time without one {gap:?}, the window hidden: {}",
+            hidden_before
+        );
 
         let row = MenuRow {
             id: 1,
@@ -363,7 +368,7 @@ mod apple {
         }
         if count == 0 || gap > IMAGE_GAP_MAX {
             return Err(format!(
-                "the images waited for the menu: {count} presented, {gap:?} without one"
+                "the images waited for the menu: {count} presented, {gap:?} without one, the window hidden before it: {hidden_before}"
             ));
         }
         Ok(())

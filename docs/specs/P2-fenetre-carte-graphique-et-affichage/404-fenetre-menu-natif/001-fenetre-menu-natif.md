@@ -37,7 +37,9 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 |----|----------|
 | `crates/t3dd_system_ui/`, au lot seul | `src/menu.rs`, `src/menu_commands.rs`, `src/shell/menu/`, `tests/system_menus.rs`, `tests/context_menu.rs` |
 | `crates/t3dd_system_ui/`, partagés avec les specs 403, 405, 406 et 407 | `Cargo.toml`, `src/lib.rs`, `src/module.rs`, `src/module_tests.rs`, `src/state.rs`, `src/settings.rs`, `src/commands.rs`, `src/test_support.rs`, `src/shell/mod.rs` ; pour l'attente commune : `src/asked.rs`, `src/alert_commands.rs`, `src/file_dialog_commands.rs`, `src/shell/sheet.rs` ; pour fermer les surfaces : `src/popup.rs`, `src/popup_commands.rs`, `src/alert.rs`, `src/file_dialog.rs`, `src/shell/popup/tests.rs` |
-| `crates/t3dd_metal_bridge/` | `src/system_menu.rs`, sa ligne dans `src/lib.rs`, les options de `Cargo.toml` |
+| `crates/t3dd_metal_bridge/` | `src/system_menu.rs`, `src/windows_at_exit.rs`, `tests/windows_at_exit.rs`, leurs lignes dans `src/lib.rs`, les options de `Cargo.toml` |
+| `crates/t3dd_platform/` et `crates/t3dd_editor/` | l'appel avant la fin de la boucle (`leaving`) : `src/backend.rs`, `src/header.rs`, `src/pump.rs`, `src/winit_backend.rs`, `src/conformance.rs` ; `src/app/hosted.rs` |
+| `crates/t3dd_system_ui/` | `src/shell/line.rs` (le même appel) |
 | `examples/p2-fenetre/` | `tests/menu_keeps_presenting.rs`, `Cargo.toml` (dépendances d'essai) |
 | Éditeur, la section des réglages seulement | `src/engine_settings.rs`, `tests/fixtures/declared-names.txt`, `tests/fixtures/engine-sets.txt` |
 | Aide | `docs/help/en/README.md`, `gpu-and-display/system-menus.md`, `gpu-and-display/system-popups.md`, `gpu-and-display/window-header.md`, `editor/editor.md` |
@@ -84,6 +86,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 23. **Le contrôle d'une branche Windows** (accepté par l'agent qui conduit). Une branche `lot/windows-<nom>` tourne seulement sous Windows. Avant, elle tournait aussi sous macOS et Linux, que la branche `lot/<nom>` contrôle déjà. Fichier : `.github/workflows/lot.yml`. La règle est écrite dans la spec 008.
 24. **Un menu du clic droit ferme les surfaces** (spec 407), comme une alerte. L'événement `system_ui.os_box_opened` le dit : 2, un menu. Demandé sur une surface, le menu s'ouvre au même endroit de l'écran, sur la fenêtre au-dessous. Il s'ouvre un tour après, pour que la boucle cache d'abord les surfaces. **Limite** : un menu de la barre, ouvert par la personne, ne ferme pas les surfaces. L'avis d'AppKit demanderait un `unsafe`.
 25. **Une alerte ou une boîte de fichiers ferme le menu du clic droit ouvert.** Le menu tient le fil principal, qui montre la boîte : sans cela, la boîte attendait la fermeture du menu. Le menu se dit « fermé sans choix ».
+26. **La fin de la boucle ne libère plus les fenêtres d'AppKit.** winit ferme toutes les fenêtres de l'application quand sa boucle finit, même celles qu'il n'a pas faites. Sous macOS 27, le cadre d'un menu tient une fenêtre de verre, que sa fermeture libère une fois de trop. Le programme plantait alors (SIGSEGV), si un menu venait de se fermer. Juste avant la fin, la boucle le dit maintenant à `system_ui` (`HeaderLine::leaving`), qui demande qu'aucune fermeture ne libère une fenêtre (`closes_release_no_window`). Il le demande aussi quand le module s'arrête. **Limite** : « Quitter » d'AppKit (`terminate:`) ferme aussi les fenêtres, sans passer par ce point ; le processus finit aussitôt.
 
 ## Sources (macOS, API publiques seulement ; lues le 2026-12-24)
 

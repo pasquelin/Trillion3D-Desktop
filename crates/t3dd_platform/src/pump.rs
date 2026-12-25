@@ -730,6 +730,7 @@ impl PumpCore {
             now,
         );
         if line.ended() {
+            line.leaving();
             self.header = None;
         }
     }
@@ -1949,6 +1950,10 @@ impl PumpHost for RunningHost<'_> {
 
     fn leave_asked(&self) -> bool {
         self.core.shared.link.leave.load(Ordering::Acquire)
+    }
+
+    fn leaving(&mut self) {
+        self.core.with_header(|line| line.leaving());
     }
 
     fn exiting(&mut self, out: &mut dyn NativeWindows) {
