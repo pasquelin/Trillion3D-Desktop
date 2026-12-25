@@ -1032,6 +1032,11 @@ impl Rig {
         })
     }
 
+    /// The changes of the scenes the images of the output `rank` brought the card.
+    pub(super) fn changes_brought(&self, rank: usize) -> u64 {
+        self.outputs[rank].drawn.brought().0
+    }
+
     /// Reads the scene of the main world.
     pub(super) fn with_scene<R>(
         &self,

@@ -35,7 +35,7 @@
   GitHub. Les passages sont dans le tableau ci-dessous.
 - Le lot ajoute sept essais sur la carte : six au rendu et un aux noyaux. Les sept passent sur un Mac à Metal 4.
   Chacun a été vu rouge avec sa faute (tableau ci-dessous).
-- Le banc a dix essais à lui. La relecture ne les a pas vus rouges.
+- Le banc a onze essais à lui. La relecture a vu rouge celui des images perdues, pas les dix autres.
 
 | Essais sans carte vus rouges | Nombre | Passage |
 |---|---:|---|
@@ -76,6 +76,13 @@
 | `backface_cone_and_small_meshlet_never_drop_a_covered_pixel` restait vert avec un cône sans rayon : ses formes fermées cachaient la faute | deux surfaces ouvertes en creux, vues de biais, s'ajoutent à la scène |
 | le banc donnait ses réglages en arguments : un jeu livré les refuse | chaque cas a son projet, ouvert comme dossier de travail |
 | le banc pouvait compter des images de chauffe | un seul fil écrit le compte des images |
+| le banc comptait comme dessinées des images que la carte n'avait pas dessinées, et la sortie sans fenêtre en demandait sans limite : ses images par seconde étaient fausses | le banc compte ces images perdues à part ; la sortie garde un nombre borné d'images en vol |
+| un nom de maillage sans place réveillait le module chaque milliseconde, tant qu'aucune image ne venait (fenêtre cachée) | le module attend l'image qui apporte la place |
+| `render.stats.read` donnait à une image les octets et les changements d'une autre image, ou d'une autre sortie | chaque sortie a ses comptes, et ce qui vient après le plan d'une image reste avec elle |
+| un nom enregistré comptait comme une instance de son maillage | seules les instances comptent |
+| `render.mesh.get`, avec une place et un nom, répondait pour l'un ou l'autre | les deux doivent convenir ; la réponse donne aussi le monde |
+| l'éditeur montrait trois passes neuves en anglais, hors de l'étape qui trouve le visible | la table des étapes les connaît |
+| l'éclairage lisait les réglages de surface à chaque pixel, même sans surface à deux faces | il les lit seulement quand la face tourne le dos |
 
 ### Ce qui reste
 
@@ -84,6 +91,9 @@ La ligne 240 du plan garde les deux premiers points : elle reste tant qu'ils ne 
 - L'étape `sealed-draw` sur la vraie carte, avec les fautes des essais qui y tournent : fait.
 - Une passe du banc et sa ligne de base : la mesure complète reste à faire, sur un Mac calme. Le critère de fin de
   la partie 011 les demande.
+- Aucune mesure prise avant la correction du compte des images perdues ne vaut : le banc doit repartir de zéro.
+- Le coût d'une scène simple n'est pas mesuré. Une image dessinée ajoute environ cinq lancements de calcul et un
+  dessin indirect. Une vue immobile n'enregistre aucune passe. Le cône et la taille retirent des triangles.
 - La comparaison des images du lot avec celles d'avant le lot, sur une même scène : pas faite.
 
 Un défaut du moteur, vu par l'essai du banc, reste à corriger (#381). Il est aussi sur `develop`, et ce lot ne

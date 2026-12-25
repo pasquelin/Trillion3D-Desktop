@@ -30,6 +30,8 @@ pub struct ImageLot {
     pub plan: StepPlan,
     /// The steps it holds.
     pub steps: u32,
+    /// The changes the scene took up to it, since it is made.
+    pub changes: u64,
     /// The placements to move before the steps.
     pub moves: Vec<PlacementMove>,
     records: Vec<TransformRecord>,
@@ -69,6 +71,7 @@ impl ImageLot {
         larger.serial = self.serial;
         larger.generation = self.generation;
         larger.steps = self.steps;
+        larger.changes = self.changes;
         larger.plan.copy_from(&self.plan);
         larger.moves.clear();
         larger.moves.extend_from_slice(&self.moves);
@@ -138,6 +141,8 @@ pub struct SceneLink {
     applied: AtomicU64,
     /// The arrays they were recorded over.
     over: AtomicU64,
+    /// The changes the scene had taken up to that lot.
+    changes: AtomicU64,
     /// Whether the image under way sends bytes of the arrays: written by the heads alone, so that
     /// the passes of an image all read one answer.
     uploads: AtomicBool,
@@ -170,6 +175,7 @@ impl SceneLink {
             reach: Arc::default(),
             applied: AtomicU64::new(0),
             over: AtomicU64::new(0),
+            changes: AtomicU64::new(0),
             uploads: AtomicBool::new(false),
             upload_asked: AtomicBool::new(false),
             refused: AtomicU32::new(0),
@@ -255,6 +261,12 @@ impl SceneLink {
     pub fn note_applied(&self, serial: u64, generation: u64) {
         self.over.store(generation, Ordering::Relaxed);
         self.applied.store(serial, Ordering::Release);
+    }
+
+    /// A lot is recorded, the scene having taken `changes` changes up to it. How many no image recorded
+    /// before: each one is counted once, whatever the images lost and the outputs.
+    pub(crate) fn newly_recorded(&self, changes: u64) -> u64 {
+        changes.saturating_sub(self.changes.fetch_max(changes, Ordering::Relaxed))
     }
 
     /// The generation the steps of the lot `serial` were recorded over; `None` while they are not.

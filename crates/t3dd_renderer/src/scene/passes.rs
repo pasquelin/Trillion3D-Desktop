@@ -413,6 +413,8 @@ impl PassRecord for ApplyPass {
             }
             if items.start == 0 {
                 self.link.note_applied(lot.serial, self.generation.serial);
+                let changes = self.link.newly_recorded(lot.changes);
+                self.rank.images.note_changes(changes);
             }
             Ok(())
         })

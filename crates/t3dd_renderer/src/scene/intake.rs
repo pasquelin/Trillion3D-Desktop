@@ -87,8 +87,6 @@ pub struct DeviceScene {
     rules: SceneRules,
     /// The changes the model had taken before the last image.
     changes_before: u64,
-    /// The changes the images that left brought the card.
-    changes_landed: u64,
     /// `render.scene.waiting_capacity`.
     waiting_capacity: u32,
     /// The last image that carried the scene.
@@ -182,7 +180,6 @@ impl DeviceScene {
             room: StepRoom::default(),
             rules,
             changes_before: 0,
-            changes_landed: 0,
             waiting_capacity: setup.waiting_capacity,
             maker: None,
             written: None,
@@ -304,9 +301,7 @@ impl DeviceScene {
         link.set_carries(false);
         if let Some(maker) = &self.maker {
             link.note_landed();
-            let changes = self.model.counts().changes;
-            let landed = core::mem::replace(&mut self.changes_landed, changes);
-            maker.images.note_landed(changes.saturating_sub(landed));
+            maker.images.note_landed();
         }
     }
 
@@ -603,7 +598,7 @@ pub(crate) struct Brought {
 }
 
 impl Brought {
-    /// The changes of the scenes that landed, and the bytes sent.
+    /// The changes of the scenes recorded, and the bytes sent.
     pub(crate) fn counts(&self) -> (u64, u64) {
         let read = |count: &AtomicU64| count.load(Ordering::Relaxed);
         (read(&self.changes), read(&self.bytes))
@@ -674,15 +669,20 @@ impl ImagesMade {
         self.reads.store(before, Ordering::Relaxed);
     }
 
-    /// An image of the output carried the scene and left, with `changes` changes.
-    fn note_landed(&self, changes: u64) {
-        self.brought.changes.fetch_add(changes, Ordering::Relaxed);
+    /// An image of the output carried the scene and left.
+    fn note_landed(&self) {
         self.landed.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The images of the output that carried the scene and left.
     pub(crate) fn landed(&self) -> u64 {
         self.landed.load(Ordering::Relaxed)
+    }
+
+    /// An image of the output recorded `changes` changes of the scene. In its passes: its plan is
+    /// counted by then.
+    pub(crate) fn note_changes(&self, changes: u64) {
+        self.brought.changes.fetch_add(changes, Ordering::Relaxed);
     }
 
     /// An image of the output sent `bytes` bytes for the scene. In its passes.
@@ -814,6 +814,7 @@ impl IntakeOutput {
                 scene.carrier_late = false;
                 self.images.followed.store(true, Ordering::Release);
                 steps(scene, lot, link);
+                lot.changes = scene.model.counts().changes;
             });
             scene.left_out |= taken.is_none();
             write(Some(&scene.cameras));
@@ -938,8 +939,8 @@ mod tests {
     fn what_an_output_brought_outlives_a_world() {
         let brought = Arc::default();
         let [stays, leaves] = [(), ()].map(|()| ImagesMade::counted_in(&brought));
-        stays.note_landed(3);
-        leaves.note_landed(4);
+        stays.note_changes(3);
+        leaves.note_changes(4);
         leaves.note_sent(64);
         drop(leaves);
         assert_eq!(brought.counts(), (7, 64));
@@ -959,7 +960,7 @@ mod tests {
         assert!(before[0] != carried[0] && before[1] != carried[1]);
         link.set_carries(false);
         link.note_landed();
-        carrier.note_landed(3);
+        carrier.note_landed();
         let landed = seen();
         assert_eq!(landed[0], carried[0], "its own image showed it");
         assert_ne!(landed[1], carried[1]);

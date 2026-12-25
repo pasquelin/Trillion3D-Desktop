@@ -259,12 +259,6 @@ pub(crate) struct ImageTotals {
     pub(crate) sent_bytes: u64,
 }
 
-/// What a count of the scenes of an output grew by from `before` to `now`; it starts anew with an
-/// output made again.
-fn grown(now: u64, before: u64) -> u64 {
-    now.checked_sub(before).unwrap_or(now)
-}
-
 impl ImageTotals {
     /// What was counted since `before`; everything of the graph when it counts anew: the scenes do not.
     fn since(self, before: Self) -> Self {
@@ -280,8 +274,8 @@ impl ImageTotals {
             kept: self.kept.saturating_sub(before.kept),
             skipped: self.skipped.saturating_sub(before.skipped),
             lost: self.lost.saturating_sub(before.lost),
-            changes: grown(self.changes, scenes.changes),
-            sent_bytes: grown(self.sent_bytes, scenes.sent_bytes),
+            changes: self.changes.saturating_sub(scenes.changes),
+            sent_bytes: self.sent_bytes.saturating_sub(scenes.sent_bytes),
         }
     }
 

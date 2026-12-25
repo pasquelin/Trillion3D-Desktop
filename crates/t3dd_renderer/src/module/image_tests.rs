@@ -182,6 +182,28 @@ fn a_step_of_a_lost_image_is_carried_by_the_next_one() {
     });
 }
 
+/// The changes of the scene count once, with the image whose passes record them, not with one that
+/// brings nothing. Faults to see failing: counted by no pass; counted again by each image.
+#[test]
+fn an_output_counts_each_change_once() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 8);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let settled = rig.changes_brought(0);
+        assert!(settled >= 8, "each instance came");
+        let added = rig.add(8, object(8));
+        rig.head(0, &[added]);
+        assert_eq!(rig.changes_brought(0), settled, "no pass has run");
+        assert!(rig.passes(0).is_some_and(ran));
+        assert_eq!(rig.changes_brought(0), settled + 1);
+        rig.head(0, &[]);
+        let _ = rig.passes(0);
+        assert_eq!(rig.changes_brought(0), settled + 1);
+    });
+}
+
 /// The end of the image that carries the scene is said to nobody: the point of service comes back
 /// until it reads it, then rests. Fault to see failing: the first arrays there and nothing that
 /// reads them, a view empty until something else asks a service.
