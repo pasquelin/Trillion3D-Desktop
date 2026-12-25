@@ -14,14 +14,14 @@ couche = 2
 design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md"
 
 # The menus of the system, which `muda` opens by a call that is not safe Rust; the handle of the
-# window; the maths, for the parts of a point; the message that closes a menu
+# window; the maths, for the parts of a point; the message that closes a menu, and the hook that holds the paints asked under it
 # (docs/specs/P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif/001-fenetre-menu-natif.md,
 # « Frontière non Rust de la part Windows »). Every other system builds an empty crate.
 [target.'cfg(windows)'.dependencies]
 muda = { workspace = true }
 raw-window-handle = { workspace = true }
 t3dd_math = { path = "../t3dd_math" }
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
 
 # The workspace's lints, but `unsafe_code`, which a boundary crate admits
 # (tools/frontieres-autorisees.txt): every `unsafe` block is documented and holds one

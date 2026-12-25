@@ -84,8 +84,8 @@ jobs:
             echo "the lot touches no window"
             exit 0
           fi
-          cargo test --locked -p t3dd_system_ui --test context_menu -- --nocapture
-          cargo test --locked -p p2-fenetre --test menu_keeps_presenting -- --nocapture
+          # One command: the crates they share are compiled once.
+          cargo test --locked --no-fail-fast -p t3dd_system_ui -p p2-fenetre --test context_menu --test menu_keeps_presenting -- --nocapture
         env:
           T3DD_WINDOW_LOOP_TESTS: "1"
           TRACY_NO_INVARIANT_CHECK: "1"

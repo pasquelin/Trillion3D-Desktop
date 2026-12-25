@@ -3,7 +3,7 @@
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif/001-fenetre-menu-natif.md`).
 //!
 //! **Run only when asked**: it opens two windows, and menus it closes itself; under Windows it presses
-//! two keys in the last one. Leave the mouse and the keyboard alone meanwhile. To run it, under macOS or
+//! two keys in one of them. Leave the mouse and the keyboard alone meanwhile. To run it, under macOS or
 //! Windows, on a machine with a screen:
 //!
 //! ```text
@@ -26,15 +26,18 @@ const NAME: &str = "context_menu_keeps_presenting";
 mod real_window {
     use std::time::{Duration, Instant};
 
-    use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+    use t3dd_base::test_support::{TEST_PAUSE, until_within};
     use t3dd_base::{HostKind, HostSet};
     use t3dd_module::PresentModule;
     use t3dd_platform::test_support::outcome::Ran;
-    use t3dd_platform::test_support::{WINDOW_LOOP_NOT_ASKED, window_loop_tests_asked};
+    use t3dd_platform::test_support::{
+        WINDOW_LOOP_NOT_ASKED, end_if_main_thread_stays_held, window_loop_tests_asked,
+    };
     use t3dd_platform::winit_backend::WinitBackend;
     use t3dd_platform::{WindowClient, WindowHeader, WindowId};
     use t3dd_system_ui::{ContextMenuState, MenuChoice, MenuFrom, MenuOrigin, SystemUi, system_ui};
 
+    use crate::NAME;
     use crate::hosted::{Hosted, args, ask_window, client, run_loop};
 
     static SYSTEM_UI: PresentModule = PresentModule::new(
@@ -51,12 +54,18 @@ mod real_window {
     const IMAGE_EVERY: Duration = Duration::from_millis(16);
     const IMAGE_GAP_MAX: Duration = Duration::from_millis(300);
 
+    /// Fixed (test): the longest wait for one step, short: a fault is said while its cause is near.
+    const STEP_MAX: Duration = Duration::from_secs(15);
+
+    /// Fixed (test): how many menus are closed at the very moment they open.
+    const CLOSED_AT_ONCE: u64 = 20;
+
     /// The arguments of the menu asked, after the window.
     const MENU: &str = ",\"left_px\":80,\"top_px\":80,\"rows\":[\
         {\"id\":1,\"words\":\"Copy\"},{\"id\":2,\"words\":\"Grid\",\"kind\":\"tick\",\"on\":true}]";
 
     fn until(what: &str, mut done: impl FnMut() -> bool) -> Result<(), String> {
-        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || done())
+        until_within(STEP_MAX, TEST_PAUSE, &mut || done())
             .then_some(())
             .ok_or_else(|| what.to_owned())
     }
@@ -91,6 +100,10 @@ mod real_window {
         let mut hosted = Hosted::new(&SYSTEM_UI, client.clone());
         let ui = system_ui(&hosted.world).ok_or("the module runs")?;
         let led = lead(&mut hosted, &ui, &client);
+        // Said now: the main thread, if it stays held, never says it.
+        if let Err(why) = &led {
+            eprintln!("{NAME}: {why}");
+        }
         // A menu left open by a failure would hold the main thread, and the test, for ever.
         if let Some(menu) = ui.waiting_context_menu() {
             ui.close_context_menu(menu.request)
@@ -141,8 +154,21 @@ mod real_window {
         if came != Some(wanted) {
             return Err(format!("{came:?} instead of {wanted:?}"));
         }
+        let first = 3;
+        for request in first..first + CLOSED_AT_ONCE {
+            // The one before is closed, for this one opens; its closing never closes this one.
+            open(hosted, ui, window, request)?;
+            hosted.call(
+                "system_ui.context_menu.destroy",
+                &format!("{{\"request\":\"{request}\"}}"),
+            );
+        }
         #[cfg(windows)]
-        a_person_chooses(hosted, ui, window)?;
+        {
+            let next = first + CLOSED_AT_ONCE;
+            a_person_chooses(hosted, ui, window, next)?;
+            a_paint_asked_waits_for_the_menu(hosted, ui, window, next + 1)?;
+        }
         // The main thread closes the window only once the menu closed let it go.
         close(client, window)
     }
@@ -161,21 +187,15 @@ mod real_window {
         hosted: &mut Hosted,
         ui: &SystemUi,
         window: WindowId,
+        request: u64,
     ) -> Result<(), String> {
-        open(hosted, ui, window, 3)?;
-        let keys = "(New-Object -ComObject WScript.Shell).SendKeys('{DOWN}{ENTER}')";
-        let pressed = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", keys])
-            .status()
-            .map_err(|error| format!("the keys: {error}"))?;
-        if !pressed.success() {
-            return Err(format!("the keys: {pressed}"));
-        }
+        open(hosted, ui, window, request)?;
+        powershell("(New-Object -ComObject WScript.Shell).SendKeys('{DOWN}{ENTER}')")?;
         until("the keys choose the first row", || {
-            ui.context_menu(3) == Some(ContextMenuState::Chosen(1))
+            ui.context_menu(request) == Some(ContextMenuState::Chosen(1))
         })?;
         let wanted = MenuChoice {
-            from: MenuFrom::Context(3),
+            from: MenuFrom::Context(request),
             row: 1,
             origin: MenuOrigin::Person,
         };
@@ -186,10 +206,65 @@ mod real_window {
         Ok(())
     }
 
+    /// Fixed (test): the most a second of an open menu may take of the processor, in milliseconds: a
+    /// loop that never rests takes the whole second.
+    #[cfg(windows)]
+    const MENU_CPU_MAX_MS: u32 = 500;
+
+    /// Windows asks the window to paint while the menu is open: the main thread rests all the same.
+    #[cfg(windows)]
+    fn a_paint_asked_waits_for_the_menu(
+        hosted: &mut Hosted,
+        ui: &SystemUi,
+        window: WindowId,
+        request: u64,
+    ) -> Result<(), String> {
+        open(hosted, ui, window, request)?;
+        let said = powershell(&format!(
+            "Add-Type -Namespace Test -Name User32 -MemberDefinition '\
+             [DllImport(\"user32.dll\", CharSet = CharSet.Unicode)] \
+             public static extern IntPtr FindWindow(string kind, string title); \
+             [DllImport(\"user32.dll\")] \
+             public static extern bool InvalidateRect(IntPtr window, IntPtr part, bool erase);'; \
+             $window = [Test.User32]::FindWindow([NullString]::Value, 'header'); \
+             if ($window -eq 0 -or -not [Test.User32]::InvalidateRect($window, 0, $false)) {{ exit 1 }}; \
+             $test = Get-Process -Id {}; $before = $test.TotalProcessorTime; \
+             Start-Sleep -Seconds 1; $test.Refresh(); \
+             [int]($test.TotalProcessorTime - $before).TotalMilliseconds",
+            std::process::id()
+        ))?;
+        let still = ui.context_menu(request);
+        ui.close_context_menu(request)
+            .map_err(|error| format!("{error:?}"))?;
+        eprintln!("the processor in a second, a paint asked under the menu: {said} ms");
+        if still != Some(ContextMenuState::Open) {
+            return Err(format!("the menu did not stay open: {still:?}"));
+        }
+        let spent: u32 = said.parse().map_err(|_| format!("the processor: {said}"))?;
+        (spent <= MENU_CPU_MAX_MS)
+            .then_some(())
+            .ok_or_else(|| format!("the menu took {spent} ms of the processor in a second"))
+    }
+
+    /// What `script` writes; an error when it fails.
+    #[cfg(windows)]
+    fn powershell(script: &str) -> Result<String, String> {
+        let ran = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .output()
+            .map_err(|error| format!("powershell: {error}"))?;
+        if !ran.status.success() {
+            let why = String::from_utf8_lossy(&ran.stderr);
+            return Err(format!("powershell: {}: {why}", ran.status));
+        }
+        Ok(String::from_utf8_lossy(&ran.stdout).trim().to_owned())
+    }
+
     pub(crate) fn run() -> Ran {
         if !window_loop_tests_asked() {
             return Ok(Some(WINDOW_LOOP_NOT_ASKED));
         }
+        end_if_main_thread_stays_held(NAME);
         let backend = WinitBackend::new()
             .map_err(|refused| format!("the loop of winit is refused: {refused}"))?;
         let client = client();

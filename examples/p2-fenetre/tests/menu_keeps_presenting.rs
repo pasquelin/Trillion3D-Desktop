@@ -51,7 +51,9 @@ mod real_window {
         RunningModule, ServiceContext,
     };
     use t3dd_platform::test_support::outcome::Ran;
-    use t3dd_platform::test_support::{WINDOW_LOOP_NOT_ASKED, window_loop_tests_asked};
+    use t3dd_platform::test_support::{
+        WINDOW_LOOP_NOT_ASKED, end_if_main_thread_stays_held, window_loop_tests_asked,
+    };
     use t3dd_platform::{
         WindowClient, WindowHeader, WindowMode, WindowPlacement, WindowSpec, window_client,
     };
@@ -216,6 +218,10 @@ mod real_window {
 
     /// Keeps how the test ended, then stops the engine as a person would.
     fn end(commands: &Registry, ended: Result<(), String>) {
+        // Said now: the main thread, if it stays held, never says it.
+        if let Err(why) = &ended {
+            eprintln!("{NAME}: {why}");
+        }
         *ENDED.locked() = Some(ended);
         let mut source = CallSource::interface(u32::MAX);
         source.set_grants(Grants::interface().grant_all());
@@ -388,6 +394,7 @@ mod real_window {
         if !window_loop_tests_asked() {
             return Ok(Some(WINDOW_LOOP_NOT_ASKED));
         }
+        end_if_main_thread_stays_held(NAME);
         let backend: &[&str] = if reaches_the_screen()? {
             eprintln!("the images go to the screen, by Metal");
             &[]
