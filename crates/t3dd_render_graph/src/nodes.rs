@@ -1390,22 +1390,41 @@ impl OutputImage {
         }
     }
 
-    /// Whether what the upload ring refused to the passes of this image waits for a larger ring: a
-    /// pass that failed for it is not at fault, whatever pass it is. Asks the point of service that
-    /// grows the ring for any refusal, that of a pass that went on without its bytes included: no
-    /// pass has to. Read once per image, its passes ended: a few loads.
-    fn upload_waits_for_room(&self, region: u32) -> bool {
+    /// What the upload ring has left in `region` for the pushed data of the tapes of this image, its
+    /// passes ended. Asks the point of service that grows the ring for any refusal, that of a pass that
+    /// went on without its bytes included: no pass has to. Once per image: a few loads.
+    fn room_for_pushed(&self, region: u32) -> u64 {
         let Some(device) = self.access.enter() else {
-            return false;
+            return u64::MAX;
         };
-        let ring = device.upload_ring();
-        if !ring.has_refused(region) {
-            return false;
+        if device.upload_ring().has_refused(region)
+            && let Some(service) = self.service.get()
+        {
+            service.request();
+        }
+        device.upload_room(region)
+    }
+
+    /// Refuses the tape of a pass whose `bytes` of pushed data `region` has no room for: encoded, its
+    /// commands would be skipped and the image shown without them. The ring grows for them.
+    fn refuse_pushed(&self, region: u32, bytes: u64) -> ErrorCode {
+        if let Some(device) = self.access.enter() {
+            device.refuse_pushed(region, bytes);
         }
         if let Some(service) = self.service.get() {
             service.request();
         }
-        ring.makes_room(region)
+        t3dd_gpu::codes::UPLOAD_FULL
+    }
+
+    /// Whether a pass that failed by `code` was refused room in `region` while the upload ring is to
+    /// grow: it is not at fault, whatever pass it is. Asked of a fault only.
+    fn waits_for_room(&self, region: u32, code: ErrorCode) -> bool {
+        code == t3dd_gpu::codes::UPLOAD_FULL
+            && self
+                .access
+                .enter()
+                .is_some_and(|device| device.upload_ring().makes_room(region))
     }
 
     /// Whether the pass at `position` failed by `code` for a texture replaced during the image
@@ -1529,7 +1548,7 @@ impl OutputImage {
         let mut block = 0u32;
         let mut lost = false;
         let mut blames = false;
-        let room_comes = self.upload_waits_for_room(facts.region);
+        let mut room = self.room_for_pushed(facts.region);
         let mut waits = false;
         for position in 0..self.form.passes.len() {
             let Some(pass) = self.form.pass_at(position) else {
@@ -1569,12 +1588,22 @@ impl OutputImage {
                         .and_then(Option::take)
                         .map(Gathered::Kept)
                 };
-                let Some(tape) = tape.filter(|_| !broken) else {
+                // Its pushed data are taken from what the uploads of the image left.
+                let tape = tape.filter(|_| !broken).filter(|tape| {
+                    let bytes = tape.pushed_bytes();
+                    let left = room.checked_sub(bytes);
+                    match left {
+                        Some(left) => room = left,
+                        None => refused = self.refuse_pushed(facts.region, bytes),
+                    }
+                    left.is_some()
+                });
+                let Some(tape) = tape else {
                     // A fault, or a pass that reads one: skipped with what reads it, recorded
                     // again at the next image.
                     if !broken {
                         self.note_fault(pass.name, refused);
-                        if room_comes && refused == t3dd_gpu::codes::UPLOAD_FULL {
+                        if self.waits_for_room(facts.region, refused) {
                             waits = true;
                         } else {
                             blames |= pass.record.blames(refused)
@@ -1729,6 +1758,16 @@ fn put_back<T, R>(mut held: T, work: impl FnOnce(&mut T) -> R, back: impl FnOnce
 enum Gathered {
     Recorded(CommandTape),
     Kept(KeptTape),
+}
+
+impl Gathered {
+    /// What its pushed data take of the upload ring at the encoding.
+    fn pushed_bytes(&self) -> u64 {
+        match self {
+            Self::Recorded(tape) => tape.pushed_bytes(),
+            Self::Kept(kept) => kept.tape().pushed_bytes(),
+        }
+    }
 }
 
 /// The node of the plan.

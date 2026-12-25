@@ -493,7 +493,10 @@ fn a_heavy_load_gives_no_form_up_while_the_ring_grows() {
                 .collect();
             let lost = rig.image(0, &steps).and_then(|end| end.lost);
             waited += u32::from(lost == Some(ImageLoss::NoReserve));
-            assert!(!rig.gives_up(0), "a pass that waits is not at fault");
+            assert!(
+                !matches!(lost, Some(ImageLoss::PassFault | ImageLoss::CommandFault)),
+                "a pass that waits is not at fault, and none is left out of an image: {lost:?}"
+            );
         }
         assert!(waited > LOST_IMAGES, "{waited} images waited for the ring");
         assert_eq!(ring.switched(), switched, "held all along");

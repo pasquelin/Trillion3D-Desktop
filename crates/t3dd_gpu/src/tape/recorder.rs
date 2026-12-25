@@ -337,6 +337,8 @@ pub struct PassRecorder<'d> {
     /// Whether a range of timing was begun.
     timed: bool,
     names_upload_ring: bool,
+    /// What its pushed data take of the upload ring at the encoding, each block on the step of a slice.
+    pushed_bytes: u64,
     /// The sorts its commands serve, and the sorts of the cuts no command of their sort follows
     /// yet (§3.9, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` line 1 (a)).
     serves: PassKinds,
@@ -429,6 +431,7 @@ impl<'d> PassRecorder<'d> {
             writes_readback: false,
             timed: false,
             names_upload_ring: false,
+            pushed_bytes: 0,
             serves: PassKinds::NONE,
             owes: PassKinds::NONE,
             cuts_inside: RenderCuts::opened(false, false),
@@ -650,6 +653,7 @@ impl<'d> PassRecorder<'d> {
             });
         }
         let length = t3dd_base::saturated_u32(bytes.len());
+        self.pushed_bytes += u64::from(length).next_multiple_of(self.device.upload_align().max(1));
         self.command(Opcode::PushData, 1 + words, |sink| {
             sink.word(length);
             pushed_words(bytes, |word| sink.word(word));
@@ -1190,6 +1194,7 @@ impl<'d> PassRecorder<'d> {
                 writes_readback: self.writes_readback,
                 timed: self.timed,
                 names_upload_ring: self.names_upload_ring,
+                pushed_bytes: self.pushed_bytes,
                 serves: self.serves,
                 owes: self.owes,
                 cuts_inside: self.cuts_inside,
@@ -1312,6 +1317,8 @@ pub(crate) struct TapeShape {
     pub(crate) timed: bool,
     /// Whether it names the buffer of the upload ring.
     pub(crate) names_upload_ring: bool,
+    /// What its pushed data take of the upload ring at the encoding.
+    pub(crate) pushed_bytes: u64,
     /// The sorts its commands serve, noted at `finish` (§3.9, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
     /// line 1 (a)): the cuts owed to its native queue before it that it pays.
     pub(crate) serves: PassKinds,
@@ -1408,6 +1415,12 @@ impl CommandTape {
     /// Its words: the cost of its encoding, cuts and pushed data included.
     pub fn words(&self) -> u64 {
         self.shape.words
+    }
+
+    /// The most bytes its pushed data take, at each encoding, of the region of the upload ring of its
+    /// image: what the image must still have there (`GpuDevice::upload_room`).
+    pub fn pushed_bytes(&self) -> u64 {
+        self.shape.pushed_bytes
     }
 
     /// Its commands.

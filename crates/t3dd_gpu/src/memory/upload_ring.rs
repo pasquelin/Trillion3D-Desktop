@@ -1528,6 +1528,28 @@ impl GpuDevice {
             .map(|offset| UploadChunk { offset, bytes })
     }
 
+    /// The bytes the region `region` still has for whole slices, the next one on its step; no bound for
+    /// a region the realization does not read. By the thread that gathers the image, its uploads over:
+    /// what is left is for the pushed data of its tapes, taken at the encoding. One indirect call.
+    pub fn upload_room(&self, region: u32) -> u64 {
+        let Ok(taken) = self.backend_ref().upload_taken(region) else {
+            return u64::MAX;
+        };
+        let taken = taken
+            .checked_next_multiple_of(self.upload_align().max(1))
+            .unwrap_or(u64::MAX);
+        self.objects.upload.region_bytes().saturating_sub(taken)
+    }
+
+    /// Counts `bytes` of pushed data the region `region` has no room for, their tape not encoded: the
+    /// ring grows for them as for an upload it refused.
+    pub fn refuse_pushed(&self, region: u32, bytes: u64) {
+        let ring = &self.objects.upload;
+        if let Ok(held) = ring.region(region) {
+            ring.count_refusal(held, bytes);
+        }
+    }
+
     /// Adds `bytes` to the bytes the region `region` refused for want of room since its
     /// opening: what a send of a buffer of ranges still holds after a refusal, counted once.
     /// On the path of a refusal only; nothing for a region outside the ring.

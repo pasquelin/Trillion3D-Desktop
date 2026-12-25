@@ -600,6 +600,44 @@ fn a_pass_that_waits_for_a_larger_ring_blames_no_form() {
     }
 }
 
+/// A pass that fills the region of its image to its last byte, then pushes data to a shader.
+struct FillsThenPushes(usize);
+
+impl PassRecord for FillsThenPushes {
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        let recorder = ctx.recorder();
+        let sent = recorder.upload(self.0, &mut |_| {});
+        assert!(sent.is_ok(), "the region holds them: {sent:?}");
+        recorder
+            .push_data(&[0; 16])
+            .map_err(|error| RecordFault { code: error.code() })
+    }
+}
+
+/// Pushed data are taken from the ring at the encoding: an image whose uploads left them no room is
+/// lost before it leaves, blames nothing, and the ring grows for them. Fault to see failing: the
+/// image submitted, its commands skipped, shown without them, and its form at fault (#381).
+#[test]
+fn an_image_without_room_for_its_pushed_data_never_leaves() {
+    let bytes = usize::try_from(opening_region_bytes()).unwrap_or(usize::MAX);
+    let mut rig = Rig::of(0, |_, _| Box::new(FillsThenPushes(bytes)));
+    assert_eq!(rig.image(), ["head"], "nothing leaves");
+    assert_eq!(rig.outcome.last().lost, Some(ImageLoss::NoReserve));
+    assert_eq!(rig.outcome.lost_images(), 0);
+    assert!(rig.owner.asked(), "the ring grows at a point of service");
+    for _ in 0..GROWING_IMAGES {
+        service_point(&rig._device).unwrap_or_else(|error| panic!("served: {error}"));
+        let _ = rig.image();
+    }
+    assert_eq!(rig._device.upload_ring().switched(), 1);
+    assert!(rig.image().contains(&"notice"), "the image leaves");
+    assert_eq!(rig.outcome.last().lost, None);
+}
+
 /// A pass that says the upload ring full, which refused nothing to its image, is at fault as for any
 /// other code. Fault to see failing: the code alone excused, a pass wrong for ever never given up.
 #[test]

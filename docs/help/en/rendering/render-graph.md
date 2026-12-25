@@ -207,7 +207,8 @@ leaves. The graph before it keeps its memory until then.
 - A frame lost for a passing reason (the card had no room for it, an image replaced during the
   frame) does not count.
 - A pass the upload ring has no room for (`gpu.upload_full`) does not count while the ring can grow: a
-  heavy load may lose many frames in a row on a busy machine. The graph asks the service point that
+  heavy load may lose many frames in a row on a busy machine. The data a pass pushes to its shaders
+  count too: a frame without room for them is lost, never shown without a part of it. The graph asks the service point that
   grows the ring by itself. Once the ring cannot grow, the refusal counts as a fault of the pass. The
   journal, channel `gpu`, says why, and what to raise when a setting holds the ring.
 - A command the card skips because it was recorded wrong counts as a fault of its pass. One on a
