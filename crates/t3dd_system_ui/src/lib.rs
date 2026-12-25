@@ -26,14 +26,20 @@
 //! colours, a bubble. It is taken from one pool, placed by the work area of its screen, and closed by
 //! what closes a list.
 //!
-//! Served under macOS. On another system the module runs and says it is not available
-//! ([`SystemUi::available`]); a window that asks `header: own` is refused there by its name,
-//! an alert is left to the dialog of the interface; a box of files and a surface are refused.
+//! Under Linux the interface draws the buttons too: the module says which, where and in which state
+//! ([`SystemButtonsState::drawn`]), as the desktop chose them ([`SystemUi::desktop`]), and answers
+//! their clicks, the edges that resize the window and the menu of the window.
+//!
+//! The rest is served under macOS alone. On another system the module runs and says it is not
+//! available ([`SystemUi::available`]); a window that asks `header: own` is refused by its name where
+//! no header is served ([`SystemUi::header_available`]), an alert is left to the dialog of the
+//! interface; a box of files and a surface are refused.
 //!
 //! The module serves the windows of the module `window`. A program whose interface draws outside of
 //! the world takes the service by `SystemUiModule::new`.
 //!
-//! At rest it costs nothing: no thread, no timer, no point of service; the loop of the windows
+//! At rest it costs nothing: no timer, no point of service; under Linux, from the first window whose
+//! buttons are drawn, one thread that sleeps until the desktop says a change; the loop of the windows
 //! wakes for it only while a change of the full screen settles, while a box cannot show yet, or once to
 //! take back what draws a window hidden for long.
 
@@ -41,6 +47,10 @@ pub mod alert;
 pub(crate) mod alert_commands;
 pub(crate) mod asked;
 pub(crate) mod commands;
+pub mod desktop;
+pub(crate) mod desktop_commands;
+#[cfg(any(target_os = "linux", test))]
+pub(crate) mod drawn;
 pub mod file_dialog;
 pub(crate) mod file_dialog_commands;
 pub mod module;
@@ -65,6 +75,7 @@ pub use alert::{
     AlertView,
 };
 pub use asked::AnswerOrigin;
+pub use desktop::{DesktopChoices, DesktopSource};
 pub use file_dialog::{
     FileDialogAnswer, FileDialogKind, FileDialogRequest, FileDialogState, FileDialogView,
     FileFilter,
@@ -73,10 +84,10 @@ pub use module::{MODULE, MODULE_NAME, SystemUiModule, system_ui};
 pub use notification::{NotificationAnswer, NotificationRefusal, NotificationRequest};
 pub use popup::{CloseCause, RaisedWindowPlaced, RaisedWindowRequest};
 pub use settings::{
-    BandFill, ButtonsSettings, FullScreenSettings, HeaderDoubleClick, HeaderSettings,
-    NotificationSettings, OsDialogSettings, PopupSettings,
+    BandFill, ButtonsSettings, FullScreenSettings, HeaderDoubleClick, HeaderSecondClick,
+    HeaderSettings, NotificationSettings, OsDialogSettings, PopupSettings,
 };
-pub use state::{ButtonsPlace, FullScreenBar, SystemButtonsState, SystemUi};
+pub use state::{ButtonsPlace, DrawnButtons, FullScreenBar, SystemButtonsState, SystemUi};
 
 /// Fixed (format): the topic of an exit from the full screen given up; its words: the slot and the
 /// generation of the window, then how many times it was sent.
