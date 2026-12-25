@@ -156,8 +156,8 @@ async fn chosen(
 fn on_the_bus(folder: &Path) -> Result<FilePath, Error> {
     let mut bytes = folder.as_os_str().as_bytes().to_vec();
     bytes.push(0);
-    let carried = to_bytes(Context::new(LE, 0), &bytes).map_err(zbus::Error::from)?;
-    let (folder, _read) = carried.deserialize().map_err(zbus::Error::from)?;
+    let carried = to_bytes(Context::new(LE, 0), &bytes)?;
+    let (folder, _read) = carried.deserialize()?;
     Ok(folder)
 }
 

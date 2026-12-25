@@ -46,7 +46,7 @@ mod desktop {
     use zbus::message::Header;
     use zbus::{OwnedObjectPath, OwnedVariant, Variant, fdo};
 
-    use crate::hosted::{Hosted, client, run_loop};
+    use crate::hosted::{Hosted, args, client, run_loop};
 
     type Done<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -271,9 +271,10 @@ mod desktop {
             has(&self.hosted.call("system_ui.status", "{}"), &[words])
         }
 
-        /// The loop of the windows goes on: another window opens, and closes.
+        /// The loop of the windows goes on: another window opens, answers a command, and closes.
         fn loop_goes_on(&mut self) -> Done<()> {
             let other = self.hosted.window(WindowHeader::System);
+            self.hosted.call("system_ui.buttons.get", &args(other, ""));
             self.hosted
                 .client
                 .request_destroy(other)
