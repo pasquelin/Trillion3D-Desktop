@@ -302,6 +302,9 @@ pub trait HeaderLine {
     fn closed(&mut self, _id: WindowId) {}
     /// A moment of the window `id`.
     fn moment(&mut self, id: WindowId, moment: HeaderMoment, window: &dyn HeaderWindow, now: Nanos);
+    /// The window `id` is at `position_px` of the screen: said after it opened, and at each move. A
+    /// system that hides the places always says the same one.
+    fn placed(&mut self, _id: WindowId, _position_px: [i32; PAIR_PARTS]) {}
     /// The pointer is at `at_px` (pixels from the window's top-left corner), or left the window.
     fn pointer(
         &mut self,

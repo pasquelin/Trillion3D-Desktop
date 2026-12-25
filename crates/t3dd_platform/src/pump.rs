@@ -77,9 +77,7 @@ impl OverHeader {
 
     /// Nothing is held any more of `window`, which goes.
     fn forget(&mut self, window: NativeWindowId) {
-        if self.at_px.is_some_and(|(of, _)| of == window) {
-            self.at_px = None;
-        }
+        self.at_px = self.at_px.filter(|(of, _)| *of != window);
         self.cursor = self.cursor.filter(|(of, _)| *of != window);
         self.menu_due = self.menu_due.filter(|of| *of != window);
         self.second_taken = self.second_taken.filter(|of| *of != window);
@@ -705,6 +703,12 @@ impl PumpCore {
         // An edge may have gone from under a pointer that rests.
         let cursor = line.cursor(id);
         self.follow_header_cursor(out, native, cursor);
+        if moment == HeaderMoment::Opened
+            && let Some((slot, _)) = self.table.find(native)
+            && let Some(position_px) = self.table.described(slot).map(|window| window.position_px)
+        {
+            self.with_header(|line| line.placed(id, position_px));
+        }
     }
 
     /// The pointer of the window `native`, told to the line of the headers when it serves that
@@ -1123,6 +1127,7 @@ impl PumpCore {
                         t3dd_base::word_of_pair(position_px.map(i32::cast_unsigned)),
                     );
                     self.note_place(slot);
+                    self.with_header(|line| line.placed(id, position_px));
                     self.notify_lines(WindowNotice::Moved { id });
                 }
             }

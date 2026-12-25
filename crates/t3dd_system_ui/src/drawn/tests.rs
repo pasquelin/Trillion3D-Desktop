@@ -10,8 +10,8 @@ use t3dd_base::Nanos;
 use t3dd_math::{PAIR_PARTS, Rect};
 use t3dd_platform::{
     CursorIcon, DisplayKey, HeaderLine, HeaderMoment, HeaderPress, HeaderSide, HeaderWindow,
-    HeaderWindows, NativeWindowId, PlatformEvent, SystemButtonsRow, WindowButton, WindowEdge,
-    WindowError, WindowId, WindowPart, WindowPartWriter, WindowPartZone,
+    HeaderWindows, SystemButtonsRow, WindowButton, WindowEdge, WindowError, WindowId, WindowPart,
+    WindowPartWriter, WindowPartZone,
 };
 
 use super::line::DrawnLine;
@@ -412,13 +412,7 @@ fn a_double_click_outlives_the_focus_the_manager_takes() {
 #[test]
 fn a_window_thrown_aside_between_two_presses_is_moved_again() {
     let mut held = Held::new();
-    let goes_to = |held: &mut Held, left: i32| {
-        let moved = PlatformEvent::Moved {
-            window: NativeWindowId(1),
-            position_px: [left, 0],
-        };
-        held.line.event(Some(held.id), &moved);
-    };
+    let goes_to = |held: &mut Held, left: i32| held.line.placed(held.id, [left, 0]);
     goes_to(&mut held, 100);
     assert_eq!(held.press(DRAG), HeaderPress::Drag);
     goes_to(&mut held, 300);

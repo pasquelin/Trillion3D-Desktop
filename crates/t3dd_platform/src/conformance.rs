@@ -967,6 +967,7 @@ mod tests {
     #[derive(Default)]
     struct Told {
         moments: Vec<(WindowId, HeaderMoment)>,
+        places: Vec<(WindowId, [i32; 2])>,
         pointer: Option<[f64; 2]>,
         press: Option<HeaderPress>,
         release: Option<HeaderPress>,
@@ -987,6 +988,9 @@ mod tests {
     impl HeaderLine for TellingLine {
         fn moment(&mut self, id: WindowId, moment: HeaderMoment, _: &dyn HeaderWindow, _: Nanos) {
             self.0.locked().moments.push((id, moment));
+        }
+        fn placed(&mut self, id: WindowId, position_px: [i32; 2]) {
+            self.0.locked().places.push((id, position_px));
         }
         fn pointer(&mut self, _: WindowId, at_px: Option<[f64; 2]>, _: &dyn HeaderWindow) {
             self.0.locked().pointer = at_px;
@@ -1356,6 +1360,11 @@ mod tests {
         );
         // The module on again: its line draws the buttons again.
         told.locked().ends = false;
+        driven.event(&PlatformEvent::Moved {
+            window,
+            position_px: [30, 40],
+        });
+        told.locked().places.clear();
         let line = Arc::clone(&told);
         let served = driven
             .client
@@ -1363,6 +1372,8 @@ mod tests {
         assert!(served.is_ok());
         driven.turn();
         assert_eq!(frames(&driven), [(window, true), (window, false)]);
+        let places = told.locked().places.clone();
+        assert!(places.contains(&(own, [30, 40])), "{places:?}");
     }
 
     /// Fault posed: the frame given back whatever ended the line → a window shows it as it closes.

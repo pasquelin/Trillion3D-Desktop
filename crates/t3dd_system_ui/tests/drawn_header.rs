@@ -83,6 +83,10 @@ mod x11 {
     const DRAG_PX: i16 = 60;
     const DRAG_MOVES: i16 = 6;
 
+    /// Fixed (test): between two moves of the button of a double click; the whole stays within the
+    /// time of a double click.
+    const CLICK_PAUSE: core::time::Duration = core::time::Duration::from_millis(60);
+
     /// The two ends of a header, as the portal says them.
     type Ends = (Vec<String>, Vec<String>);
 
@@ -257,7 +261,7 @@ mod x11 {
         fn double_clicks(&self) -> Done<()> {
             for down in [true, false, true, false] {
                 self.button(MAIN_BUTTON, down)?;
-                std::thread::sleep(core::time::Duration::from_millis(60));
+                std::thread::sleep(CLICK_PAUSE);
             }
             Ok(())
         }
@@ -313,6 +317,20 @@ mod x11 {
             Ok(last)
         } else {
             Err(format!("{what}: {last:?}").into())
+        }
+    }
+
+    /// Waits until `system_ui.desktop.get` answers `words`.
+    fn desktop_says(hosted: &mut Hosted, words: &str) -> Done<()> {
+        let mut said = String::new();
+        let came = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            said = hosted.call("system_ui.desktop.get", "{}");
+            said.contains(words)
+        });
+        if came {
+            Ok(())
+        } else {
+            Err(format!("{words}: {said}").into())
         }
     }
 
@@ -376,11 +394,7 @@ mod x11 {
         let drawn = || ui.buttons(window).drawn;
 
         // The desktop, whose portal comes after the program, then a change of it.
-        waits(
-            "no portal yet",
-            || hosted.call("system_ui.desktop.get", "{}"),
-            |said| said.contains("\"source\":\"refused\""),
-        )?;
+        desktop_says(&mut hosted, "\"source\":\"refused\"")?;
         let portal = portal()?;
         waits("the layout of the desktop", drawn, |drawn| {
             drawn.is_some_and(|drawn| {
@@ -392,10 +406,7 @@ mod x11 {
         waits("the layout changed", drawn, |drawn| {
             drawn.is_some_and(|drawn| layout(&drawn) == ":minimize,maximize,close")
         })?;
-        let said = hosted.call("system_ui.desktop.get", "{}");
-        if !said.contains("\"source\":\"followed\"") {
-            return Err(said.into());
-        }
+        desktop_says(&mut hosted, "\"source\":\"followed\"")?;
 
         // Under the pointer, then maximised and given back.
         hand.goes_over(
@@ -434,11 +445,7 @@ mod x11 {
         let head = [200.0 * scale, 22.0 * scale];
         let maximise = zbus::Variant::from("toggle-maximize");
         says(&portal, GNOME, DOUBLE_CLICK, maximise)?;
-        waits(
-            "the double click of the desktop",
-            || hosted.call("system_ui.desktop.get", "{}"),
-            |said| said.contains("\"double_click_used\":\"maximize\""),
-        )?;
+        desktop_says(&mut hosted, "\"double_click_used\":\"maximize\"")?;
         for wanted in [true, false] {
             hand.rests_at(&ui, window, head)?;
             hand.double_clicks()?;
@@ -526,7 +533,41 @@ mod x11 {
         }
         eprintln!("the manager of the windows has a menu: {has_menu}");
 
+        // The module off: the window has the frame of the system, by which the person closes it; on
+        // again, it has our buttons alone.
+        for (sense, framed) in [
+            (SwitchSense::Off { cascade: false }, true),
+            (SwitchSense::On, false),
+        ] {
+            let switch = Switch {
+                sense,
+                admin: true,
+                invocation: 0,
+            };
+            let board = hosted.host.board();
+            let _asked = board
+                .request(t3dd_system_ui::MODULE_NAME.0, switch)
+                .map_err(|error| error.to_string())?;
+            hosted.serves_until("the module switched", |hosted| {
+                system_ui(&hosted.world).is_none() == framed
+            });
+            waits(
+                "the frame of the system",
+                || hand.system_frame().ok().flatten(),
+                |frame| {
+                    frame
+                        .as_ref()
+                        .is_some_and(|sides| (sides.get(2) > Some(&0)) == framed)
+                },
+            )?;
+            if ui.buttons(window).drawn.is_some() {
+                return Err("the module that stopped draws no button".into());
+            }
+        }
+
         // Closed: the program is asked, once.
+        let ui = system_ui(&hosted.world).ok_or("the module runs again")?;
+        let _before = once_free(|| ui.set_row(window, Some(ROW)))?;
         hand.goes_over(&ui, window, WindowButton::Close, "over the close button")?;
         hand.button(MAIN_BUTTON, true)?;
         hand.button(MAIN_BUTTON, false)?;
@@ -539,32 +580,6 @@ mod x11 {
             "{}",
             hosted.call("system_ui.buttons.get", &args(window, ""))
         );
-
-        // The module off: the window has the frame of the system, by which the person closes it.
-        let off = Switch {
-            sense: SwitchSense::Off { cascade: false },
-            admin: true,
-            invocation: 0,
-        };
-        let board = hosted.host.board();
-        let _asked = board
-            .request(t3dd_system_ui::MODULE_NAME.0, off)
-            .map_err(|error| error.to_string())?;
-        hosted.serves_until("the module stops", |hosted| {
-            system_ui(&hosted.world).is_none()
-        });
-        waits(
-            "the frame of the system",
-            || hand.system_frame().ok().flatten(),
-            |frame| {
-                frame
-                    .as_ref()
-                    .is_some_and(|sides| sides.get(2).is_some_and(|top| *top > 0))
-            },
-        )?;
-        if ui.buttons(window).drawn.is_some() {
-            return Err("two rows of buttons: ours and the system's".into());
-        }
         Ok(())
     }
 

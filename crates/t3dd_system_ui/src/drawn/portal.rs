@@ -75,14 +75,19 @@ async fn watched(
     // Heard before the first read, so that no change is lost between the two.
     let mut services = pin!(portal.receive_owner_changed().await?);
     let mut changes = pin!(portal.receive_signal(CHANGED).await?);
-    let mut said = read_all(&portal).await;
+    let (mut said, _) = read_all(&portal).await;
     shared.desktop.say(said.clone());
     changed();
     while let Some(heard) = heard(services.as_mut(), changes.as_mut()).await {
         let before = said.clone();
         // A portal that came after its first silence, or another one: what it says is read whole.
-        if matches!(heard, Heard::Service) || matches!(said.source, DesktopSource::Refused(_)) {
-            said = read_all(&portal).await;
+        let silent = matches!(said.source, DesktopSource::Refused(_));
+        if silent || matches!(heard, Heard::Service) {
+            let (read, whole) = read_all(&portal).await;
+            // One that comes back and cannot answer yet changes nothing of what was said.
+            if silent || whole {
+                said = read;
+            }
         }
         if let Heard::Change(message) = heard
             && let Ok((group, name, value)) = message
@@ -131,8 +136,8 @@ async fn heard(
     .await
 }
 
-/// Every choice followed, as the desktop says it now.
-async fn read_all(portal: &Proxy<'_>) -> DesktopChoices {
+/// Every choice followed, as the desktop says it now, and whether each key had its answer.
+async fn read_all(portal: &Proxy<'_>) -> (DesktopChoices, bool) {
     let mut said = DesktopChoices::default();
     let mut refusal = None;
     let mut answered = false;
@@ -149,11 +154,12 @@ async fn read_all(portal: &Proxy<'_>) -> DesktopChoices {
             }
         }
     }
+    let whole = refusal.is_none();
     said.source = match refusal {
         Some(why) if !answered => DesktopSource::Refused(why),
         _ => DesktopSource::Followed,
     };
-    said
+    (said, whole)
 }
 
 /// The value of `key`; none when the desktop does not say it.

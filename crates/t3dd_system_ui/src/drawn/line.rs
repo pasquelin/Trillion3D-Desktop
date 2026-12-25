@@ -12,8 +12,8 @@ use t3dd_base::{NanoDuration, Nanos};
 use t3dd_math::PAIR_PARTS;
 use t3dd_platform::{
     CursorIcon, DrawnButtonSize, EdgeBand, HeaderLine, HeaderMoment, HeaderPress, HeaderWindow,
-    HeaderWindows, PlatformEvent, WindowButton, WindowEdge, WindowError, WindowId, WindowPart,
-    edge_at, placed_buttons,
+    HeaderWindows, WindowButton, WindowEdge, WindowError, WindowId, WindowPart, edge_at,
+    placed_buttons,
 };
 
 use crate::settings::{HeaderDoubleClick, HeaderSecondClick, Values};
@@ -46,8 +46,8 @@ struct Served {
     full_screen: bool,
     /// The size of the window as last told, in pixels.
     size_px: Option<[u32; PAIR_PARTS]>,
-    /// The place of the window on the screen as last told, in pixels; a system may never tell it.
-    place_px: Option<[i32; PAIR_PARTS]>,
+    /// The place of the window on the screen as last told, in pixels.
+    place_px: [i32; PAIR_PARTS],
     /// The last press on a part that drags, while a second may follow.
     first_press: Option<FirstPress>,
     said: Option<SystemButtonsState>,
@@ -59,7 +59,7 @@ struct FirstPress {
     /// In points of the window.
     place_pt: [f64; PAIR_PARTS],
     /// Where the window was: it follows the pointer from there on.
-    window_px: Option<[i32; PAIR_PARTS]>,
+    window_px: [i32; PAIR_PARTS],
 }
 
 impl Served {
@@ -159,18 +159,13 @@ impl Served {
         };
         let within = NanoDuration::from_millis(u64::from(values.header.double_click_ms));
         let near = |[x, y]: [f64; PAIR_PARTS]| x.hypot(y) <= values.header.double_click_distance_pt;
-        let window_px = self.place_px;
+        let window_px = self.place_px.map(f64::from);
         let second = self.first_press.take().is_some_and(|first| {
             // Thrown aside between the two, the window kept the pointer at the same place of itself.
-            let stayed = match (first.window_px, window_px) {
-                (Some(then), Some(now)) => {
-                    let moved = [now[0] - then[0], now[1] - then[1]];
-                    near(points(moved.map(f64::from), scale))
-                }
-                (then, now) => then == now,
-            };
+            let then = first.window_px.map(f64::from);
+            let moved = [window_px[0] - then[0], window_px[1] - then[1]];
             let there = first.place_pt;
-            stayed
+            near(points(moved, scale))
                 && now.0.saturating_sub(first.at.0) <= within.0
                 && near([at[0] - there[0], at[1] - there[1]])
         });
@@ -178,7 +173,7 @@ impl Served {
             self.first_press = Some(FirstPress {
                 at: now,
                 place_pt: at,
-                window_px,
+                window_px: self.place_px,
             });
         }
         second
@@ -261,11 +256,9 @@ impl HeaderLine for DrawnLine {
         true
     }
 
-    fn event(&mut self, id: Option<WindowId>, event: &PlatformEvent<'_>) {
-        if let PlatformEvent::Moved { position_px, .. } = event
-            && let Some(one) = self.windows.iter_mut().find(|one| Some(one.id) == id)
-        {
-            one.place_px = Some(*position_px);
+    fn placed(&mut self, id: WindowId, position_px: [i32; PAIR_PARTS]) {
+        if let Some(one) = self.windows.iter_mut().find(|one| one.id == id) {
+            one.place_px = position_px;
         }
     }
 
@@ -291,7 +284,7 @@ impl HeaderLine for DrawnLine {
                     maximized: false,
                     full_screen: false,
                     size_px: None,
-                    place_px: None,
+                    place_px: [0; PAIR_PARTS],
                     first_press: None,
                     said: None,
                 });

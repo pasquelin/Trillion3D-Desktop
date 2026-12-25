@@ -145,10 +145,12 @@ Résultat du 2026-12-25 : l'essai passe avec les deux gestionnaires. Il voit, su
 - la fenêtre déplacée de 60 pixels par son en-tête, et agrandie de 60 pixels par son coin ;
 - la fenêtre placée par le programme sous un pointeur immobile, puis déplacée par un appui ;
 - le menu ouvert par `xfwm4` ; le refus `window.menu_unavailable` compté sous `openbox` ;
-- la demande de fermeture par le bouton ;
-- le cadre du système rendu quand le module s'éteint.
+- le cadre du système rendu quand le module s'éteint, puis retiré quand il se rallume ;
+- la demande de fermeture par le bouton.
 
-Un fait reste sans explication. Une seule fois, sous `openbox`, un appui fait avant la fin du retour de taille a redimensionné la fenêtre au lieu de la déplacer. Huit lancements suivants, sans attente, ne l'ont pas refait. L'essai attend maintenant que le module suive de nouveau le pointeur.
+Un fait vu une fois est expliqué. Sous `openbox`, un appui fait juste après le retour de taille a redimensionné la fenêtre par son coin haut gauche, au lieu de la déplacer. Le serveur avait déjà rendu la taille. Le module agissait encore sur l'ancienne, avec l'ancienne place du pointeur. La précision 14 corrige cette cause : le module redemande la place du pointeur à l'appui.
+
+Un autre défaut se voit seulement avec un vrai gestionnaire. `openbox` prend le pointeur et le focus dès le premier appui d'un double-clic. Le module oubliait alors cet appui, et le double-clic n'agrandissait jamais la fenêtre.
 
 ### Sources (Linux ; lues le 2026-12-25)
 
