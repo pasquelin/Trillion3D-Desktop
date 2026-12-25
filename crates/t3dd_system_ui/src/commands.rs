@@ -504,8 +504,9 @@ mod set {
         })?
     }
 
-    /// The buttons of a window moved, or the band above its header changed; where the interface draws
-    /// them, the one under the pointer, the one pressed or the focus too.
+    /// The buttons of a window moved, or the band above its header changed.
+    ///
+    /// Where the interface draws them, the one under the pointer, the one pressed or the focus too.
     ///
     /// Its words: the slot and the generation of the window; `system_ui.buttons.get` says the rest.
     /// The signs shown under the pointer make no event.

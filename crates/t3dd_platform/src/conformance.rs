@@ -169,8 +169,9 @@ pub struct ReferenceNatives {
     places: Vec<Place>,
     /// The display the system gives every window, whatever its place, when set.
     pub gives_display: Option<DisplayKey>,
-    /// Whether the system has a menu of a window, and opens it as the button comes up.
+    /// Whether the system has a menu of a window.
     pub has_menu: bool,
+    /// Whether it opens that menu as the button comes up.
     pub menu_on_release: bool,
 }
 

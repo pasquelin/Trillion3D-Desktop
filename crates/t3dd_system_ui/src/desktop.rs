@@ -208,9 +208,9 @@ impl DesktopChoices {
             DesktopKey::Placement => {
                 self.placement = match value {
                     Some(DesktopValue::Ends(left, right)) => {
-                        let names =
-                            |end: &[String]| end.iter().map(String::as_str).collect::<Vec<_>>();
-                        Some(ButtonLayout::of_names(&names(left), &names(right)))
+                        let [left, right] = [left, right]
+                            .map(|end| end.iter().map(String::as_str).collect::<Vec<_>>());
+                        Some(ButtonLayout::of_names(&left, &right))
                     }
                     _ => None,
                 };

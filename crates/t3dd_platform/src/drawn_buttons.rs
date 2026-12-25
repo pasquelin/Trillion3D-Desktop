@@ -145,7 +145,7 @@ impl ButtonLayout {
     /// cut by commas (`close:minimize,maximize`). Without a colon, all are on the left.
     pub fn of_text(text: &str) -> Self {
         let (left, right) = text.split_once(':').unwrap_or((text, ""));
-        let names = |side: &'_ str| -> [Option<WindowButton>; WINDOW_BUTTONS] {
+        let names = |side: &str| -> [Option<WindowButton>; WINDOW_BUTTONS] {
             let mut named = [None; WINDOW_BUTTONS];
             let found = side
                 .split(',')
