@@ -149,7 +149,8 @@ mod apple {
         until("AppKit shows the bubble", || bubble() == Ok(true))?;
         eprintln!("{}", hosted.call("system_ui.tooltip.list", "{}"));
 
-        // Its part becomes the first pixel, the pointer in the middle: AppKit lets the bubble go, and its text.
+        // Its part becomes the first pixel, the pointer in the middle: AppKit lets the bubble go, and its
+        // text. Fault seen failing: the text left on the view.
         let corner = ",\"rect_px\":[0.0,0.0,1.0,1.0],\"text\":\"Save the level\"";
         eprintln!(
             "{}",
