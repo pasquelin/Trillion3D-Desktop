@@ -168,8 +168,9 @@ mod real_window {
             ui.alert(alert) == Some(AlertState::Open)
         })?;
         let request = asked(&ui, window, FileDialogKind::Open)?;
-        // A window opened after the box was asked: the loop came to the box, and left it to its turn.
-        let other = hosted.window(WindowHeader::System);
+        // Two windows opened one after the other since the box was asked: the loop came to the box in
+        // between, and left it to its turn.
+        let others = [(); 2].map(|()| hosted.window(WindowHeader::System));
         if ui.file_dialog(request) != Some(FileDialogState::Asked) {
             return Err("the box did not wait for the alert".to_owned());
         }
@@ -178,12 +179,11 @@ mod real_window {
         until("the box shows after the alert", || {
             ui.file_dialog(request) == Some(FileDialogState::Open)
         })?;
-        client
-            .request_destroy(other)
-            .map_err(|error| format!("{error:?}"))?;
-        client
-            .request_destroy(window)
-            .map_err(|error| format!("{error:?}"))?;
+        for closing in others.into_iter().chain([window]) {
+            client
+                .request_destroy(closing)
+                .map_err(|error| format!("{error:?}"))?;
+        }
         cancelled(&ui, request, AnswerOrigin::System)?;
         until("the window closes", || client.window(window).is_err())?;
         eprintln!("{}", hosted.call("system_ui.status", "{}"));
@@ -307,7 +307,12 @@ mod windows {
     ) -> Result<(), String> {
         let folder = std::env::temp_dir().join(format!("t3dd_boxes_{}", std::process::id()));
         std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-        let led = in_folder(hosted, ui, window, &folder);
+        let works_in = std::env::current_dir().ok();
+        let led = in_folder(hosted, ui, window, &folder).and_then(|()| {
+            (std::env::current_dir().ok() == works_in)
+                .then_some(())
+                .ok_or_else(|| "a box changed the folder the program works in".to_owned())
+        });
         let cleaned = std::fs::remove_dir_all(&folder).map_err(|error| error.to_string());
         led.and(cleaned)
     }

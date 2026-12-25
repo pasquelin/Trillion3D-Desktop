@@ -18,9 +18,9 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
-    FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_OVERWRITEPROMPT,
-    FOS_PICKFOLDERS, FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IShellItem,
-    SHCreateItemFromParsingName, SIGDN_FILESYSPATH,
+    FOS_ALLOWMULTISELECT, FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_PICKFOLDERS, FileOpenDialog,
+    FileSaveDialog, IFileDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName,
+    SIGDN_FILESYSPATH,
 };
 use windows::core::{HRESULT, HSTRING, Interface, PCWSTR, Result};
 
@@ -116,7 +116,7 @@ fn made(asked: &FileBox) -> Result<IFileDialog> {
     let (class, mut more) = match asked.kind {
         FileBoxKind::Open => (&FileOpenDialog, FOS_FORCEFILESYSTEM),
         FileBoxKind::OpenMany => (&FileOpenDialog, FOS_FORCEFILESYSTEM | FOS_ALLOWMULTISELECT),
-        FileBoxKind::Save => (&FileSaveDialog, FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT),
+        FileBoxKind::Save => (&FileSaveDialog, FOS_FORCEFILESYSTEM),
         FileBoxKind::Folder => (&FileOpenDialog, FOS_FORCEFILESYSTEM | FOS_PICKFOLDERS),
     };
     more |= FOS_NOCHANGEDIR;
