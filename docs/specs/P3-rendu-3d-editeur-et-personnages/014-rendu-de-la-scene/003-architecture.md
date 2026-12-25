@@ -780,7 +780,8 @@ chemin. Une mémoire de la carte écrite directement par le processeur existe qu
 25. **Un chargement lourd attend l'anneau d'envoi, il n'arrête pas la sortie** (2026-12-25, #381). Les premiers
     placements des objets neufs partent entiers, ou l'image se perd (`gpu.upload_full`). Tant que l'anneau peut
     grandir, cette perte n'accuse pas la forme (spec `012-graphe-de-rendu`, partie 002) : l'image d'avant reste à
-    l'écran, le lot reste, et une image suivante l'emporte. Accusée, la forme neuve serait retirée, et la forme
-    d'avant, plus ancienne que la scène, le serait ensuite par `render.scene_replaced` (précision 24).
+    l'écran, le lot reste, et une image suivante l'emporte. Accusée, la forme neuve serait retirée. Sur une
+    carte qui a sa propre mémoire, la forme d'avant le serait ensuite par `render.scene_replaced` : son tampon
+    est trop court pour le lot (précision 24).
     Si le budget ou la carte retient l'anneau, la sortie échoue en le disant, et le journal dit quoi régler.
     Essai `a_heavy_load_gives_no_form_up_while_the_ring_grows`.

@@ -452,12 +452,21 @@ fn a_long_compilation_after_two_growths_gives_no_form_up() {
 
 /// A heavy load: more objects arrive at once than a region of the upload ring holds of their first
 /// placements, and the ring is slow to grow, a load in the background holding its buffer. The images
-/// lost meanwhile count against no form, the passes that know the new arrays stay, and the world is
-/// drawn whole once the ring grew. Fault to see failing: `gpu.upload_full` blamed, the form on trial
-/// given up, then the one before for arrays newer than it, `render.scene_replaced` (#381).
+/// lost meanwhile count against no form, the passes that know the new room stay, and the world is
+/// drawn whole once the ring grew. Fault seen failing: `gpu.upload_full` blamed, the form on trial
+/// given up; then, on a card with its own memory, the one before too, its buffer of records too short
+/// for the lot, by `render.scene_replaced`, and nothing left to draw (#381).
 #[test]
 fn a_heavy_load_gives_no_form_up_while_the_ring_grows() {
-    within_limit(|| {
+    for unified in [true, false] {
+        heavy_load(unified);
+    }
+}
+
+/// The heavy load above, the records of a step read in the ring itself when the memory is `unified`,
+/// else through a buffer of the room the form declared.
+fn heavy_load(unified: bool) {
+    within_limit(move || {
         const REGION: u64 = 1 << 20;
         const OBJECTS: u32 = 140_000;
         // The images looked at: enough for the arrays to grow, then for more losses than a form may
@@ -465,6 +474,7 @@ fn a_heavy_load_gives_no_form_up_while_the_ring_grows() {
         const IMAGES: u32 = LOST_IMAGES * 4;
         let mut rig = Rig::reference(Rules {
             scene: RenderSceneSettings::default(),
+            unified: Some(unified),
             upload_region_bytes: Some(REGION),
             ..Rules::default()
         });
