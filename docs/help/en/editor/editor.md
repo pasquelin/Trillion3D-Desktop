@@ -300,7 +300,9 @@ front, the readout, the window of settings and its page.
 from a terminal is played at the boundary of the next image of the window, as a key is: the window
 wakes for it, and draws nothing more when nothing changes. The status bar says whether that entry
 point serves: « AI: bridge on » while a terminal or an agent can reach the editor, « AI: bridge
-off » otherwise (no host, the host still starting, its entry point switched off or stopped).
+off » otherwise (no host, the host still starting, its entry point switched off or stopped). Once
+you accepted an agent for the session, it says « AI: session approved ✕ »: click it to take that
+approval back, and the agent asks again for each change.
 
 Not yet: the events of the editor (a choice, the scene, the layout, the document changed), the list
 of the windows, the layout read and applied, the history listed, a capture of another window than the

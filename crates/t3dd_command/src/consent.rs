@@ -32,9 +32,10 @@ const COVERED: [Effect; 3] = [Effect::Control, Effect::Edit, Effect::Persist];
 /// project opened, an input injected as if a person gave it); what loses something for good
 /// (another scene saved over, the steps of undo, which another scene opened or the editor closed
 /// loses after a saving, the value of a relation, an entity destroyed, a track closed); the replay
-/// of a script and the files of settings read again, whose lines are not read here.
-const COVERED_COMMANDS: [&str; 153] = [
-    "backup.restore",
+/// of a script, and what applies, writes or puts back a file of settings, whose lines are not read
+/// here; the facts of the machine simulated or given back, which bound the steps of undo kept; what
+/// nothing undoes (a counter emptied, a collection made).
+const COVERED_COMMANDS: [&str; 141] = [
     "command.provider.disable",
     "command.run_batch",
     "component.disable",
@@ -57,7 +58,6 @@ const COVERED_COMMANDS: [&str; 153] = [
     "editor.camera_speed.set",
     "editor.camera_target.set",
     "editor.camera_target.set_chosen",
-    "editor.collection.create",
     "editor.colour.set",
     "editor.colour_shown.set",
     "editor.debug.set",
@@ -146,17 +146,8 @@ const COVERED_COMMANDS: [&str; 153] = [
     "session.export_script",
     "setting.clear",
     "setting.export",
-    "setting.fact.clear",
-    "setting.fact.simulate",
-    "setting.file.merge",
-    "setting.file.migrate",
     "setting.import",
     "setting.platform.clear",
-    "setting.platform.create",
-    "setting.platform.match.clear",
-    "setting.platform.match.set",
-    "setting.platform.order.set",
-    "setting.platform.remove",
     "setting.platform.set",
     "setting.profile.clear",
     "setting.profile.create",
@@ -179,7 +170,6 @@ const COVERED_COMMANDS: [&str; 153] = [
     "system.disable",
     "system.enable",
     "system_ui.buttons.set",
-    "task.counter.clear",
     "task.topology.reread",
     "window.create",
     "window.display.reread",
@@ -556,7 +546,33 @@ mod tests {
         let given = serde_json::json!({"path": null, "values": []});
         assert!(!poses_a_file("setting.import", &given));
         assert!(!poses_a_file("setting.export", &file));
-        assert!(!COVERED_COMMANDS.contains(&"setting.file.reload"));
+    }
+
+    /// What would lose steps of undo by a way the arguments do not show, or what nothing undoes, is
+    /// asked each time. Fault this test is made to see: one of them written in the list again.
+    #[test]
+    fn what_the_arguments_do_not_show_is_never_covered() {
+        let asked = [
+            // A fact lowered (the memory allowed) lowers the bytes of undo kept, derived from it.
+            "setting.fact.clear",
+            "setting.fact.simulate",
+            // A file of settings nobody reads here is applied, written or put back.
+            "backup.restore",
+            "setting.file.merge",
+            "setting.file.migrate",
+            "setting.file.reload",
+            "setting.platform.create",
+            "setting.platform.match.clear",
+            "setting.platform.match.set",
+            "setting.platform.order.set",
+            "setting.platform.remove",
+            // Neither undone, kept nor made again.
+            "editor.collection.create",
+            "task.counter.clear",
+        ];
+        for name in asked {
+            assert!(COVERED_COMMANDS.binary_search(&name).is_err(), "{name}");
+        }
     }
 
     /// The places and the settings that bound what can be undone are read first, wherever they are.

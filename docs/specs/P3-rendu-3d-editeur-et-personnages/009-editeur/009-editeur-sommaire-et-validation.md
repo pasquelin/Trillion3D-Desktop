@@ -268,7 +268,8 @@ pub fn run_headless(options: EditorOptions) -> std::process::ExitCode; // pas 4 
   par une file bornée ; aucun verrou. Le fil principal dessine aussi : il n'attend que les bandes déjà
   commencées. Sans hôte, ou si l'ordonnanceur s'arrête, des fils de l'éditeur (`view-band-N`) aident à la
   place ; ils dorment entre deux images.
-- **Un fil fait un monde** (la nuée) hors des images ; la boucle le prend à son tour.
+- **Une tâche de l'ordonnanceur de l'hôte fait un monde** (la nuée) hors des images ; la boucle le prend à
+  son tour. Sans hôte, ou si la tâche est refusée, un fil nommé fait ce travail.
 - **Le fil du journal des événements** (`--events-log`) écrit et vide chaque ligne : la boucle n'attend
   jamais le disque.
 - **Le fil de la sortie d'erreur** (`errors-out`, `errors_out.rs`) écrit chaque ligne dite par l'éditeur
@@ -280,7 +281,8 @@ pub fn run_headless(options: EditorOptions) -> std::process::ExitCode; // pas 4 
   `READER_THREAD`) lit le disque hors de la boucle, un seul à la fois.
 - **Un fil par lancement d'une image d'essai** (`t3dd-test-image`, `child.rs`) fait le dossier du lancement, lance le programme `p2-image-d-essai`, attend sa fin par la fin de sa sortie standard, le récolte, puis lit, décode et met à l'échelle son image : la boucle ne lance jamais un processus et n'attend jamais un enfant. **Il reste un fil dédié au pas 8**, jamais une tâche de l'ordonnanceur : il passe sa vie dans l'attente d'un processus du système (une lecture bloquante jusqu'à la fin de l'enfant, puis `wait`), qu'une tâche ne doit jamais faire (elle prendrait un ouvrier de l'ordonnanceur pour toute la vie du programme) ; c'est la même raison que le fil du journal. Le décodage, lui, pourra passer en tâche au pas 8, une fois l'image lue.
 - **Un fil prépare l'ouverture** (`opening`, `opening.rs`). Il lit les polices, prépare le texte à la densité de la fenêtre et fait la couche et l'image composée à sa taille, pendant que la fenêtre, l'appareil, la surface et la session s'ouvrent. Il est joint avant la première image et ne vit que pendant l'ouverture. Ce fil dédié, court, reste un fil : l'ordonnanceur n'existe pas encore à ce moment.
-- **Un fil lâche l'ancien monde** de la nuée (`world-ender`, `app.rs`) hors des images, pour que sa
+- **Une tâche de l'ordonnanceur lâche l'ancien monde** de la nuée hors des images (sans hôte, ou si la tâche
+  est refusée, le fil nommé `world-ender`), pour que sa
   libération ne tombe jamais dans une image.
 - **Le fil de l'hôte du moteur** (dès L1 d'`editeur-reglages.md`, §3.2 de ce design-là) : l'éditeur
   porte l'hôte du moteur, dont la boucle de service tourne sur le fil qui l'appelle

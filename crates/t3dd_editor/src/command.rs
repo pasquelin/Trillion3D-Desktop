@@ -2403,7 +2403,19 @@ pub mod commands {
         result: &mut ImageAnswer,
         ctx: &mut JobCtx<'_>,
     ) -> Result<JobStep, CommandError> {
-        let shape = crate::display::capture_shape().ok_or_else(|| {
+        let (area, side_most) = captured(crate::display::capture_shape(), args.what)?;
+        *result = t3dd_gpu::last_image(ctx, area, side_most)?;
+        Ok(JobStep::Done)
+    }
+
+    /// Where a capture of `what` reads the last image of the window, `None` for the whole of it, and
+    /// its longest side. Refused while `shape` says that the window shows nothing, or that another
+    /// document is in front of the scene the call asks.
+    pub(crate) fn captured(
+        shape: Option<crate::display::CaptureShape>,
+        what: CaptureWhat,
+    ) -> Result<(Option<crate::display::CaptureArea>, u32), CommandError> {
+        let shape = shape.ok_or_else(|| {
             refuse(
                 &t3dd_command::codes::UNAVAILABLE,
                 t3dd_base::message!(
@@ -2411,7 +2423,7 @@ pub mod commands {
                 ),
             )
         })?;
-        let area = match args.what {
+        let area = match what {
             CaptureWhat::View => Some(shape.view.ok_or_else(|| {
                 refuse(
                     &t3dd_command::codes::UNAVAILABLE,
@@ -2420,8 +2432,7 @@ pub mod commands {
             })?),
             CaptureWhat::Window => None,
         };
-        *result = t3dd_gpu::last_image(ctx, area, shape.side_most)?;
-        Ok(JobStep::Done)
+        Ok((area, shape.side_most))
     }
 
     fn capture_prepare(
