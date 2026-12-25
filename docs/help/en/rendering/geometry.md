@@ -8,7 +8,7 @@ the same way, with the same format.
 
 The crate is a library, not a module: it has no command, no setting and no state of its own. Its
 caller gives it its parameters, read from the caller's settings. From a terminal, by MCP or by
-UTCP, you will reach it through the renderer (see "Not wired yet").
+UTCP, you reach it through the renderer (see "By command").
 
 ## Building a mesh from Rust
 
