@@ -505,7 +505,7 @@ impl RunningModule for Running {
             next.popup = popup.clone();
         }
         self.shared.values.store(Arc::new(next));
-        self.popups.note_changed();
+        self.popups.note_short();
         self.client.wake_loop();
     }
 

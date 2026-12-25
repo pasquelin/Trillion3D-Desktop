@@ -895,6 +895,29 @@ mod tests {
         assert!(lending.change(main, &WindowChange::Focus).is_ok());
     }
 
+    /// A window a module asks for itself over the main one, as those of `system_ui.popup.*`, is refused
+    /// at each try, and the system is asked nothing. Fault posed: any window asked is made by the system.
+    #[test]
+    fn a_window_the_editor_did_not_open_is_refused() {
+        let log = NativeLog::default();
+        let mut natives = ReferenceNatives::new(log.clone(), vec![one_display()]);
+        let desk = Desk::default();
+        let made = LoopTurn::lending(&desk, &mut natives).create(&spec("main", None), None);
+        let window = made.unwrap_or_else(|why| panic!("{why}"));
+        let main = window.id();
+        let mut windows = LentWindows {
+            main: Some(main),
+            main_lent: true,
+            ..LentWindows::default()
+        };
+        let before = log.ops().len();
+        for role in [ChildRole::Menu, ChildRole::Tooltip] {
+            let mut lending = windows.lending(&desk, &mut natives);
+            assert!(lending.create(&spec("", Some(role)), Some(main)).is_err());
+        }
+        assert_eq!(log.ops().len(), before);
+    }
+
     /// What the editor told the module, changed again before its loop served it, is its own: never refused
     /// nor asked of the system. A window closed whose identity the system gave to another takes nothing
     /// for it. Faults to see failing: a title the editor gave said refused to every program; the settings
