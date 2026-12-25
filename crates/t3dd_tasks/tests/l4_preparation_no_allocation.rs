@@ -12,6 +12,7 @@ mod l4_common;
 mod poll;
 
 use core::sync::atomic::{AtomicU64, Ordering};
+use std::process::ExitCode;
 
 use l4_common::{one_level, until, within};
 use t3dd_alloc::MemoryPressure;
@@ -23,7 +24,20 @@ use t3dd_tasks::{
     TaskError, WindowKind,
 };
 
+/// The `main` of the programs whose windows count every allocation, shared by them, included by
+/// path: the standard harness allocates on its own thread while a test runs.
+#[path = "../../t3dd_base/tests/common/window_tests.rs"]
+mod window_tests;
+
 t3dd_alloc::install_counting_allocator!();
+
+/// Runs the test of the program on the main thread, as the arguments choose it.
+fn main() -> ExitCode {
+    window_tests::run_window_tests(&[(
+        "preparation_window_allocates_nothing_per_step",
+        preparation_window_allocates_nothing_per_step,
+    )])
+}
 
 /// The steps run.
 static STEPS: AtomicU64 = AtomicU64::new(0);
@@ -61,7 +75,6 @@ const IMAGE_PERIOD: NanoDuration = NanoDuration(16_000_000);
 /// « helpers off » (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`, round 5 point 13).
 const LATE_WORK: NanoDuration = NanoDuration(40_000_000);
 
-#[test]
 fn preparation_window_allocates_nothing_per_step() {
     within(|| {
         // In play, the guard of the image judging: the reports of the conductor are counted too,

@@ -22,6 +22,7 @@ mod poll;
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
+use std::process::ExitCode;
 
 use l4_common::{one_level, until, within};
 use t3dd_alloc::counting::AllocationWindow;
@@ -35,7 +36,17 @@ use t3dd_tasks::{
 use t3dd_topology::test_support::energy_state;
 use t3dd_topology::{ThermalLevel, ThreadClass};
 
+/// The `main` of the programs whose windows count every allocation, shared by them, included by
+/// path: the standard harness allocates on its own thread while a test runs.
+#[path = "../../t3dd_base/tests/common/window_tests.rs"]
+mod window_tests;
+
 t3dd_alloc::install_counting_allocator!();
+
+/// Runs the test of the program on the main thread, as the arguments choose it.
+fn main() -> ExitCode {
+    window_tests::run_window_tests(&[("job_steps_allocate_nothing", job_steps_allocate_nothing)])
+}
 
 /// The steps run, the elements of the lane run, the timers fired, the departures of the timer
 /// of the first phase.
@@ -178,7 +189,6 @@ fn stopped(scheduler: Scheduler) {
     );
 }
 
-#[test]
 fn job_steps_allocate_nothing() {
     let (ticks, timers_only, steps, waited) =
         within(|| Ok::<_, TaskError>((timers_only()?, steps_and_lanes()?, waited_steps()?)))

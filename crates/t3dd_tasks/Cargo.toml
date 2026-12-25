@@ -95,8 +95,8 @@ loom = { workspace = true }
 # documentation included, with its form kept from before
 # (`t3dd_command::test_support::written_as_kept`).
 t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
-# The harness of the programs of allocation without the standard one (`l3_no_allocation`,
-# `switch_no_allocation`): the runner written once in `t3dd_base` (`tests/common/`) reads their
+# The harness of the programs of allocation without the standard one (the `[[test]]`
+# entries without it below): the runner written once in `t3dd_base` (`tests/common/`) reads their
 # arguments with
 # it and runs their tests one after the other on the main thread (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
 libtest-mimic = { workspace = true }
@@ -119,4 +119,39 @@ harness = false
 [[test]]
 name = "switch_no_allocation"
 path = "tests/switch_no_allocation.rs"
+harness = false
+
+[[test]]
+name = "born_into_a_stop_no_allocation"
+path = "tests/born_into_a_stop_no_allocation.rs"
+harness = false
+
+[[test]]
+name = "l2_calling_thread_no_allocation"
+path = "tests/l2_calling_thread_no_allocation.rs"
+harness = false
+
+[[test]]
+name = "l2_no_allocation"
+path = "tests/l2_no_allocation.rs"
+harness = false
+
+[[test]]
+name = "l4_no_allocation"
+path = "tests/l4_no_allocation.rs"
+harness = false
+
+[[test]]
+name = "l4_preparation_no_allocation"
+path = "tests/l4_preparation_no_allocation.rs"
+harness = false
+
+[[test]]
+name = "perf_hint_no_allocation"
+path = "tests/perf_hint_no_allocation.rs"
+harness = false
+
+[[test]]
+name = "priming_no_allocation"
+path = "tests/priming_no_allocation.rs"
 harness = false

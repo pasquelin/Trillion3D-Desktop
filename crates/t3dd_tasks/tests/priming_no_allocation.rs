@@ -12,6 +12,7 @@ mod poll;
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU64, Ordering};
+use std::process::ExitCode;
 
 use l4_common::{one_level, until, within};
 use t3dd_alloc::counting::AllocationWindow;
@@ -21,7 +22,20 @@ use t3dd_tasks::{
     TaskError, TaskKind, TaskPayload,
 };
 
+/// The `main` of the programs whose windows count every allocation, shared by them, included by
+/// path: the standard harness allocates on its own thread while a test runs.
+#[path = "../../t3dd_base/tests/common/window_tests.rs"]
+mod window_tests;
+
 t3dd_alloc::install_counting_allocator!();
+
+/// Runs the test of the program on the main thread, as the arguments choose it.
+fn main() -> ExitCode {
+    window_tests::run_window_tests(&[(
+        "an_ordinary_task_allocates_nothing_after_priming",
+        an_ordinary_task_allocates_nothing_after_priming,
+    )])
+}
 
 thread_local! {
     /// What a module keeps per thread, made at its first use: one allocation per thread.
@@ -141,7 +155,6 @@ fn warm() -> Result<Scheduler, TaskError> {
     Ok(scheduler)
 }
 
-#[test]
 fn an_ordinary_task_allocates_nothing_after_priming() {
     let (primed, enlisting, witness, once) = within(|| {
         let scheduler = warm()?;
