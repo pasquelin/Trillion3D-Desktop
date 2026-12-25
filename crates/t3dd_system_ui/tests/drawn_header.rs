@@ -25,7 +25,7 @@ const NAME: &str = "drawn_header";
 
 #[cfg(all(debug_assertions, target_os = "linux"))]
 mod x11 {
-    use core::sync::atomic::Ordering;
+    use core::sync::atomic::{AtomicBool, Ordering};
     use std::error::Error;
 
     use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
@@ -99,7 +99,11 @@ mod x11 {
     }
 
     /// The portal of the settings, played.
-    struct Portal;
+    #[derive(Default)]
+    struct Portal {
+        /// Whether it was asked dark or light.
+        asked: AtomicBool,
+    }
 
     #[zbus::interface(name = "org.freedesktop.portal.Settings")]
     impl Portal {
@@ -107,6 +111,10 @@ mod x11 {
             let value = match (group, key) {
                 (SHARED, PLACEMENT) => {
                     zbus::Variant::from(ends(&["close"], &["minimize", "maximize"]))
+                }
+                // Busy as it comes: this key alone has no answer the first time.
+                (SHARED, "color-scheme") if !self.asked.swap(true, Ordering::Relaxed) => {
+                    return Err(zbus::fdo::Error::Failed("busy".to_owned()));
                 }
                 (SHARED, "color-scheme") => zbus::Variant::from(1_u32),
                 (GNOME, DOUBLE_CLICK) => zbus::Variant::from("minimize"),
@@ -122,7 +130,7 @@ mod x11 {
     fn portal() -> Done<zbus::Connection> {
         let made = zbus::connection::Builder::session()
             .name(SERVICE)
-            .serve_at(OBJECT, Portal)
+            .serve_at(OBJECT, Portal::default())
             .build();
         Ok(zbus::block_on(made)?)
     }
@@ -396,18 +404,21 @@ mod x11 {
         let hand = Hand::new()?;
         let drawn = || ui.buttons(window).drawn;
 
-        // The desktop, whose portal comes after the program, then a change of it.
+        // The desktop, whose portal comes after the program, then a change of it: the key left
+        // without its answer is asked again.
         says_at_last(&mut hosted, DESKTOP, "\"source\":\"refused\"")?;
         let portal = portal()?;
         waits("the layout of the desktop", drawn, |drawn| {
             drawn.is_some_and(|drawn| {
-                layout(&drawn) == "close:minimize,maximize" && drawn.dark == Some(true)
+                layout(&drawn) == "close:minimize,maximize" && drawn.dark.is_none()
             })
         })?;
         let placed = ends(&[], &["minimize", "maximize", "close"]);
         says(&portal, SHARED, PLACEMENT, zbus::Variant::from(placed))?;
         waits("the layout changed", drawn, |drawn| {
-            drawn.is_some_and(|drawn| layout(&drawn) == ":minimize,maximize,close")
+            drawn.is_some_and(|drawn| {
+                layout(&drawn) == ":minimize,maximize,close" && drawn.dark == Some(true)
+            })
         })?;
         says_at_last(&mut hosted, DESKTOP, "\"source\":\"followed\"")?;
 
