@@ -35,7 +35,9 @@ use crate::navigation_profile::{self, NavigationProfile, Scheme};
 use crate::panels::write_colour;
 use crate::sample_data::{self, Choice, Initial, Kind, PageId, RENDER_GROUPS, Samples, Value};
 use crate::session::Session;
-use crate::settings::{BoostKey, SettingsWindowSettings, TooltipSettings, WindowTarget};
+use crate::settings::{
+    BoostKey, SettingsWindowSettings, TooltipHost, TooltipSettings, WindowTarget,
+};
 use crate::settings_origin::{
     self, Effect, StateAct, StateNote, level_mark, level_words, source_words,
 };
@@ -104,11 +106,15 @@ const TEXT_MEMORY: &str = "text_memory";
 /// Fixed (structure): the choices of a setting the engine does not have yet, each written with
 /// its reason on the line (the capability blocked and said, DEC-142) and listed by
 /// `editor.unbuilt.list`: the setting, the choice, the words that say it.
-pub(crate) const BLOCKED_CHOICES: [(&str, &str, Label); 1] = [(
-    TooltipSettings::HOST_NAME,
-    "system",
-    Label::SystemBubblesNotYet,
-)];
+pub(crate) const BLOCKED_CHOICES: &[(&str, &str, Label)] = if TooltipHost::SYSTEM_READY {
+    &[]
+} else {
+    &[(
+        TooltipSettings::HOST_NAME,
+        "system",
+        Label::SystemBubblesNotYet,
+    )]
+};
 
 /// Fixed (structure): the lines of example greyed though their setting is read, with the reason
 /// the line says: a setting with nothing to act on yet (REG-14, never without effect in silence).
@@ -7951,10 +7957,12 @@ mod tests {
         );
     }
 
-    /// The bubbles of the system, which the engine has not yet, are said on the choice of
+    /// Where the engine does not ask the bubbles of the system, it is said on the choice of
     /// `editor.tooltip.host`, and listed with the reduced motion by `editor.unbuilt.list` (M5).
+    /// Fault seen failing: said on macOS, which has them.
     #[test]
-    fn the_bubbles_of_the_system_are_said_not_yet_on_their_choice_and_listed() {
+    fn the_bubbles_of_the_system_are_said_not_yet_only_where_they_are_not() {
+        let not_yet = !TooltipHost::SYSTEM_READY;
         let (mut host, mut session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
@@ -7963,17 +7971,22 @@ mod tests {
         let Control::Choice(_, options, _) = &row.control else {
             panic!("a choice");
         };
-        assert!(
+        assert_eq!(
             options.contains(&Label::SystemBubblesNotYet.text(Language::French)),
+            not_yet,
             "{options:?}"
         );
         let list = unbuilt_list(&mut host, &mut session);
-        for setting in [TooltipSettings::HOST_NAME, LookSettings::REDUCE_MOTION_NAME] {
-            assert!(
+        for (setting, listed) in [
+            (TooltipSettings::HOST_NAME, not_yet),
+            (LookSettings::REDUCE_MOTION_NAME, true),
+        ] {
+            assert_eq!(
                 list.fields.iter().any(|field| {
                     field.panel == crate::command::UNBUILT_SETTINGS_PANEL
                         && field.section == setting
                 }),
+                listed,
                 "{setting}"
             );
         }

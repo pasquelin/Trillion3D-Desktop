@@ -138,8 +138,12 @@ impl Tooltip {
         }
     }
 
-    /// Its sentence, as last written: the tests read it.
-    #[cfg(test)]
+    /// Whether it waits or shows: the pointer rests on a control, and nothing put it away since.
+    pub fn waits(&self) -> bool {
+        self.resting.is_some() && !self.put_away
+    }
+
+    /// Its sentence, as last written.
     pub fn words(&self) -> &str {
         &self.words
     }

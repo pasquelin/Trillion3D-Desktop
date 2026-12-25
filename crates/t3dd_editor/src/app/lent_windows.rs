@@ -218,7 +218,11 @@ impl LentWindows {
     /// # Errors
     ///
     /// Refused with that window; `window.busy` when it is still to be asked, the queue full.
-    fn identity(&self, window: NativeWindowId, main: WindowId) -> Result<WindowId, WindowError> {
+    pub(super) fn identity(
+        &self,
+        window: NativeWindowId,
+        main: WindowId,
+    ) -> Result<WindowId, WindowError> {
         if self.main == Some(window) {
             return Ok(main);
         }

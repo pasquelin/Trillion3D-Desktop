@@ -336,6 +336,18 @@ impl SurfaceHost {
         self.shown.map(|shown| shown.placed)
     }
 
+    /// `rect`, in the pixels of the window that opened the surface, in those of its own window; none
+    /// while none is shown.
+    pub(crate) fn within(&self, rect: Rect) -> Option<Rect> {
+        let placed = self.placed()?;
+        let (left, top, ..) = self.margins;
+        Some(Rect {
+            x: rect.x - placed.x + left,
+            y: rect.y - placed.y + top,
+            ..rect
+        })
+    }
+
     /// The window of the surface shown, if one is.
     pub(crate) fn id(&self) -> Option<NativeWindowId> {
         self.shown

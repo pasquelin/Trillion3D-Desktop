@@ -281,13 +281,26 @@ pub(crate) enum TooltipHost {
     /// The editor's bubbles, in a window of the system the pointer goes through.
     #[default]
     Own,
-    /// The bubbles of the system: until the engine opens them (the step 8b of the editor), none
-    /// shows but the readout's, which is always the editor's.
+    /// The bubbles of the system, but the readout's, which is always the editor's. Where the engine
+    /// does not ask them, none shows but the readout's.
     System,
 }
 
-/// The bubbles of help (`editor.tooltip.*`). Their delay is that of the controls,
-/// `controls.look.tooltip_delay_ms`, one name.
+impl TooltipHost {
+    /// Whether the engine asks the bubbles of this system: on macOS; on Windows once it does; never
+    /// under Linux, which has none.
+    pub(crate) const SYSTEM_READY: bool = cfg!(target_os = "macos");
+
+    /// Those of the system where the engine asks them (the answer of the maintainer of 2026-12-03).
+    pub(crate) const HERE: Self = if Self::SYSTEM_READY {
+        Self::System
+    } else {
+        Self::Own
+    };
+}
+
+/// The bubbles of help (`editor.tooltip.*`). The delay of the editor's own is that of the
+/// controls, `controls.look.tooltip_delay_ms`, one name; the system has its own.
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(
     name = "editor.tooltip_settings",
@@ -297,12 +310,12 @@ pub(crate) enum TooltipHost {
 )]
 #[settings(domain = "editor.tooltip", group = none)]
 pub(crate) struct TooltipSettings {
-    /// Who shows the bubbles of help: `own`, the editor's, until the engine opens those of the
-    /// system on macOS and Windows; `system` before then shows none but the readout's, the
-    /// capacity said blocked.
+    /// Who shows the bubbles of help: `system`, the default where the engine asks those of the
+    /// system, which shows them after its own delay; `own`, the editor's, the default elsewhere. The
+    /// readout's is always the editor's.
     #[reflect(editor(title = "Bubbles of help", category = "general"))]
-    #[setting(default = TooltipHost::Own, machine = none,
-              origin = "reasoning: the answer of the maintainer of 2026-12-03, « keep them meanwhile »",
+    #[setting(default = TooltipHost::HERE, machine = none,
+              origin = "reasoning: the answer of the maintainer of 2026-12-03, « system » on macOS and Windows once the engine asks them",
               scope = user, sources = "user, session", writer = player)]
     pub(crate) host: TooltipHost,
 }
