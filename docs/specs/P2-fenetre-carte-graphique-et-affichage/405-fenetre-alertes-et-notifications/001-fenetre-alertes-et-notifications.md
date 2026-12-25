@@ -180,12 +180,18 @@ La crate est déjà dans la liste des crates-frontière. L'agent qui conduit y a
 - **Relecture complète** : faite par un agent neuf. Ses défauts sont corrigés : une attente recréée sans fin, un arrêt du moteur retardé, une boîte posée sur la mauvaise fenêtre.
 - **Conformité** : aucun écart bloquant. Les écarts relevés sont corrigés, ou écrits dans les précisions.
 - **Contrôles sur GitHub** : 51602292248 (macOS et Linux) ; 51584922165 (macOS, Linux et Windows) ; 51580516317 (essais en vraie fenêtre sous macOS, et six fautes vues rouges).
-- **Notifications sous macOS, contrôles sur GitHub** : 51680496132 (macOS et Linux) ; 51680500173 (macOS, Linux et Windows) ; 51661964863 et 51664822061 (mesures de la précision 26, outil du paquet lancé sur l'éditeur, dix-sept fautes posées).
+- **Notifications sous macOS, contrôles sur GitHub** : 51680496132 (macOS et Linux) ; 51680500173 (macOS, Linux et Windows) ; 51661964863 et 51664822061 (mesures de la précision 26, outil du paquet lancé sur l'éditeur, dix-sept fautes posées). Après la relecture : 51701382956 (macOS et Linux) ; 51701387863 (macOS, Linux et Windows).
 - **Fautes** : quinze ont été vues rouges du premier coup ou après la correction de l'outil. Deux sont d'abord restées vertes : une notification remise avant l'accord, et la marche à suivre oubliée. Les deux essais ont été renforcés, puis vus rouges.
+- **Fautes reposées après la relecture**, le 2026-12-25 : passage 51724133232, sur la machine macOS de GitHub, branche de mesure jamais fusionnée. Quatorze essais passent sur le code sain. Dix-huit fautes ont été posées, dix-huit ont été vues rouges. Elles couvrent :
+  - les six essais ajoutés par la relecture, et ceux qu'elle a récrits ;
+  - la plus ancienne gardée, l'arrêt du module, l'affichage devant, l'indication oubliée ;
+  - la lecture du dossier `.app` (identifiant juste, dossier faux) ;
+  - les mots des événements `activated` et `dismissed` ;
+  - le titre fait de signes invisibles, refusé par la commande, pour une notification et pour une alerte.
 - **Notifications, relecture complète** : faite par des agents neufs. Ses défauts sont corrigés :
   - une notification remplacée partait avant la nouvelle, et en poussait une autre dehors ;
   - une notification pouvait rester à l'écran après l'arrêt du module ;
   - une notification arrivée devant, `.while_in_front` éteint, se perdait sans un mot ;
   - un titre fait de signes invisibles passait, pour une notification comme pour une alerte ;
   - l'état lu après un refus ne se relisait pas.
-- **Notifications, conformité de la part macOS** : tenue, sauf les promesses des précisions 15 et 25, et l'essai sur un vrai Mac (« Attend »).
+- **Notifications, conformité de la part macOS** : le contrôle a relevé des écarts de texte et d'essais. Ils sont corrigés : le dossier de l'`unsafe`, trois promesses non dites, les fautes à reposer, deux essais manquants, un commentaire faux. Restent dues les promesses des précisions 15 et 25, celles du paquet (« Attend »), et l'essai sur un vrai Mac. La relecture de l'état après un refus n'a pas d'essai propre.
