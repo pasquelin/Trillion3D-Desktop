@@ -124,7 +124,15 @@ impl Hand {
 
     /// The rectangle of the window on the screen, in pixels.
     pub fn frame(self) -> Option<Rect> {
-        frame_of(self.window())
+        let mut frame = RECT::default();
+        // SAFETY: the system checks the number of the window; `frame` lives through the call.
+        unsafe { GetWindowRect(self.window(), &raw mut frame) }.ok()?;
+        Some(Rect {
+            left: f64::from(frame.left),
+            top: f64::from(frame.top),
+            width: f64::from(frame.right - frame.left),
+            height: f64::from(frame.bottom - frame.top),
+        })
     }
 
     /// The colours the screen shows in `place` of the content, one in `step` pixels both ways.
@@ -152,19 +160,6 @@ impl Hand {
         let _given_back = unsafe { ReleaseDC(None, screen) };
         seen
     }
-}
-
-/// The rectangle of `window` on the screen.
-fn frame_of(window: HWND) -> Option<Rect> {
-    let mut frame = RECT::default();
-    // SAFETY: the system checks the number of the window; `frame` lives through the call.
-    unsafe { GetWindowRect(window, &raw mut frame) }.ok()?;
-    Some(Rect {
-        left: f64::from(frame.left),
-        top: f64::from(frame.top),
-        width: f64::from(frame.right - frame.left),
-        height: f64::from(frame.bottom - frame.top),
-    })
 }
 
 /// Whether a menu of the system is open.

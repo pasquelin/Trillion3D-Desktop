@@ -241,7 +241,8 @@ mod real_window {
             })?;
             // Into the window on that button and out of it, by one move each. Fault posed: the leave of
             // the button asked before `winit` hears the pointer enter → red.
-            if !self.hand.moves(maximize) {
+            // Beside the place it left from: `winit` says no move to the last place it told.
+            if !self.hand.moves([maximize[0] + 3.0, maximize[1]]) {
                 return Err("the pointer does not move".into());
             }
             waits("over it by one move", drawn, |drawn| {
