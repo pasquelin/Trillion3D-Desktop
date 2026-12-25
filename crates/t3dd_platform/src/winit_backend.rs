@@ -891,6 +891,9 @@ impl ApplicationHandler for App<'_> {
         }
         if self.host.leave_asked() {
             event_loop.exit();
+            // Under Windows winit still waits for a message after this call, before it reads the exit: for
+            // minutes when none comes.
+            event_loop.set_control_flow(ControlFlow::Poll);
             return;
         }
         // (c): the time read again only now, the wait written only when it changed.

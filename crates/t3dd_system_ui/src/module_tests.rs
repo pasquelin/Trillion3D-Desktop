@@ -17,12 +17,16 @@ use hosted::args;
 #[path = "../tests/common/hosted.rs"]
 mod hosted;
 
+/// The module, under an identity Windows takes for none: no test here notifies a person for real.
+static UNKNOWN: crate::SystemUiModule =
+    crate::SystemUiModule::new(|_| {}).known_as("no identity", "The tests");
+
 /// The module of the tests, over a state of the windows the test places itself.
 static SYSTEM_UI: PresentModule = PresentModule::new(
     crate::MODULE_NAME,
     &[],
     HostSet::of(&[HostKind::Game]),
-    &crate::MODULE,
+    &UNKNOWN,
 );
 
 /// The module over the reference loop, which runs on a thread standing for the main one.
@@ -427,7 +431,7 @@ fn absent_alert(hosted: &mut Hosted) -> (crate::SystemUi, u64) {
 fn alerts_answer_on_every_system() {
     let mut hosted = Hosted::new();
     let _window = hosted.window(WindowHeader::System);
-    let served = cfg!(target_os = "macos");
+    let served = cfg!(any(target_os = "macos", windows));
     let path = if served { "system" } else { "absent" };
     let status = hosted.call("system_ui.status", "{}");
     assert!(
@@ -557,6 +561,8 @@ fn notification_refusal_is_said_never_drawn() {
     let mut hosted = Hosted::new();
     let reason = if cfg!(target_os = "macos") {
         crate::codes::NOTIFICATION_NO_BUNDLE
+    } else if cfg!(windows) {
+        crate::codes::NOTIFICATION_FAILED
     } else {
         crate::codes::UNAVAILABLE
     };

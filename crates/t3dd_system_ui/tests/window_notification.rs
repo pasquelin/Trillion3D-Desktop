@@ -27,6 +27,8 @@ const NAME: &str = "window_notification";
 
 #[cfg(all(debug_assertions, windows))]
 mod real_centre {
+    use std::time::{Duration, Instant};
+
     use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
     use t3dd_base::{HostKind, HostSet};
     use t3dd_module::PresentModule;
@@ -41,6 +43,10 @@ mod real_centre {
 
     use crate::hosted::{Hosted, args, client, run_loop};
     use crate::powershell::powershell;
+
+    /// How long the loop takes at most to leave once asked: far above the turn it needs, far below the
+    /// minutes of a loop that waits for a message.
+    const LEAVES_WITHIN: Duration = Duration::from_secs(20);
 
     static SYSTEM_UI: PresentModule = PresentModule::new(
         t3dd_system_ui::MODULE_NAME,
@@ -164,12 +170,21 @@ mod real_centre {
         let client = client();
         let driven = client.clone();
         // `Hosted` asks the loop to leave as it drops, a panic included.
-        let driver = std::thread::spawn(move || drive(driven));
+        let driver = std::thread::spawn(move || {
+            let led = drive(driven);
+            (led, Instant::now())
+        });
         run_loop(&client, Box::new(backend));
-        driver
+        let left = Instant::now();
+        let (led, asked) = driver
             .join()
-            .unwrap_or_else(|_| Err("the driver panicked".to_owned()))
-            .map(|()| None)
+            .map_err(|_| "the driver panicked".to_owned())?;
+        led?;
+        let late = left.saturating_duration_since(asked);
+        if late > LEAVES_WITHIN {
+            return Err(format!("the loop left {late:?} after it was asked"));
+        }
+        Ok(None)
     }
 }
 

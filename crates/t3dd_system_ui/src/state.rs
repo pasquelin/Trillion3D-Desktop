@@ -412,8 +412,8 @@ impl SystemUi {
         self.available || cfg!(windows)
     }
 
-    /// Whether the menu of the right click is the system's: under Windows it is, though the rest is not
-    /// served yet.
+    /// Whether the menu of the right click is the system's: under Windows it is, though the headers are
+    /// not served yet.
     pub fn context_menu_available(&self) -> bool {
         self.available || cfg!(windows)
     }

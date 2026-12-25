@@ -117,6 +117,7 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 36. **Une notification dont le temps passe va dans le centre de Windows.** Elle reste `shown`, comme sous macOS. Seule une personne qui la ferme donne `dismissed` avec l'origine `person`.
 37. **Un clic se suit tant que le programme tourne** (14.6). Après la fin du programme, Windows demanderait un composant enregistré en plus : ce lot ne l'écrit pas.
 38. **Le contrôle d'une branche `lot/windows-<nom>` montre de vraies alertes et de vraies notifications.** L'étape des menus de `lot.yml` lance aussi `window_alert` et `window_notification`. PowerShell presse les touches, cherche la boîte et relit le centre de Windows.
+39. **La boucle des fenêtres part tout de suite sous Windows.** `winit` 0.30.13 attend encore un message après `exit()`, demandé dans `about_to_wait` : six minutes, vues sur la machine de GitHub. `t3dd_platform` lui dit donc, au même moment, de ne plus attendre. `window_notification` mesure ce départ.
 
 ## Dossier de l'`unsafe` des alertes de Windows
 

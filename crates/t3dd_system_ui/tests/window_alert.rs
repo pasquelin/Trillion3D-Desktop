@@ -118,16 +118,25 @@ mod hand {
         Ok(name.to_string_lossy().into_owned())
     }
 
-    /// Presses keys in the alert on the screen, once it is in front.
+    /// How many times the keys are pressed again: a machine that just started may give them to another
+    /// window.
+    const TRIES: u32 = 10;
+
+    /// Presses keys in the alert on the screen, once it is in front, until it leaves.
     pub(crate) fn press(keys: &str) -> Result<(), String> {
-        powershell(&format!(
-            "$shell = New-Object -ComObject WScript.Shell; \
-             foreach ($try in 1..50) {{ if ($shell.AppActivate('{}')) {{ \
-             Start-Sleep -Milliseconds 200; $shell.SendKeys('{keys}'); exit 0 }}; \
-             Start-Sleep -Milliseconds 100 }}; exit 1",
-            title()?
-        ))
-        .map(drop)
+        let title = title()?;
+        for _ in 0..TRIES {
+            powershell(&format!(
+                "$shell = New-Object -ComObject WScript.Shell; \
+                 if ($shell.AppActivate('{title}')) {{ \
+                 Start-Sleep -Milliseconds 200; $shell.SendKeys('{keys}') }}; \
+                 Start-Sleep -Milliseconds 300"
+            ))?;
+            if !on_screen()? {
+                return Ok(());
+            }
+        }
+        Err(format!("the alert stays after {keys}"))
     }
 
     /// What `question` gives, `Next` finding the window after another by its title.
@@ -137,10 +146,25 @@ mod hand {
              [DllImport(\"user32.dll\", CharSet = CharSet.Unicode)] public static extern \
              IntPtr FindWindowEx(IntPtr parent, IntPtr after, string kind, string title); \
              [DllImport(\"user32.dll\")] \
-             public static extern bool IsWindowEnabled(IntPtr window);'; \
+             public static extern bool IsWindowEnabled(IntPtr window); \
+             [DllImport(\"user32.dll\")] public static extern \
+             bool PostMessage(IntPtr window, uint message, IntPtr button, IntPtr from);'; \
              function Next($after, $title) {{ \
              [Test.User32]::FindWindowEx(0, $after, [NullString]::Value, $title) }}; {question}"
         ))
+    }
+
+    /// Fixed (format): the numbers Windows gives to Yes and No, whatever its language.
+    pub(crate) const YES: u32 = 6;
+    pub(crate) const NO: u32 = 7;
+
+    /// Presses the button `number` of the alert on the screen, as its click says it to the box.
+    pub(crate) fn click(number: u32) -> Result<(), String> {
+        let said = asked(&format!(
+            "[Test.User32]::PostMessage((Next 0 '{}'), 0x0111, {number}, 0)",
+            title()?
+        ))?;
+        if said == "True" { Ok(()) } else { Err(said) }
     }
 
     /// Whether an alert is on the screen.
@@ -327,14 +351,12 @@ mod real_window {
             ],
             ..AlertRequest::default()
         };
-        // Cancel has the keys first: the next one is Yes, the one before is No.
-        for (what, keys, place) in [
-            ("Cancel, by Enter", ENTER, 0),
-            ("Yes", "{TAB}~", 1),
-            ("No", "+{TAB}~", 2),
-        ] {
+        let request = shown(ui, save())?;
+        press(ENTER)?;
+        check(ui, "Cancel, by Enter", request, (0, AlertOrigin::Person))?;
+        for (what, number, place) in [("Yes", crate::hand::YES, 1), ("No", crate::hand::NO, 2)] {
             let request = shown(ui, save())?;
-            press(keys)?;
+            crate::hand::click(number)?;
             check(ui, what, request, (place, AlertOrigin::Person))?;
         }
 
