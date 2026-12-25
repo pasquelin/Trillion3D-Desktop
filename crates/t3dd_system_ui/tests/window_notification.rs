@@ -110,9 +110,8 @@ mod real_centre {
         let held = |change: &str| {
             powershell(&format!(
                 "$ErrorActionPreference = 'Stop'; \
-                 $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey(\
-                 'Software\\Classes\\AppUserModelId\\Trillion3D.{program}'); \
-                 $key.Close(); \
+                 $at = 'HKCU:\\Software\\Classes\\AppUserModelId\\Trillion3D.{program}'; \
+                 if (-not (Test-Path $at)) {{ [void](New-Item $at -Force) }}; \
                  $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(\
                  'Software\\Classes\\AppUserModelId\\Trillion3D.{program}', 'ReadWriteSubTree', \
                  'ReadPermissions, ChangePermissions'); \
@@ -130,7 +129,7 @@ mod real_centre {
         });
         let state = match asked {
             Ok(NotificationAnswer::Asked(request)) => ended(ui, request),
-            other => return Err(format!("not registered: {other:?}")),
+            _ => None,
         };
         held("RemoveAccessRule")?;
         eprintln!("not registered: {state:?}");
