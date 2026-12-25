@@ -294,6 +294,10 @@ impl NotificationShared {
         for (_, oldest) in (0..over).zip(standing) {
             self.asked
                 .answer(oldest.request, None, AnswerOrigin::System);
+            // It was to take the place of another, whose words are old: both go.
+            if let Some(replaced) = oldest.asked.replaces {
+                self.asked.answer(replaced, None, AnswerOrigin::System);
+            }
         }
         let request = self
             .asked
@@ -311,15 +315,20 @@ impl NotificationShared {
         self.read.load(Ordering::Acquire) && self.read.swap(false, Ordering::AcqRel)
     }
 
-    /// Writes what the person said.
+    /// Writes what the person said; news of it may free those that wait for their question.
     pub(crate) fn say_authorization(&self, said: NotificationAuthorization) {
-        self.authorization.store(said as u8, Ordering::Release);
+        if self.authorization.swap(said as u8, Ordering::AcqRel) != said as u8 {
+            self.asked.note_changed();
+            (self.wake)();
+        }
     }
 
     /// Whether one more question may be asked: at most `kept` wait for the system, which holds each of
-    /// them until the person answers. The others are asked as an answer comes.
+    /// them until the person answers. The others are asked as an answer comes, or once the person is known
+    /// to allow them: the system then answers at once.
     pub(crate) fn may_ask(&self, kept: u32) -> bool {
-        let free = self.asking.load(Ordering::Acquire) < kept.max(1);
+        let free = self.asking.load(Ordering::Acquire) < kept.max(1)
+            || self.authorization() == NotificationAuthorization::Granted;
         if free {
             self.asking.fetch_add(1, Ordering::AcqRel);
         }
@@ -568,6 +577,18 @@ pub(crate) mod tests {
         assert_eq!(waiting(), [first, third]);
         let gone = (second, NotificationEnd::Dismissed, AnswerOrigin::Command);
         assert_eq!(*ends.locked(), [gone]);
+    }
+
+    /// One pushed out before it came takes along the one it was to replace, whose words are old.
+    #[test]
+    fn a_notification_pushed_out_takes_along_the_one_it_replaces() {
+        let (shared, _) = shared();
+        let first = ask(&shared, None, 1);
+        shared.say_shown(first);
+        let _ = ask(&shared, Some(first), 1);
+        let third = ask(&shared, None, 1);
+        let waiting: Vec<u64> = shared.asked.pending().iter().map(|k| k.request).collect();
+        assert_eq!(waiting, [third]);
     }
 
     /// The one on the screen goes only for one that comes: replaced by one never shown, then by another,

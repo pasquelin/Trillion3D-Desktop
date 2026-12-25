@@ -262,7 +262,8 @@ pub struct NotificationSettings {
               scope = user, sources = "user, session", writer = player)]
     pub while_in_front: bool,
 
-    /// The most notifications that wait for a person; past it, the oldest goes. The system does not say
+    /// The most notifications that wait for a person, the ones replaced left out, and the most questions the
+    /// system holds before the person answers; past it, the oldest goes. The system does not say
     /// that a person ignores one.
     #[reflect(range(1..=256), unit = "count(notifications)", editor(title = "Notifications kept", category = "general"))]
     #[setting(default = 16, machine = none,

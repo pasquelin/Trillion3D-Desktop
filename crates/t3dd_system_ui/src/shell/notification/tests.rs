@@ -222,11 +222,33 @@ fn the_questions_without_an_answer_are_bounded() {
     tried.values.values.store(Arc::new(one));
     let first = ask(&tried.notifications, None, KEPT);
     let _ = ask(&tried.notifications, None, KEPT);
-    assert_eq!(tried.turn(), ["open", "ask 1"]);
+    assert_eq!(tried.turn(), ["open", "ask 1", "read"]);
     assert!(tried.notifications.asked.close(first));
-    assert_eq!(tried.turn(), [""; 0], "the system still holds the first");
+    assert_eq!(tried.turn(), ["read"], "the system still holds the first");
     tried.notifications.say_allowed(first, true);
     assert_eq!(tried.turn(), ["ask 2"]);
+}
+
+/// The first question has no answer, and the person answers in the settings of the system: those that wait
+/// for their question are not held for ever.
+#[test]
+fn an_answer_given_in_the_settings_frees_those_that_wait() {
+    for (said, wanted) in [
+        (NotificationAuthorization::Granted, "ask 2"),
+        (NotificationAuthorization::Denied, "read"),
+    ] {
+        let mut tried = Tried::new();
+        let mut one = Values::default();
+        one.notification.kept = 1;
+        tried.values.values.store(Arc::new(one));
+        let _ = ask(&tried.notifications, None, KEPT);
+        let second = ask(&tried.notifications, None, KEPT);
+        let _ = tried.turn();
+        tried.notifications.say_authorization(said);
+        assert_eq!(tried.turn(), [wanted]);
+        let waits = said == NotificationAuthorization::Granted;
+        assert_eq!(tried.notifications.asked.waits(second), waits);
+    }
 }
 
 /// The turn that comes as the module stops, before each one is answered: none stays on the screen.

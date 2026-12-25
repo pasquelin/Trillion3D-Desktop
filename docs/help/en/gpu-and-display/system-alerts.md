@@ -116,7 +116,8 @@ they allow this program; it asks once. If they refuse, the event `system_ui.noti
 (`system_ui.notification.kept`). The notifications leave the screen when the module stops.
 
 `status` asks the person nothing. Its `authorization` is what they said when it was last read: `granted`,
-`denied`, `not_asked`, or `unknown` before the first reading. Each call has it read again.
+`denied`, `not_asked`, or `unknown` before the first reading. Each call has it read again, and so does each call
+of `system_ui.status`.
 
 | Reason | Meaning | What to do |
 |--------|---------|------------|
@@ -181,7 +182,7 @@ one back in front.
 | `system_ui.notification.enabled` | true, false | true | whether the system may be asked to show a notification |
 | `system_ui.notification.sound` | true, false | false | whether a notification plays the sound of the system |
 | `system_ui.notification.while_in_front` | true, false | true | whether one shows on the screen while the program is in front too; off, it goes in silence to the centre of notifications |
-| `system_ui.notification.kept` | 1 to 256 | 16 | the most notifications that wait for a person; past it, the oldest goes |
+| `system_ui.notification.kept` | 1 to 256 | 16 | the most notifications that wait for a person, the ones replaced left out; past it, the oldest goes. Also the most questions macOS holds before the person answers |
 
 ## Cost
 
