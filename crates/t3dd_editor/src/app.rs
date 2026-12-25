@@ -5390,7 +5390,8 @@ impl Running {
         let mut tooltip = std::mem::replace(&mut self.tooltip, widgets::Tooltip::ASIDE);
         // Who draws the bubbles (`editor.tooltip.host`): the editor, or the system.
         let host = self.session.settings.followed().tooltip.now().host;
-        let served = own_header::service().is_some_and(|ui| ui.tips_available());
+        // A run nobody attends never comes to the front, where alone the system shows its own.
+        let served = !self.quiet && own_header::service().is_some_and(|ui| ui.tips_available());
         let of_controls = tip_drawer(host, false, served);
         self.system_tips.asked = None;
         // A window of the editor under the pointer says its own, beside it.
