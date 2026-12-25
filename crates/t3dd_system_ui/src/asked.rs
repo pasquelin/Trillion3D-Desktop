@@ -26,6 +26,25 @@ const SYSTEM_WORD: u64 = 2;
 /// Fixed (format): the state a `wait` command gives of a box not answered yet.
 pub(crate) const PENDING: &str = "pending";
 
+/// Whether a person would see nothing of `words`: spaces, control characters, and those that only tell
+/// how their neighbours are drawn.
+pub(crate) fn says_nothing(words: &str) -> bool {
+    words.chars().all(|one| {
+        one.is_whitespace()
+            || one.is_control()
+            || matches!(
+                one,
+                '\u{AD}'
+                    | '\u{200B}'..='\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'..='\u{206F}'
+                    | '\u{FE00}'..='\u{FE0F}'
+                    | '\u{FEFF}'
+                    | '\u{E0000}'..='\u{E0FFF}'
+            )
+    })
+}
+
 /// Who answered a box of the system.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AnswerOrigin {
@@ -202,7 +221,7 @@ impl<R: Asked> AskedShared<R> {
             asked: Arc::new(asked),
         });
         drop(requests);
-        self.changed.store(true, Ordering::Release);
+        self.note_changed();
         // The module stopped meanwhile: nothing would answer it any more.
         if self.ended.load(Ordering::Acquire) {
             self.answer(request, None, AnswerOrigin::System);
@@ -252,7 +271,7 @@ impl<R: Asked> AskedShared<R> {
             return false;
         };
         self.answered.notify_all();
-        self.changed.store(true, Ordering::Release);
+        self.note_changed();
         (self.tell)(request, answer);
         true
     }
@@ -278,6 +297,11 @@ impl<R: Asked> AskedShared<R> {
         self.requests.locked().pending().cloned().collect()
     }
 
+    /// Asks the main thread to look again.
+    pub(crate) fn note_changed(&self) {
+        self.changed.store(true, Ordering::Release);
+    }
+
     /// The module stops: every box is answered by what loses nothing.
     pub(crate) fn end(&self) {
         self.ended.store(true, Ordering::Release);
@@ -298,11 +322,6 @@ impl<R: Asked> AskedShared<R> {
     /// Whether something changed since the last call. Allocates nothing.
     pub(crate) fn take_changed(&self) -> bool {
         self.changed.load(Ordering::Acquire) && self.changed.swap(false, Ordering::AcqRel)
-    }
-
-    /// Asks the main thread to look again.
-    pub(crate) fn note_changed(&self) {
-        self.changed.store(true, Ordering::Release);
     }
 
     /// Writes that `request` is `state` now, unless it was answered meanwhile: whether it was not.

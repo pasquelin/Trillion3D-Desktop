@@ -48,7 +48,7 @@ impl NotificationBridge for Double {
     fn read_authorization(&mut self) {
         self.called("read".to_owned());
     }
-    fn ask(&mut self, request: u64, _: &NotificationSettings) {
+    fn ask(&mut self, request: u64) {
         self.called(format!("ask {request}"));
     }
     fn post(&mut self, request: u64, _: &NotificationRequest, _: &NotificationSettings) {

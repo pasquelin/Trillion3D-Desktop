@@ -54,7 +54,7 @@ t3dd_settings = { path = "../t3dd_settings" }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { workspace = true }
 objc2-app-kit = { workspace = true, features = ["NSAlert", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSScreen", "NSScroller", "NSView", "NSWindow", "objc2-uniform-type-identifiers"] }
-objc2-foundation = { workspace = true, features = ["NSArray", "NSBundle", "NSGeometry", "NSString", "NSURL", "NSUserDefaults"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSGeometry", "NSString", "NSURL", "NSUserDefaults"] }
 # The types of the files a box of files lets choose.
 objc2-uniform-type-identifiers = { workspace = true }
 t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }

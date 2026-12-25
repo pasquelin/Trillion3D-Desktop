@@ -74,11 +74,7 @@ fn stamp_of(program: &Path) -> Result<String> {
         .map_err(Error::io(action::INSPECT, program))?
         .duration_since(UNIX_EPOCH)
         .map_or(0, |written| written.as_nanos());
-    Ok(format!(
-        "{}\n{} {written}\n",
-        program.display(),
-        facts.len()
-    ))
+    Ok(format!("{} {written}\n", facts.len()))
 }
 
 /// The bundle in `folder`; none when there is none.

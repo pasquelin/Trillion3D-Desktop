@@ -165,7 +165,7 @@ ask you again.
 | `system_ui.alert.unknown` | the request is answered, forgotten, or has no such button | read `system_ui.alert.list` |
 | `system_ui.alert.person_only` | a person alone may choose this button | ask the person, or close the alert |
 | `system_ui.busy` | too many alerts wait | answer or close one |
-| `system_ui.notification.invalid` | the notification has no title, or its button no words | the message says which |
+| `system_ui.notification.invalid` | the notification has no title a person can see, or its button no such words | the message says which |
 | `system_ui.notification.unknown` | no notification of this request is kept | read `system_ui.notification.list` |
 | `system_ui.unavailable` | the module was switched off since | switch it on |
 
@@ -185,7 +185,7 @@ ask you again.
 ## Cost
 
 Nothing at rest: no thread, no timer, no allocation. A turn of the main thread reads one flag for the
-alerts, two for the notifications. The centre of the system is reached at the first need.
+alerts, three for the notifications. The centre of the system is reached at the first need.
 
 ## The test that shows alerts
 

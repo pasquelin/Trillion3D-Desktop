@@ -1,6 +1,6 @@
 //! The notifications handed to the system, at each turn of the main thread.
 //!
-//! At rest a turn reads two flags: no call to the system, no allocation, no wake asked. The centre of the
+//! At rest a turn reads three flags: no call to the system, no allocation, no wake asked. The centre of the
 //! system is reached at the first notification, or the first reading of what the person said, never before.
 
 #[cfg(target_os = "macos")]
@@ -28,7 +28,7 @@ pub(crate) trait NotificationBridge {
     /// Reads what the person said, asking them nothing.
     fn read_authorization(&mut self);
     /// Has the person asked, once by the system, whether they allow `request`.
-    fn ask(&mut self, request: u64, settings: &NotificationSettings);
+    fn ask(&mut self, request: u64);
     /// Hands `request` to the system.
     fn post(
         &mut self,
@@ -125,7 +125,7 @@ impl SystemPart for NotificationsLine {
                 }
                 NotificationState::Asked if !self.asked.contains(&request) => {
                     self.asked.push(request);
-                    self.bridge.ask(request, &settings);
+                    self.bridge.ask(request);
                 }
                 NotificationState::Allowed if !self.posted.contains(&request) => {
                     self.posted.push(request);

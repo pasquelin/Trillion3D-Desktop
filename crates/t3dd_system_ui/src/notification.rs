@@ -12,7 +12,7 @@ use std::sync::Arc;
 use t3dd_base::{EngineError, ErrorCode};
 
 use crate::alert::AlertLevel;
-use crate::asked::{AnswerOrigin, Asked, AskedShared, Kept, Tell};
+use crate::asked::{AnswerOrigin, Asked, AskedShared, Kept, Tell, says_nothing};
 use crate::codes;
 use crate::settings::{OsDialogSettings, Values};
 use crate::state::SystemUi;
@@ -253,15 +253,18 @@ impl NotificationShared {
         (self.wake)();
     }
 
-    /// Keeps `notification`; the oldest that waits goes when `kept` of them do, for a person may never
-    /// answer one, and the system does not say it.
+    /// Keeps `notification`, in the room of the one it replaces; else the oldest that waits goes when
+    /// `kept` of them do, for a person may never answer one, and the system does not say it. One more is
+    /// never refused.
     fn ask(&self, notification: NotificationRequest, values: &Values) -> Result<u64, EngineError> {
         let kept = values.notification.kept.max(1);
         let rooms = OsDialogSettings {
-            queue: kept,
+            queue: u32::MAX,
             ..values.os_dialog.clone()
         };
-        let replaced = notification.replaces;
+        if let Some(replaced) = notification.replaces {
+            self.asked.close(replaced);
+        }
         while self.asked.waiting() >= kept {
             let Some(oldest) = self.asked.pending().first().map(|kept| kept.request) else {
                 break;
@@ -271,9 +274,6 @@ impl NotificationShared {
         let request = self
             .asked
             .ask(None, notification, NotificationState::Asked, &rooms)?;
-        if let Some(replaced) = replaced {
-            self.asked.close(replaced);
-        }
         (self.wake)();
         Ok(request)
     }
@@ -296,9 +296,10 @@ impl NotificationShared {
     pub(crate) fn say_allowed(&self, request: u64, allowed: bool) {
         if allowed {
             self.say_authorization(NotificationAuthorization::Granted);
-            self.asked.say(request, NotificationState::Allowed);
-            self.asked.note_changed();
-            (self.wake)();
+            if self.asked.say(request, NotificationState::Allowed) {
+                self.asked.note_changed();
+                (self.wake)();
+            }
         } else {
             self.refuse(request, NotificationRefusal::Denied);
             // The system says a refusal of the person and its own alike: only the reading tells them apart.
@@ -365,11 +366,11 @@ impl SystemUi {
     ) -> Result<(), EngineError> {
         self.running()?;
         let invalid = |message| Err(EngineError::new(codes::NOTIFICATION_INVALID, message));
-        if notification.title.is_empty() {
+        if says_nothing(&notification.title) {
             return invalid(t3dd_base::message!("the notification has no title";
                     hint = "say in title what happened, in a few words"));
         }
-        if notification.action.as_deref() == Some("") {
+        if notification.action.as_deref().is_some_and(says_nothing) {
             return invalid(
                 t3dd_base::message!("the button of the notification has no words";
                     hint = "say in action what the button does, or leave it out"),
@@ -504,6 +505,30 @@ pub(crate) mod tests {
         assert_eq!(waiting, [second, third]);
         let gone = (first, NotificationEnd::Dismissed, AnswerOrigin::System);
         assert_eq!(*ends.locked(), [gone]);
+    }
+
+    /// The one replaced gives its room: another that waits is not lost for it.
+    #[test]
+    fn a_notification_replaced_pushes_no_other_out() {
+        let (shared, ends) = shared();
+        let first = ask(&shared, None, 2);
+        let second = ask(&shared, None, 2);
+        let third = ask(&shared, Some(second), 2);
+        let waiting: Vec<u64> = shared.asked.pending().iter().map(|k| k.request).collect();
+        assert_eq!(waiting, [first, third]);
+        let gone = (second, NotificationEnd::Dismissed, AnswerOrigin::Command);
+        assert_eq!(*ends.locked(), [gone]);
+    }
+
+    /// Words a person cannot see are no words: the system would show an empty notification.
+    #[test]
+    fn words_no_person_can_see_say_nothing() {
+        for words in ["", " \n\t", "\u{200B}", "\u{202E}\u{FEFF}", "\u{7}"] {
+            assert!(says_nothing(words), "{words:?}");
+        }
+        for words in ["The import is done", " a ", "\u{200F}\u{5D0}", "1"] {
+            assert!(!says_nothing(words), "{words:?}");
+        }
     }
 
     /// Each reason has its own word and its own code: a program reads the event alone.

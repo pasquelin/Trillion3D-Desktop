@@ -13,7 +13,7 @@ use std::sync::Arc;
 use t3dd_base::{EngineError, ErrorMessage};
 use t3dd_platform::WindowId;
 
-use crate::asked::{AnswerOrigin, Asked, AskedShared, Kept};
+use crate::asked::{AnswerOrigin, Asked, AskedShared, Kept, says_nothing};
 use crate::codes;
 use crate::state::SystemUi;
 
@@ -146,10 +146,14 @@ impl AlertRequest {
     fn checked(&self) -> Result<(), EngineError> {
         let refused = |why: ErrorMessage| Err(EngineError::new(codes::ALERT_INVALID, why));
         let of = |role: AlertRole| self.buttons.iter().filter(move |one| one.role == role);
-        if self.title.is_empty() {
+        if says_nothing(&self.title) {
             return refused(t3dd_base::message!("the alert has no title"));
         }
-        if self.buttons.iter().any(|button| button.words.is_empty()) {
+        if self
+            .buttons
+            .iter()
+            .any(|button| says_nothing(&button.words))
+        {
             return refused(t3dd_base::message!("a button of the alert has no words"));
         }
         if t3dd_base::saturated_u32(self.buttons.len()) > BUTTONS_MOST {

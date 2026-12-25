@@ -11,13 +11,20 @@ mod set {
 
     use crate::alert_commands::{MESSAGE_MAX_BYTES, NAME_MAX_BYTES, TITLE_MAX_BYTES, level_of};
     use crate::asked::{Kept, PENDING, WaitJob, WaitStep};
-    use crate::codes::{BUSY, NOTIFICATION_INVALID, NOTIFICATION_UNKNOWN, UNAVAILABLE};
+    use crate::codes::{NOTIFICATION_INVALID, NOTIFICATION_UNKNOWN, UNAVAILABLE};
     use crate::commands::{notification_path, planned};
     use crate::module::SystemUiState;
     use crate::notification::{
-        NotificationAnswer, NotificationEnd, NotificationRequest, NotificationState,
-        unknown_notification,
+        NotificationAnswer, NotificationEnd, NotificationRefusal, NotificationRequest,
+        NotificationState, unknown_notification,
     };
+
+    /// Why a notification is refused, and what to do about it, as the commands say them.
+    fn reason_and_hint(refusal: Option<NotificationRefusal>) -> (Option<String>, Option<String>) {
+        refusal
+            .map(|why| (why.code().as_str().to_owned(), why.hint().to_owned()))
+            .unzip()
+    }
 
     /// The arguments of `system_ui.notification.create`.
     #[t3dd_command::command_args]
@@ -81,7 +88,7 @@ mod set {
         name = "system_ui.notification.create",
         effect = control,
         scope = global,
-        errors(UNAVAILABLE, NOTIFICATION_INVALID, NOTIFICATION_UNKNOWN, BUSY),
+        errors(UNAVAILABLE, NOTIFICATION_INVALID, NOTIFICATION_UNKNOWN),
         example(args = "{\"title\":\"The import is done\",\"body\":\"42 files\"}"),
         example(args = "{\"title\":\"The import failed\",\"level\":\"error\",\"action\":\"Show\"}"),
     )]
@@ -102,8 +109,7 @@ mod set {
             NotificationAnswer::Refused(refusal) => Some(refusal),
         };
         notification_path(refusal).clone_into(&mut result.path);
-        result.reason = refusal.map(|refusal| refusal.code().as_str().to_owned());
-        result.hint = refusal.map(|refusal| refusal.hint().to_owned());
+        (result.reason, result.hint) = reason_and_hint(refusal);
         Ok(Applied::Done)
     }
 
@@ -255,8 +261,7 @@ mod set {
                 NotificationEnd::Activated { by_action } => result.by_action = by_action,
                 NotificationEnd::Dismissed => {}
                 NotificationEnd::Refused(why) => {
-                    result.reason = Some(why.code().as_str().to_owned());
-                    result.hint = Some(why.hint().to_owned());
+                    (result.reason, result.hint) = reason_and_hint(Some(why));
                 }
             }
             state.name()
@@ -355,10 +360,11 @@ mod set {
         ctx.with_module_state::<SystemUiState, _>(|state| {
             let authorization = state.ui.notification_authorization();
             let refusal = state.ui.notification_blocked();
+            let (reason, hint) = reason_and_hint(refusal);
             NotificationStatus {
                 path: notification_path(refusal).to_owned(),
-                reason: refusal.map(|refusal| refusal.code().as_str().to_owned()),
-                hint: refusal.map(|refusal| refusal.hint().to_owned()),
+                reason,
+                hint,
                 served: state.ui.available(),
                 bundle: state.ui.notifications.bundle.clone(),
                 authorization: authorization.name().to_owned(),

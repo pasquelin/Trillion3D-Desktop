@@ -268,12 +268,10 @@ impl NotificationCenter {
     }
 
     /// Asks the person to allow the notifications. The system asks them once; after that, it answers by
-    /// what they said.
-    pub fn ask_permission(&self, sound: bool, told: NotificationAnswered) {
-        let mut options = UNAuthorizationOptions::Alert;
-        if sound {
-            options |= UNAuthorizationOptions::Sound;
-        }
+    /// what they said. The sound is always in the question, for they are not asked again when a program
+    /// turns it on later; a notification plays one by its own words alone.
+    pub fn ask_permission(&self, told: NotificationAnswered) {
+        let options = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound;
         let told = RcBlock::new(move |granted: Bool, _error: *mut NSError| told(granted.as_bool()));
         self.center
             .requestAuthorizationWithOptions_completionHandler(options, &told);
