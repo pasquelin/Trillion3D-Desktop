@@ -85,7 +85,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `P1-coeur-du-moteur/0
 | `t3dd_gpu_vulkan` | P2 | `001-gpu-sommaire-et-validation.md` | Vulkan backend of t3dd_gpu. |
 | `t3dd_gpu_d3d12` | P2 | `001-gpu-sommaire-et-validation.md` | Direct3D 12 backend of t3dd_gpu. |
 | `t3dd_metal_bridge` | P2 | `001-gpu-sommaire-et-validation.md` | Boundary crate to Metal and its presentation layer: safe calls over the native API, sole owner of the native objects. |
-| `t3dd_win32_bridge` | P2 | `011-presentation-sommaire-et-validation.md` | Boundary crate to the windows of Windows: a menu or an alert of the system opened over a window, and closed from another thread. |
+| `t3dd_win32_bridge` | P2 | `011-presentation-sommaire-et-validation.md` | Boundary crate to the windows of Windows: a menu, an alert or a box of files of the system opened over a window, and closed from another thread. |
 | `t3dd_gpu_module` | P2 | `001-gpu-sommaire-et-validation.md` | The module gpu: the GPU layer with the realizations of its platform. |
 | `t3dd_shader_package` | P2 | `001-shaders-et-pipelines-sommaire-et-validation.md` | The one format of a package of shaders: its archived types, the order of its writing, its version and its checked reading. |
 | `t3dd_shader` | P2 | `001-shaders-et-pipelines-sommaire-et-validation.md` | The module shader: recipes, inventory, load gate, fallback chain and table of variants; pipelines prepared at load, never waited for. |

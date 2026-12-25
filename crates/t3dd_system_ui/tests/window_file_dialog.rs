@@ -77,7 +77,11 @@ mod real_window {
     }
 
     /// Asks a box of `kind` over `parent`, and waits until the system shows it.
-    fn shown(ui: &SystemUi, parent: WindowId, kind: FileDialogKind) -> Result<u64, String> {
+    pub(crate) fn shown(
+        ui: &SystemUi,
+        parent: WindowId,
+        kind: FileDialogKind,
+    ) -> Result<u64, String> {
         let request = asked(ui, parent, kind)?;
         until("the box shows", || {
             ui.file_dialog(request) == Some(FileDialogState::Open)
