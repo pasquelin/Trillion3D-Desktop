@@ -119,10 +119,9 @@ pub fn show_alert(
     // system checks the number of the window, from any thread: one of a window gone shows nothing.
     let pressed =
         unsafe { MessageBoxW(Some(owner.hwnd()), &text, &caption, set | picture | entered) };
-    let place = results.iter().position(|result| *result == pressed);
-    if place.is_none() {
-        // Asked to close before it opened, the alert took the window after `close_alert` gave it back.
-        give_back(owner);
-    }
-    place
+    // Asked to close before it opened, the alert took the window after `close_alert` gave it back.
+    // Whatever the system answers then: a button pressed gave the window back already, once more
+    // changes nothing.
+    give_back(owner);
+    results.iter().position(|result| *result == pressed)
 }

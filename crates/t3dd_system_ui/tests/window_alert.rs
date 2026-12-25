@@ -378,6 +378,19 @@ mod real_window {
                 &format!("{{\"request\":\"{request}\"}}"),
             );
         }
+        // One of a single button, whose closing Windows may answer by that button.
+        for _ in 0..CLOSED_AT_ONCE / 4 {
+            let told = AlertRequest {
+                buttons: Vec::new(),
+                ..save()
+            };
+            let request = shown(ui, told)?;
+            hosted.call(
+                "system_ui.alert.destroy",
+                &format!("{{\"request\":\"{request}\"}}"),
+            );
+            check(ui, "one button", request, (0, AlertOrigin::Command))?;
+        }
         // The one that closes gives the window back: were the next one open already, it would lose it.
         let request = shown(ui, save())?;
         until("the last alert shows", || on_screen() == Ok(true))?;

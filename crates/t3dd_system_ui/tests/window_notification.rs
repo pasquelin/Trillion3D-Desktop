@@ -2,7 +2,7 @@
 //! the harness: the loop of the windows lives on the main thread
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md`).
 //!
-//! **Run only when asked**: it shows two notifications, and takes them away. To run it, on a Windows
+//! **Run only when asked**: it shows three notifications, and takes them away. To run it, on a Windows
 //! with a screen:
 //!
 //! ```text
@@ -75,7 +75,8 @@ mod real_centre {
     fn notify(ui: &SystemUi, title: &str, replaces: Option<u64>) -> Result<u64, String> {
         let notification = NotificationRequest {
             title: title.to_owned(),
-            body: "The test of the notifications takes it away.".to_owned(),
+            // Longer than Windows takes, each sign written in five: what it is handed is cut.
+            body: "&".repeat(8000),
             action: Some("Show".to_owned()),
             replaces,
             ..NotificationRequest::default()
@@ -111,7 +112,8 @@ mod real_centre {
             .ok_or_else(|| format!("the centre holds {last:?} instead of {wanted:?}"))
     }
 
-    fn lead(hosted: &mut Hosted, ui: &SystemUi, program: &str) -> Result<(), String> {
+    fn lead(hosted: &mut Hosted, ui: &SystemUi) -> Result<(), String> {
+        let program = &program()?;
         // The program is in front, where a notification shows all the same; the headers are not served
         // yet, which refuses nothing here.
         let window = hosted.window(WindowHeader::System);
@@ -130,7 +132,7 @@ mod real_centre {
         let first = notify(ui, "The import is done", None)?;
         eprintln!("{}", hosted.call("system_ui.notification.status", "{}"));
         let name = powershell(&format!("(Get-ItemProperty '{key}').DisplayName"))?;
-        if name != program {
+        if name != *program {
             return Err(format!("registered under the name {name:?}"));
         }
         holds(program, "The import is done")?;
@@ -150,20 +152,31 @@ mod real_centre {
         if ui.notification(second) != Some(gone) {
             return Err(format!("the one closed: {:?}", ui.notification(second)));
         }
-        holds(program, "")
+        holds(program, "")?;
+        // Left there: the end of the module takes it away.
+        notify(ui, "The last one", None)?;
+        holds(program, "The last one")
     }
 
-    fn drive(client: WindowClient) -> Result<(), String> {
+    /// What the test found, and when the loop was asked to leave.
+    fn drive(client: WindowClient) -> (Result<(), String>, Instant) {
         let mut hosted = Hosted::new(&SYSTEM_UI, client);
-        let ui = system_ui(&hosted.world).ok_or("the module runs")?;
-        let program = program()?;
-        let led = lead(&mut hosted, &ui, &program);
+        let led = system_ui(&hosted.world)
+            .ok_or_else(|| "the module runs".to_owned())
+            .and_then(|ui| lead(&mut hosted, &ui));
         eprintln!("{}", hosted.call("system_ui.notification.status", "{}"));
-        // The registry of the machine keeps nothing of the test.
-        let cleaned = powershell(&format!(
-            "Remove-Item 'HKCU:\\Software\\Classes\\AppUserModelId\\Trillion3D.{program}'"
-        ));
-        led.and(cleaned.map(drop))
+        // `Hosted` asks the loop to leave as it drops, a panic included.
+        drop(hosted);
+        let asked = Instant::now();
+        let ended = program().and_then(|program| {
+            let left = led.and_then(|()| holds(&program, ""));
+            // The registry of the machine keeps nothing of the test.
+            let cleaned = powershell(&format!(
+                "Remove-Item 'HKCU:\\Software\\Classes\\AppUserModelId\\Trillion3D.{program}'"
+            ));
+            left.and(cleaned.map(drop))
+        });
+        (ended, asked)
     }
 
     pub(crate) fn run() -> Ran {
@@ -174,11 +187,7 @@ mod real_centre {
             .map_err(|refused| format!("the loop of winit is refused: {refused}"))?;
         let client = client();
         let driven = client.clone();
-        // `Hosted` asks the loop to leave as it drops, a panic included.
-        let driver = std::thread::spawn(move || {
-            let led = drive(driven);
-            (led, Instant::now())
-        });
+        let driver = std::thread::spawn(move || drive(driven));
         run_loop(&client, Box::new(backend));
         let left = Instant::now();
         let (led, asked) = driver

@@ -471,6 +471,14 @@ pub struct NotificationSettings {
               origin = "reasoning: past this, a person reads the newest alone",
               scope = global, sources = "user, session", writer = player)]
     pub kept: u32,
+
+    /// The longest the end of the program waits for Windows to take its last notifications away; past it,
+    /// they may stay in the centre, where a press does nothing. macOS is not waited for.
+    #[reflect(range(0..=5000), unit = "ms", editor(title = "Wait for the last notifications", category = "general"))]
+    #[setting(default = 500, machine = none,
+              origin = "reasoning: a few calls to a service of the system, and an exit nobody sees wait",
+              scope = global, sources = "user, session", writer = player)]
+    pub stop_wait_ms: u32,
 }
 
 /// The windows the lists, the chooser of colours and the bubbles open in (`system_ui.popup.*`).

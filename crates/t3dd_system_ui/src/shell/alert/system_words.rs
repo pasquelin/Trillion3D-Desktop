@@ -3,6 +3,23 @@
 
 use crate::alert::{AlertRequest, AlertRole};
 
+/// Fixed (system): the lines and the signs of a message such a box shows at most. It neither scrolls nor
+/// stops at the edge of the screen: a longer one would push its last words and its buttons out.
+const MESSAGE_LINES_MOST: usize = 20;
+const MESSAGE_SIGNS_MOST: usize = 1200;
+
+/// The start of `message` that fits such a box, which says when words are left out.
+fn fitting(message: &str) -> String {
+    let line = message.match_indices('\n').nth(MESSAGE_LINES_MOST - 1);
+    let sign = message.char_indices().nth(MESSAGE_SIGNS_MOST);
+    let most = message.len();
+    let end = line
+        .map_or(most, |(at, _)| at)
+        .min(sign.map_or(most, |(at, _)| at));
+    let left_out = if end < most { "\u{2026}" } else { "" };
+    format!("{}{left_out}", &message[..end])
+}
+
 /// An alert as such a box shows it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Laid {
@@ -34,7 +51,7 @@ pub(crate) fn laid(asked: &AlertRequest) -> Laid {
     let mut text = asked.title.clone();
     if !asked.message.is_empty() {
         text.push_str("\n\n");
-        text.push_str(&asked.message);
+        text.push_str(&fitting(&asked.message));
     }
     if asked.buttons.len() > 1 {
         text.push('\n');
@@ -104,6 +121,21 @@ mod tests {
             go.enter = true;
         }
         assert_eq!(laid(&marked).enter, 0);
+    }
+
+    /// The words of the buttons stay on the screen, however long the message is.
+    #[test]
+    fn a_long_message_is_cut_before_it_pushes_the_buttons_out() {
+        let mut long = alert(&[("Go", AlertRole::Action), ("Stay", AlertRole::Cancel)]);
+        long.message = "one\n".repeat(100);
+        let text = laid(&long).text;
+        assert!(text.ends_with("one\u{2026}\n\n1. Go\n2. Stay"), "{text}");
+        assert_eq!(text.matches("one").count(), MESSAGE_LINES_MOST);
+        assert_eq!(
+            fitting(&"é".repeat(5000)).chars().count(),
+            MESSAGE_SIGNS_MOST + 1
+        );
+        assert_eq!(fitting("short"), "short");
     }
 
     /// One button says nothing more than the question; the message comes between.

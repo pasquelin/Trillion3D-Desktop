@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
 
 use t3dd_module::ModuleOpener;
 use t3dd_tasks::{DedicatedClass, DedicatedContext, DedicatedSpec};
@@ -49,7 +50,7 @@ enum Call {
     Withdraw(u64),
 }
 
-/// The notifications of Windows, asked of their thread, which ends with this value.
+/// The notifications of Windows, asked of their thread, which takes them away and ends with this value.
 pub(crate) struct Win32Center {
     notifications: Arc<NotificationShared>,
     opener: ModuleOpener,
@@ -59,6 +60,20 @@ pub(crate) struct Win32Center {
     /// Whether a window of the program is in front.
     in_front: Box<dyn Fn() -> bool>,
     calls: Option<Sender<Call>>,
+    /// Nothing is said there; it closes once the thread has taken its notifications away.
+    over: Option<Receiver<()>>,
+    /// The longest the end waits for that: none before a notification.
+    stop_wait: Duration,
+}
+
+impl Drop for Win32Center {
+    /// The program may end next, its threads with it: the thread is given the time of its last calls.
+    fn drop(&mut self) {
+        drop(self.calls.take());
+        if let Some(over) = &self.over {
+            let _closed = over.recv_timeout(self.stop_wait);
+        }
+    }
 }
 
 impl Win32Center {
@@ -76,6 +91,8 @@ impl Win32Center {
             name,
             in_front,
             calls: None,
+            over: None,
+            stop_wait: Duration::ZERO,
         }
     }
 
@@ -92,6 +109,7 @@ impl NotificationBridge for Win32Center {
             return Err(NotificationRefusal::Failed);
         };
         let (calls, received) = channel();
+        let (ends, over) = channel::<()>();
         let (notifications, name) = (Arc::clone(&self.notifications), self.name.clone());
         let spec = DedicatedSpec {
             class: Some(self.class.class()),
@@ -99,11 +117,13 @@ impl NotificationBridge for Win32Center {
         };
         let body = move |_: &DedicatedContext| {
             serve(&received, &notifications, &identity, &name);
+            drop(ends);
         };
         self.opener
             .spawn_dedicated(spec, Box::new(body))
             .map_err(|_| NotificationRefusal::Failed)?;
         self.calls = Some(calls);
+        self.over = Some(over);
         Ok(())
     }
 
@@ -125,6 +145,7 @@ impl NotificationBridge for Win32Center {
         notification: &NotificationRequest,
         settings: &NotificationSettings,
     ) {
+        self.stop_wait = Duration::from_millis(u64::from(settings.stop_wait_ms));
         let quiet = !settings.while_in_front && (self.in_front)();
         let written = toast(notification, settings.sound && !quiet);
         let call = Call::Post {
@@ -143,7 +164,7 @@ impl NotificationBridge for Win32Center {
     }
 }
 
-/// Serves the calls until nobody asks any more. The first notification registers the program; one
+/// Serves the calls until nobody asks any more, then takes away what is left. The first notification registers the program; one
 /// Windows did not register shows nothing, and the next notification tries again.
 fn serve(
     calls: &Receiver<Call>,
@@ -187,6 +208,13 @@ fn serve(
                     toasts.withdraw(request);
                 }
             }
+        }
+    }
+    // The loop of the windows may end before the module: nobody then withdrew them.
+    if let Some(mut toasts) = toasts {
+        let left: Vec<u64> = toasts.shown.keys().copied().collect();
+        for request in left {
+            toasts.withdraw(request);
         }
     }
 }

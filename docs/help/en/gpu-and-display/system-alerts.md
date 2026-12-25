@@ -72,6 +72,9 @@ numbered in the order of the buttons.
 Your `cancel` button is always Cancel, the last one. The others keep their order. The number `wait` gives
 is the one of your request. Ask a question that Yes and No answer.
 
+A long `message` is cut there, after 20 lines or 1200 signs, and ends with `…`: the box does not scroll, and
+its buttons would leave the screen. `system_ui.alert.list` gives it whole.
+
 An alert `person_only` answers `absent`: the words of Windows say too little for it.
 
 ## Who may answer
@@ -166,8 +169,11 @@ one back in front.
 Windows shows the notifications of a program it knows. At the first one, the engine writes the program in
 the registry of the person: `HKEY_CURRENT_USER\Software\Classes\AppUserModelId\<identity>`, with its name.
 It asks for no right. A reading of `status` writes nothing. `system_ui.app_id` and `system_ui.app_name` give the identity and the name. Left empty,
-they are those the program gives itself (`SystemUiModule::known_as`), else made of the name of its file. The
+they are those the program gives itself (`SystemUiModule::known_as`), else made of the name of its file, with a fingerprint
+when that name holds another sign than letters, digits, dots, dashes and low lines. The
 entry stays after the program ends.
+
+Long words are cut, and end with `…`: Windows takes 5 KiB for a notification, and shows a few lines.
 
 A click is told while the program runs. A notification whose time passed waits in the centre of Windows.
 
@@ -212,6 +218,7 @@ A click is told while the program runs. A notification whose time passed waits i
 | `system_ui.notification.sound` | true, false | false | whether a notification plays the sound of the system |
 | `system_ui.notification.while_in_front` | true, false | true | whether one shows on the screen while the program is in front too; off, it goes in silence to the centre of notifications |
 | `system_ui.notification.kept` | 1 to 256 | 16 | the most notifications that wait for a person, the ones replaced left out; past it, the oldest goes |
+| `system_ui.notification.stop_wait_ms` | 0 to 5000 | 500 | the longest the end of the program waits for Windows to take the last notifications away; past it, they may stay in the centre |
 | `system_ui.app_id` | 0 to 128 letters, digits, `.`, `-`, `_` | empty | the identity of the program for Windows |
 | `system_ui.app_name` | 0 to 128 bytes | empty | the name of the program on its notifications and in the bar of its alerts, under Windows |
 | `system_ui.os_dialog_class` | `critical`, `prompt`, `standard`, `economy`, `idle` | `economy` | the class of the threads that wait for the system, under Windows |
@@ -236,7 +243,7 @@ mouse and the keyboard alone meanwhile. On a Mac or a Windows with a screen:
 T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test window_alert
 ```
 
-`window_notification` shows two notifications under Windows, reads them back in its centre, and takes them away.
+`window_notification` shows three notifications under Windows, reads them back in its centre, and takes them away.
 
 ## For the developers of the engine
 

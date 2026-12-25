@@ -115,7 +115,11 @@ impl SheetsBridge<AlertRequest> for Win32Alerts {
                 self.held.push(held);
                 Opening::Open
             }
-            Err(_) => Opening::Absent,
+            // The module may stop as the thread starts: its box then never shows, or closes.
+            Err(_) => {
+                held.door.close(request);
+                Opening::Absent
+            }
         }
     }
 

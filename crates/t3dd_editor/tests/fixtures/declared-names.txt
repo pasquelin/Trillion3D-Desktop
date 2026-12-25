@@ -1210,6 +1210,7 @@ setting system_ui.menu.wait_max_ms
 setting system_ui.notification.enabled
 setting system_ui.notification.kept
 setting system_ui.notification.sound
+setting system_ui.notification.stop_wait_ms
 setting system_ui.notification.while_in_front
 setting system_ui.os_dialog.answers_kept
 setting system_ui.os_dialog.look_every_ms
