@@ -93,9 +93,13 @@ pub type NotificationAnswered = Box<dyn Fn(bool) + Send + Sync>;
 /// A bare program may carry an identifier in its own section of facts: the folder is read too.
 pub fn application_bundle() -> Option<String> {
     let bundle = NSBundle::mainBundle();
-    let identifier = bundle.bundleIdentifier()?.to_string();
-    let in_bundle = bundle.bundlePath().to_string().ends_with(BUNDLE_EXTENSION);
-    (in_bundle && !identifier.is_empty()).then_some(identifier)
+    let identifier = bundle.bundleIdentifier().map(|said| said.to_string());
+    bundle_of(identifier, &bundle.bundlePath().to_string())
+}
+
+/// `identifier`, when the folder `path` is one of an application; else none.
+fn bundle_of(identifier: Option<String>, path: &str) -> Option<String> {
+    identifier.filter(|said| !said.is_empty() && path.ends_with(BUNDLE_EXTENSION))
 }
 
 /// What the class that receives the clicks holds: `Send` and `Sync` values alone (P218).
@@ -347,11 +351,21 @@ mod tests {
 
     use super::*;
 
-    /// The tests run from no bundle, on a machine where the centre would end the process: the bundle is
-    /// read, and the centre is not reached. Without that reading this test does not fail, it aborts.
+    /// The tests run from no bundle, and are read so. The centre is not called here: it would end the
+    /// process.
     #[test]
-    fn a_bare_program_never_reaches_the_center() {
+    fn a_bare_program_is_in_no_bundle() {
         assert_eq!(application_bundle(), None);
+    }
+
+    /// The editor carries its identifier in its program: outside of its bundle, the folder alone tells.
+    #[test]
+    fn an_identifier_without_the_folder_of_an_application_is_no_bundle() {
+        let read = |identifier: &str, path| bundle_of(Some(identifier.to_owned()), path);
+        assert_eq!(read("a.b", "/one/target/debug"), None);
+        assert_eq!(read("", "/one/Editor.app"), None);
+        assert_eq!(bundle_of(None, "/one/Editor.app"), None);
+        assert_eq!(read("a.b", "/one/Editor.app").as_deref(), Some("a.b"));
     }
 
     #[test]

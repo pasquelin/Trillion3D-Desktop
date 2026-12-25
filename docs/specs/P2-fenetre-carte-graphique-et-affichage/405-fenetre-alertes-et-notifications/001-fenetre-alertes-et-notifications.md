@@ -106,15 +106,31 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 
 ## Dossier de l'`unsafe` des notifications
 
-1. **Recherche, le 2026-12-24.** Sources : crates.io (fiches et dépendances), docs.rs, les en-têtes de la liaison, les pages d'Apple ci-dessous.
-2. **Pourquoi rien ne convient.**
+1. **Recherche, le 2026-12-24, reprise le 2026-12-25.** Quatre questions ont été posées.
+   - Une bibliothèque offre-t-elle déjà ces appels sans `unsafe` chez nous ? Mots cherchés sur crates.io : `UNUserNotificationCenter` et `macos notification`. Cinq bibliothèques sont dans le tableau du point 2. Les autres réponses n'ont été lues que par leur résumé.
+   - Une version plus récente existe-t-elle ? Non : 0.3.2, du 2025-10-04, est la dernière d'`objc2-user-notifications`. `objc2` 0.6.5 et `block2` 0.6.2 sont aussi les dernières.
+   - `objc2` permet-elle de réaliser un protocole sans `unsafe` ? Non : `define_class!` demande un `unsafe` pour la classe mère, pour chaque méthode et pour chaque protocole.
+   - Les pages d'Apple donnent-elles le texte des deux constantes de P219 ? Non : elles donnent leur nom et leur type, jamais leur valeur.
+
+   Sources lues :
+   - [`objc2-user-notifications` 0.3.2](https://crates.io/crates/objc2-user-notifications), et les en-têtes de la liaison dans ses fichiers ;
+   - [`objc2`](https://crates.io/crates/objc2), [`block2`](https://crates.io/crates/block2), et la page de [`define_class!`](https://docs.rs/objc2/0.6.5/objc2/macro.define_class.html), partie « Safety » ;
+   - [`user-notify`](https://crates.io/crates/user-notify), [`notify-rust`](https://crates.io/crates/notify-rust) et [`mac-notification-sys`](https://crates.io/crates/mac-notification-sys) : fiche et dépendances ;
+   - [`mac-usernotifications`](https://crates.io/crates/mac-usernotifications), sa [documentation](https://docs.rs/mac-usernotifications/0.3.1/mac_usernotifications/) et son [délégué](https://docs.rs/mac-usernotifications/0.3.1/src/mac_usernotifications/delegate.rs.html) ;
+   - [`usernotifications-rs`](https://crates.io/crates/usernotifications-rs), ses [fonctions rappelées](https://docs.rs/usernotifications-rs/0.6.0/usernotifications/center/struct.UserNotificationCenterCallbacks.html) et son [script de construction](https://docs.rs/crate/usernotifications-rs/0.6.0/source/build.rs) ;
+   - les pages d'Apple : [`UNUserNotificationCenterDelegate`](https://developer.apple.com/documentation/usernotifications/unusernotificationcenterdelegate), [`getNotificationSettings`](https://developer.apple.com/documentation/usernotifications/unusernotificationcenter/getnotificationsettings(completionhandler:)), [`UNNotificationDefaultActionIdentifier`](https://developer.apple.com/documentation/usernotifications/unnotificationdefaultactionidentifier), [`UNNotificationDismissActionIdentifier`](https://developer.apple.com/documentation/usernotifications/unnotificationdismissactionidentifier).
+2. **Pourquoi rien ne convient.** Le mainteneur a accordé `objc2-user-notifications`, et aucune autre bibliothèque neuve.
 
 | Piste | Raison qui l'écarte |
 |-------|---------------------|
 | `user-notify` 0.4.2 | licence LGPL-3.0, refusée par `deny.toml` ; tire `tokio` |
-| `notify-rust` 4.19.1 | sous macOS, passe par `mac-notification-sys` ; dépendance non accordée |
-| `mac-notification-sys` 0.6.16 | dépendance non accordée ; son code natif n'est pas plus sûr que le nôtre |
+| `notify-rust` 4.19.1 | sous macOS, passe par `mac-notification-sys` ou `mac-usernotifications` ; dépendance non accordée |
+| `mac-notification-sys` 0.6.16 | dépendance non accordée ; enveloppe `NSUserNotificationCenter`, l'ancien centre, d'après la page de `mac-usernotifications` |
+| `mac-usernotifications` 0.3.1 | interface sûre, licence MIT ou Apache-2.0. Devant, elle montre toujours la bannière et le son : `.sound` et `.while_in_front` ne pourraient rien changer. Elle ajoute un fil d'exécution. Dépendance non accordée |
+| `usernotifications-rs` 0.6.0 | interface sûre, licence MIT ou Apache-2.0, clic et affichage devant compris. Sa construction compile du Swift et demande Xcode 16. Dépendance non accordée |
 | `objc2-user-notifications` seule, sans `unsafe` | l'envoi et le retrait sont sûrs. Le clic exige un objet qui réalise un protocole : `objc2` ne le permet que par `unsafe`. L'accord se lit par un pointeur |
+
+   `usernotifications-rs` est donc la seule piste sans `unsafe` chez nous qui semble couvrir tout le besoin. Elle n'a pas été essayée. Son `unsafe` existe aussi, mais dans son propre code. L'agent qui conduit tranche (règle 07).
 
 3. **Ce que le code enveloppe, et ce qui le tient.**
 
@@ -125,6 +141,8 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 | P218 | les deux méthodes appelées par le système | champs `Send` et `Sync`, rien de gardé |
 | P219 | deux chaînes constantes du système | posées au chargement, jamais récrites |
 | P220 | les réglages reçus par un pointeur | emprunt fini dans le bloc |
+
+   **Raison de P219.** Le code compare l'identifiant reçu aux deux constantes du système, et non à un texte recopié. Apple ne publie pas ce texte. S'il changeait, une copie ne reconnaîtrait plus le clic, sans aucune erreur. Lire une constante d'une bibliothèque du système demande un `unsafe` en Rust.
 
 La crate est déjà dans la liste des crates-frontière. L'agent qui conduit y ajoute le nom de la bibliothèque.
 
@@ -143,6 +161,10 @@ La crate est déjà dans la liste des crates-frontière. L'agent qui conduit y a
 
 - **L'essai sur un vrai Mac**, avec l'accord de la personne : la demande d'accord, la notification montrée quand l'éditeur est derrière, le clic. Il donnera `notification_delivered_while_editor_is_behind`.
 - **Le paquet fait par l'éditeur seul** à la première notification (choix 1), avec `system_ui.notification.clear`, `system_ui.notification.dev_bundle` et `system_ui.app_id`. Un programme déjà lancé hors du paquet ne peut pas y entrer : il faut le rouvrir depuis le paquet. L'outil de la précision 25 sert d'ici là.
+- **Trois promesses de la spec 011 sur ce paquet** (14.9, défaut D10) restent dues :
+  - Le paquet ne copie pas le programme : il contient un lien. Il reste à vérifier que la signature locale admet un lien. Aujourd'hui, l'éditeur copie son programme dans le paquet.
+  - Le paquet se refait seulement quand l'empreinte du programme change et qu'une notification est demandée, jamais à chaque construction. Aujourd'hui, l'outil compare la taille et la date du programme, et non une empreinte.
+  - Le lot publie le temps de la pose du paquet. Aucun temps n'est encore mesuré.
 - La notification reçue avant le démarrage : Apple demande l'objet qui reçoit le clic avant la fin du lancement. Ici, il est posé au premier besoin. Un clic sur une notification d'une session finie n'est donc pas suivi.
 - **Windows**, à écrire dans un lot suivant ; la question 12 est tranchée (boutons de Windows, spec 403) et ne retient plus rien ici. Il faut d'abord la ligne du fil principal, qui donne la fenêtre parente d'une boîte.
   - Alertes : la boîte de message du système, sur son fil `t3dd-os-dialog` (14.7), avec le réglage `system_ui.os_dialog_class`. 14.6 nomme `rfd` 0.18, déjà dans le dépôt.

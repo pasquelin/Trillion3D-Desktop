@@ -331,6 +331,10 @@ fn a_wrong_alert_is_refused_on_every_system() {
             ALERT.replace("\"cancel\"", "\"button\""),
         ),
         (
+            crate::codes::ALERT_INVALID,
+            ALERT.replace("Delete the level?", "\u{200B}"),
+        ),
+        (
             t3dd_command::codes::INVALID_ARGUMENTS,
             ALERT.replace("\"warning\"", "\"grave\""),
         ),
@@ -376,11 +380,71 @@ fn notification_refusal_is_said_never_drawn() {
     }
     let untitled = hosted.call("system_ui.notification.create", "{}");
     assert!(!untitled.contains("\"path\":\"refused\""), "{untitled}");
+    let unseen = "{\"title\":\"\u{200B}\"}";
+    let unseen = hosted.call("system_ui.notification.create", unseen);
+    let invalid = crate::codes::NOTIFICATION_INVALID.as_str();
+    assert!(unseen.contains(invalid), "{unseen}");
     let mut windows = Vec::new();
     let _being_written = hosted.client.windows(&mut windows);
     assert!(windows.is_empty(), "nothing drawn");
     let list = hosted.call("system_ui.alert.list", "{}");
     assert!(!list.contains("The import is done"), "{list}");
+}
+
+/// Each event says the request, then who ended it or how, by the words its topic promises. No loop
+/// turns here: under macOS its line would refuse them first, for want of a bundle.
+#[test]
+fn the_end_of_a_notification_is_told_by_its_words() {
+    use crate::asked::AnswerOrigin::{Command, Person, System};
+    use crate::notification::{NotificationEnd, NotificationState};
+
+    let hosted = hosted::Hosted::new(&SYSTEM_UI, hosted::client());
+    let ui = crate::system_ui(&hosted.world).unwrap_or_else(|| panic!("the module runs"));
+    let commands = &hosted.commands;
+    let source = t3dd_command::SourceId::live(1);
+    let [activated, dismissed] = ["activated", "dismissed"].map(|end| {
+        let topic = commands.topic(&format!("system_ui.notification.{end}"));
+        topic.unwrap_or_else(|| panic!("the topic {end}"))
+    });
+    let listening = commands
+        .subscribe(source, &[activated, dismissed])
+        .unwrap_or_else(|| panic!("subscribed"));
+    let mut sorter = commands
+        .event_sorter()
+        .unwrap_or_else(|| panic!("the sorter"));
+    let values = ui.shared.values.load();
+    let press = |by_action| Some(NotificationEnd::Activated { by_action });
+    for (choice, origin) in [
+        (press(true), Person),
+        (press(false), Person),
+        (None, Person),
+        (None, Command),
+        (None, System),
+    ] {
+        let asked = &ui.notifications.asked;
+        let words = crate::NotificationRequest::default();
+        let request = asked
+            .ask(None, words, NotificationState::Shown, &values.os_dialog)
+            .unwrap_or_else(|error| panic!("the notification: {error}"));
+        assert!(asked.answer(request, choice, origin));
+    }
+    commands.sort_events(&mut sorter);
+    let read = commands
+        .read_subscription(source, listening, 16)
+        .unwrap_or_else(|error| panic!("the events: {error:?}"));
+    let told: Vec<_> = read
+        .events
+        .iter()
+        .map(|event| (event.topic, event.payload))
+        .collect();
+    let wanted = [
+        (activated.0, [1, 1, 0, 0, 0, 0]),
+        (activated.0, [2, 0, 0, 0, 0, 0]),
+        (dismissed.0, [3, 0, 0, 0, 0, 0]),
+        (dismissed.0, [4, 1, 0, 0, 0, 0]),
+        (dismissed.0, [5, 2, 0, 0, 0, 0]),
+    ];
+    assert_eq!(told, wanted);
 }
 
 /// The list says all that a box of files asks, its first folder and its first name included.

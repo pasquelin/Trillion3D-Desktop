@@ -80,7 +80,7 @@ pub(crate) fn run_loop(client: &WindowClient, backend: Box<dyn WindowBackend>) {
 pub(crate) struct Hosted {
     pub(crate) host: ModuleHost,
     pub(crate) world: World,
-    commands: Arc<Registry>,
+    pub(crate) commands: Arc<Registry>,
     lot: TestServiceLot,
     pub(crate) client: WindowClient,
     // Dropped last: the threads of the modules run on it.
