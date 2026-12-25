@@ -79,3 +79,67 @@ impl SystemTips {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::hosted::tests::beside_the_conductor;
+    use t3dd_controls::widgets::Tip;
+
+    const SAVE: Rect = Rect::new(40, 80, 120, 24);
+    const NATIVE: NativeWindowId = NativeWindowId(1);
+
+    /// A bubble that says `name`, the pointer on `SAVE`.
+    fn on_save(name: &str) -> Tooltip {
+        let mut tooltip = Tooltip::new();
+        tooltip.follow(Some(SAVE), 0);
+        tooltip.say(&Tip {
+            name,
+            shortcut: "",
+            explains: "",
+        });
+        tooltip
+    }
+
+    /// The module holds the bubble of the control under the pointer, and no other: taken back as the
+    /// pointer leaves it, at a press, as the module knows its window no more. Fault seen failing: the
+    /// bubble left at a press.
+    #[test]
+    fn the_module_holds_the_bubble_under_the_pointer_alone() {
+        beside_the_conductor(&[], |_, window| {
+            let service = crate::own_header::service;
+            let said = || {
+                let tips = service().map(|ui| ui.tips()).unwrap_or_default();
+                tips.into_iter()
+                    .map(|tip| (tip.window, tip.rect_px, tip.text))
+                    .collect::<Vec<_>>()
+            };
+            let place = t3dd_math::Rect::of([40.0, 80.0, 120.0, 24.0]);
+            let held = |name: &str| {
+                let tip = (window, place, name.to_owned());
+                TooltipHost::SYSTEM_READY.then_some(tip).into_iter()
+            };
+            let mut tips = SystemTips::default();
+            let mut tooltip = on_save("Save");
+            tips.serve(service, &tooltip, |_| Some(window));
+            assert_eq!(said(), [], "no control asked");
+            tips.asked = Some((NATIVE, SAVE));
+            tips.serve(service, &tooltip, |_| Some(window));
+            assert!(said().into_iter().eq(held("Save")), "{:?}", said());
+            tips.serve(service, &on_save("Saved"), |_| Some(window));
+            assert!(said().into_iter().eq(held("Saved")), "{:?}", said());
+            tooltip.put_away();
+            tips.serve(service, &tooltip, |_| Some(window));
+            assert_eq!(said(), [], "a press");
+            let tooltip = on_save("Save");
+            for leaves in [true, false] {
+                tips.asked = Some((NATIVE, SAVE));
+                tips.serve(service, &tooltip, |_| Some(window));
+                assert!(said().into_iter().eq(held("Save")), "{:?}", said());
+                tips.asked = tips.asked.filter(|_| !leaves);
+                tips.serve(service, &tooltip, |_| None);
+                assert_eq!(said(), [], "the pointer leaves: {leaves}");
+            }
+        });
+    }
+}

@@ -754,6 +754,24 @@ mod tests {
         }
     }
 
+    /// The line of a menu a bubble of the system hangs from, in the pixels of the window of the menu.
+    /// Fault seen failing: the margin of its shadow forgotten.
+    #[test]
+    fn a_line_of_a_menu_is_found_in_its_own_window() {
+        let line = Rect::new(210, 330, 180, 20);
+        let mut host = super::SurfaceHost::default();
+        assert_eq!(host.within(line), None, "none shown");
+        host.shown = Some(super::Shown {
+            owner: Owner::SceneMenu,
+            opener: NativeWindowId(1),
+            placed: Rect::new(200, 300, 200, 100),
+            within: Rect::new(0, 0, 1000, 800),
+            anchor: line,
+        });
+        host.margins = (16, 8, 16, 24);
+        assert_eq!(host.within(line), Some(Rect::new(26, 38, 180, 20)));
+    }
+
     #[test]
     fn a_kept_window_hangs_each_menu_at_its_place_whatever_the_height_of_the_one_before() {
         // A window of the editor whose content starts at (200, 150) on a screen of 2 pixels a
