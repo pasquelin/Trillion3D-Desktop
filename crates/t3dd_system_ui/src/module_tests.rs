@@ -3,7 +3,7 @@
 
 use std::thread::JoinHandle;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 use t3dd_base::{ErrorCode, HostKind, HostSet};
 use t3dd_module::PresentModule;

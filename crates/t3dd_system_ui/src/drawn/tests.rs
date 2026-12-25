@@ -618,7 +618,7 @@ fn what_the_desktop_says_is_read_or_left_out() {
 }
 
 /// The square of the button of ours that maximises, in pixels, at the places above.
-const MAXIMIZE_PX: Rect = Rect::of([1146.0, 20.0, 48.0, 48.0]);
+const MAXIMIZE_PX: Rect = Rect::of([1152.0, 20.0, 48.0, 48.0]);
 
 /// The buttons of the system are asked by the setting, seen through the image; each change of the two
 /// takes effect at once, both ways, and says why. Faults posed: the image not looked at → the first look
