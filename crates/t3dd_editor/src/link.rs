@@ -29,6 +29,28 @@ use crate::engine_host::{HostWake, WindowWaker};
 #[derive(Clone)]
 pub(crate) struct EntryValues(Arc<Mutex<Kept>>);
 
+/// How far a scope is allowed, the strictest first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Level {
+    /// Not at all.
+    Refused,
+    /// Once a person confirms the call.
+    OnceConfirmed,
+    /// Without a question.
+    Granted,
+}
+
+impl Level {
+    /// What `Grants::admits` says.
+    fn of(admitted: Option<bool>) -> Self {
+        match admitted {
+            None => Self::Refused,
+            Some(true) => Self::OnceConfirmed,
+            Some(false) => Self::Granted,
+        }
+    }
+}
+
 /// What [`EntryValues`] shares.
 struct Kept {
     /// The settings as they stand.
@@ -47,27 +69,22 @@ impl Kept {
         let now = self.settings.grants_of(false);
         let opened = self.started.within(self.limit);
         // What follows for a scope, by its levels: unchanged, taken back, or given again.
-        let follows = |now: u8, opened: u8, limit: u8| match now.cmp(&opened) {
+        let follows = |now: Level, opened: Level, limit: Level| match now.cmp(&opened) {
             Ordering::Equal => limit,
             Ordering::Less => now,
             Ordering::Greater => limit.max(now),
         };
         let mut next = Grants::NONE;
         for effect in Effect::ALL {
-            // Refused, once confirmed, granted.
-            let level = |grants: Grants| match grants.admits(effect) {
-                None => 0_u8,
-                Some(true) => 1,
-                Some(false) => 2,
-            };
+            let level = |grants: Grants| Level::of(grants.admits(effect));
             next = match follows(level(now), level(opened), level(self.limit)) {
-                0 => next,
-                1 => next.under_confirmation(effect),
-                _ => next.grant(effect),
+                Level::Refused => next,
+                Level::OnceConfirmed => next.under_confirmation(effect),
+                Level::Granted => next.grant(effect),
             };
         }
-        let admin = |grants: Grants| u8::from(grants.admin());
-        let admin = follows(admin(now), admin(opened), admin(self.limit)) != 0;
+        let admin = |grants: Grants| Level::of(grants.admin().then_some(false));
+        let admin = follows(admin(now), admin(opened), admin(self.limit)) == Level::Granted;
         if admin { next.grant_admin() } else { next }
     }
 }
