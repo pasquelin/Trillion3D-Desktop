@@ -15,11 +15,13 @@
 //! ```
 
 /// The `main` of a program of one test of a window, shared by such programs.
+#[cfg(target_os = "macos")]
 #[macro_use]
 #[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
 mod one_test_on_main;
 
 /// The name of the one test of the binary.
+#[cfg(target_os = "macos")]
 const NAME: &str = "the_end_of_the_loop_frees_no_window_another_owner_holds";
 
 #[cfg(all(debug_assertions, target_os = "macos"))]
@@ -125,4 +127,8 @@ mod apple {
     }
 }
 
-one_test_on_main!(NAME, all(debug_assertions, target_os = "macos"), apple::run);
+#[cfg(target_os = "macos")]
+one_test_on_main!(NAME, debug_assertions, apple::run);
+
+#[cfg(not(target_os = "macos"))]
+fn main() {}
