@@ -2128,6 +2128,7 @@ dependencies = [
  "t3dd_topology",
  "t3dd_window_buttons_plan",
  "winit",
+ "x11rb",
 ]
 
 [[package]]

@@ -55,7 +55,14 @@
 
 - `slangc` compile tous les shaders, et les fichiers générés sont ceux de l'outil. La carte louée par GitHub est
   trop ancienne pour `sealed-draw` : une personne lance donc cette étape sur un Mac.
-- L'étape `sealed-draw` entière passe sur le code relu du lot : 141 essais.
+- L'étape `sealed-draw` entière est repassée après la réunion avec `develop`, sur la tête `d4628dba0` :
+  142 essais, tous verts.
+- La capture de l'image d'une vue a deux essais sans carte de plus, vus rouges sur le Mac puis verts :
+  `the_image_of_a_view_is_read_by_the_commands` (l'export refusé par `gpu.usage_mismatch`) et
+  `a_texture_shown_may_be_copied_outside` (l'usage de copie oublié par le graphe). Les essais sur la carte ne
+  voyaient pas ce défaut : leur sonde copie elle-même la couleur, ce qui donne l'usage.
+- La même scène, dessinée sans fenêtre par le lot et par `develop` d'avant lui, donne les mêmes images : dix
+  captures de 1280 × 720 à neuf angles, aucun pixel différent.
 - Le banc compile, ses propres essais passent. L'essai court (`--trial`) passe : sept cas, aucune
   fenêtre, aucune image perdue. Le Mac était très chargé : ses chiffres ne disent rien des images par
   seconde. La mesure complète reste à faire.
@@ -106,7 +113,6 @@ La ligne 240 du plan garde les deux premiers points : elle reste tant qu'ils ne 
 - Aucune mesure prise avant la correction du compte des images perdues ne vaut : le banc doit repartir de zéro.
 - Le coût d'une scène simple n'est pas mesuré. Une image dessinée ajoute environ cinq lancements de calcul et un
   dessin indirect. Une vue immobile n'enregistre aucune passe. Le cône et la taille retirent des triangles.
-- La comparaison des images du lot avec celles d'avant le lot, sur une même scène : pas faite.
 
 Un défaut du moteur, vu par l'essai du banc, est corrigé sur `develop`, hors de ce lot (#381) : un anneau d'envoi
 plein plusieurs images de suite arrêtait la sortie.
