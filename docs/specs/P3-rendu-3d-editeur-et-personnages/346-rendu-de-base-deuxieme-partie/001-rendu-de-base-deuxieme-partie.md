@@ -29,8 +29,9 @@
 - Sans carte : `src/module/switch_tests.rs`, `src/module/command_tests.rs` et les essais de chaque fichier.
 - Sur la carte : `src/module/sealed_tests/`, étape `sealed-draw`. Une personne la lance sur un Mac.
 - La partie 009 (§12) nomme les essais du lot.
-- GitHub a essayé la dernière tête de code, `081345ec2`, sur macOS et sur Linux : tout passe
-  (passage 51525924308). Windows a passé sur `b8031413b` (passage 51514747277), avant les dernières corrections.
+- GitHub a essayé la tête relue, `b43735c4a`, sur macOS et sur Linux (passage 51727676714) et sur Windows
+  (passage 51727680968) : tout passe. Le seul code changé depuis est l'empreinte des structures partagées, refaite
+  par sa commande.
 - Le lot ajoute trente et un essais sans carte aux crates du moteur. Chacun a été vu rouge avec sa faute, sur
   GitHub. Les passages sont dans le tableau ci-dessous.
 - Le lot ajoute sept essais sur la carte : six au rendu et un aux noyaux. Les sept passent sur un Mac à Metal 4.
@@ -47,9 +48,9 @@
 
 - `slangc` compile tous les shaders, et les fichiers générés sont ceux de l'outil. La carte louée par GitHub est
   trop ancienne pour `sealed-draw` : une personne lance donc cette étape sur un Mac.
-- L'étape `sealed-draw` entière passe sur le code final du lot : 141 essais.
+- L'étape `sealed-draw` entière passe sur le code relu du lot : 141 essais.
 - Le banc compile, ses propres essais passent. L'essai court (`--trial`) passe : sept cas, aucune
-  fenêtre. Le Mac était très chargé : ses chiffres ne disent rien des images par
+  fenêtre, aucune image perdue. Le Mac était très chargé : ses chiffres ne disent rien des images par
   seconde. La mesure complète reste à faire.
 
 | Essai sur la carte | Faute posée, vue rouge |
