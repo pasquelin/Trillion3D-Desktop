@@ -654,7 +654,9 @@ impl<'d> PassRecorder<'d> {
         }
         let length = t3dd_base::saturated_u32(bytes.len());
         let taken = u64::from(length).next_multiple_of(self.device.upload_align().max(1));
-        self.pushed_bytes = self.pushed_bytes.saturating_add(t3dd_base::saturated_u32_of(taken));
+        self.pushed_bytes = self
+            .pushed_bytes
+            .saturating_add(t3dd_base::saturated_u32_of(taken));
         self.command(Opcode::PushData, 1 + words, |sink| {
             sink.word(length);
             pushed_words(bytes, |word| sink.word(word));
