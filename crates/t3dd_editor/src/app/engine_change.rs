@@ -441,7 +441,7 @@ mod tests {
     use super::*;
     use crate::engine_host::arguments;
     use crate::engine_settings::EngineSettings;
-    use crate::link::tests::{announcement_under, answered_by, answered_to_agent};
+    use crate::link::tests::{announced_whole, announcement_under, answered_by, answered_to_agent};
     use crate::session::StepRate;
     use crate::swarm::BASE_ENTITIES;
     use crate::test_kit::{HostTestFolder, box_made, chosen, host_turn, played, until};
@@ -736,7 +736,10 @@ mod tests {
     /// A project whose engine does not start leaves the loop alive, says why, and lets a program read
     /// it and the person open another: the entry point the editor opens itself answers
     /// `editor.project.get_change`, and is gone once the next engine serves; what the person took
-    /// back from the agents while the engine served stays taken back there. Faults posed: no entry
+    /// back from the agents while the engine served stays taken back there; nothing holds the engine
+    /// before, though none took its place. Faults posed: the service of its header kept → its
+    /// registry held until another engine starts; the end of the thread of its entry point not waited for → at times, it
+    /// removes the files of the next one; no entry
     /// point of its own → nothing answers; its values those of the start of the engine → an agent
     /// has its scopes again.
     #[test]
@@ -747,8 +750,8 @@ mod tests {
         let (kept, _) = in_a_loop(|tell, said| {
             let _told = tell.send(Told::Open(good.project(), good.facts_with_runtime()));
             let first = serves(said);
-            assert!(until(|| announcement_under(&runtime).is_some()));
-            let served = announcement_under(&runtime).unwrap_or_default();
+            assert!(until(|| announced_whole(&runtime).is_some()));
+            let served = announced_whole(&runtime).unwrap_or_default();
             let reads = |at: &Path| {
                 let read = answered_to_agent(at, "editor.project.get_change", "{}");
                 read["result"].is_object()
@@ -768,8 +771,8 @@ mod tests {
                     Err(error) => panic!("the loop says it: {error}"),
                 }
                 assert!(first.upgrade().is_none(), "the one before is over");
-                assert!(until(|| announcement_under(&runtime).is_some()));
-                let own = announcement_under(&runtime).unwrap_or_default();
+                assert!(until(|| announced_whole(&runtime).is_some()));
+                let own = announced_whole(&runtime).unwrap_or_default();
                 let change = answered_by(&own, "editor.project.get_change", "{}");
                 assert_eq!(change["result"]["state"], "failed", "{change}");
                 assert_ne!(change["result"]["error"], "", "{change}");
@@ -777,8 +780,8 @@ mod tests {
             }
             let _told = tell.send(Told::Open(good.project(), good.facts_with_runtime()));
             let _again = serves(said);
-            assert!(until(|| announcement_under(&runtime).is_some()));
-            let next = announcement_under(&runtime).unwrap_or_default();
+            assert!(until(|| announced_whole(&runtime).is_some()));
+            let next = announced_whole(&runtime).unwrap_or_default();
             let settings = answered_by(&next, "setting.list", r#"{"limit":1}"#);
             assert!(settings["result"].is_object(), "the engine's: {settings}");
         });

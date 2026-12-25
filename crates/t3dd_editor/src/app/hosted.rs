@@ -177,6 +177,7 @@ impl Module {
             .take_if(|turns| turns.pump.is_none() && turns.engine.over())
         {
             self.fault = turns.fault();
+            crate::own_header::let_go();
         }
         self.turns.is_none()
     }

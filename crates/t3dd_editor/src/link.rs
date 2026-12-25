@@ -9,6 +9,7 @@
 //! The settings `link.*` it opens with are the host's, as its start resolved them; those that take
 //! effect without a restart follow their changes. Nothing here runs on the thread of the window.
 
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use t3dd_base::TrackId;
@@ -171,10 +172,13 @@ impl Drop for OwnEntry {
     }
 }
 
-/// The entry point open and served on its thread: stopped when it goes, the thread then ends and
-/// the host joins it with its other dedicated threads.
+/// The entry point open and served on its thread: stopped when it goes, its files then gone and its
+/// thread ended. The host does not wait for that thread, and the entry point opened next takes the
+/// same names: one still ending would remove its files.
 pub(crate) struct LinkServing {
     handle: EndpointHandle,
+    /// Disconnected once the thread served to its end.
+    ended: Receiver<()>,
 }
 
 impl LinkServing {
@@ -219,23 +223,31 @@ impl LinkServing {
         // Said open before its thread starts, said cut when its loop ends: a loop that ends at once
         // never leaves the window saying it serves.
         state.set_link_open(true);
+        let (ends, ended) = channel();
+        let serve = served_to_its_end(endpoint, doorbell, Arc::clone(state));
         served
             .spawn_dedicated(
                 t3dd_link::THREAD_NAME,
-                Box::new(served_to_its_end(endpoint, doorbell, Arc::clone(state))),
+                Box::new(move || {
+                    let _ends: Sender<()> = ends;
+                    serve();
+                }),
             )
             .map_err(|error| {
                 state.set_link_open(false);
                 format!("its thread: {}", t3dd_engine::error_text(&error))
             })?;
-        Ok(Some(Self { handle }))
+        Ok(Some(Self { handle, ended }))
     }
 }
 
 impl Drop for LinkServing {
-    /// The entry point stops: every connection closed, its files removed, its thread ended.
+    /// The entry point stops: every connection closed, its files removed, its thread ended. Waited
+    /// for on the thread of the bridge, whose own end the editor bounds.
     fn drop(&mut self) {
         self.handle.stop();
+        // Nothing is sent: it returns as the other end goes.
+        let _gone = self.ended.recv();
     }
 }
 
@@ -270,6 +282,12 @@ pub(crate) mod tests {
             }
         }
         None
+    }
+
+    /// The announcement of this process under `runtime`, once written whole: a client that reads it
+    /// sooner looks again.
+    pub(crate) fn announced_whole(runtime: &Path) -> Option<PathBuf> {
+        announcement_under(runtime).filter(|path| HostAnnouncement::read(path).is_ok())
     }
 
     /// The envelope `bytes` a client read, as JSON.

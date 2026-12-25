@@ -92,6 +92,12 @@ pub(crate) fn service() -> Option<Arc<SystemUi>> {
     GIVEN.load_full().filter(|ui| ui.serves())
 }
 
+/// Lets go of the service of an engine that is over, which holds its registry: kept, the whole engine
+/// would stay in the memory until another starts.
+pub(crate) fn let_go() {
+    GIVEN.store(None);
+}
+
 /// The service while it serves, and what was asked of it.
 #[derive(Debug)]
 struct Served {

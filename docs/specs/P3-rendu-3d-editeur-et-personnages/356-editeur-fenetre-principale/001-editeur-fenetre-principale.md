@@ -276,8 +276,10 @@ Fautes posées sur une branche supprimée depuis, sous Linux et macOS. Toutes so
   - cette liaison rendait à une IA les droits que la personne lui avait retirés ;
   - le relais pouvait dire « faite » pour le changement d'un autre programme ;
   - une alerte d'IA sans réponse retenait le changement sans fin ;
+  - après un échec, l'éditeur gardait en mémoire l'ancien moteur, par le service de son en-tête ;
+  - la liaison de l'ancien moteur finissait après lui, et effaçait les fichiers de la liaison suivante ;
   - une fenêtre cachée ne finissait pas le changement après la fermeture d'une boîte.
-- **Établi par lecture seule**, sans essai : les deux derniers défauts de cette liste.
+- **Établi par lecture seule**, sans essai : l'alerte d'IA et la fenêtre cachée.
 
 Fautes posées à la relecture, sur une branche supprimée depuis :
 
@@ -292,4 +294,6 @@ Fautes posées à la relecture, sur une branche supprimée depuis :
 | La scène de `--scene` ne revient pas avec son projet | `the_scene_of_the_launch_opens_in_no_other_project` |
 | Deux changements ne se distinguent pas | `a_change_says_where_it_is_and_what_it_goes_back_to` |
 | `waits_for` reste après la lecture | `a_folder_read_before_the_change_does_not_end_it` |
+| Le service de l'en-tête de l'ancien moteur est gardé | `a_project_that_does_not_start_is_said_and_another_opens` |
+| La fin du fil de la liaison n'est pas attendue | le même essai, dans 5 passages sur 30 |
 | Le dossier de la liaison suit un réglage qui attend un redémarrage | `the_values_kept_follow_all_but_the_folder` |
