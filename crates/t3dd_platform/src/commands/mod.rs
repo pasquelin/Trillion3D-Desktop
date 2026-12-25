@@ -46,13 +46,12 @@ mod set {
     use super::display::{DisplayEntry, DisplayList};
     use super::window::{
         DisplayReread, SetArgs, SetValues, WindowCreated, WindowDestroyed, WindowEntry, WindowList,
-        WindowSetResult, WindowState, WindowStatus, id_text, mode_arg, refused, spec_of,
-        unknown_display, window_of,
+        WindowSetResult, WindowState, WindowStatus, id_text, mode_arg, refused, spec_of, window_of,
     };
-    use crate::client::WindowSpec;
+    use crate::client::{WindowSpec, unknown_display};
     use crate::codes::{
         BUSY, FOCUS_REFUSED, HEADER_CONFLICT, HEADER_NEEDS_SYSTEM_UI, HEADER_UNAVAILABLE,
-        LOOP_FAILED, NO_DISPLAY, STALE_HANDLE, TABLE_FULL, UNKNOWN_DISPLAY,
+        LOOP_FAILED, NO_DISPLAY, PROGRAM_CLOSES, STALE_HANDLE, TABLE_FULL, UNKNOWN_DISPLAY,
     };
     use crate::settings::{TITLE_MAX_BYTES_MOST, WINDOW_MAX_MOST};
 
@@ -128,7 +127,7 @@ mod set {
             state
                 .client
                 .window(id)
-                .map(WindowEntry::of)
+                .map(|view| state.entry(view))
                 .map_err(refused)
         })?
     }
@@ -224,9 +223,11 @@ mod set {
     /// Change a window: applied by the main thread at its next turn.
     ///
     /// Every change is checked before any is sent, then all go in one request, applied at the
-    /// same turn; the answer gives the values applied and those of before. The system may adjust
-    /// or refuse, and `window.get` says what it did; it never gives the focus to a window hidden
-    /// or minimised (`window.focus_refused`).
+    /// same turn; the answer gives the values asked and those of before. The system, or the program
+    /// that holds the window, may adjust or refuse one: `window.get` says what was done and
+    /// `refused`, each change with its reason, once its `waiting` is false; the event
+    /// `window.change_refused` says a refusal at once. The focus never goes to a window hidden or
+    /// minimised (`window.focus_refused`).
     #[command(
         name = "window.set",
         effect = control,
@@ -254,7 +255,7 @@ mod set {
                 .map_err(refused)?;
             Ok::<WindowSetResult, CommandError>(WindowSetResult {
                 asked: t3dd_base::saturated_u32(changes.len()),
-                applied: SetValues::of(&changes, None),
+                asked_values: SetValues::of(&changes, None),
                 before,
             })
         })??;
@@ -274,12 +275,13 @@ mod set {
 
     /// Destroy a window: its surface first, then the window, on the main thread.
     ///
-    /// The answer gives the window as it was, from which `window.create` makes an equal one.
+    /// The answer gives the window as it was, from which `window.create` makes an equal one. A
+    /// window its program alone closes, as a menu, is refused (`window.program_closes`).
     #[command(
         name = "window.destroy",
         effect = control,
         scope = global,
-        errors(STALE_HANDLE, BUSY, LOOP_FAILED),
+        errors(STALE_HANDLE, PROGRAM_CLOSES, BUSY, LOOP_FAILED),
         example(args = "{\"id\":\"0v1\"}"),
     )]
     fn window_destroy(
@@ -288,11 +290,9 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         result.window = ctx.with_module_state::<WindowState, _>(|state| {
-            state.serving()?;
-            let id = window_of(&args.id)?;
-            let view = state.client.window(id).map_err(refused)?;
-            state.client.request_destroy(id).map_err(refused)?;
-            Ok::<WindowEntry, CommandError>(WindowEntry::of(view))
+            let view = state.checked_destroy(&args.id)?;
+            state.client.request_destroy(view.id).map_err(refused)?;
+            Ok::<WindowEntry, CommandError>(state.entry(view))
         })??;
         Ok(Applied::Done)
     }
@@ -304,9 +304,7 @@ mod set {
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
         ctx.with_module_state::<WindowState, _>(|state| {
-            state.serving()?;
-            let id = window_of(&args.id)?;
-            state.client.window(id).map_err(refused).map(drop)
+            state.checked_destroy(&args.id).map(drop)
         })??;
         Ok(Plan {
             summary: "the window would be destroyed, its surface first".to_owned(),
@@ -368,7 +366,7 @@ mod set {
                 .iter()
                 .find(|display| display.key.0 == args.key)
                 .map(DisplayEntry::of)
-                .ok_or_else(unknown_display)
+                .ok_or_else(|| refused(unknown_display()))
         })?
     }
 
@@ -492,6 +490,12 @@ mod set {
     #[event_topic(name = "window.surface_release_slow")]
     pub(crate) type SurfaceReleaseSlow;
 
+    /// Changes asked of a window were refused, by the system or by the program that holds it.
+    ///
+    /// Its value: how many of one request. `window.get` says which, and why (`refused`).
+    #[event_topic(name = "window.change_refused")]
+    pub(crate) type ChangeRefused;
+
     /// The topics, in the order of the ranks of `crate::facts::Topic`.
     pub(crate) const TOPICS: &[&str] = &[
         "window.created",
@@ -510,5 +514,6 @@ mod set {
         "window.surface_revoked",
         "window.surface_restored",
         "window.surface_release_slow",
+        "window.change_refused",
     ];
 }

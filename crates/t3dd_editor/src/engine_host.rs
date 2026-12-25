@@ -33,9 +33,9 @@ use std::time::Duration;
 
 use t3dd_base::{EngineError, HostKind, HostProfile, HostSet, KnownModule};
 use t3dd_command::{
-    AuthorKind, BoundaryBudget, CallOrigin, CallRequest, CallTicket, Envelope, EventsRead, Grants,
-    InvocationId, LocalSource, NoDocuments, PlayLimits, Registry, ServiceWaker, SubscriptionId,
-    TopicId, WorldAccess, WorldRead,
+    AuthorKind, BoundaryBudget, CallOrigin, CallRequest, CallTicket, Effect, Envelope, EventsRead,
+    Grants, InvocationId, LocalSource, NoDocuments, PlayLimits, Registry, ServiceWaker,
+    SubscriptionId, TopicId, WorldAccess, WorldRead,
 };
 use t3dd_engine::{
     EngineBuilder, HostLaunch, MainThreadEngine, MainTrackHolder, ProgramCommands, ProgramStep,
@@ -1251,6 +1251,18 @@ impl EngineHostLink {
     /// same loop, with the registry it calls.
     pub(crate) fn source_beside(&self) -> Result<(Arc<Registry>, LocalSource), String> {
         let source = local_source(&self.commands, Grants::NONE.grant_all(), &self.wake)?;
+        Ok((Arc::clone(&self.commands), source))
+    }
+
+    /// The source of the person in front of the window, beside the one of this link: it alone
+    /// holds the scope `approve`, and only what she clicks goes through it
+    /// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2).
+    pub(crate) fn source_of_the_person(&self) -> Result<(Arc<Registry>, LocalSource), String> {
+        let grants = Grants::NONE
+            .grant(Effect::Observe)
+            .grant(Effect::Control)
+            .grant_approve();
+        let source = local_source(&self.commands, grants, &self.wake)?;
         Ok((Arc::clone(&self.commands), source))
     }
 

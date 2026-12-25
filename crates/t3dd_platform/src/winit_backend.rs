@@ -1275,6 +1275,7 @@ impl NativeWindows for Natives<'_> {
             position_px: [position.x, position.y],
             scale: window.scale_factor(),
             minimized: Some(minimized),
+            own_close: false,
         };
         self.windows.insert(
             id,

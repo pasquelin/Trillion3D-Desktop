@@ -165,6 +165,10 @@ pub struct ReferenceNatives {
     pub refuses_changes: bool,
     /// Whether the system says a window minimised as it makes it; `None`, it does not say.
     pub created_minimized: Option<bool>,
+    /// Whether the next window created takes the identity of the last one destroyed.
+    reuses_ids: bool,
+    /// That identity, not taken again yet.
+    freed: Option<NativeWindowId>,
     /// Where each window is, which gives the display it is on.
     places: Vec<Place>,
     /// The display the system gives every window, whatever its place, when set.
@@ -230,6 +234,8 @@ impl ReferenceNatives {
             scale: 1.0,
             refuses_changes: false,
             created_minimized: None,
+            reuses_ids: false,
+            freed: None,
             places: Vec::new(),
             gives_display: None,
             has_menu: true,
@@ -258,8 +264,11 @@ impl NativeWindows for ReferenceNatives {
         spec: &WindowSpec,
         parent: Option<NativeWindowId>,
     ) -> Result<NativeCreated, WindowError> {
-        let id = NativeWindowId(self.next);
-        self.next += 1;
+        let id = self.freed.take().unwrap_or_else(|| {
+            let id = NativeWindowId(self.next);
+            self.next += 1;
+            id
+        });
         self.log.write(match parent {
             Some(parent) => NativeOp::CreatedOver(id, parent),
             None => NativeOp::Created(id),
@@ -279,6 +288,7 @@ impl NativeWindows for ReferenceNatives {
             position_px: [0, 0],
             scale: self.scale,
             minimized: self.created_minimized,
+            own_close: false,
         })
     }
 
@@ -316,6 +326,7 @@ impl NativeWindows for ReferenceNatives {
         }
         self.log.write(NativeOp::Destroyed(id));
         self.places.retain(|place| place.id != id);
+        self.freed = self.reuses_ids.then_some(id);
     }
 
     fn keep_alive(&mut self, id: NativeWindowId) -> Option<WindowKeepAlive> {
@@ -532,6 +543,14 @@ impl ReferenceBackend {
             passages: Arc::clone(&passages),
         };
         (backend, send, passages)
+    }
+
+    /// The same, the next window created given the identity of the last one destroyed, as a system
+    /// does whose identity is an address.
+    #[must_use]
+    pub fn reusing_ids(mut self) -> Self {
+        self.natives.reuses_ids = true;
+        self
     }
 
     /// One passage: the events, then the requests.
@@ -814,6 +833,12 @@ mod tests {
         id
     }
 
+    /// A turn of the loop `core` over `natives`, its parts given apart: a test reads the client
+    /// meanwhile.
+    fn turn_of(core: &mut PumpCore, end: &CountingEnd, natives: &mut ReferenceNatives) {
+        RunningHost { core, end }.take_requests(natives);
+    }
+
     /// The life of the tests: `client`, the ring of `producers`, nothing told.
     fn life(client: &WindowClient, producers: PumpProducers) -> LifeState {
         LifeState {
@@ -874,11 +899,7 @@ mod tests {
         }
 
         fn turn(&mut self) {
-            let mut host = RunningHost {
-                core: &mut self.core,
-                end: &self.end,
-            };
-            host.take_requests(&mut self.natives);
+            turn_of(&mut self.core, &self.end, &mut self.natives);
         }
 
         /// The displays read again at the next passage, asked by the client, then that passage.
@@ -2904,6 +2925,58 @@ mod tests {
         driven.turn();
         assert!(next.window(id).is_ok_and(|view| view.created));
         assert_eq!(next.shared.pixels_per_line(), 8.0);
+    }
+
+    /// What was refused of a request is read with its reason once the request no longer waits, until
+    /// the same change is taken; the next window of the slot has nothing of it. Faults posed: the
+    /// refusal let go of → the list is empty; a change taken not told → its refusal stays; the slot
+    /// freed with its refusals → the next window shows them.
+    #[test]
+    fn a_change_refused_is_said_with_its_reason() {
+        let mut driven = Driven::new(1);
+        let id = driven.ids[0];
+        let state = crate::commands::WindowState::new(
+            driven.client.clone(),
+            &crate::settings::WindowBaseSettings::default(),
+        );
+        // Whether a request waits, and the changes refused.
+        let read = |id| {
+            let Ok(view) = driven.client.window(id) else {
+                panic!("the window is read");
+            };
+            let entry = state.entry(view);
+            let refused: Vec<_> = entry
+                .refused
+                .into_iter()
+                .map(|refused| (refused.change, refused.code, refused.message))
+                .collect();
+            (entry.waiting, refused)
+        };
+        let said = |change: &str| {
+            (
+                change.to_owned(),
+                crate::codes::SYSTEM_REFUSED.as_str().to_owned(),
+                "the reference system refuses every change".to_owned(),
+            )
+        };
+        let ask = |changes: &[WindowChange]| {
+            assert!(driven.client.request_changes(id, changes).is_ok());
+        };
+        assert_eq!(read(id), (false, vec![]));
+        ask(&[WindowChange::Title("a".into()), WindowChange::Size([9, 9])]);
+        assert_eq!(read(id), (true, vec![]), "asked, not served yet");
+        driven.natives.refuses_changes = true;
+        turn_of(&mut driven.core, &driven.end, &mut driven.natives);
+        assert_eq!(read(id), (false, vec![said("title"), said("size_px")]));
+        driven.natives.refuses_changes = false;
+        ask(&[WindowChange::Title("a".into())]);
+        turn_of(&mut driven.core, &driven.end, &mut driven.natives);
+        assert_eq!(read(id), (false, vec![said("size_px")]), "one taken");
+        assert!(driven.client.request_destroy(id).is_ok());
+        turn_of(&mut driven.core, &driven.end, &mut driven.natives);
+        let next = asked(&driven.client, "a window is asked in the slot freed");
+        assert_eq!(next.raw().index(), id.raw().index());
+        assert_eq!(read(next), (true, vec![]));
     }
 
     #[test]

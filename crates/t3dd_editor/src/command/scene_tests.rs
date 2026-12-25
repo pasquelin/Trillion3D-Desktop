@@ -9,7 +9,7 @@ use crate::session::{Host, Session};
 
 /// The code `name` answers `json` with, sent as a terminal sends them, once applied (a reading,
 /// at once); none when it is done.
-fn code_of(
+pub(super) fn code_of(
     (host, session): (&mut Host, &mut Session),
     name: &str,
     json: &str,

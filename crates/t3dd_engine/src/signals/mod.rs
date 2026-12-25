@@ -10,6 +10,9 @@
 //! ([`StopAsk`]), which tells the conductor or wakes the loop of a host without a track. The
 //! watch lives from the start of the host to the end of its stop, past the stop of its
 //! scheduler, so that a stop that hangs anywhere can be ended by a signal during the stop.
+//!
+//! A program that outlives its engine (an editor) holds a watch of its own beside, for its whole life
+//! ([`ProgramStopWatch`]): the same signals, the same delays, its own order to close.
 
 #[cfg(unix)]
 mod unix;
@@ -64,14 +67,26 @@ enum SignalOutcome {
     ExitNow,
 }
 
-/// What the stop signals of the system do to a host, whatever the system: shared by the watch of
-/// the host and by the thread that hears the signals.
+/// What asks a stop: whether this call asked it, false while a stop goes on.
+type AskStop = Box<dyn FnMut() -> bool + Send>;
+
+/// Fixed (format): what a signal does to a host, as the journal says it.
+const HOST_STOPS: &str = "the engine stops in order, as engine.stop does";
+
+/// Fixed (format): what a signal does to a program that outlives its engine, as the journal says it.
+const PROGRAM_CLOSES: &str = "the program closes in order";
+
+/// What the stop signals of the system do to a host, or to a program that outlives it, whatever the
+/// system: shared by the watch and by the thread that hears the signals.
 struct SignalRoute {
-    /// The registry of commands of the host, whose request of the stop a signal raises; let go
-    /// once the stop has begun, so that the thread of the signals never holds the registry while
-    /// the stop ends it on the thread of the facade. Locked from the reading of the registry to
-    /// the end of the request, so that the stop that begins waits for a request on its way.
-    commands: Mutex<Weak<Registry>>,
+    /// What asks the stop; let go once the stop has begun, so that the thread of the signals never
+    /// holds the registry of a host while the stop ends it on the thread of the facade. Locked from
+    /// the reading of the registry to the end of the request, so that the stop that begins waits for
+    /// a request on its way.
+    ask: Mutex<AskStop>,
+    /// What the stop asked does, as the journal says it.
+    #[cfg(any(unix, windows))]
+    does: &'static str,
     /// `engine.stop.second_signal_exit_ms`, read at the start of the host.
     #[cfg(any(unix, windows))]
     exit_after_ms: u32,
@@ -85,12 +100,33 @@ struct SignalRoute {
 }
 
 impl SignalRoute {
-    /// The route of the host whose registry is `commands`, as `settings` (`engine.stop.*`) say.
-    fn new(commands: Weak<Registry>, settings: &StopSettings) -> Self {
+    /// The route of the host whose registry is `commands`, as `settings` (`engine.stop.*`) say: a
+    /// signal asks nothing while a request waits, whoever made it.
+    fn of_host(commands: Weak<Registry>, settings: &StopSettings) -> Self {
+        let ask = move || {
+            commands.upgrade().is_some_and(|registry| {
+                t3dd_command::published::<crate::engine_commands::StopAsk>(&registry)
+                    .is_some_and(|ask| ask.ask(crate::ExitCause::Asked))
+            })
+        };
+        Self::new((Box::new(ask), HOST_STOPS), settings)
+    }
+
+    /// The route of a program that `tell` asks to close, once, as `settings` (`engine.stop.*`) say.
+    fn of_program(tell: Box<dyn FnOnce() + Send>, settings: &StopSettings) -> Self {
+        let mut tell = Some(tell);
+        let ask = move || tell.take().map(|tell| tell()).is_some();
+        Self::new((Box::new(ask), PROGRAM_CLOSES), settings)
+    }
+
+    /// The route whose stop `ask` asks, which does what `does` says, as `settings` say.
+    fn new((ask, does): (AskStop, &'static str), settings: &StopSettings) -> Self {
         #[cfg(not(any(unix, windows)))]
-        let _unread = settings;
+        let _unread = (does, settings);
         Self {
-            commands: Mutex::new(commands),
+            ask: Mutex::new(ask),
+            #[cfg(any(unix, windows))]
+            does,
             #[cfg(any(unix, windows))]
             exit_after_ms: settings.second_signal_exit_ms,
             #[cfg(any(unix, windows))]
@@ -103,7 +139,7 @@ impl SignalRoute {
     /// The stop has begun: a signal from now on asks nothing of the registry, which it no longer
     /// holds, and counts as one during a stop.
     fn stop_asking(&self) {
-        *self.commands.locked() = Weak::new();
+        *self.ask.locked() = Box::new(|| false);
     }
 
     /// The stop of the host has ended: a signal waiting for it returns at once.
@@ -137,11 +173,12 @@ impl SignalRoute {
                 warn,
                 crate::CHANNEL,
                 t3dd_base::joined_text!(
-                    "the system asks the stop ({}): the engine stops in order, as engine.stop does; another signal during the stop ends the process {} ms after it (",
+                    "the system asks the stop ({}): {}; another signal during the stop ends the process {} ms after it (",
                     StopSettings::SECOND_SIGNAL_EXIT_MS_NAME,
                     ")"
                 ),
                 signal,
+                self.does,
                 self.exit_after_ms
             );
             return true;
@@ -176,20 +213,13 @@ impl SignalRoute {
         SignalOutcome::ExitNow
     }
 
-    /// Asks the stop of the host; whether this signal asked it: false while a request waits,
-    /// whoever made it, and once the stop has begun. The lock of the registry is held until the
-    /// request is raised and the hold of the registry let go: a stop that begins meanwhile waits
-    /// for it, so that the registry never ends on this thread.
+    /// Asks the stop; whether this signal asked it: false while a request waits, whoever made it, and
+    /// once the stop has begun. The lock is held until the request is raised and the hold of the
+    /// registry let go: a stop that begins meanwhile waits for it, so that the registry never ends on
+    /// this thread.
     fn ask_stop(&self) -> bool {
-        let commands = self.commands.locked();
-        let Some(registry) = commands.upgrade() else {
-            return false;
-        };
-        let asked = t3dd_command::published::<crate::engine_commands::StopAsk>(&registry)
-            .is_some_and(|ask| ask.ask(crate::ExitCause::Asked));
-        drop(registry);
-        drop(commands);
-        asked
+        let mut ask = self.ask.locked();
+        (*ask)()
     }
 
     /// Ends the process with `code`, the stop not done: the standard error told, then the last
@@ -199,7 +229,7 @@ impl SignalRoute {
     /// gone after `SIGHUP`) is passed over, here and in the drain.
     fn exit_now(&self, code: i32) -> ! {
         t3dd_base::say_error!(
-            "error: the engine did not stop in time after a stop signal during its stop: it ends now"
+            "error: the stop did not end in time after a stop signal during it: the program ends now"
         );
         let most = std::time::Duration::from_millis(u64::from(self.last_drain_ms));
         let until = std::time::Instant::now() + most;
@@ -235,6 +265,13 @@ impl SignalWatch {
     /// `settings` (`engine.stop.*`) say; none when `engine.stop.system_signals` is off, or when
     /// the system gives none or refuses to give them, as the journal says.
     pub(crate) fn start(commands: &Arc<Registry>, settings: &StopSettings) -> Option<Self> {
+        Self::watch(settings, || {
+            SignalRoute::of_host(Arc::downgrade(commands), settings)
+        })
+    }
+
+    /// Listens to the stop signals of the system for the route `made` gives, as `settings` say.
+    fn watch(settings: &StopSettings, made: impl FnOnce() -> SignalRoute) -> Option<Self> {
         if !settings.system_signals {
             t3dd_journal::journal!(
                 info,
@@ -247,7 +284,7 @@ impl SignalWatch {
             );
             return None;
         }
-        let route = Arc::new(SignalRoute::new(Arc::downgrade(commands), settings));
+        let route = Arc::new(made());
         match system::listen(Arc::clone(&route)) {
             Ok(listener) => {
                 t3dd_journal::journal!(
@@ -294,5 +331,30 @@ impl Drop for SignalWatch {
         // A signal waiting for the end of the stop returns first; then the listener stops
         // listening.
         self.route.end();
+    }
+}
+
+/// The watch of the stop signals of the system held by a program that outlives its engine, for its whole
+/// life: an engine that stopped, or none, leaves no signal to the default of the system, which ends the
+/// program at once with what it did not save. Beside the watch of a host, which stops its engine on the
+/// same signal. Let go, it stops listening, and a signal waiting for its end returns.
+pub struct ProgramStopWatch {
+    _watch: SignalWatch,
+}
+
+impl ProgramStopWatch {
+    /// Listens as `settings` (`engine.stop.*`) say: the first signal calls `tell`, once, on the thread
+    /// of the signals, for the program to close in order; one that comes after it ends the process if
+    /// this watch is still held `engine.stop.second_signal_exit_ms` later. None when
+    /// `engine.stop.system_signals` is off, or when the system gives no signal, as the journal says.
+    pub fn start(settings: &StopSettings, tell: Box<dyn FnOnce() + Send>) -> Option<Self> {
+        SignalWatch::watch(settings, || SignalRoute::of_program(tell, settings))
+            .map(|watch| Self { _watch: watch })
+    }
+}
+
+impl core::fmt::Debug for ProgramStopWatch {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ProgramStopWatch").finish_non_exhaustive()
     }
 }

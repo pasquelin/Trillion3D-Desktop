@@ -161,6 +161,8 @@ colonne de gauche remplacent ceux, provisoires, de `core.md` §9 (correspondance
   mémoire gardée), `clear` (vider), `simulate`, `suggest`, `subscribe`, `unsubscribe`,
   `approve`, `reject`, `status`, `info`. La liste ne s'allonge que par amendement de ce
   design. Une forme au pluriel n'existe pas : une commande prend un ou plusieurs éléments.
+  **Ajouté pour `editor.capture`** (`009-editeur`, fiche 011) : `capture` (rendre une image de ce qui est
+  montré, sans rien y changer) ; plusieurs specs nomment déjà une commande ainsi.
   **Ajoutés par la troisième passe** : `load` (faire entrer dans la mémoire d'une piste une donnée qui a
   déjà une identité : une cellule, un écart de cellule) et `unload` (l'en faire sortir sans la détruire
   ni l'écrire), §3.18.1. **Ajoutés par la seconde passe** : `merge` (fusionner trois versions d'un document en une :

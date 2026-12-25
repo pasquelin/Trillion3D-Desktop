@@ -32,12 +32,12 @@ pub enum MeasureState {
 }
 
 impl MeasureState {
-    /// The glyph that says it without its color.
+    /// The glyph that says it without its color: a sign no button wears, never the cross that closes.
     pub const fn glyph(self) -> Icon {
         match self {
             Self::Good => Icon::Check,
             Self::Watch => Icon::Alert,
-            Self::Bad => Icon::Close,
+            Self::Bad => Icon::Wrong,
         }
     }
 
@@ -315,8 +315,9 @@ impl ChartLegend {
 mod tests {
     use super::{MeasureLine, MeasurePill, MeasureState};
     use crate::canvas::rgb;
+    use crate::icons::Icon;
     use crate::widgets::test_kit::{count_of, filled_canvas, look, text_with};
-    use crate::widgets::{ButtonState, ChartLay, ChartSpec, LiveChart, Rect};
+    use crate::widgets::{ButtonState, ChartLay, ChartSpec, GRADUATIONS, LiveChart, Rect};
 
     const VIEW: Rect = Rect {
         x: 100,
@@ -343,7 +344,7 @@ mod tests {
     }
 
     /// Each state has a glyph of its own, and drawing a line or a pill allocates nothing. Fault to
-    /// see failing: two states told by their color alone.
+    /// see failing: two states told by their color alone, or a bad one by the cross of a button.
     #[test]
     fn a_state_is_told_by_its_glyph_and_nothing_is_allocated() {
         let states = [MeasureState::Good, MeasureState::Watch, MeasureState::Bad];
@@ -351,6 +352,7 @@ mod tests {
             for other in &states[at + 1..] {
                 assert_ne!(state.glyph(), other.glyph());
             }
+            assert_ne!(state.glyph(), Icon::Close, "read as a button that closes");
         }
         let text = text_with(1.0, &crate::settings::TextValues::default());
         let look = look(1.0);
@@ -374,6 +376,8 @@ mod tests {
             lay: ChartLay::Lines,
             inks: &inks,
             limit: None,
+            least_worst: false,
+            graduations: [None; GRADUATIONS],
             marked: None,
             ground: look.surface,
         };

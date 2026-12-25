@@ -159,7 +159,7 @@ Légende : **suivi** (le code le tient) · **en partie** · **pas encore** (le l
 | EX-29 quitter valide, Échap abandonne partout | suivi dans tous les champs | suivi | `widgets/edit.rs` |
 | EX-30 grille de vignettes au clavier | grille de tuiles des modèles et du navigateur | suivi | `widgets/tile.rs` |
 | EX-31 liste déroulante | se ferme au clic sur son bouton sans changer la valeur ; molette sans effet fermée | suivi | `widgets/select.rs` |
-| EX-32 capture d'un raccourci | toute touche, Échap compris ; conflit signalé avec remplacement accordé ; **sauf une direction du vol, qui ne prend qu'une touche seule** (une lettre qui a une majuscule, ou une touche nommée : flèche, Espace), refusée à la page, par `editor.shortcut.set` et à la lecture du fichier (décision intégrée 1, point 2) | en partie | `widgets/capture.rs` ; la touche seule levée au pas 2 ; le refus de ⌘, Contrôle et de la touche d'accélération reste, au mainteneur (§13.4) |
+| EX-32 capture d'un raccourci | toute touche, Échap compris ; conflit signalé avec remplacement accordé (l'avertissement et son bouton sont amenés entiers dans la vue) ; **sauf une direction du vol, qui ne prend qu'une touche seule** (une lettre qui a une majuscule, ou une touche nommée : flèche, Espace), refusée à la page, par `editor.shortcut.set` et à la lecture du fichier (décision intégrée 1, point 2) | en partie | `widgets/capture.rs` ; la touche seule levée au pas 2 ; le refus de ⌘, Contrôle et de la touche d'accélération reste, au mainteneur (§13.4) |
 | EX-33 sélecteur de couleur | fenêtre du système non modale, valeur en direct, un pas d'annulation | suivi | `picker.rs` |
 | EX-34 onglets trop nombreux | règle écrite dans le composant des onglets | suivi | `widgets/tabs.rs` |
 | EX-35 à EX-37 document principal, onglets, documents d'un autre genre | onglets de documents, accueil sans document (DEC-283) ; aucun document réel | en partie | P3b (document de scène), P4 |
@@ -263,10 +263,13 @@ pub fn run_headless(options: EditorOptions) -> std::process::ExitCode; // pas 4 
 - **Le fil principal** porte la boucle `winit` (macOS l'exige), les entrées, la frontière des commandes,
   la couche, le compteur et l'appel au pont. Aucune attente de la carte : une région encore lue fait
   sauter l'image.
-- **Les fils des bandes** dessinent la vue provisoire : lancés une fois avec la vue, réveillés à chaque
-  image de vue, chacun avec ses tampons, rendus par canal ; aucun verrou ; le fil principal dessine la
-  première bande.
-- **Un fil fait un monde** (la nuée) hors des images ; la boucle le prend à son tour.
+- **Les bandes de la vue** sont des tâches de l'ordonnanceur de l'hôte, une par fil qui aide
+  (`editor.view.threads_most`), dans la bande des images. Chaque bande a ses tampons, donnés et rendus
+  par une file bornée ; aucun verrou. Le fil principal dessine aussi : il n'attend que les bandes déjà
+  commencées. Sans hôte, ou si l'ordonnanceur s'arrête, des fils de l'éditeur (`view-band-N`) aident à la
+  place ; ils dorment entre deux images.
+- **Une tâche de l'ordonnanceur de l'hôte fait un monde** (la nuée) hors des images ; la boucle le prend à
+  son tour. Sans hôte, ou si la tâche est refusée, un fil nommé fait ce travail.
 - **Le fil du journal des événements** (`--events-log`) écrit et vide chaque ligne : la boucle n'attend
   jamais le disque.
 - **Le fil de la sortie d'erreur** (`errors-out`, `errors_out.rs`) écrit chaque ligne dite par l'éditeur
@@ -278,7 +281,8 @@ pub fn run_headless(options: EditorOptions) -> std::process::ExitCode; // pas 4 
   `READER_THREAD`) lit le disque hors de la boucle, un seul à la fois.
 - **Un fil par lancement d'une image d'essai** (`t3dd-test-image`, `child.rs`) fait le dossier du lancement, lance le programme `p2-image-d-essai`, attend sa fin par la fin de sa sortie standard, le récolte, puis lit, décode et met à l'échelle son image : la boucle ne lance jamais un processus et n'attend jamais un enfant. **Il reste un fil dédié au pas 8**, jamais une tâche de l'ordonnanceur : il passe sa vie dans l'attente d'un processus du système (une lecture bloquante jusqu'à la fin de l'enfant, puis `wait`), qu'une tâche ne doit jamais faire (elle prendrait un ouvrier de l'ordonnanceur pour toute la vie du programme) ; c'est la même raison que le fil du journal. Le décodage, lui, pourra passer en tâche au pas 8, une fois l'image lue.
 - **Un fil prépare l'ouverture** (`opening`, `opening.rs`). Il lit les polices, prépare le texte à la densité de la fenêtre et fait la couche et l'image composée à sa taille, pendant que la fenêtre, l'appareil, la surface et la session s'ouvrent. Il est joint avant la première image et ne vit que pendant l'ouverture. Ce fil dédié, court, reste un fil : l'ordonnanceur n'existe pas encore à ce moment.
-- **Un fil lâche l'ancien monde** de la nuée (`world-ender`, `app.rs`) hors des images, pour que sa
+- **Une tâche de l'ordonnanceur lâche l'ancien monde** de la nuée hors des images (sans hôte, ou si la tâche
+  est refusée, le fil nommé `world-ender`), pour que sa
   libération ne tombe jamais dans une image.
 - **Le fil de l'hôte du moteur** (dès L1 d'`editeur-reglages.md`, §3.2 de ce design-là) : l'éditeur
   porte l'hôte du moteur, dont la boucle de service tourne sur le fil qui l'appelle
@@ -287,13 +291,15 @@ pub fn run_headless(options: EditorOptions) -> std::process::ExitCode; // pas 4 
   ordonnanceur et rendre la main (demande H d'`docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/001-editeur-reglages-sommaire-et-validation.md` à `core.md`, §13.5).
 - **Les trois fils du transport d'un fournisseur de commandes externe** (`provider-transport`, `provider-wait`, `provider-read`, de la crate `t3dd_process_transport`, `core.md` amendement [`072-le-transport-d-un-fournisseur-de-commandes-par-processus`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md), point 10) : dans tout éditeur qui fédère un outil — la construction `dev-tools` pour le fournisseur `dev` (L3c), **et tout éditeur, livré compris**, dès le lot de la fenêtre des modules pour le fournisseur `t3dd` (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/003-commandes-architecture.md` §3.2.2) —, un jeu de trois fils par fournisseur déclaré. **Ils ne naissent qu'au premier appel d'une commande du fournisseur**, d'où qu'il vienne (la page, le terminal, un agent), jamais au démarrage de l'éditeur ni à l'ouverture de la fenêtre Réglages, et vivent jusqu'à `command.provider.disable` ou l'arrêt de l'hôte ; au repos, ils dorment sur une attente du système, sans réveil (D16). Sous Windows, un fil de lecture peut être **laissé** finir seul quand un programme hors de la tâche retient la sortie d'erreur d'un appel : au plus un fil laissé par transport, et **jamais deux fils de lecture vivants à la fois** ; tant qu'il vit, le transport ne lance plus d'appel (chacun répond `Failed`, sa raison dite), et à sa fin il redevient le fil de lecture (`core.md` amendement [`072-le-transport-d-un-fournisseur-de-commandes-par-processus`](../../P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md), point 8) : un transport tient donc toujours trois fils au plus.
 - **Ces fils sont des fils dédiés, listés ici** (règle 07, « Concurrence ») : celui qui fait un monde,
-  celui qui lâche l'ancien, ceux des lectures de dossier et les fils des bandes passent aux tâches de
-  l'ordonnanceur au pas 8 ; les deux fils de la nuée partent avec elle au pas 10 ; le fil du journal
+  celui qui lâche l'ancien, ceux des lectures de dossier et de projet et les bandes sont des tâches de
+  l'ordonnanceur (pas 8, fait) ; un fil les remplace seulement sans hôte ou si l'ordonnanceur refuse ;
+  restent aussi des fils dédiés, car chacun attend le disque ou l'écran : celui qui lit et écrit les
+  scènes, celui qui écrit les préférences et les copies de secours, celui qui remet les images à
+  l'écran, et celui qui borne la fin du moteur (`t3dd-editor-last-wait`) ; le fil du journal
   et celui de la sortie d'erreur restent des fils dédiés (une écriture qui peut attendre, jamais une tâche de l'ordonnanceur) ;
   le fil de l'hôte reste jusqu'à la demande H tenue ; les trois fils du transport restent des fils dédiés, jamais des tâches de l'ordonnanceur : ils attendent un processus enfant, des minutes pour un `cargo` qui construit, et ne doivent tenir aucune place de service (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.1, décision intégrée 87 point B13) ; le fil d'une image d'essai reste un fil dédié (voir sa puce).
-- **Ce qui ne tourne pas encore sur le moteur** : le conducteur d'images (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`), les tâches de
-  l'ordonnanceur (`t3dd_tasks`) pour les bandes, la fenêtre et la présentation du moteur
-  (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`). Les bandes passent sur l'ordonnanceur au pas 8 ; la boucle, au conducteur et au fil
+- **Ce qui ne tourne pas encore sur le moteur** : le conducteur d'images (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md`), la présentation du moteur
+  (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md`). Les bandes sont sur l'ordonnanceur (pas 8) ; la boucle passe au conducteur et au fil
   de présentation de `presentation.md` §3.13 au pas 8 et 9 (c'est là qu'une image n'attend plus le système
   sur le fil de la fenêtre, l'écart du 2026-12-01 vers 9 h 30 dans `docs/specs/A-FAIRE-DANS-L-ORDRE.md`).
 - **Zones de profilage** (règle 07, « Instrumentation ») : aucune aujourd'hui ; au pas 1, la couche, la

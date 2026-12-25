@@ -4,15 +4,19 @@
 //! two writes of its surface; its counts may come from two turns side by side.
 
 use t3dd_base::RawHandle;
-use t3dd_command::CommandError;
+use t3dd_command::{CommandError, ControlCtx, ImageAnswer, JobCtx, Prepared};
 
 use crate::backend::surface::PresentModes;
-use crate::commands::read::gpu_refusal;
+use crate::commands::read::{
+    ReadPart, deadline_of, device_of_job, gpu_refusal, hand_the_device, png_of, reduced,
+    texture_rgba,
+};
 use crate::device::GpuDevice;
 use crate::memory::kinds::DeviceObject;
 use crate::model::error::GpuError;
 use crate::model::handles::TextureId;
 use crate::surface::table::SurfaceSnapshot;
+use crate::tape::format::EXTENT_AXES;
 
 /// Fixed (format): the sort of a handle of a surface, before its rank and generation.
 const SURFACE_SORT: &str = "surface";
@@ -72,6 +76,58 @@ fn last_output(device: &GpuDevice, handle: &str) -> Result<TextureId, CommandErr
         }));
     }
     Ok(output)
+}
+
+/// The last image the first live surface of the device presented, as `gpu.surface.export` reads
+/// it: the part of it `area` keeps (its corner, then its width and height, cut at its edges), the
+/// whole without one, made smaller until its longest side holds `side_most` pixels at most. For
+/// the job of another module, prepared by [`prepare_last_image`]; it waits for the copy on the
+/// thread of the job, never on one of the image.
+///
+/// # Errors
+///
+/// `gpu.stale_handle` when no surface presented an image yet, or for an area outside the image;
+/// the refusals of a read (`gpu.wait_timed_out`, `gpu.out_of_bounds` past `gpu.read.max_bytes`).
+pub fn last_image(
+    ctx: &mut JobCtx<'_>,
+    area: Option<([u32; EXTENT_AXES], [u32; EXTENT_AXES])>,
+    side_most: u32,
+) -> Result<ImageAnswer, CommandError> {
+    let device = device_of_job(ctx)?;
+    let snapshot = device
+        .surfaces
+        .live()
+        .find(|snapshot| snapshot.output.is_some())
+        .ok_or_else(|| {
+            gpu_refusal(&GpuError::StaleHandle {
+                object: "output of a surface that presented no image yet",
+            })
+        })?;
+    let output = last_output(&device, &handle_of(&snapshot))?;
+    let part = match area {
+        None => ReadPart::FIRST_LEVEL,
+        Some((corner, extent)) => ReadPart::Region {
+            mip: 0,
+            layer: 0,
+            corner,
+            extent: [0, 1].map(|axis: usize| {
+                extent[axis].min(snapshot.extent[axis].saturating_sub(corner[axis]))
+            }),
+        },
+    };
+    let (rgba, extent, _) = texture_rgba(&device, output, part, deadline_of(&device))?;
+    let (rgba, [width, height]) = reduced(rgba, extent, side_most);
+    let png = png_of([width, height], &rgba)?;
+    Ok(ImageAnswer::png(&png, width, height))
+}
+
+/// The preparation, at node S2, of a job that calls [`last_image`]: the device of the module.
+///
+/// # Errors
+///
+/// The refusal of a call without the module or without a device.
+pub fn prepare_last_image(ctx: &mut ControlCtx<'_>) -> Result<Prepared, CommandError> {
+    hand_the_device(ctx)
 }
 
 /// The names of the modes of `modes`.

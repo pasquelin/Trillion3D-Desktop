@@ -1564,9 +1564,12 @@ impl EngineSettings {
     /// Whether the panel of measures is shown over the view: `debug_panel.visible`, as the host holds
     /// it.
     pub(crate) fn measures_shown(&self) -> bool {
-        self.key(MEASURES)
-            .and_then(|key| self.value(key))
-            .is_some_and(|value| *value == SettingValue::Bool(true))
+        self.switched_on(MEASURES) == Some(true)
+    }
+
+    /// Whether the switch `name` is on; none while it is not read.
+    pub(crate) fn switched_on(&self, name: &str) -> Option<bool> {
+        self.value(self.key(name)?)?.as_bool()
     }
 
     /// The whole number the setting `name` holds.

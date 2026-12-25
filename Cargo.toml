@@ -326,6 +326,8 @@ raw-window-handle = "0.6.2"
 # The PNG file `gpu.texture.export` writes, and the decoder its test reads it back with
 # (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md §10). Default features.
 png = "0.18.1"
+# Bytes as text, for the image a command answers (MCP asks base 64); held by `rmcp` already.
+base64 = "0.23.1"
 # The safe bindings of the boundary crate `t3dd_metal_bridge` alone (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md §10,
 # amendment 5, lines 9, 10 and 14): the views of AppKit and their color spaces, the color spaces
 # of Core Graphics, the queue of the main thread; the views of UIKit (§3.20, P170). Default

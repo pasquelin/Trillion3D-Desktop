@@ -52,6 +52,8 @@ Hors de l'éditeur, le panneau dessiné par la carte reste le même.
 
 - La taille ouverte est un panneau rangeable, dans la zone basse du rail de droite. C'est le plus simple pour
   l'usager : il connaît déjà ce geste, et le panneau ne couvre jamais la vue.
+- Son icône est un insecte. Elle est sur le rail avec une disposition neuve, et avec une disposition gardée avant
+  que le panneau existe.
 - La pastille évite les barres et le repère des axes, et ne sort pas de la vue. Sa place est gardée en parts de la
   vue (`editor.debug.pill_x`, `editor.debug.pill_y`).
 - La pastille se montre quand `debug_panel.visible` est actif et que le panneau est fermé.
@@ -63,14 +65,58 @@ de la carte, ou rien. Un clic mène à la section. S'il manque une mesure, la ph
 - Le temps du processeur compte ses attentes. Seul en retard, il est « sans doute » la cause.
 - Si le processeur et la carte sont tous deux en retard, la phrase le dit : l'un attend peut-être l'autre.
 - Une vue arrêtée est dite immobile. La phrase garde ce qui limitait son dernier mouvement.
+- Si le moteur s'arrête, la phrase, chaque ligne et `editor.debug.get` (`stopped`) le disent, jusqu'à ce qu'il
+  réponde. Quand le moteur sert de nouveau, le panneau le relit seul, depuis le début.
+
+**La courbe des images** montre les images par seconde de chaque image, avec le rythme de l'écran en travers. Le réglage
+`editor.debug.image_unit` la met en millisecondes ; la pastille suit la même unité. Le bouton de la ligne « images par
+seconde » ouvre ce réglage. Une image pointée dit ses images par seconde et son temps. `editor.debug.get` rend les deux
+pour les dernières images (`editor.debug.step_images`). Où plusieurs images tombent sur une même colonne, la plus lente
+est dessinée. Au-delà de deux fois le rythme de l'écran, une image est dessinée en haut : elle n'écrase pas les autres.
+
+**L'échelle.** Chaque graphique du panneau se lit sans pointer : deux à quatre valeurs rondes à gauche, avec leur unité,
+et une ligne en travers pour chacune. La pastille n'en a pas : son chiffre est écrit à côté de sa courbe.
+
+**Une vue au repos** dit « au repos », sans signe et sans rouge.
+
+- La moyenne, la pire image, la cause et la courbe ne jugent que des images qui se suivent.
+- L'éditeur seul sait si une image en suit une autre : il le dit au moteur avec chaque image (`Lead`). Une image suit la
+  précédente si elle vient d'un mouvement (la vue redessinée, un geste) et si elle a été demandée moins de
+  `editor.debug.follow_ms` après elle. Le temps que l'image a pris compte en entier : une vraie lenteur reste rouge.
+- Taper au clavier n'est pas un mouvement : l'usager se repose entre deux touches, et aucune image n'est lente.
+- Une fenêtre cachée est au repos, même si elle est cachée pendant un mouvement.
+- La carte graphique donne le temps d'une image quelques images plus tard. Au repos, le panneau relit donc ce temps
+  seul, jusqu'à la dernière image, `editor.debug.card_readings` fois au plus. Il ne demande aucune image pour cela.
+  L'éditeur ne redessine le panneau que si un chiffre affiché a changé.
+- Au repos, la ligne « carte graphique » et celle de l'étape la plus lente parlent de la même image : la dernière.
+  En mouvement, la première est une moyenne, la seconde dit la dernière image mesurée. Leurs infobulles le disent.
+- Au repos, la phrase est refaite à partir des lignes affichées : mêmes nombres, et une cause qui s'accorde avec eux.
+
+**Une fenêtre cachée** dit « en pause, fenêtre cachée », sur la ligne des images par seconde et dans la phrase. Rien
+n'y est rouge. `editor.debug.get` rend `limited_by: "hidden"`. Un moteur arrêté reste dit arrêté.
+- Le moteur en déduit ses mesures (`debug_panel.status`) et le publie image par image : `after_rest`, dans
+  `frame.history.read`. Après un repos, une image de l'interface seule porte aussi `aside` : ses temps ne comptent dans aucun
+  chiffre. Une vue redessinée une seule fois, par une commande, compte pour le processeur et la carte.
+  Sans parole de qui peint, un rafraîchissement sans nouveauté reste un repos, comme avant.
 
 **Les étapes** portent un nom simple, traduit : « Dessin des formes », « Lumière et matières ». Les passes du moteur
 qui font une même chose forment une seule étape. L'infobulle, la recherche et `editor.debug.get` donnent leurs noms
 techniques. Une passe inconnue garde son nom, écrit en mots lisibles.
 
 **Les couleurs.** Le processeur, la carte et chaque étape ont chacun leur couleur, la même partout. Une étape
-garde la sienne tant que l'éditeur est ouvert. Un état a un signe et une couleur. Ses seuils sont des réglages :
+garde la sienne tant que l'éditeur est ouvert. Un état a un signe et une couleur. Aucun signe ne ressemble à un bouton :
+le mauvais état est un triangle plein avec un point d'exclamation, jamais une croix. Ses seuils sont des réglages :
 `editor.chart.readout_near_budget`, `readout_over_budget`, `readout_late_periods`, et `gpu.memory.warning_permille`.
+
+**L'infobulle d'une ligne** dit son état et sa raison en une phrase : « Trop lent : 24,00 ms, l'écran en donne 8,33 ms. ».
+Elle dit d'abord le nom de la ligne, puis la raison, puis ce que la ligne mesure. Elle se place à côté du panneau,
+au-dessus de la vue : elle ne cache aucune valeur. `editor.debug.get` rend la raison (`why`).
+
+**Les images perdues** sont à surveiller quand leur nombre monte. Zéro est bon. Des pertes plus anciennes n'ont aucun
+signe.
+
+**L'image la plus lente** est celle du dernier instant de mouvement (`debug_panel.window_ms`). La courbe montre plus
+d'images : une image plus lente et plus ancienne peut y rester visible.
 
 **Une valeur absente** s'écrit « -- ». Son infobulle dit si le moteur ne la donne pas encore, ou si aucune mesure
 n'est arrivée. Elle n'est jamais un zéro. Une commande que le moteur refuse remet ses lignes à « -- ».
@@ -87,8 +133,11 @@ surveiller ». `editor.debug.get` rend la taille, la cause, la phrase, chaque li
 sa commande et ses arguments. Une IA lit donc l'effet, et rejoue la même lecture.
 
 **Le coût.** Peindre le panneau n'alloue rien. Les réponses du moteur sont lues tous les
-`editor.debug.refresh_ms`, et cette lecture alloue. Une vue immobile n'est pas réveillée par le débogage. Une ligne
-montre son coût propre.
+`editor.debug.refresh_ms`, et cette lecture alloue. Une ligne montre son coût propre : la dernière lecture, et le
+dernier dessin du panneau s'il est ouvert.
+Une vue immobile n'est pas réveillée par le débogage : seule une image d'un mouvement, ou une commande, demande une
+lecture. Les images que l'éditeur peint pour lui-même (une lecture montrée, les chiffres de l'en-tête) n'en demandent
+aucune.
 
 ### Le web et le moteur Rust
 
@@ -96,7 +145,7 @@ montre son coût propre.
 |---|---|---|---|
 | images par seconde, rythme de l'écran | oui | `debug_panel.status` | affichée |
 | temps d'image moyen et pire | oui | `debug_panel.status`, `frame.history.read` | affichés |
-| retard d'affichage | attente seule | `frame.history.read` | affiché |
+| retard d'affichage | attente seule | `frame.history.read` | affiché ; « -- » quand la dernière image ne montre aucun pas de simulation : l'infobulle le dit |
 | images perdues, images en préparation | à-coups seuls | `present.status` | affichées |
 | processeur, carte graphique | oui | `debug_panel.status`, `frame.history.read` | affichés |
 | étapes sur la carte | oui | `gpu.timing.get` | affichées |
@@ -156,3 +205,20 @@ Ces promesses restent dues. Aucune n'est retirée.
 - **Essais du code changé** : 418 réussis pour les composants, 300 pour l'éditeur, 35 pour `t3dd_debug_panel`.
 - **Défaut trouvé par un essai** : une réponse donnée tout de suite par le moteur était perdue. La lecture la prend.
 - **Pas vérifié** : le dessin dans la vraie fenêtre, le coût mesuré sur une vraie scène, la vue immobile réelle.
+
+**Le débogage plus juste, 2026-12-25 (lot des fenêtres et du projet).** Écrit et relu, pas encore essayé dans une fenêtre.
+
+- **Fait** : l'échelle de chaque graphique ; les images par seconde ou le temps de l'image, au choix ; la vue au
+  repos et la fenêtre cachée dites en mots ; les étapes nommées simplement ; la console.
+- **Un repos n'est plus une image lente** : l'éditeur dit au moteur ce qui précède chaque image. L'historique porte
+  `after_rest`, et `aside` pour une image de l'interface seule.
+- **Trouvé à la relecture, corrigé** : au repos, redessiner l'interface changeait les chiffres du dernier
+  mouvement ; survoler le panneau comptait comme un mouvement ; au retour d'une fenêtre cachée, l'interface seule
+  aurait compté.
+- **Essais vus rouges** : `the_work_of_an_image_aside_counts_in_no_figure`, `the_card_is_read_until_the_last_image`,
+  `a_rest_of_the_window_lets_its_painter_say_more`.
+- **`editor.capture`** : l'essai `a_capture_takes_the_view_or_the_window_and_nothing_old` tient la partie choisie et
+  les refus. La lecture de l'image par la commande entière demande une carte et une fenêtre : elle n'a pas d'essai.
+- **Reste** : si la carte ne donne pas de temps, la phrase demande de bouger la vue ; le graphique des images par
+  seconde plafonne au-delà de deux fois le rythme de l'écran.
+- **Pas vérifié** : le panneau dans une vraie fenêtre, le coût sur une vraie scène.

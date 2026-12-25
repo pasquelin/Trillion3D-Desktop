@@ -114,6 +114,11 @@ pub(crate) struct History {
     /// The stamp of the edit undo or redo took off its pile, and that pile, until it is played
     /// back.
     in_hand: Option<(u64, Pile)>,
+    /// The move of a gesture under way (`editor.position.set`), not yet a step of the pile: from
+    /// where the gesture found the entity to where it is now, with a stamp given anew each time it
+    /// moves. It names the state of the scene as an edit does, so that a gesture nobody ends is
+    /// still seen as a change, saved, and undone.
+    open: Option<Stamped>,
     /// The epoch of an empty pile ([`Point::Empty`]).
     epoch: u64,
     /// The state of the scene its file holds.
@@ -133,6 +138,7 @@ impl History {
             trimmed: false,
             next_stamp: 0,
             in_hand: None,
+            open: None,
             epoch: 0,
             saved: Saved::At(Point::Empty(0)),
         }
@@ -194,10 +200,12 @@ impl History {
     }
 
     /// The state of the scene now, as a writing of its file names it ([`Self::mark_saved`]): the
-    /// stamp of the edit at the top of the pile, or the epoch of the pile empty.
+    /// stamp of the edit at the top of the pile — the move of a gesture under way first —, or the
+    /// epoch of the pile empty.
     pub(crate) fn point(&self) -> Point {
-        self.done
-            .back()
+        self.open
+            .as_ref()
+            .or_else(|| self.done.back())
             .map_or(Point::Empty(self.epoch), |(stamp, _)| Point::Edit(*stamp))
     }
 
@@ -225,6 +233,7 @@ impl History {
     fn keeps(&self, stamp: u64) -> bool {
         self.done
             .iter()
+            .chain(&self.open)
             .chain(&self.undone)
             .any(|(known, _)| *known == stamp)
     }
@@ -239,6 +248,7 @@ impl History {
     pub(crate) fn reset(&mut self) {
         self.trimmed = false;
         self.in_hand = None;
+        self.open = None;
         self.forget_all();
         self.saved = Saved::At(Point::Empty(self.epoch));
     }
@@ -263,16 +273,67 @@ impl History {
 
     /// An edit made by a command: it can be undone; what was undone can no longer be redone.
     pub(crate) fn record(&mut self, edit: Edit) {
+        self.settle();
+        let stamp = self.new_stamp();
+        self.make((stamp, edit));
+    }
+
+    /// The edit `stamped` made: what was undone can no longer be redone.
+    fn make(&mut self, stamped: Stamped) {
         // A depth of zero forgets every step undone, the oldest first.
         self.forget_past(Pile::Undone, 0);
-        let stamp = self.new_stamp();
-        self.push(Pile::Done, (stamp, edit));
+        self.push(Pile::Done, stamped);
+    }
+
+    /// A gesture put `entity`, found at `from`, at `to`: the step it will make, should nothing end
+    /// it. The gesture of another entity makes its own step first; back where it began, the
+    /// gesture makes none, and what was undone can be redone still.
+    pub(crate) fn drag(&mut self, entity: EntityHandle, from: Vec3, to: Vec3) {
+        let from = self.taken_from(entity).unwrap_or(from);
+        let edit = Edit::Moved(entity, from, to);
+        // Where it is already: the same state, which a file written since may hold.
+        if self.open.is_some_and(|(_, open)| open == edit) {
+            return;
+        }
+        if self.dragged() != Some(entity) {
+            self.settle();
+        }
+        self.open = (from != to).then(|| (self.new_stamp(), edit));
+    }
+
+    /// `entity`, found at `from`, was moved to `to`: one step, from where a gesture under way on
+    /// it began; none when it ends where it began.
+    pub(crate) fn moved(&mut self, entity: EntityHandle, from: Vec3, to: Vec3) {
+        self.drag(entity, from, to);
+        self.settle();
+    }
+
+    /// The entity a gesture under way moved, if one did.
+    pub(crate) fn dragged(&self) -> Option<EntityHandle> {
+        self.open.map(|(_, edit)| edit.entity())
+    }
+
+    /// Where the gesture under way on `entity` found it, if there is one.
+    pub(crate) fn taken_from(&self, entity: EntityHandle) -> Option<Vec3> {
+        match self.open {
+            Some((_, Edit::Moved(moved, from, _))) if moved == entity => Some(from),
+            _ => None,
+        }
+    }
+
+    /// The move of a gesture under way becomes a step, its end never told: whatever comes next in
+    /// the history comes after it.
+    fn settle(&mut self) {
+        if let Some(stamped) = self.open.take() {
+            self.make(stamped);
+        }
     }
 
     /// Every edit forgotten, to undo and to redo; their room is kept. The scene as it stands is
     /// the oldest step from now: an edit done forgotten leaves it apart from the scene as it
     /// opened, and a scene not saved stays so.
     pub(crate) fn clear(&mut self) {
+        self.settle();
         self.trimmed |= !self.done.is_empty();
         let saved = !self.unsaved();
         self.forget_all();
@@ -285,6 +346,7 @@ impl History {
 
     /// The edit to undo, if any, taken off its pile; once played back, [`History::undone`].
     pub(crate) fn undo(&mut self) -> Option<Edit> {
+        self.settle();
         self.take(Pile::Done)
     }
 
@@ -295,6 +357,7 @@ impl History {
 
     /// The edit to redo, if any, taken off its pile; once played again, [`History::redone`].
     pub(crate) fn redo(&mut self) -> Option<Edit> {
+        self.settle();
         self.take(Pile::Undone)
     }
 
@@ -410,6 +473,7 @@ impl History {
         &mut self,
         kept: impl Fn(EntityHandle) -> Option<EntityHandle>,
     ) -> usize {
+        self.settle();
         let (done, before) = (self.done.len(), self.done.len() + self.undone.len());
         for pile in [&mut self.done, &mut self.undone] {
             pile.retain_mut(|(_, edit)| match kept(edit.entity()) {
@@ -431,17 +495,27 @@ impl History {
     }
 
     /// Every step, the oldest first: those done (true), then those undone that can be redone, the
-    /// next to redo first.
+    /// next to redo first. A gesture under way is the last step done, nothing to redo after it.
     pub(crate) fn steps(&self) -> impl Iterator<Item = (&Edit, bool)> {
         self.done
             .iter()
+            .chain(&self.open)
             .map(|(_, edit)| (edit, true))
-            .chain(self.undone.iter().rev().map(|(_, edit)| (edit, false)))
+            .chain(
+                self.undone
+                    .iter()
+                    .rev()
+                    .take(self.depths().1)
+                    .map(|(_, edit)| (edit, false)),
+            )
     }
 
-    /// The edits to undo and those to redo: how many of each.
+    /// The edits to undo and those to redo: how many of each, as [`Self::steps`] gives them.
     pub(crate) fn depths(&self) -> (usize, usize) {
-        (self.done.len(), self.undone.len())
+        match self.open {
+            Some(_) => (self.done.len() + 1, 0),
+            None => (self.done.len(), self.undone.len()),
+        }
     }
 }
 
@@ -584,6 +658,56 @@ mod tests {
         history.reset();
         history.mark_saved(written);
         assert!(history.unsaved(), "another document since");
+    }
+
+    /// A gesture whose end is never told loses nothing: the scene shows a change, the gesture is
+    /// one step to undo, whatever comes next comes after it; a file written on the way holds the
+    /// scene until it moves again.
+    /// Faults this test is made to see: the points of a gesture kept nowhere, the scene said saved
+    /// and nothing to undo; a new stamp for the same place, a scene just written said changed.
+    #[test]
+    fn a_gesture_nobody_ends_is_a_change_and_a_step() {
+        let (cube, start) = (EntityHandle::DANGLING, Vec3::ZERO);
+        let mut history = History::new(DEPTH);
+        history.drag(cube, start, Vec3::X);
+        assert!(history.unsaved() && history.depths() == (1, 0));
+        let written = history.point();
+        history.drag(cube, Vec3::X, Vec3::ONE);
+        history.mark_saved(written);
+        assert!(history.unsaved(), "moved since the image written");
+        let written = history.point();
+        history.mark_saved(written);
+        assert!(!history.unsaved(), "written where it stands");
+        history.drag(cube, Vec3::ONE, Vec3::ONE);
+        assert!(!history.unsaved(), "put where it is already");
+        history.record(edit(1));
+        assert_eq!(history.depths(), (2, 0));
+        undo_played(&mut history);
+        assert!(!history.unsaved(), "undone back to the point written");
+        assert_eq!(
+            history.undo(),
+            Some(Edit::Moved(cube, start, Vec3::ONE)),
+            "one step, from where the gesture began"
+        );
+    }
+
+    /// The end of a gesture is its one step; back where it began, it makes none, and what was
+    /// undone can be redone still.
+    #[test]
+    fn a_gesture_makes_one_step_or_none() {
+        let (cube, start) = (EntityHandle::DANGLING, Vec3::ZERO);
+        let mut history = History::new(DEPTH);
+        history.record(edit(1));
+        undo_played(&mut history);
+        history.drag(cube, start, Vec3::X);
+        assert_eq!(history.depths(), (1, 0), "nothing to redo while it moves");
+        history.drag(cube, Vec3::X, start);
+        assert_eq!(history.depths(), (0, 1), "given up: as before it");
+        assert!(!history.unsaved());
+        history.drag(cube, start, Vec3::X);
+        history.moved(cube, Vec3::X, Vec3::ONE);
+        assert_eq!(history.depths(), (1, 0));
+        assert_eq!(history.undo(), Some(Edit::Moved(cube, start, Vec3::ONE)));
     }
 
     /// An edit that can never be played back (its entity gone) is forgotten, not put back: the

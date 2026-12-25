@@ -11,7 +11,7 @@
 //!
 //! At rest it costs a look at each window per turn.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -117,8 +117,13 @@ impl Screen {
 
 /// What the editor knows of a window: what the events and the last turn said of it.
 #[derive(Debug)]
-struct Known {
+pub(crate) struct Known {
     id: NativeWindowId,
+    /// What it was asked with, and the window it was made over.
+    asked: WindowSpec,
+    parent: Option<NativeWindowId>,
+    /// Its title, as last asked.
+    title: RefCell<Box<str>>,
     size: Cell<PixelSize>,
     scale: Cell<f64>,
     frame: Cell<Option<WindowFrame>>,
@@ -128,6 +133,8 @@ struct Known {
     minimized: Cell<bool>,
     maximized: Cell<bool>,
     full_screen: Cell<bool>,
+    /// The least size of its content, as last asked: the system holds a person to it, not a program.
+    least: Cell<Option<[u32; t3dd_math::PAIR_PARTS]>>,
     /// Whether it may be elsewhere, or on another screen, since it was last read.
     moved: Cell<bool>,
     /// Whether an image of it is asked.
@@ -135,6 +142,69 @@ struct Known {
 }
 
 impl Known {
+    pub(crate) fn id(&self) -> NativeWindowId {
+        self.id
+    }
+
+    /// What it was asked with, its parent left out ([`Self::parent`]).
+    pub(crate) fn asked(&self) -> &WindowSpec {
+        &self.asked
+    }
+
+    /// The window it was made over.
+    pub(crate) fn parent(&self) -> Option<NativeWindowId> {
+        self.parent
+    }
+
+    /// Its title, as last asked.
+    pub(crate) fn title(&self) -> Ref<'_, str> {
+        Ref::map(self.title.borrow(), |title| &**title)
+    }
+
+    pub(crate) fn is_visible(&self) -> bool {
+        self.visible.get()
+    }
+
+    pub(crate) fn has_focus(&self) -> bool {
+        self.focused.get()
+    }
+
+    pub(crate) fn is_minimized(&self) -> bool {
+        self.minimized.get()
+    }
+
+    /// Whether it fills the screen, as last read.
+    pub(crate) fn fills_screen(&self) -> bool {
+        self.full_screen.get()
+    }
+
+    /// The size `asked` of its content, never under the least it was given.
+    pub(crate) fn size_within(
+        &self,
+        asked: [u32; t3dd_math::PAIR_PARTS],
+    ) -> [u32; t3dd_math::PAIR_PARTS] {
+        let [least_width, least_height] = self.least.get().unwrap_or_default();
+        let [width, height] = asked;
+        [width.max(least_width), height.max(least_height)]
+    }
+
+    /// What the module `window` is told of it as it is lent to it.
+    pub(crate) fn created(&self) -> NativeCreated {
+        let PixelSize { width, height } = self.size.get();
+        NativeCreated {
+            id: self.id,
+            size_px: [width, height],
+            position_px: self
+                .frame
+                .get()
+                .map(|frame| frame.outer_px)
+                .unwrap_or_default(),
+            scale: self.scale.get(),
+            minimized: Some(self.minimized.get()),
+            own_close: false,
+        }
+    }
+
     /// The height of the bar the system draws over its content, in pixels: read off its two corners,
     /// never off its size, which may be one just asked.
     fn bar_height(&self) -> Option<u32> {
@@ -264,9 +334,14 @@ impl Desk {
                     if let Err(refused) = natives.change(id, &change) {
                         t3dd_base::say_error!("t3dd-editor: a window is not changed: {refused}");
                     }
-                    // The size the system gave, which no event says when it kept the one before.
-                    if let (WindowChange::Size(_), Some(known)) = (&change, self.known(id)) {
-                        self.read(&known, natives);
+                    if let Some(known) = self.known(id) {
+                        match change {
+                            // The size the system gave, which no event says when it kept the one
+                            // before.
+                            WindowChange::Size(_) => self.read(&known, natives),
+                            WindowChange::LeastSize(least) => known.least.set(least),
+                            _ => {}
+                        }
                     }
                 }
                 Ask::Close => natives.destroy(id),
@@ -274,16 +349,24 @@ impl Desk {
         }
     }
 
-    /// The window `created` as `spec` asked it, whose hold is `hold`.
+    /// The windows the editor holds, in the order they were made.
+    pub(crate) fn windows(&self) -> Ref<'_, [Rc<Known>]> {
+        Ref::map(self.0.windows.borrow(), Vec::as_slice)
+    }
+
+    /// The window `created` as `spec` asked it, over `parent`, whose hold is `hold`.
     fn hold(
         &self,
         created: &NativeCreated,
-        spec: &WindowSpec,
+        (spec, parent): (&WindowSpec, Option<NativeWindowId>),
         (hold, natives): (WindowKeepAlive, &mut dyn NativeWindows),
     ) -> SystemWindow {
         let [width, height] = created.size_px;
         let known = Rc::new(Known {
             id: created.id,
+            asked: spec.clone(),
+            parent,
+            title: RefCell::new(spec.title.clone()),
             size: Cell::new(PixelSize::new(width, height)),
             scale: Cell::new(created.scale),
             frame: Cell::new(None),
@@ -293,6 +376,7 @@ impl Desk {
             minimized: Cell::new(created.minimized.unwrap_or(false)),
             maximized: Cell::new(false),
             full_screen: Cell::new(spec.mode != WindowMode::Windowed),
+            least: Cell::new(spec.placement.least_size_px),
             moved: Cell::new(false),
             redraw: Cell::new(false),
         });
@@ -306,7 +390,7 @@ impl Desk {
         }
     }
 
-    fn known(&self, id: NativeWindowId) -> Option<Rc<Known>> {
+    pub(crate) fn known(&self, id: NativeWindowId) -> Option<Rc<Known>> {
         self.0
             .windows
             .borrow()
@@ -444,7 +528,7 @@ impl SystemWindow {
     }
 
     pub(crate) fn has_focus(&self) -> bool {
-        self.known.focused.get()
+        self.known.has_focus()
     }
 
     pub(crate) fn is_visible(&self) -> bool {
@@ -457,20 +541,7 @@ impl SystemWindow {
 
     /// Whether it fills the screen, as the system last said it.
     pub(crate) fn fills_screen(&self) -> bool {
-        self.known.full_screen.get()
-    }
-
-    /// What the module `window` is told of it as it is lent to it.
-    pub(crate) fn created(&self) -> NativeCreated {
-        let PixelSize { width, height } = self.inner_size();
-        let PixelPoint { x, y } = self.outer_position().unwrap_or_default();
-        NativeCreated {
-            id: self.id(),
-            size_px: [width, height],
-            position_px: [x, y],
-            scale: self.scale_factor(),
-            minimized: Some(self.is_minimized()),
-        }
+        self.known.fills_screen()
     }
 
     /// Asks an image of it: the editor hears `PlatformEvent::RedrawRequested` at the next turn,
@@ -480,6 +551,7 @@ impl SystemWindow {
     }
 
     pub(crate) fn set_title(&self, title: &str) {
+        *self.known.title.borrow_mut() = title.into();
         self.ask(WindowChange::Title(title.into()));
     }
 
@@ -697,13 +769,12 @@ impl<'a> LoopTurn<'a> {
         // What was asked before, first: where its parent goes, a window that closes.
         self.desk.apply(natives);
         let refused = |error| format!("a window of the system: {error}");
-        let created = natives
-            .create(spec, parent.map(SystemWindow::id))
-            .map_err(refused)?;
+        let parent = parent.map(SystemWindow::id);
+        let created = natives.create(spec, parent).map_err(refused)?;
         let hold = natives
             .keep_alive(created.id)
             .ok_or("a window of the system: closed as it opened")?;
-        Ok(self.desk.hold(&created, spec, (hold, natives)))
+        Ok(self.desk.hold(&created, (spec, parent), (hold, natives)))
     }
 
     /// Does what was asked of `window` now, and reads the size its frame then gives its content:

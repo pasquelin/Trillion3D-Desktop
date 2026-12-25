@@ -394,6 +394,7 @@ setting ecs.spatial.spare_pages
 setting editor.calibrator.list_column_share
 setting editor.calibrator.said_bytes
 setting editor.camera.travel_most_m
+setting editor.capture_side_most
 setting editor.chart.about_window_height
 setting editor.chart.about_window_least_height
 setting editor.chart.about_window_least_width
@@ -575,6 +576,9 @@ setting editor.click.slop_px
 setting editor.collections_most
 setting editor.debug.answer_characters
 setting editor.debug.card_ink
+setting editor.debug.card_readings
+setting editor.debug.follow_ms
+setting editor.debug.image_unit
 setting editor.debug.images
 setting editor.debug.pill_x
 setting editor.debug.pill_y
