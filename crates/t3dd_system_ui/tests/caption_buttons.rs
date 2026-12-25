@@ -295,12 +295,20 @@ mod real_window {
             Ok(())
         }
 
-        /// Something is drawn in `place`, where the interface draws nothing: more than one colour.
+        /// The sign of the button that closes is drawn in the middle of its third of `place`, where the
+        /// interface draws nothing: more than one colour. One pixel in two, a read being slow.
         fn signs_drawn(&self, what: &str, place: Rect) -> Done<()> {
+            let [middle, half] = [place.left + place.width * 5.0 / 6.0, 6.0];
+            let sign = Rect {
+                left: middle - half,
+                top: place.centre()[1] - half,
+                width: 2.0 * half,
+                height: 2.0 * half,
+            };
             waits(
                 what,
                 || {
-                    let mut seen = self.hand.colours(place, 1);
+                    let mut seen = self.hand.colours(sign, 2);
                     seen.sort_unstable();
                     seen.dedup();
                     seen.len()
@@ -347,30 +355,17 @@ mod real_window {
                 |now| now.is_some_and(|now| now.right() > there.right()),
             )?;
             waits("their parts there", parts, whole)?;
-            // The middle of the sign that closes is where the place says it is.
             let place = maximized.ok_or("a place")?;
-            let sign = Rect {
-                left: place.left + place.width * 5.0 / 6.0 - 6.0,
-                top: place.centre()[1] - 6.0,
-                width: 12.0,
-                height: 12.0,
-            };
             self.goes([200.0, 300.0])?;
-            self.signs_drawn("the sign that closes, there", sign)?;
+            self.signs_drawn("the sign that closes, there", place)?;
             self.change(WindowChange::Maximized(false))?;
             waits(
                 "the window as it was",
                 || self.ui.buttons(self.window).rect_px(),
                 |now| *now == Some(there),
             )?;
-            // Their signs on the screen: more than one colour, where nothing else is drawn.
-            let close = Rect {
-                left: there.left + there.width * 2.0 / 3.0,
-                width: there.width / 3.0,
-                ..there
-            };
             self.goes([200.0, 200.0])?;
-            self.signs_drawn("the sign that closes", close)?;
+            self.signs_drawn("the sign that closes", there)?;
             self.maximizes_and_back("maximised by the button of Windows, and back")?;
             self.clicks(WindowButton::Minimize)?;
             let minimized = || {
