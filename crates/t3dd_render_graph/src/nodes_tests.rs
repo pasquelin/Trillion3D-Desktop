@@ -215,6 +215,8 @@ struct RigWords<'a> {
 /// One output on the reference device, its graph installed on a scheduler.
 struct Rig {
     image: Arc<OutputImage>,
+    /// How its images end, as the owner of the output reads it.
+    outcome: OutputOutcome,
     log: Log,
     stamp: Arc<AtomicU64>,
     seen: Arc<AtomicU64>,
@@ -284,7 +286,7 @@ impl Rig {
             .unwrap_or_else(|error| panic!("the case of the tapes: {error}"));
         let image = OutputImage::new(OutputImageParts {
             number: 1,
-            outcome,
+            outcome: outcome.clone(),
             form,
             bound,
             access,
@@ -315,6 +317,7 @@ impl Rig {
         let me = attach(&scheduler);
         Self {
             image,
+            outcome,
             log,
             stamp,
             seen,
@@ -578,7 +581,7 @@ fn a_pass_that_waits_for_a_larger_ring_blames_no_form() {
         for image in 0..GROWING_IMAGES {
             assert_eq!(rig.image().contains(&"notice"), !fails, "image {image}");
             assert!(rig.owner.asked(), "the ring grows at a point of service");
-            let outcome = &rig.image.outcome;
+            let outcome = &rig.outcome;
             if fails {
                 assert_eq!(outcome.last().lost, Some(ImageLoss::NoReserve));
             }
