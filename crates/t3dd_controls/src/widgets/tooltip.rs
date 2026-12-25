@@ -138,9 +138,10 @@ impl Tooltip {
         }
     }
 
-    /// Whether it waits or shows: the pointer rests on a control, and nothing put it away since.
-    pub fn waits(&self) -> bool {
-        self.resting.is_some() && !self.put_away
+    /// The control it waits or shows for: the pointer rests on it, and nothing put it away since.
+    pub fn over(&self) -> Option<Rect> {
+        let (control, _) = self.resting.filter(|_| !self.put_away)?;
+        Some(control)
     }
 
     /// Its sentence, as last written.

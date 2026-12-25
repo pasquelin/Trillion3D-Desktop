@@ -44,38 +44,43 @@ pub(super) struct SystemTips {
     pub(super) asked: Option<(NativeWindowId, Rect)>,
     /// The window that has a bubble of ours.
     held: Option<WindowId>,
-    /// Whether the bubble of the control under the pointer could not be asked (the module does not hold
-    /// its window): the editor draws it, until the pointer leaves the control or a press.
-    refused: bool,
+    /// The control whose bubble could not be asked (the module does not hold its window): the editor
+    /// draws it, until the pointer leaves the control or a press.
+    refused: Option<Rect>,
 }
 
 impl SystemTips {
     /// Whether the module `ui` asks the system the bubble of the control under the pointer. Not in a run
     /// nobody attends (`quiet`): it never comes to the front, where alone the system shows its bubbles.
     pub(super) fn served(&self, quiet: bool, ui: Option<&SystemUi>) -> bool {
-        !quiet && !self.refused && ui.is_some_and(SystemUi::tips_available)
+        !quiet && self.refused.is_none() && ui.is_some_and(SystemUi::tips_available)
     }
 
     /// Asks of `ui` the bubble `tooltip` says, or takes back the one asked before; `known` names a window
-    /// for the module. Whether it could not be asked: the editor draws it from its next turn. Nothing
-    /// asked and nothing held costs nothing.
+    /// for the module. Whether who draws changed, which the next turn of the editor follows: it could not
+    /// be asked, or the pointer left the control of one that could not. Nothing asked and nothing held
+    /// costs nothing.
     pub(super) fn serve(
         &mut self,
         ui: impl FnOnce() -> Option<std::sync::Arc<SystemUi>>,
         tooltip: &Tooltip,
         known: impl FnOnce(NativeWindowId) -> Option<WindowId>,
     ) -> bool {
-        let waits = tooltip.waits();
-        self.refused &= waits;
-        let asked = self.asked.filter(|_| waits && !tooltip.words().is_empty());
+        let over = tooltip.over();
+        let refused = self.refused.take();
+        self.refused = refused.filter(|_| refused == over);
+        let left = refused.is_some() && self.refused.is_none() && over.is_some();
+        let asked = self
+            .asked
+            .filter(|_| over.is_some() && !tooltip.words().is_empty());
         if asked.is_none() && self.held.is_none() {
-            return false;
+            return left;
         }
         let wanted = asked.is_some();
         let asked = asked.and_then(|(window, place)| Some((known(window)?, place)));
         let Some(ui) = ui() else {
             self.held = None;
-            return false;
+            return left;
         };
         let before = self.held.take();
         if let Some((window, place)) = asked {
@@ -90,8 +95,11 @@ impl SystemTips {
         if let Some(before) = before.filter(|before| self.held != Some(*before)) {
             let _ = ui.clear_tip(before);
         }
-        self.refused = wanted && self.held.is_none();
-        self.refused
+        if wanted && self.held.is_none() {
+            (self.asked, self.refused) = (None, over);
+            return true;
+        }
+        left
     }
 }
 
@@ -160,8 +168,9 @@ mod tests {
 
     /// The editor draws the bubble the system will not: over a window the module does not hold, until the
     /// pointer leaves the control; in a run nobody attends. One refused takes the one before with it.
-    /// Faults seen failing: the one refused left to the system, the run nobody attends too, the one before
-    /// left in the module.
+    /// Faults seen failing: the one refused left to the system, said at each turn, or drawn by the editor
+    /// for the control beside too; the run nobody attends left to the system; the one before left in the
+    /// module.
     #[test]
     fn the_editor_draws_what_the_system_will_not() {
         beside_the_conductor(&[], |_, window| {
@@ -174,11 +183,16 @@ mod tests {
             tips.asked = Some((NATIVE, SAVE));
             assert!(tips.serve(service, &on_save("Save"), |_| None));
             assert!(!served(&tips, false), "its window is not held");
-            tips.asked = None;
-            assert!(!tips.serve(service, &on_save("Save"), |_| None));
+            assert!(
+                !tips.serve(service, &on_save("Save"), |_| None),
+                "said once"
+            );
             assert!(!served(&tips, false), "the pointer is on it still");
-            assert!(!tips.serve(service, &Tooltip::new(), |_| None));
+            let mut beside = on_save("Load");
+            beside.follow(Some(Rect::new(160, 80, 120, 24)), 0);
+            assert!(tips.serve(service, &beside, |_| None), "on the one beside");
             assert_eq!(served(&tips, false), ready, "the pointer left");
+            assert!(!tips.serve(service, &Tooltip::new(), |_| None));
             tips.asked = Some((NATIVE, SAVE));
             assert_eq!(
                 tips.serve(service, &on_save("Save"), |_| Some(window)),
