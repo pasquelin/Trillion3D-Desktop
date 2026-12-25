@@ -7,7 +7,7 @@ use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopBuilder};
 use winit::monitor::MonitorHandle;
 use winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
 use winit::window::{Window, WindowAttributes};
-use x11rb::connection::{Connection as _, RequestConnection as _};
+use x11rb::connection::RequestConnection as _;
 use x11rb::protocol::xproto::{AtomEnum, ClientMessageEvent, ConnectionExt as _, EventMask};
 
 use super::{no_window_menu, system_refused};

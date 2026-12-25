@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use t3dd_base::{Fnv, NanoDuration, Nanos};
 use t3dd_collections::intern;
+use t3dd_math::PAIR_PARTS;
 use winit::application::ApplicationHandler;
 use winit::dpi::{PhysicalPosition, PhysicalSize, Position};
 use winit::event::{
