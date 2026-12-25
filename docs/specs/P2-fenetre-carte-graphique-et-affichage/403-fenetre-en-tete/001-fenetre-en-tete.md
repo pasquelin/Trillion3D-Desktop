@@ -148,7 +148,7 @@ Résultat du 2026-12-25 : l'essai passe avec les deux gestionnaires. Il voit, su
 - le cadre du système rendu quand le module s'éteint, puis retiré quand il se rallume ;
 - la demande de fermeture par le bouton.
 
-Un fait vu une fois est expliqué. Sous `openbox`, un appui fait juste après le retour de taille a redimensionné la fenêtre par son coin haut gauche, au lieu de la déplacer. Le serveur avait déjà rendu la taille. Le module agissait encore sur l'ancienne, avec l'ancienne place du pointeur. La précision 14 corrige cette cause : le module redemande la place du pointeur à l'appui.
+Un fait a été vu une seule fois. Sous `openbox`, un appui fait juste après le retour de taille a redimensionné la fenêtre par son coin haut gauche, au lieu de la déplacer. Le journal montre que le serveur avait déjà rendu la taille, alors que le module disait encore l'ancienne. Le module agissait donc avec une place du pointeur périmée. La précision 14 corrige cette cause. L'enchaînement exact de ce jour-là n'a pas été reproduit.
 
 Un autre défaut se voit seulement avec un vrai gestionnaire. `openbox` prend le pointeur et le focus dès le premier appui d'un double-clic. Le module oubliait alors cet appui, et le double-clic n'agrandissait jamais la fenêtre.
 
