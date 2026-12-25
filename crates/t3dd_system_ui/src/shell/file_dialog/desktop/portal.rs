@@ -79,10 +79,14 @@ async fn shown(
     let of_answer = |error: fdo::Error| refusal_of_bus(&zbus::Error::FDO(Box::new(error)));
     let bus = DBusProxy::new(connection).await.map_err(of_bus)?;
     let name = WellKnownName::try_from(SERVICE).map_err(of_bus)?;
-    // The desktop starts its portal at the first question; one that runs already is left as it is.
-    bus.start_service_by_name(name.clone(), 0)
-        .await
-        .map_err(of_answer)?;
+    let here = bus.name_has_owner(name.clone().into()).await;
+    if !here.map_err(of_answer)? {
+        // The desktop starts its portal at the first question. One that runs is not asked to start: the
+        // bus refuses that for a portal it could not start itself.
+        bus.start_service_by_name(name.clone(), 0)
+            .await
+            .map_err(of_answer)?;
+    }
     let chooser = FileChooserProxy::with_connection(connection.clone())
         .await
         .map_err(|error| refusal_of(&error))?;
