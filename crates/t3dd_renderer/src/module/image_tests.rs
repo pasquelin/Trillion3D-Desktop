@@ -25,6 +25,7 @@ use crate::scene::intake::{SceneRules, ran};
 use crate::scene::model::SceneCounts;
 use crate::scene::table::Place;
 use crate::settings::RenderSceneSettings;
+use crate::shaders::generated::PlacementMove;
 use crate::view::camera::{CameraPlace, Projection};
 use crate::view::desc::{ViewKind, ViewOutputId};
 use crate::view::hooks::{SectionHook, ViewFacts, ViewSection};
@@ -446,6 +447,72 @@ fn a_long_compilation_after_two_growths_gives_no_form_up() {
         rig.compilations_held = false;
         rig.settle();
         assert!(rig.compiled(0) > compiled + 1);
+    });
+}
+
+/// A heavy load: more objects arrive at once than a region of the upload ring holds of their first
+/// placements, and the ring is slow to grow, a load in the background holding its buffer. The images
+/// lost meanwhile count against no form, the passes that know the new room stay, and the world is
+/// drawn whole once the ring grew. Fault seen failing: `gpu.upload_full` blamed, the form on trial
+/// given up; then, on a card with its own memory, the one before too, its buffer of records too short
+/// for the lot, by `render.scene_replaced`, and nothing left to draw (#381).
+#[test]
+fn a_heavy_load_gives_no_form_up_while_the_ring_grows() {
+    for unified in [true, false] {
+        heavy_load(unified);
+    }
+}
+
+/// The heavy load above, the records of a step read in the ring itself when the memory is `unified`,
+/// else through a buffer of the room the form declared.
+fn heavy_load(unified: bool) {
+    within_limit(move || {
+        const REGION: u64 = 1 << 20;
+        const OBJECTS: u32 = 140_000;
+        // The images looked at: enough for the arrays to grow, then for more losses than a form may
+        // have.
+        const IMAGES: u32 = LOST_IMAGES * 4;
+        let mut rig = Rig::reference(Rules {
+            scene: RenderSceneSettings::default(),
+            unified: Some(unified),
+            upload_region_bytes: Some(REGION),
+            ..Rules::default()
+        });
+        fill(&mut rig, 8);
+        open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        let device = Arc::clone(&rig.device);
+        let ring = device.upload_ring();
+        let (region, switched) = (ring.region_bytes(), ring.switched());
+        let moves = u64::from(OBJECTS) * t3dd_base::saturated_u64(size_of::<PlacementMove>());
+        assert!(moves > region, "the moves alone pass a region");
+        let held = device
+            .begin_background_region()
+            .unwrap_or_else(|error| panic!("a background region: {error}"));
+        fill(&mut rig, OBJECTS);
+        let whole = rig.whole();
+        let _ = rig.image(0, &[whole]);
+        let mut waited = 0;
+        for _ in 0..IMAGES {
+            let asked = rig.republished;
+            rig.serve();
+            // The scene asks the world whole once it has the room for it.
+            let steps: Vec<Step> = (rig.republished != asked)
+                .then(|| rig.whole())
+                .into_iter()
+                .collect();
+            let lost = rig.image(0, &steps).and_then(|end| end.lost);
+            waited += u32::from(lost == Some(ImageLoss::NoReserve));
+            assert!(
+                !matches!(lost, Some(ImageLoss::PassFault | ImageLoss::CommandFault)),
+                "a pass that waits is not at fault, and none is left out of an image: {lost:?}"
+            );
+        }
+        assert!(waited > LOST_IMAGES, "{waited} images waited for the ring");
+        assert_eq!(ring.switched(), switched, "held all along");
+        drop(held);
+        rig.settle();
+        assert!(ring.region_bytes() > moves);
     });
 }
 
