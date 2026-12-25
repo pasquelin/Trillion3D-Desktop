@@ -1022,6 +1022,11 @@ const LOCKSTEP_SCRIPT: &str = include_str!("../scripts/frame-lockstep.jsonl");
 /// Fixed (test): the step at which the script image by image asks lockstep, as it says it.
 const LOCKSTEP_FROM: u64 = 120;
 
+/// Fixed (test): the most steps between the line that asks lockstep and the last one that may play in
+/// real time. A few steps on a machine at rest, some tens under load: a version of the settings
+/// that comes thousands of steps late is a fault of the engine, not of the load.
+const SWITCH_MOST: u64 = 5_000;
+
 /// Fixed (test): the steps of an image in lockstep: the stage of trial draws at the cadence of the
 /// project, the rate of the steps, so the rule `auto` gives one step per image.
 const STEPS_PER_IMAGE: u64 = 1;
@@ -1057,7 +1062,8 @@ struct ImageByImage {
     settled: Option<u64>,
     /// The main track as `frame.status` says it at the first step past `settled`. Real time drops
     /// the lag of a loaded machine, as designed: what it dropped before the switch is told apart
-    /// from what lockstep would drop.
+    /// from what lockstep would drop. What would be dropped at the switch itself, before the first
+    /// step past `settled`, is not seen.
     entered: Option<serde_json::Value>,
 }
 
@@ -1283,6 +1289,12 @@ fn lockstep_output_is_a_function_of(images: u64) {
             shown.last(),
             run.track
         );
+        assert!(
+            run.settled
+                .is_some_and(|settled| settled <= LOCKSTEP_FROM + SWITCH_MOST),
+            "{workers} workers: lockstep came late, past step {:?}",
+            run.settled
+        );
         // The first shows the first step past the switch.
         assert_eq!(
             shown.first().map(|first| first.1),
@@ -1324,6 +1336,10 @@ fn lockstep_output_is_a_function_of(images: u64) {
             .collect::<Vec<_>>(),
     );
     let common = one.len().min(eight.len());
+    assert!(
+        common as u64 + SWITCH_MOST >= images,
+        "only {common} images of {images} compared between the two runs"
+    );
     if let Some(at) = (0..common).find(|&at| one.get(at) != eight.get(at)) {
         panic!(
             "the images differ from the {at}th in lockstep: {:?} on one worker, {:?} on eight",
