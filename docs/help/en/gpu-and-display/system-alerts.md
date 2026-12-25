@@ -173,6 +173,15 @@ they are those the program gives itself (`SystemUiModule::known_as`), else made 
 when that name holds another sign than letters, digits, dots, dashes and low lines. The
 entry stays after the program ends.
 
+To take the entry away, end the program, then run this in PowerShell. `system_ui.notification.status` gives
+the identity, as `bundle`:
+
+```
+Remove-Item 'HKCU:\Software\Classes\AppUserModelId\<identity>'
+```
+
+The next notification of the program writes it again.
+
 Long words are cut, and end with `…`: Windows takes 5 KiB for a notification, and shows a few lines.
 
 A click is told while the program runs. A notification whose time passed waits in the centre of Windows.
@@ -185,7 +194,7 @@ A click is told while the program runs. A notification whose time passed waits i
 | `system_ui.alert.list` | the alerts that wait: words, buttons, roles, where they stand |
 | `system_ui.notification.create`, `.wait`, `.destroy` | ask a notification, await what a person did, take it off the screen |
 | `system_ui.notification.list` | the notifications that wait for a person |
-| `system_ui.notification.status` | shown or refused, why, what to do, the bundle, what the person said |
+| `system_ui.notification.status` | shown or refused, why, what to do, `bundle` (macOS: the identity of the bundle; Windows: the identity of the program), what the person said |
 | `system_ui.status` | `alert`: `system` or `absent`; `alerts_waiting`; `notification`: `system` or `refused`; `notifications_waiting` |
 
 | Event | Its words |
@@ -214,6 +223,9 @@ A click is told while the program runs. A notification whose time passed waits i
 | `system_ui.os_dialog.answers_kept` | 1 to 256 | 16 | the alerts whose answer is kept |
 | `system_ui.os_dialog.wait_max_ms` | 0 to 60000 | 5000 | the longest wait of `system_ui.alert.wait` and `system_ui.notification.wait` |
 | `system_ui.os_dialog.look_every_ms` | 10 to 1000 | 50 | how often an alert that cannot show yet is tried again; also the longest step of `system_ui.alert.wait`, which gives its thread back between two |
+| `system_ui.os_dialog.text_lines_most` | 5 to 100 | 20 | Windows: the most lines of the title and the message of an alert, together; the end is left out, and `…` says it |
+| `system_ui.os_dialog.text_signs_most` | 100 to 10000 | 1200 | Windows: the most signs of the title and the message of an alert, together |
+| `system_ui.os_dialog.button_signs_most` | 10 to 200 | 80 | Windows: the most signs of the words of a button, on one line |
 | `system_ui.notification.enabled` | true, false | true | whether the system may be asked to show a notification |
 | `system_ui.notification.sound` | true, false | false | whether a notification plays the sound of the system |
 | `system_ui.notification.while_in_front` | true, false | true | whether one shows on the screen while the program is in front too; off, it goes in silence to the centre of notifications |

@@ -14,6 +14,7 @@ use crate::alert::{AlertLevel, AlertRequest};
 use crate::asked::AnswerOrigin;
 use crate::shell::door::ModalDoor;
 use crate::shell::sheet::{Chosen, Opening, SheetsBridge};
+use crate::state::Shared;
 
 /// Fixed (format): the name of the thread that holds an alert, in the list of the threads.
 const THREAD_NAME: &str = "t3dd-os-dialog";
@@ -29,6 +30,7 @@ struct Held {
 
 /// The alerts of Windows.
 pub(crate) struct Win32Alerts {
+    shared: Arc<Shared>,
     opener: ModuleOpener,
     class: DedicatedClass,
     /// What the title bar of an alert says.
@@ -37,8 +39,14 @@ pub(crate) struct Win32Alerts {
 }
 
 impl Win32Alerts {
-    pub(crate) fn new(opener: ModuleOpener, class: DedicatedClass, caption: &str) -> Self {
+    pub(crate) fn new(
+        shared: Arc<Shared>,
+        opener: ModuleOpener,
+        class: DedicatedClass,
+        caption: &str,
+    ) -> Self {
         Self {
+            shared,
             opener,
             class,
             caption: caption.into(),
@@ -77,7 +85,8 @@ impl SheetsBridge<AlertRequest> for Win32Alerts {
             2 => AlertButtons::OkCancel,
             _ => AlertButtons::YesNoCancel,
         };
-        let (made, caption) = (laid(asked), Arc::clone(&self.caption));
+        let made = laid(asked, &self.shared.values.load().os_dialog);
+        let caption = Arc::clone(&self.caption);
         let (door, gone) = (
             Arc::new(ModalDoor::default()),
             Arc::new(AtomicBool::new(false)),

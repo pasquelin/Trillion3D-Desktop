@@ -14,8 +14,10 @@ const OWN_IDENTITY: &str = "Trillion3D.";
 /// notify.
 const REGISTERED: &str = r"Software\Classes\AppUserModelId";
 
-/// Fixed (standard): the most bytes of the title once written: with the body, the button and the format,
-/// below the 5 KiB Windows takes. It shows a few lines of them.
+/// Fixed (standard): the most bytes of the title once written. Windows imposes 5 KiB for a whole
+/// notification, its format included; how the title, the body and the button share them (1000, 3000,
+/// 500) is our choice. Not a setting: another share shows no more, for Windows shows a few lines, and one
+/// too large has the notification refused.
 const TITLE_BYTES_MOST: usize = 1000;
 /// Fixed (standard): the most bytes of the body once written, for the same reason.
 const BODY_BYTES_MOST: usize = 3000;

@@ -385,6 +385,30 @@ pub struct OsDialogSettings {
               origin = "reasoning: a person does not see a twentieth of a second, and nothing turns otherwise",
               scope = global, sources = "user, session", writer = player)]
     pub look_every_ms: u64,
+
+    /// The most lines of the title and of the message of an alert of Windows, together; past it, the
+    /// end is left out. Its box does not scroll: longer, it would push its buttons out of the screen.
+    #[reflect(range(5..=100), unit = "count(lines)", editor(title = "Lines of an alert (Windows)", category = "general"))]
+    #[setting(default = 20, machine = none,
+              origin = "reasoning: with the buttons, about half the height of a screen of 1080 lines",
+              scope = global, sources = "user, session", writer = player)]
+    pub text_lines_most: u32,
+
+    /// The most signs of the title and of the message of an alert of Windows, together: a long line
+    /// folds, and takes the place of several.
+    #[reflect(range(100..=10_000), unit = "count(signs)", editor(title = "Signs of an alert (Windows)", category = "general"))]
+    #[setting(default = 1200, machine = none,
+              origin = "reasoning: twenty lines of sixty signs",
+              scope = global, sources = "user, session", writer = player)]
+    pub text_signs_most: u32,
+
+    /// The most signs of the words of one button, which an alert of Windows shows under its message,
+    /// on one line.
+    #[reflect(range(10..=200), unit = "count(signs)", editor(title = "Signs of a button (Windows)", category = "general"))]
+    #[setting(default = 80, machine = none,
+              origin = "reasoning: a sentence of a dozen words, on one line or two",
+              scope = global, sources = "user, session", writer = player)]
+    pub button_signs_most: u32,
 }
 
 /// What the system knows the program by, where no bundle says it, and the threads that wait for the

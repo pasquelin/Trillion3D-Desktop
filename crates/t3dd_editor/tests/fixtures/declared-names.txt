@@ -1213,8 +1213,11 @@ setting system_ui.notification.sound
 setting system_ui.notification.stop_wait_ms
 setting system_ui.notification.while_in_front
 setting system_ui.os_dialog.answers_kept
+setting system_ui.os_dialog.button_signs_most
 setting system_ui.os_dialog.look_every_ms
 setting system_ui.os_dialog.queue
+setting system_ui.os_dialog.text_lines_most
+setting system_ui.os_dialog.text_signs_most
 setting system_ui.os_dialog.wait_max_ms
 setting system_ui.os_dialog_class
 setting system_ui.popup.close_on_outside_wheel

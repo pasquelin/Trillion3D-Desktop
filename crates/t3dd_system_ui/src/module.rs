@@ -559,7 +559,7 @@ fn serve(
     let class = system.os_dialog_class;
     client
         .serve_line_without_headers(Box::new(move || {
-            let boxes = Win32Alerts::new(opener.clone(), class, &name);
+            let boxes = Win32Alerts::new(Arc::clone(&shared), opener.clone(), class, &name);
             let alerts = SheetsLine::new(alerts, Arc::clone(&shared), Box::new(boxes));
             let in_front = move || {
                 let mut views = Vec::new();

@@ -85,6 +85,14 @@ mod real_centre {
             Ok(NotificationAnswer::Asked(request)) => request,
             other => return Err(format!("{title}: {other:?}")),
         };
+        match ended(ui, request) {
+            Some(NotificationState::Shown) => Ok(request),
+            other => Err(format!("{title}: {other:?}")),
+        }
+    }
+
+    /// The state of `request` once Windows answered.
+    fn ended(ui: &SystemUi, request: u64) -> Option<NotificationState> {
         let state = || ui.notification(request);
         let over = |state| {
             !matches!(
@@ -93,10 +101,45 @@ mod real_centre {
             )
         };
         until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || over(state()));
-        if state() != Some(NotificationState::Shown) {
-            return Err(format!("{title}: {:?}", state()));
-        }
-        Ok(request)
+        state()
+    }
+
+    /// Notifies while Windows does not let the program be registered: the notification is refused, and the
+    /// next one registers it.
+    fn refused_once(ui: &SystemUi, program: &str) -> Result<(), String> {
+        let held = |change: &str| {
+            powershell(&format!(
+                "$ErrorActionPreference = 'Stop'; \
+                 $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey(\
+                 'Software\\Classes\\AppUserModelId\\Trillion3D.{program}'); \
+                 $key.Close(); \
+                 $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey(\
+                 'Software\\Classes\\AppUserModelId\\Trillion3D.{program}', 'ReadWriteSubTree', \
+                 'ReadPermissions, ChangePermissions'); \
+                 $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User; \
+                 $rule = New-Object System.Security.AccessControl.RegistryAccessRule(\
+                 $me, 'SetValue', 'Deny'); \
+                 $rights = $key.GetAccessControl(); \
+                 [void]$rights.{change}($rule); $key.SetAccessControl($rights)"
+            ))
+        };
+        held("AddAccessRule")?;
+        let asked = ui.notify(NotificationRequest {
+            title: "Not registered".to_owned(),
+            ..NotificationRequest::default()
+        });
+        let state = match asked {
+            Ok(NotificationAnswer::Asked(request)) => ended(ui, request),
+            other => return Err(format!("not registered: {other:?}")),
+        };
+        held("RemoveAccessRule")?;
+        eprintln!("not registered: {state:?}");
+        matches!(
+            state,
+            Some(NotificationState::Ended(NotificationEnd::Refused(_), _))
+        )
+        .then_some(())
+        .ok_or_else(|| format!("not registered: {state:?}"))
     }
 
     /// Waits until the centre holds `wanted` alone.
@@ -129,6 +172,7 @@ mod real_centre {
         if registered != "False" {
             return Err(format!("registered before a notification: {registered:?}"));
         }
+        refused_once(ui, program)?;
         let first = notify(ui, "The import is done", None)?;
         eprintln!("{}", hosted.call("system_ui.notification.status", "{}"));
         let name = powershell(&format!("(Get-ItemProperty '{key}').DisplayName"))?;
