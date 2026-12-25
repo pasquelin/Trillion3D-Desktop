@@ -223,8 +223,8 @@ mod x11 {
             self.fake(kind, button, [0, 0])
         }
 
-        /// Presses at `at_px`, where the pointer rests, goes [`DRAG_PX`] further both ways, and lets go; the manager has the
-        /// time to take the pointer.
+        /// Presses at `at_px`, where the pointer rests, goes [`DRAG_PX`] further both ways, and lets
+        /// go; the manager has the time to take the pointer.
         fn drags(&self, at_px: [f64; PAIR_PARTS]) -> Done<()> {
             let [x, y] = self.there(at_px)?;
             self.button(MAIN_BUTTON, true)?;
