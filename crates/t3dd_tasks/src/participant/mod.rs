@@ -305,6 +305,14 @@ pub(crate) struct SlotState {
     /// Tests only: its worker is held as it wakes now.
     #[cfg(test)]
     pub(crate) held_after_sleep: AtomicBool,
+    /// Tests only: its worker is held once it counts as searching, before the first look of its
+    /// spinning, while this is set: what is posted meanwhile finds it counted, however long the
+    /// machine keeps either thread off the cores.
+    #[cfg(test)]
+    pub(crate) hold_in_search: AtomicBool,
+    /// Tests only: its worker is held in its search now.
+    #[cfg(test)]
+    pub(crate) held_in_search: AtomicBool,
     /// Tests only: its worker is held once its sleep is announced — its bit in the mask of the
     /// sleepers —, before its last look, while this is set: as a loaded machine keeps it off
     /// the cores there.
@@ -615,6 +623,10 @@ impl ParticipantSlot {
                 hold_after_sleep: AtomicBool::new(false),
                 #[cfg(test)]
                 held_after_sleep: AtomicBool::new(false),
+                #[cfg(test)]
+                hold_in_search: AtomicBool::new(false),
+                #[cfg(test)]
+                held_in_search: AtomicBool::new(false),
                 #[cfg(test)]
                 hold_before_last_look: AtomicBool::new(false),
                 #[cfg(test)]

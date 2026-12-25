@@ -1,6 +1,7 @@
 //! The timers (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/005-ordonnanceur-le-monde-pendant-une-etape-une-s.md §3.12, §3.23 point 5; amendment 21 points 12 and
-//! 13; lot L4): no wake without a timer; timers whose windows overlap leave together, so fewer
-//! rounds than with no tolerance, each in its order and never before its due; a periodic
+//! 13; lot L4): no wake without a timer; two timers whose windows overlap leave together, never
+//! before their due (the count of the rounds against the tolerance is played on a given time, in
+//! `src/timer.rs`: `timers_coalesce_within_tolerance`); a periodic
 //! timer keeps its phase and costs one wake per period, whatever the number of workers of
 //! service (amendment 22 point 1); a disarmed timer no longer leaves; `wake_service_at` goes
 //! through the table; a full table refuses.
@@ -18,7 +19,8 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos};
 use t3dd_tasks::test_support::DOES_NOTHING;
 use t3dd_tasks::{
-    Counter, Scheduler, SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload, TimerSpec,
+    Counter, Scheduler, SchedulerConfig, TaskContext, TaskError, TaskKind, TaskPayload,
+    TimerHandle, TimerSpec,
 };
 
 /// Milliseconds in nanoseconds.
@@ -93,7 +95,7 @@ fn no_timer_costs_no_wake() {
 }
 
 /// The clock of the scheduler of each test (each clock has its origin), by test.
-static CLOCKS: [Mutex<Option<MonotonicClock>>; 3] = [const { Mutex::new(None) }; 3];
+static CLOCKS: [Mutex<Option<MonotonicClock>>; 2] = [const { Mutex::new(None) }; 2];
 
 /// The clock of test `at`, now.
 fn now_of(at: usize) -> u64 {
@@ -107,111 +109,14 @@ fn keep_clock(at: usize, scheduler: &Scheduler) -> MonotonicClock {
     clock
 }
 
-/// What a timer saw when it left: its number and the instant.
-static LEFT: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
-
-fn note_left(_ctx: &TaskContext<'_>, payload: TaskPayload) {
-    let now = now_of(0);
-    LEFT.locked().push((payload.0[0], now));
-}
-
-static NOTE_LEFT: TaskKind = TaskKind {
-    name: "test.note_left",
-    run: note_left,
-};
-
-/// Six timers of near periods.
-const PERIODS_MS: [u64; 6] = [40, 41, 42, 43, 44, 45];
-/// How long they run.
-const RUN_FOR: Duration = Duration::from_millis(1_200);
 /// A margin for a wake late on a loaded machine: the system's lateness, not the table's.
 const LATE: u64 = 250 * MS;
-
-/// Arms the six timers with `fraction` of tolerance for `RUN_FOR`: the rounds they cost, and
-/// whether each left in its window — never before its due, never after its window but by a
-/// lateness of the system — in the order of its dues.
-fn six_timers(fraction: f64) -> Result<(u64, bool), TaskError> {
-    let mut config = SchedulerConfig::for_tests(1, 2);
-    config.timers.tolerance_fraction = fraction;
-    let scheduler = Scheduler::start(&config, &one_level(4))?;
-    let clock = keep_clock(0, &scheduler);
-    LEFT.locked().clear();
-    let start = clock.now().0 + 20 * MS;
-    let mut handles = Vec::new();
-    for (at, period) in PERIODS_MS.iter().enumerate() {
-        handles.push(scheduler.arm_timer(TimerSpec {
-            payload: TaskPayload([u64::try_from(at).unwrap_or(0), 0, 0, 0]),
-            ..timer_spec(
-                "test.six",
-                &NOTE_LEFT,
-                Nanos(start + period * MS),
-                Some(period * MS),
-                None,
-            )
-        })?);
-    }
-    assert_eq!(scheduler.timer_list().len(), PERIODS_MS.len());
-    std::thread::sleep(RUN_FOR);
-    for handle in handles {
-        assert!(scheduler.disarm_timer(handle));
-    }
-    let status = scheduler.status().timers;
-    let left = LEFT.locked().clone();
-    let mut fired = [0_u64; PERIODS_MS.len()];
-    // A machine so loaded that a round came a whole period late skipped periods: the due of
-    // each departure is then not its count of departures, and only the lower bound holds.
-    let exact = status.skipped_periods == 0;
-    let mut in_window = true;
-    // The departures leave in the order of their dues, then of their arming (§12): the
-    // couples (due, number) never go down.
-    let mut last = (0, 0);
-    for (timer, now) in left {
-        let at = usize::try_from(timer).unwrap_or(0);
-        let period = PERIODS_MS[at] * MS;
-        fired[at] += 1;
-        let due = start + period * fired[at];
-        let tolerance = (t3dd_base::noise::real(period) * fraction) as u64;
-        in_window &= now >= due && (!exact || now <= due + tolerance + LATE);
-        if exact {
-            assert!(
-                (due, timer) >= last,
-                "timer {timer} due at {due} left after ({}, {})",
-                last.0,
-                last.1
-            );
-            last = (due, timer);
-        }
-    }
-    assert!(
-        fired.iter().all(|count| *count > 0),
-        "a timer never left: {fired:?}"
-    );
-    Ok((status.rounds, in_window))
-}
-
-#[test]
-fn timers_coalesce_within_tolerance() {
-    within(|| {
-        let (alone, alone_in_window) = six_timers(0.0)?;
-        let (together, together_in_window) = six_timers(1.0 / 8.0)?;
-        assert!(
-            alone_in_window && together_in_window,
-            "a timer left out of its window"
-        );
-        assert!(
-            together < alone,
-            "{together} rounds with a tolerance of 1/8, {alone} without: nothing coalesced"
-        );
-        Ok::<(), TaskError>(())
-    })
-    .unwrap_or_else(|error| panic!("{error}"));
-}
 
 /// The instants a one-shot timer left at.
 static ONE_SHOT: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
 fn one_shot(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
-    let now = now_of(1);
+    let now = now_of(0);
     ONE_SHOT.locked().push(now);
 }
 
@@ -220,30 +125,52 @@ static ONE_SHOT_KIND: TaskKind = TaskKind {
     run: one_shot,
 };
 
+/// The due of the narrow window, and the handle of the wide one, once armed.
+static TWO_WINDOWS: Mutex<Option<(u64, Result<TimerHandle, TaskError>)>> = Mutex::new(None);
+
+/// Arms a wide window and a narrow one that overlaps it, from the round of a timer: the thread
+/// that fires the timers is this one, so no round comes between the two armings, however long the
+/// machine keeps it off the cores.
+fn arm_two_windows(ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    let wide_due = now_of(0) + 30 * MS;
+    let narrow_due = wide_due + 10 * MS;
+    let one_shot = |name, due, tolerance| {
+        ctx.arm_timer(timer_spec(
+            name,
+            &ONE_SHOT_KIND,
+            Nanos(due),
+            None,
+            Some(tolerance),
+        ))
+    };
+    let wide = one_shot("test.wide", wide_due, 200 * MS);
+    let narrow = one_shot("test.narrow", narrow_due, 5 * MS);
+    *TWO_WINDOWS.locked() = Some((narrow_due, narrow.and(wide)));
+}
+
+static ARM_TWO_WINDOWS: TaskKind = TaskKind {
+    name: "test.arm_two_windows",
+    run: arm_two_windows,
+};
+
 #[test]
 fn timer_never_fires_before_due_nor_after_window() {
     within(|| {
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 2), &one_level(4))?;
-        let clock = keep_clock(1, &scheduler);
-        // A wide window and a narrow one that overlaps it: both leave together, at the end
-        // of the narrow one, after both dues.
-        let wide_due = clock.now().0 + 30 * MS;
-        let narrow_due = wide_due + 10 * MS;
-        let wide = scheduler.arm_timer(timer_spec(
-            "test.wide",
-            &ONE_SHOT_KIND,
-            Nanos(wide_due),
-            None,
-            Some(200 * MS),
-        ))?;
+        let clock = keep_clock(0, &scheduler);
+        // Both leave together, at the end of the narrow window, after both dues.
         scheduler.arm_timer(timer_spec(
-            "test.narrow",
-            &ONE_SHOT_KIND,
-            Nanos(narrow_due),
+            "test.arm_two_windows",
+            &ARM_TWO_WINDOWS,
+            clock.now(),
             None,
-            Some(5 * MS),
+            Some(0),
         ))?;
         assert!(until(|| ONE_SHOT.locked().len() == 2));
+        let Some((narrow_due, wide)) = *TWO_WINDOWS.locked() else {
+            panic!("two timers left that nobody armed");
+        };
+        let wide = wide?;
         let left = ONE_SHOT.locked().clone();
         assert!(
             left.iter().all(|now| *now >= narrow_due),
@@ -255,8 +182,8 @@ fn timer_never_fires_before_due_nor_after_window() {
         );
         assert_eq!(
             scheduler.status().timers.rounds,
-            1,
-            "the two windows did not leave together"
+            2,
+            "the two windows did not leave together, one round after the one that armed them"
         );
         // A one-shot timer leaves once and frees its case.
         assert!(!scheduler.disarm_timer(wide));
@@ -509,7 +436,7 @@ fn again(ctx: &TaskContext<'_>, _payload: TaskPayload) {
     let armed = ctx.arm_timer(timer_spec(
         "test.again",
         &AGAIN_KIND,
-        Nanos(now_of(2) + COUNTED_PERIOD),
+        Nanos(now_of(1) + COUNTED_PERIOD),
         None,
         Some(0),
     ));
@@ -529,7 +456,7 @@ static AGAIN_KIND: TaskKind = TaskKind {
 fn a_timer_armed_again_by_its_task_wakes_once_per_period() {
     within(|| {
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 2), &one_level(6))?;
-        let clock = keep_clock(2, &scheduler);
+        let clock = keep_clock(1, &scheduler);
         assert!(settled(&scheduler));
         let sleeps = scheduler.status().counter(Counter::Sleeps);
         let wakes = scheduler.status().counter(Counter::WakesReceived);
@@ -567,10 +494,6 @@ fn a_timer_armed_again_by_its_task_wakes_once_per_period() {
 
 static PHASED: AtomicU64 = AtomicU64::new(0);
 
-/// The periods of 1 ms one late wake may hold, on a loaded machine: 20 ms of lateness. A
-/// timer that drifts by 50 µs a period loses 50 over a second.
-const LATE_PERIODS: u64 = 20;
-
 fn phased(_ctx: &TaskContext<'_>, _payload: TaskPayload) {
     PHASED.fetch_add(1, Ordering::AcqRel);
 }
@@ -580,15 +503,13 @@ static PHASED_KIND: TaskKind = TaskKind {
     run: phased,
 };
 
-/// A periodic timer of 1 ms keeps its phase (amendment 21 point 12): over a second, its departures
-/// plus the periods it skipped are the periods passed, within one — a lateness never adds up
-/// from one period to the next.
+/// A periodic timer of 1 ms keeps its phase (amendment 21 point 12): after a second, its next due
+/// is a whole number of periods from the first, and its departures plus the periods it skipped are
+/// that number — a lateness, however long, never moves the phase nor loses a period.
 #[test]
 fn a_periodic_timer_keeps_its_phase_over_a_second() {
     within(|| {
         let scheduler = Scheduler::start(&SchedulerConfig::for_tests(1, 2), &one_level(4))?;
-        // A thousand periods: a timer that drifts by a lateness of tens of microseconds a
-        // period loses tens of periods.
         let period = MS;
         let first = scheduler.clock().now().0 + period;
         let handle = scheduler.arm_timer(timer_spec(
@@ -599,17 +520,26 @@ fn a_periodic_timer_keeps_its_phase_over_a_second() {
             Some(0),
         ))?;
         std::thread::sleep(Duration::from_millis(1_000));
-        // Read before the disarm: no departure is cut short by it.
-        let ended = scheduler.clock().now().0;
-        let left = PHASED.load(Ordering::Acquire) + scheduler.status().timers.skipped_periods;
+        // Read between two departures: the one under way, if any, has counted what it did not yet
+        // write in its due, or the reverse.
+        let mut seen = (0, 0);
+        let agree = until(|| {
+            let due = scheduler
+                .timer_list()
+                .first()
+                .map_or(0, |timer| timer.next_due.0);
+            let left = PHASED.load(Ordering::Acquire) + scheduler.status().timers.skipped_periods;
+            seen = (due.saturating_sub(first), left);
+            seen.0 == left * period
+        });
         assert!(scheduler.disarm_timer(handle));
-        let passed = (ended - first) / period + 1;
-        // The wake under way may be late (a loaded machine): its periods are not counted
-        // skipped yet. A lateness of one wake is bounded; a drift adds up over the thousand.
+        let (moved, left) = seen;
+        assert_eq!(moved % period, 0, "the phase moved");
         assert!(
-            left + LATE_PERIODS >= passed && left <= passed + 1,
-            "{left} departures and skipped periods for {passed} periods passed"
+            agree,
+            "{left} departures and skipped periods, the next due {moved} ns after the first"
         );
+        assert!(left >= 1_000, "{left} periods only over a second");
         Ok::<(), TaskError>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

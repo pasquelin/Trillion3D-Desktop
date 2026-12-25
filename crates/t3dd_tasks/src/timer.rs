@@ -773,13 +773,19 @@ fn next_due(due: u64, period: u64, now: u64) -> (u64, u64) {
 /// their due past, and the next round fires them at once. The dues are sorted in the arena of
 /// the task: no allocation.
 fn fire(ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    fire_round(ctx, ctx.shared.clock.now().0);
+}
+
+/// The round of `fire` at `now`: the instant is given, so that a test plays the table on a time of
+/// its own, whatever the machine.
+#[inline(always)]
+fn fire_round(ctx: &TaskContext<'_>, now: u64) {
     let shared = ctx.shared;
     let table = &shared.timers;
     let _round = RoundEnd {
         shared,
         poser: ctx.participant,
     };
-    let now = shared.clock.now().0;
     let due = ctx
         .scratch()
         .alloc_slice_fill_copy(table.cases.len(), (0_u64, 0_u64, 0_usize));
@@ -1118,5 +1124,128 @@ mod tests {
         assert_eq!(next_due(100, 10, 100), (110, 0));
         assert_eq!(next_due(100, 10, 105), (110, 0));
         assert_eq!(next_due(100, 10, 135), (140, 3));
+    }
+}
+
+/// The table played on a given time: each round at the very deadline the table asked, so what is
+/// read is the table's alone, never the lateness of the machine.
+#[cfg(test)]
+mod given_time_tests {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    use std::collections::BTreeSet;
+    use std::sync::Mutex;
+
+    use t3dd_base::sync::MutexThroughPoison;
+    use t3dd_base::{NanoDuration, Nanos};
+    use t3dd_topology::CpuTopology;
+
+    use super::{TimerSpec, fire_round};
+    use crate::fixed::{TaskKind, TaskPayload, TaskTraits};
+    use crate::participant::{
+        Scheduler, SchedulerConfig, TaskContext, TaskError, fraction_of, until,
+    };
+    use crate::queue::Band;
+
+    /// Milliseconds in nanoseconds.
+    const MS: u64 = 1_000_000;
+    /// How far ahead of the clock of the scheduler the given time starts: an hour, so that the
+    /// keeper of time never fires the table itself.
+    const AHEAD: u64 = 3_600_000 * MS;
+    /// Six timers of near periods.
+    const PERIODS_MS: [u64; 6] = [40, 41, 42, 43, 44, 45];
+    /// How long they run, on the given time.
+    const RUN_FOR: u64 = 1_200 * MS;
+
+    /// The given instant of the round under way.
+    static GIVEN_NOW: AtomicU64 = AtomicU64::new(0);
+    /// What left: its timer and the instant of its round.
+    static LEFT: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+
+    fn note_left(_: &TaskContext<'_>, payload: TaskPayload) {
+        let now = GIVEN_NOW.load(Ordering::Acquire);
+        LEFT.locked().push((payload.0[0], now));
+    }
+
+    static NOTE_LEFT: TaskKind = TaskKind {
+        name: "test.note_left",
+        run: note_left,
+    };
+
+    /// Runs the six timers with `fraction` of tolerance for `RUN_FOR`: the rounds they cost, and
+    /// the distinct dues that passed. Each left in its window — never before its due, never after
+    /// its window —, no period skipped, in the order of the dues.
+    fn six_timers(fraction: f64) -> Result<(u64, usize), TaskError> {
+        let mut config = SchedulerConfig::for_tests(1, 1);
+        config.timers.tolerance_fraction = fraction;
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
+        LEFT.locked().clear();
+        let start = scheduler.clock().now().0 + AHEAD;
+        for (timer, period) in (0..).zip(PERIODS_MS) {
+            scheduler.arm_timer(TimerSpec {
+                name: "test.six",
+                module: t3dd_base::test_support::TEST_MODULE,
+                kind: &NOTE_LEFT,
+                payload: TaskPayload([timer, 0, 0, 0]),
+                first_due: Nanos(start + period * MS),
+                period: Some(NanoDuration(period * MS)),
+                tolerance_ns: None,
+            })?;
+        }
+        let end = start + RUN_FOR;
+        let played = scheduler.spawn_boxed(
+            Band::Service,
+            TaskTraits::default(),
+            Box::new(move |ctx| {
+                while let Some(at) = ctx.shared.sleep.deadline()
+                    && at.0 <= end
+                {
+                    GIVEN_NOW.store(at.0, Ordering::Release);
+                    fire_round(ctx, at.0);
+                }
+            }),
+        )?;
+        assert!(until(|| scheduler.is_finished(played)));
+        let status = scheduler.status().timers;
+        assert_eq!(status.skipped_periods, 0);
+        let mut fired = [0_u64; PERIODS_MS.len()];
+        let mut dues = BTreeSet::new();
+        // The departures leave in the order of their dues, then of their arming (§12): the
+        // couples (due, timer) never go down.
+        let mut last = (0, 0);
+        for (timer, now) in LEFT.locked().iter().copied() {
+            let at = usize::try_from(timer).unwrap_or(0);
+            let period = PERIODS_MS[at] * MS;
+            fired[at] += 1;
+            let due = start + period * fired[at];
+            let window_end = due + fraction_of(NanoDuration(period), fraction);
+            assert!(
+                (due..=window_end).contains(&now),
+                "timer {timer} left at {now}, out of its window {due} to {window_end}"
+            );
+            assert!((due, timer) >= last, "timer {timer} left before its turn");
+            last = (due, timer);
+            dues.insert(due);
+        }
+        // Every due whose window ended was served, whatever the timer.
+        for (period, fired) in PERIODS_MS.iter().zip(fired) {
+            let window = fraction_of(NanoDuration(period * MS), fraction);
+            assert!(fired >= (RUN_FOR - window) / (period * MS));
+        }
+        Ok((status.rounds, dues.len()))
+    }
+
+    /// Timers whose windows overlap leave together: without a tolerance, one round per distinct
+    /// due; with one of 1/8, fewer rounds than without, though every due is served in its window
+    /// and in order.
+    #[test]
+    fn timers_coalesce_within_tolerance() -> Result<(), TaskError> {
+        let (alone, dues) = six_timers(0.0)?;
+        assert_eq!(usize::try_from(alone), Ok(dues), "one round per due");
+        let (together, _) = six_timers(1.0 / 8.0)?;
+        assert!(
+            together < alone,
+            "{together} rounds with a tolerance of 1/8, {alone} without: nothing coalesced"
+        );
+        Ok(())
     }
 }

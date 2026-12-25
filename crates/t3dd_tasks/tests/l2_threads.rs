@@ -1030,11 +1030,21 @@ fn tail_scheduler() -> Result<Scheduler, TaskError> {
     )
 }
 
-/// Waits until the worker of service of `scheduler` sleeps: whether it did, and the wakes
-/// received so far.
+/// Whether `service` workers of service of `scheduler` sleep, and `all` of its workers with
+/// them, past the last look of their sleep: a bit in the mask of the sleepers is posed before that
+/// look, which may still see a task posted meanwhile and take it without a wake. A sleep is
+/// counted after that look only, and each wake received ends one.
+fn past_the_last_look(scheduler: &Scheduler, service: u32, all: u32) -> bool {
+    let status = scheduler.status();
+    status.asleep[Family::Service.rank()] >= service
+        && status.counter(Counter::Sleeps)
+            >= status.counter(Counter::WakesReceived) + u64::from(all)
+}
+
+/// Waits until the worker of service of `scheduler` sleeps, its frame worker held: whether it
+/// did, and the wakes received so far.
 fn service_asleep(scheduler: &Scheduler) -> (bool, u64) {
-    let service = Family::Service.rank();
-    let asleep = until(|| scheduler.status().asleep[service] >= 1);
+    let asleep = until(|| past_the_last_look(scheduler, 1, 1));
     (asleep, scheduler.status().counter(Counter::WakesReceived))
 }
 
@@ -1140,20 +1150,19 @@ fn wakes_for_one_task(deadline: bool) -> Result<u64, TaskError> {
     config.frame_workers = Count::Set(1);
     config.service_workers = Count::Set(2);
     let scheduler = Scheduler::start(&config, &one_level(4))?;
-    let service = Family::Service.rank();
-    assert!(until(|| scheduler.status().asleep[service] >= 2));
+    assert!(until(|| past_the_last_look(&scheduler, 2, 3)));
     if deadline {
         let at = scheduler
             .clock()
             .now()
             .saturating_add(NanoDuration(60_000_000_000));
         scheduler.wake_service_at(at, &DOES_NOTHING, TaskPayload::default());
-        assert!(until(|| scheduler.status().asleep[service] >= 2));
+        assert!(until(|| past_the_last_look(&scheduler, 2, 3)));
     }
     let before = scheduler.status().counter(Counter::WakesReceived);
     scheduler.spawn_fixed(&DOES_NOTHING, TaskPayload::default(), Band::Service)?;
     assert!(until(|| scheduler.status().pool_in_use == 0));
-    assert!(until(|| scheduler.status().asleep[service] >= 2));
+    assert!(until(|| past_the_last_look(&scheduler, 2, 3)));
     Ok(scheduler.status().counter(Counter::WakesReceived) - before)
 }
 
