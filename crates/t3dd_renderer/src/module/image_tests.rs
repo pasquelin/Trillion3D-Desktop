@@ -498,7 +498,7 @@ fn a_name_without_a_place_asks_no_service_by_itself() {
         rig.settle();
         let named = rig.with_scene(|scene| {
             let meshes = scene.model.meshes().iter();
-            meshes.filter(|(_, mesh)| mesh.registered.is_some()).count()
+            meshes.filter(|(_, mesh)| mesh.name().is_some()).count()
         });
         assert_eq!(t3dd_base::saturated_u32(named), names);
     });

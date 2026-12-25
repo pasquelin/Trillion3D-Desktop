@@ -609,9 +609,19 @@ mod tests {
             .unwrap_or_else(|error| panic!("a pass: {error}"));
         let small = &bytes[..size_of::<TransformRecord>()];
         let link = SceneLink::new(NonZeroUsize::MIN, 0);
-        let sent = send_unit(&mut pass, &link, small, (records, 0));
+        let sent = send_unit(
+            &mut pass,
+            (&link, &ImagesMade::default()),
+            small,
+            (records, 0),
+        );
         assert_eq!(sent, Ok(true));
-        let sent = send_unit(&mut pass, &link, &bytes, (records, PLACE));
+        let sent = send_unit(
+            &mut pass,
+            (&link, &ImagesMade::default()),
+            &bytes,
+            (records, PLACE),
+        );
         assert_eq!(sent, Ok(false));
         let tape = pass
             .finish()
