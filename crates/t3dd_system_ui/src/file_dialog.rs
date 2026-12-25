@@ -53,6 +53,7 @@ impl FileDialogKind {
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct FileFilter {
     /// Its words, already in the language of the person. macOS shows none: it greys the other files.
+    /// Windows lists them, and the person takes one filter at a time.
     pub name: String,
     /// The ends of its files, without the point: `png`.
     pub extensions: Vec<String>,
@@ -232,6 +233,12 @@ pub(crate) fn unknown_file_dialog() -> EngineError {
 }
 
 impl SystemUi {
+    /// Whether the system shows a box of files here: a sheet under macOS, a box over the window under
+    /// Windows.
+    pub fn file_dialogs_available(&self) -> bool {
+        self.available || cfg!(windows)
+    }
+
     /// Asks a box of files and returns at once: the number of the request. The system shows it over
     /// its window at a next turn of the main thread, one at a time for a window, the others after it.
     /// The surfaces raised over the windows and the menu of the right click close as it is asked.
@@ -241,12 +248,12 @@ impl SystemUi {
     ///
     /// # Errors
     ///
-    /// `system_ui.unavailable` where the system shows none ([`SystemUi::available`]), and once the
-    /// module is off; `system_ui.file_dialog.invalid`; `system_ui.busy`; the refusals of
+    /// `system_ui.unavailable` where the system shows none ([`SystemUi::file_dialogs_available`]), and
+    /// once the module is off; `system_ui.file_dialog.invalid`; `system_ui.busy`; the refusals of
     /// `WindowClient::window`.
     pub fn open_file_dialog(&self, dialog: FileDialogRequest) -> Result<u64, EngineError> {
         let parent = self.checked_file_dialog(&dialog)?;
-        if !self.available {
+        if !self.file_dialogs_available() {
             return Err(EngineError::new(
                 codes::UNAVAILABLE,
                 t3dd_base::message!("the engine does not show the boxes of files of this system yet";
@@ -273,7 +280,7 @@ impl SystemUi {
         let queue = self.shared.values.load().os_dialog.queue;
         self.file_dialogs.has_room(queue)?;
         let parent = self.parent_of(dialog.parent)?;
-        if parent.is_none() && self.available {
+        if parent.is_none() && self.file_dialogs_available() {
             return Err(EngineError::new(
                 codes::FILE_DIALOG_INVALID,
                 t3dd_base::message!("no window is open to attach the box of files to";

@@ -442,7 +442,7 @@ pub struct SystemUiSettings {
               takes_effect = reload(module, reason = "the program is registered once, at its first notification"))]
     pub app_name: String,
 
-    /// The class of the thread that holds an alert of the system, and of the one that hands it the
+    /// The class of the thread that holds an alert or a box of files of the system, and of the one that hands it the
     /// notifications, where the call of the system waits: under Windows.
     #[reflect(editor(title = "Class of the threads of the boxes", category = "general"))]
     #[setting(default = DedicatedClass::Economy, machine = none,

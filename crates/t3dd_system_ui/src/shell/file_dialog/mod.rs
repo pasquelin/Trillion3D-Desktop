@@ -5,8 +5,12 @@ use crate::file_dialog::{FileDialogRequest, FileDialogState};
 
 #[cfg(target_os = "macos")]
 pub(crate) mod appkit;
+#[cfg(any(windows, test))]
+pub(crate) mod system_words;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+pub(crate) mod win32;
 
 impl Shown for FileDialogRequest {
     const ASKED: FileDialogState = FileDialogState::Asked;

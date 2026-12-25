@@ -37,9 +37,10 @@
 //! their clicks, the edges that resize the window and the menu of the window.
 //!
 //! The rest is served under macOS. Under Windows the menu of the right click
-//! ([`SystemUi::context_menu_available`]), the alerts ([`SystemUi::alert_available`]) and the
-//! notifications ([`SystemUi::notifications_available`]) are too. For what a system does not serve, the module runs and says
-//! it is not available ([`SystemUi::available`]); a window that asks `header: own` is refused by its
+//! ([`SystemUi::context_menu_available`]), the alerts ([`SystemUi::alert_available`]), the
+//! boxes of files ([`SystemUi::file_dialogs_available`]) and the notifications
+//! ([`SystemUi::notifications_available`]) are too. For what a system does not serve, the module runs and
+//! says it is not available ([`SystemUi::available`]); a window that asks `header: own` is refused by its
 //! name where no header is served ([`SystemUi::header_available`]), an alert is left to the dialog of
 //! the interface; a box of files and a surface are refused.
 //!
@@ -48,7 +49,7 @@
 //!
 //! At rest it costs nothing: no timer, no point of service; under Linux, from the first window whose
 //! buttons are drawn, one thread that sleeps until the desktop says a change; under Windows, one while an
-//! alert shows, and one that sleeps between two notifications, from the first one or the first reading
+//! alert or a box of files shows, and one that sleeps between two notifications, from the first one or the first reading
 //! of what the person chose; the loop of the windows
 //! wakes for it only while a change of the full screen settles, while a box cannot show yet, or once to
 //! take back what draws a window hidden for long.

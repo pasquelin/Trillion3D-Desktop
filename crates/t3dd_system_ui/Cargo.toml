@@ -77,7 +77,7 @@ t3dd_window_buttons_plan = { path = "../t3dd_window_buttons_plan" }
 zbus = { workspace = true }
 
 # The menu of the right click of the system, made by `muda`, opened and closed by the boundary crate,
-# as the alerts. The notifications, by the safe projections of the system, under an identity written in
+# as the alerts and the boxes of files. The notifications, by the safe projections of the system, under an identity written in
 # the registry of the person
 # (docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md).
 [target.'cfg(windows)'.dependencies]

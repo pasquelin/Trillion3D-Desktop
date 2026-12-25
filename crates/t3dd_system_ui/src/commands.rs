@@ -197,7 +197,7 @@ mod set {
                 menu_choices_lost: state.ui.menus.choices_lost(),
                 alert: path_name(state.ui.alert_available(false)).to_owned(),
                 alerts_waiting: state.ui.alerts.waiting(),
-                file_dialog: file_dialog_path(available).to_owned(),
+                file_dialog: file_dialog_path(state.ui.file_dialogs_available()).to_owned(),
                 file_dialogs_waiting: state.ui.file_dialogs.waiting(),
                 notification: notification_path(state.ui.notification_blocked()).to_owned(),
                 notifications_waiting: state.ui.notifications.asked.waiting(),

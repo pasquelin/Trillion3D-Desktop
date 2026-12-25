@@ -530,7 +530,7 @@ fn serve(
         .map_err(|error| error.0)
 }
 
-/// Hands the loop the line of the alerts, of the notifications and of the menu of the right click;
+/// Hands the loop the line of the alerts, of the boxes of files, of the notifications and of the menu of the right click;
 /// nothing else is served: a window that asks `header: own` is refused by its name.
 #[cfg(windows)]
 fn serve(
@@ -541,13 +541,14 @@ fn serve(
     door: Arc<crate::shell::door::ModalDoor>,
     opener: t3dd_module::ModuleOpener,
 ) -> Result<(), EngineError> {
-    use crate::shell::alert::win32::Win32Alerts;
     use crate::shell::line::SystemLine;
     use crate::shell::menu::{line::MenusLine, win32::Win32Menus};
     use crate::shell::notification::{NotificationsLine, win32::Win32Center};
     use crate::shell::sheet::SheetsLine;
+    use crate::shell::win32::{BoxThreads, Win32Sheets};
 
     let (shared, menus) = (Arc::clone(&ui.shared), Arc::clone(&ui.menus));
+    let file_dialogs = Arc::clone(&ui.file_dialogs);
     let (alerts, notifications) = (Arc::clone(&ui.alerts), Arc::clone(&ui.notifications));
     let windows = client.clone();
     let system = shared.values.load().system.clone();
@@ -559,8 +560,17 @@ fn serve(
     let class = system.os_dialog_class;
     client
         .serve_line_without_headers(Box::new(move || {
-            let boxes = Win32Alerts::new(Arc::clone(&shared), opener.clone(), class, &name);
-            let alerts = SheetsLine::new(alerts, Arc::clone(&shared), Box::new(boxes));
+            let threads = BoxThreads::new(Arc::clone(&shared), opener.clone(), class, &name);
+            let alerts = SheetsLine::new(
+                alerts,
+                Arc::clone(&shared),
+                Box::new(Win32Sheets::new(&threads)),
+            );
+            let file_dialogs = SheetsLine::new(
+                file_dialogs,
+                Arc::clone(&shared),
+                Box::new(Win32Sheets::new(&threads)),
+            );
             let in_front = move || {
                 let mut views = Vec::new();
                 // One the loop is writing is not counted: the notification then shows.
@@ -581,7 +591,12 @@ fn serve(
             Box::new(SystemLine {
                 header: None,
                 // The menus last: one that opens holds the main thread.
-                parts: vec![Box::new(alerts), Box::new(notifications), Box::new(menus)],
+                parts: vec![
+                    Box::new(alerts),
+                    Box::new(file_dialogs),
+                    Box::new(notifications),
+                    Box::new(menus),
+                ],
             })
         }))
         .map_err(|error| error.0)?;

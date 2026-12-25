@@ -1,4 +1,4 @@
-//! What closes from any thread a box of the system that holds its own, a menu or an alert: the one open
+//! What closes from any thread a box of the system that holds its own, a menu, an alert or a box of files: the one open
 //! now, and the one asked to close before it opened, which then never shows.
 
 use std::sync::Mutex;

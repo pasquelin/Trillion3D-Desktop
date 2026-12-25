@@ -6,7 +6,7 @@ pub(crate) mod alert;
 pub(crate) mod appkit;
 #[cfg(any(windows, test))]
 pub(crate) mod door;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) mod file_dialog;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod header;
@@ -19,6 +19,8 @@ pub(crate) mod notification;
 pub(crate) mod popup;
 #[cfg(any(target_os = "macos", windows, test))]
 pub(crate) mod sheet;
+#[cfg(windows)]
+pub(crate) mod win32;
 
 use t3dd_base::Nanos;
 use t3dd_platform::{HeaderWindow, HeaderWindows, PlatformEvent, WindowId};
