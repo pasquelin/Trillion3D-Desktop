@@ -189,6 +189,8 @@ pub(super) struct Rules {
     pub(super) meshlet: RenderMeshletSettings,
     /// What builds the shapes: the engine's own, unless a test wants a surface no shape gives.
     pub(super) build: BuildShape,
+    /// `gpu.upload.bytes_per_image` of the reference device.
+    pub(super) upload_region_bytes: Option<u64>,
 }
 
 impl Default for Rules {
@@ -207,6 +209,7 @@ impl Default for Rules {
             tests: RenderCullSettings::default().tests(),
             meshlet: RenderMeshletSettings::default(),
             build: build_shape,
+            upload_region_bytes: None,
         }
     }
 }
@@ -410,7 +413,9 @@ pub(super) fn unrun(device: &GpuDevice) -> Pipelines {
 impl Rig {
     /// The rig on the reference device.
     pub(super) fn reference(rules: Rules) -> Self {
-        let open = || open_reference_with(&DeviceOptions::default()).map(Some);
+        let mut options = DeviceOptions::default();
+        options.objects.upload.bytes_per_image = rules.upload_region_bytes;
+        let open = || open_reference_with(&options).map(Some);
         Self::on(rules, &open, &(Box::new(unrun) as Pipes))
             .unwrap_or_else(|| panic!("the reference device is always there"))
     }

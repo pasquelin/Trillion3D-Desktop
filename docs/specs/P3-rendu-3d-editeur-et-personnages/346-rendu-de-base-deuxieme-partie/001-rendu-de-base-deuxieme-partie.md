@@ -30,8 +30,8 @@
 - Sur la carte : `src/module/sealed_tests/`, étape `sealed-draw`. Une personne la lance sur un Mac.
 - La partie 009 (§12) nomme les essais du lot.
 - GitHub a essayé la tête relue, `b43735c4a`, sur macOS et sur Linux (passage 51727676714) et sur Windows
-  (passage 51727680968) : tout passe. Le seul code changé depuis est l'empreinte des structures partagées, refaite
-  par sa commande.
+  (passage 51727680968) : tout passe. Depuis, la commande a refait l'empreinte des structures partagées, et
+  `develop` est réuni avec la correction de #381.
 - Le lot ajoute trente et un essais sans carte aux crates du moteur. Chacun a été vu rouge avec sa faute, sur
   GitHub. Les passages sont dans le tableau ci-dessous.
 - Le lot ajoute sept essais sur la carte : six au rendu et un aux noyaux. Les sept passent sur un Mac à Metal 4.
@@ -99,16 +99,11 @@ La ligne 240 du plan garde les deux premiers points : elle reste tant qu'ils ne 
   dessin indirect. Une vue immobile n'enregistre aucune passe. Le cône et la taille retirent des triangles.
 - La comparaison des images du lot avec celles d'avant le lot, sur une même scène : pas faite.
 
-Un défaut du moteur, vu par l'essai du banc, reste à corriger (#381). Il est aussi sur `develop`, et ce lot ne
-touche pas ce chemin :
+Un défaut du moteur, vu par l'essai du banc, est corrigé sur `develop`, hors de ce lot (#381) : un anneau d'envoi
+plein plusieurs images de suite arrêtait la sortie.
 
-- Quand beaucoup d'objets arrivent, l'anneau d'envoi peut être plein plusieurs images de suite. La passe
-  `scene_apply` refuse alors l'image (`gpu.upload_full`). Après deux images perdues, le graphe retire les passes
-  neuves, et la sortie s'arrête. Le code dit peut aussi être `render.scene_replaced`.
-- La passe ne demande jamais le point de service où l'anneau grandit (`PassContext::ask_service`), alors que la règle
-  du graphe le veut.
-- Sur un Mac très chargé, 10 000 objets : 1 lancement sur 3 s'arrête ainsi. Avec `render_graph.trial.lost_images` à
-  60, 3 lancements sur 3 passent : le banc emploie cette valeur.
+- Le banc garde `render_graph.trial.lost_images` à 60, choisi avant cette correction. La mesure complète dira si la
+  valeur par défaut suffit.
 
 La ligne 368 du plan (rendu de la scène) porte ceux-ci, par ses lots :
 

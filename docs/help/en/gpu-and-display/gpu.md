@@ -174,6 +174,11 @@ One view names one region. So a region never passes `upload.view_bytes`: a large
 `gpu.upload.bytes_per_image`, or wanted by a growth, is brought to that bound, and the journal
 (channel `gpu`) says it once. The size of a region is also rounded up to the step of a view.
 
+An upload a region has no room for is refused with `gpu.upload_full`, and the ring grows at the next
+service points. When it cannot grow, the journal says why, once: the budget of memory holds it (raise
+`gpu.memory.critical_permille`, or load less at once), the card refuses the buffer, or a region is as
+large as it may be (send fewer bytes in one image).
+
 A region starts small, whatever the memory of the card: at most
 `gpu.upload.bytes_per_image_ceiling` (8 MiB), unless `gpu.upload.bytes_per_image` says its size. An
 image that takes more than `gpu.upload.grow_permille` of its region makes the ring grow, before an
