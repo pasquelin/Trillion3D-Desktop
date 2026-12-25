@@ -48,7 +48,8 @@
 //!
 //! At rest it costs nothing: no timer, no point of service; under Linux, from the first window whose
 //! buttons are drawn, one thread that sleeps until the desktop says a change; under Windows, one while an
-//! alert shows, and from the first notification one that sleeps between two; the loop of the windows
+//! alert shows, and one that sleeps between two notifications, from the first one or the first reading
+//! of what the person chose; the loop of the windows
 //! wakes for it only while a change of the full screen settles, while a box cannot show yet, or once to
 //! take back what draws a window hidden for long.
 

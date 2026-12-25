@@ -165,7 +165,7 @@ one back in front.
 
 Windows shows the notifications of a program it knows. At the first one, the engine writes the program in
 the registry of the person: `HKEY_CURRENT_USER\Software\Classes\AppUserModelId\<identity>`, with its name.
-It asks for no right. `system_ui.app_id` and `system_ui.app_name` give the identity and the name. Left empty,
+It asks for no right. A reading of `status` writes nothing. `system_ui.app_id` and `system_ui.app_name` give the identity and the name. Left empty,
 they are those the program gives itself (`SystemUiModule::known_as`), else made of the name of its file. The
 entry stays after the program ends.
 
@@ -224,7 +224,8 @@ Nothing at rest: no thread, no timer, no allocation. A turn of the main thread r
 alerts, three for the notifications. The centre of the system is reached at the first need.
 
 Under Windows, each alert shown has its thread, which ends with it: the box of Windows holds the thread that
-opens it. The first notification makes one more, which sleeps until the module stops.
+opens it. The first notification, or the first reading of what the person chose, makes one more, which sleeps
+until the module stops.
 
 ## The tests that show alerts and notifications
 

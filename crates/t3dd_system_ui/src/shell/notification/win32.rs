@@ -3,7 +3,7 @@
 //! waits.
 //!
 //! Windows shows the notifications of a program it knows by its identity, written in the registry of the
-//! person at the first need.
+//! person at the first notification.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -143,39 +143,73 @@ impl NotificationBridge for Win32Center {
     }
 }
 
-/// Serves the calls until nobody asks any more. A program Windows did not register shows nothing: each
-/// notification is refused.
+/// Serves the calls until nobody asks any more. The first notification registers the program; one
+/// Windows did not register shows nothing, and the next notification tries again.
 fn serve(
     calls: &Receiver<Call>,
     notifications: &Arc<NotificationShared>,
     identity: &str,
     name: &str,
 ) {
-    let mut toasts = Toasts::registered(identity, name).ok();
+    let mut toasts: Option<Toasts> = None;
     for call in calls {
-        let Some(toasts) = &mut toasts else {
-            if let Call::Ask(request) | Call::Post { request, .. } = call {
-                notifications.refuse(request, NotificationRefusal::Failed);
-            }
-            continue;
-        };
         match call {
-            Call::Read => notifications.say_authorization(toasts.authorization()),
+            Call::Read => notifications.say_authorization(match &toasts {
+                Some(toasts) => authorization(&toasts.notifier),
+                None => chosen(identity),
+            }),
             Call::Ask(request) => {
-                let said = toasts.authorization();
-                let allowed = said != NotificationAuthorization::Denied;
-                notifications.say_allowed(request, allowed);
+                if toasts.is_none() {
+                    toasts = Toasts::registered(identity, name);
+                }
+                let Some(toasts) = &toasts else {
+                    notifications.refuse(request, NotificationRefusal::Failed);
+                    continue;
+                };
+                let said = authorization(&toasts.notifier);
+                notifications.say_allowed(request, said != NotificationAuthorization::Denied);
+                // Windows may say nothing yet, which is not an agreement.
+                notifications.say_authorization(said);
             }
             Call::Post {
                 request,
                 written,
                 quiet,
-            } => match toasts.show(request, &written, quiet, notifications) {
-                Ok(()) => notifications.say_shown(request),
-                Err(_) => notifications.refuse(request, NotificationRefusal::Failed),
+            } => match toasts
+                .as_mut()
+                .map(|toasts| toasts.show(request, &written, quiet, notifications))
+            {
+                Some(Ok(())) => notifications.say_shown(request),
+                Some(Err(_)) | None => notifications.refuse(request, NotificationRefusal::Failed),
             },
-            Call::Withdraw(request) => toasts.withdraw(request),
+            Call::Withdraw(request) => {
+                if let Some(toasts) = &mut toasts {
+                    toasts.withdraw(request);
+                }
+            }
         }
+    }
+}
+
+/// What the person chose for the program `identity`, read without registering it: nothing is known of
+/// one that never notified.
+fn chosen(identity: &str) -> NotificationAuthorization {
+    let known = windows_registry::CURRENT_USER.open(registered_at(identity));
+    let notifier = known.ok().and_then(|_registered| {
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(identity)).ok()
+    });
+    notifier
+        .as_ref()
+        .map_or(NotificationAuthorization::Unknown, authorization)
+}
+
+/// What the person chose, as `notifier` says it; Windows may give no answer before the first
+/// notification.
+fn authorization(notifier: &ToastNotifier) -> NotificationAuthorization {
+    match notifier.Setting() {
+        Ok(NotificationSetting::Enabled) => NotificationAuthorization::Granted,
+        Ok(_) => NotificationAuthorization::Denied,
+        Err(_) => NotificationAuthorization::Unknown,
     }
 }
 
@@ -196,28 +230,17 @@ struct Toasts {
 }
 
 impl Toasts {
-    /// Those of the program `identity`, once Windows knows it.
-    fn registered(identity: &str, name: &str) -> Result<Self, NotificationRefusal> {
-        register(identity, name).map_err(|_| NotificationRefusal::Failed)?;
+    /// Those of the program `identity`, once Windows knows it; none when it does not register it.
+    fn registered(identity: &str, name: &str) -> Option<Self> {
+        register(identity, name).ok()?;
         let identity = HSTRING::from(identity);
-        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&identity)
-            .map_err(|_| NotificationRefusal::Failed)?;
-        Ok(Self {
+        let notifier = ToastNotificationManager::CreateToastNotifierWithId(&identity).ok()?;
+        Some(Self {
             notifier,
             identity,
             names: Names::of_this_run(),
             shown: BTreeMap::new(),
         })
-    }
-
-    /// What the person chose. Windows gives no answer for a program that never notified: nothing is
-    /// known then, and the first notification tells.
-    fn authorization(&self) -> NotificationAuthorization {
-        match self.notifier.Setting() {
-            Ok(NotificationSetting::Enabled) => NotificationAuthorization::Granted,
-            Ok(_) => NotificationAuthorization::Denied,
-            Err(_) => NotificationAuthorization::Unknown,
-        }
     }
 
     /// Hands `written` to the system; its end comes later, on a thread of the system.

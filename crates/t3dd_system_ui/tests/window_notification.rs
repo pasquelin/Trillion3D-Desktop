@@ -120,11 +120,16 @@ mod real_centre {
         if !placed.contains("system_ui.unavailable") {
             return Err(format!("the buttons of a window: {placed}"));
         }
+        // To read what the person chose writes nothing.
+        let key = format!("HKCU:\\Software\\Classes\\AppUserModelId\\Trillion3D.{program}");
+        eprintln!("{}", hosted.call("system_ui.notification.status", "{}"));
+        let registered = powershell(&format!("Test-Path '{key}'"))?;
+        if registered != "False" {
+            return Err(format!("registered before a notification: {registered:?}"));
+        }
         let first = notify(ui, "The import is done", None)?;
         eprintln!("{}", hosted.call("system_ui.notification.status", "{}"));
-        let name = powershell(&format!(
-            "(Get-ItemProperty 'HKCU:\\Software\\Classes\\AppUserModelId\\Trillion3D.{program}').DisplayName"
-        ))?;
+        let name = powershell(&format!("(Get-ItemProperty '{key}').DisplayName"))?;
         if name != program {
             return Err(format!("registered under the name {name:?}"));
         }
