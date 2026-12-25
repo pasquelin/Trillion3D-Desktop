@@ -28,6 +28,8 @@ const KEPT: u32 = 8;
 struct Center {
     /// The program runs from no bundle.
     bare: bool,
+    /// Its last calls are not over.
+    late: bool,
     calls: Vec<String>,
 }
 
@@ -60,6 +62,9 @@ impl NotificationBridge for Double {
     }
     fn withdraw(&mut self, request: u64) {
         self.called(format!("withdraw {request}"));
+    }
+    fn finish(&mut self, _: Nanos) -> bool {
+        !self.0.borrow().late
     }
 }
 
@@ -237,6 +242,20 @@ fn the_notifications_leave_with_the_module() {
     assert!(!tried.line.ended());
     assert_eq!(tried.turn(), ["withdraw 1"]);
     assert!(tried.line.ended());
+}
+
+/// A system slow to take the last ones away: the main thread looks again, and never waits for it.
+#[test]
+fn a_slow_end_is_looked_at_again() {
+    let mut tried = Tried::new();
+    let _ = tried.posted(None);
+    tried.center.0.borrow_mut().late = true;
+    tried.notifications.asked.end();
+    assert_eq!(tried.turn(), ["withdraw 1"]);
+    assert!(!tried.line.ended() && tried.line.due().is_some());
+    tried.center.0.borrow_mut().late = false;
+    assert_eq!(tried.turn(), [""; 0], "withdrawn once");
+    assert!(tried.line.ended() && tried.line.due().is_none());
 }
 
 /// At rest a turn calls nothing and allocates nothing.

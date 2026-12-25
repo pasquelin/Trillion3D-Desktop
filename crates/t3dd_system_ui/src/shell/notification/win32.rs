@@ -7,9 +7,10 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::Duration;
 
+use t3dd_base::{NanoDuration, Nanos};
 use t3dd_module::ModuleOpener;
 use t3dd_tasks::{DedicatedClass, DedicatedContext, DedicatedSpec};
 use windows::Data::Xml::Dom::XmlDocument;
@@ -29,6 +30,7 @@ use crate::notification::{
     NotificationShared,
 };
 use crate::settings::NotificationSettings;
+use crate::state::Shared;
 
 /// Fixed (format): the name of the thread, in the list of the threads.
 const THREAD_NAME: &str = "t3dd-os-notifier";
@@ -62,16 +64,19 @@ pub(crate) struct Win32Center {
     calls: Option<Sender<Call>>,
     /// Nothing is said there; it closes once the thread has taken its notifications away.
     over: Option<Receiver<()>>,
-    /// The longest the end waits for that: none before a notification.
-    stop_wait: Duration,
+    /// When the end stops waiting for that; none before the end.
+    until: Option<Nanos>,
+    shared: Arc<Shared>,
 }
 
 impl Drop for Win32Center {
-    /// The program may end next, its threads with it: the thread is given the time of its last calls.
+    /// The loop of the windows leaves before [`NotificationBridge::finish`] said yes: the program may end
+    /// next, its threads with it. This one is given the time of its last calls.
     fn drop(&mut self) {
-        drop(self.calls.take());
+        self.calls = None;
         if let Some(over) = &self.over {
-            let _closed = over.recv_timeout(self.stop_wait);
+            let wait = self.shared.values.load().notification.stop_wait_ms;
+            let _closed = over.recv_timeout(Duration::from_millis(u64::from(wait)));
         }
     }
 }
@@ -83,6 +88,7 @@ impl Win32Center {
         class: DedicatedClass,
         name: String,
         in_front: Box<dyn Fn() -> bool>,
+        shared: Arc<Shared>,
     ) -> Self {
         Self {
             notifications,
@@ -92,7 +98,8 @@ impl Win32Center {
             in_front,
             calls: None,
             over: None,
-            stop_wait: Duration::ZERO,
+            until: None,
+            shared,
         }
     }
 
@@ -145,7 +152,6 @@ impl NotificationBridge for Win32Center {
         notification: &NotificationRequest,
         settings: &NotificationSettings,
     ) {
-        self.stop_wait = Duration::from_millis(u64::from(settings.stop_wait_ms));
         let quiet = !settings.while_in_front && (self.in_front)();
         let written = toast(notification, settings.sound && !quiet);
         let call = Call::Post {
@@ -162,10 +168,21 @@ impl NotificationBridge for Win32Center {
     fn withdraw(&mut self, request: u64) {
         let _heard = self.call(Call::Withdraw(request));
     }
+
+    fn finish(&mut self, now: Nanos) -> bool {
+        self.calls = None;
+        let wait = self.shared.values.load().notification.stop_wait_ms;
+        let until = *self
+            .until
+            .get_or_insert(now.saturating_add(NanoDuration::from_millis(wait)));
+        self.over
+            .take_if(|over| now >= until || over.try_recv() == Err(TryRecvError::Disconnected));
+        self.over.is_none()
+    }
 }
 
-/// Serves the calls until nobody asks any more, then takes away what is left. The first notification registers the program; one
-/// Windows did not register shows nothing, and the next notification tries again.
+/// Serves the calls until nobody asks any more, then takes away what is left. The first notification
+/// registers the program; one Windows did not register shows nothing, and the next one tries again.
 fn serve(
     calls: &Receiver<Call>,
     notifications: &Arc<NotificationShared>,

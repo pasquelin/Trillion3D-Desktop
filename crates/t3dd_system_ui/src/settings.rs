@@ -472,7 +472,7 @@ pub struct NotificationSettings {
               scope = global, sources = "user, session", writer = player)]
     pub kept: u32,
 
-    /// The longest the end of the program waits for Windows to take its last notifications away; past it,
+    /// The longest the end of the module, or of the program, waits for Windows to take its last notifications away; past it,
     /// they may stay in the centre, where a press does nothing. macOS is not waited for.
     #[reflect(range(0..=5000), unit = "ms", editor(title = "Wait for the last notifications", category = "general"))]
     #[setting(default = 500, machine = none,

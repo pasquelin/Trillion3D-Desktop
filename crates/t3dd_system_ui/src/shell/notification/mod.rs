@@ -43,6 +43,11 @@ pub(crate) trait NotificationBridge {
     );
     /// Takes `request` away.
     fn withdraw(&mut self, request: u64);
+    /// Asks nothing more, without waiting: whether those withdrawn are gone, or are waited for no longer.
+    /// Asked again until then.
+    fn finish(&mut self, _now: Nanos) -> bool {
+        true
+    }
 }
 
 /// The notifications, on the main thread.
@@ -55,6 +60,8 @@ pub(crate) struct NotificationsLine {
     asked: Vec<u64>,
     /// Those handed to the system.
     posted: Vec<u64>,
+    /// When the end of the last ones is looked at again.
+    again: Option<Nanos>,
     ended: bool,
 }
 
@@ -71,6 +78,7 @@ impl NotificationsLine {
             opened: false,
             asked: Vec::new(),
             posted: Vec::new(),
+            again: None,
             ended: false,
         }
     }
@@ -92,13 +100,14 @@ impl NotificationsLine {
 impl SystemPart for NotificationsLine {
     fn closing(&mut self, _window: WindowId) {}
 
-    fn serve(&mut self, _windows: &mut dyn HeaderWindows, _now: Nanos) {
+    fn serve(&mut self, _windows: &mut dyn HeaderWindows, now: Nanos) {
         if self.notifications.asked.ended() {
-            // All of them, one still being answered included: this line is not called again.
+            // All of them, one still being answered included.
             for request in self.posted.drain(..) {
                 self.bridge.withdraw(request);
             }
-            self.ended = true;
+            self.ended = self.bridge.finish(now);
+            self.again = (!self.ended).then(|| self.shared.next_look(now));
             return;
         }
         let read = self.notifications.take_read();
@@ -144,7 +153,7 @@ impl SystemPart for NotificationsLine {
     }
 
     fn due(&self) -> Option<Nanos> {
-        None
+        self.again
     }
 
     fn ended(&self) -> bool {

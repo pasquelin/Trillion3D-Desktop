@@ -218,7 +218,7 @@ A click is told while the program runs. A notification whose time passed waits i
 | `system_ui.notification.sound` | true, false | false | whether a notification plays the sound of the system |
 | `system_ui.notification.while_in_front` | true, false | true | whether one shows on the screen while the program is in front too; off, it goes in silence to the centre of notifications |
 | `system_ui.notification.kept` | 1 to 256 | 16 | the most notifications that wait for a person, the ones replaced left out; past it, the oldest goes |
-| `system_ui.notification.stop_wait_ms` | 0 to 5000 | 500 | the longest the end of the program waits for Windows to take the last notifications away; past it, they may stay in the centre |
+| `system_ui.notification.stop_wait_ms` | 0 to 5000 | 500 | the longest the end of the module, or of the program, waits for Windows to take the last notifications away; past it, they may stay in the centre |
 | `system_ui.app_id` | 0 to 128 letters, digits, `.`, `-`, `_` | empty | the identity of the program for Windows |
 | `system_ui.app_name` | 0 to 128 bytes | empty | the name of the program on its notifications and in the bar of its alerts, under Windows |
 | `system_ui.os_dialog_class` | `critical`, `prompt`, `standard`, `economy`, `idle` | `economy` | the class of the threads that wait for the system, under Windows |

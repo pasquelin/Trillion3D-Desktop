@@ -573,6 +573,7 @@ fn serve(
                 class,
                 name,
                 Box::new(in_front),
+                Arc::clone(&shared),
             );
             let notifications =
                 NotificationsLine::new(notifications, Arc::clone(&shared), Box::new(center));

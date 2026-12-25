@@ -10,6 +10,7 @@ const MESSAGE_SIGNS_MOST: usize = 1200;
 
 /// The start of `message` that fits such a box, which says when words are left out.
 fn fitting(message: &str) -> String {
+    let message = message.trim_end();
     let line = message.match_indices('\n').nth(MESSAGE_LINES_MOST - 1);
     let sign = message.char_indices().nth(MESSAGE_SIGNS_MOST);
     let most = message.len();
@@ -135,7 +136,12 @@ mod tests {
             fitting(&"é".repeat(5000)).chars().count(),
             MESSAGE_SIGNS_MOST + 1
         );
-        assert_eq!(fitting("short"), "short");
+        assert_eq!(
+            fitting(&"one\n".repeat(MESSAGE_LINES_MOST))
+                .matches('\u{2026}')
+                .count(),
+            0
+        );
     }
 
     /// One button says nothing more than the question; the message comes between.
