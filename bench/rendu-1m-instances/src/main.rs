@@ -86,10 +86,8 @@ fn project_text(packages: &Path, params: &Value) -> String {
     format!(
         "format = \"t3dd.settings.v1\"\n\n[values]\n\"gpu.headless\" = \"offscreen\"\n\
          \"shader.package.dir\" = {packages}\n\
-         \"render_graph.trial.lost_images\" = {}\n\
          \"render.cull.backface_cone\" = {}\n\
          \"render.cull.small_meshlets\" = {}\n",
-        params[settings::LOST_IMAGES],
         params[cases::CONE],
         params[cases::SIZE_TEST],
     )
@@ -192,12 +190,11 @@ mod tests {
         let text = project_text(
             Path::new("a \"b\"/release"),
             &json!({
-                settings::LOST_IMAGES: 60, cases::CONE: false, cases::SIZE_TEST: true,
+                cases::CONE: false, cases::SIZE_TEST: true,
             }),
         );
         assert!(text.contains("\"shader.package.dir\" = \"a \\\"b\\\"/release\"\n"));
         assert!(text.contains("\"gpu.headless\" = \"offscreen\"\n"));
-        assert!(text.contains("\"render_graph.trial.lost_images\" = 60\n"));
         assert!(text.contains("\"render.cull.backface_cone\" = false\n"));
         assert!(text.contains("\"render.cull.small_meshlets\" = true\n"));
     }

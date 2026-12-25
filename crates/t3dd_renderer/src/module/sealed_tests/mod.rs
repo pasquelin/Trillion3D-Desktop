@@ -29,11 +29,14 @@ use t3dd_math::{AXES, Quat, Vec3, WorldPosition};
 use t3dd_shader::{RecipeDecl, ShaderError};
 use t3dd_shader_package::format::Stage;
 
+use super::image_tests::passes;
 use super::rig::probe::{DEPTH_GROUP_SIDE, DepthCopyPush, Seen};
 use super::rig::{Object, Pipes, Rig, Rules, Step, named};
+use super::switch_tests::{EVERY, STILL, still, submitted};
 use crate::component::{DrawFlags, MeshShape, MeshSource, RenderedMesh};
 use crate::cull::CullTests;
 use crate::pipelines::{PipelineTable, Pipelines, Supply};
+use crate::scene::intake::ran;
 use crate::settings::{RenderMeshletSettings, RenderSceneSettings};
 use crate::shaders::generated::{
     CullInstancesPush, CullMeshletsPush, HelperPush, RENDER_SHADE_PLAIN, RasterPush,
@@ -218,6 +221,24 @@ impl Supply for Sealed<'_> {
 
 /// The rig on the card, its views read back; `None`, said "skipped", without a card or a package.
 fn open(rules: Rules) -> Option<Rig> {
+    let (mut rig, package) = open_unwatched(rules)?;
+    watch(&mut rig, &package);
+    Some(rig)
+}
+
+/// Has the views of `rig` read back: each is drawn at every image from now on.
+fn watch(rig: &mut Rig, package: &Rc<Package>) {
+    let copy_depth = Sealed {
+        package,
+        device: &rig.device,
+    }
+    .prepare(&COPY_DEPTH)
+    .unwrap_or_else(|error| panic!("the copy of the depth: {error}"));
+    rig.watch(copy_depth);
+}
+
+/// The rig on the card with the passes of the render alone, and its shaders; `None` as [`open`].
+fn open_unwatched(rules: Rules) -> Option<(Rig, Rc<Package>)> {
     let package = Rc::new(Package::read()?);
     let given = Rc::clone(&package);
     let open = || open_auto_device(&t3dd_gpu_metal::REALIZATION, &DeviceOptions::default());
@@ -226,15 +247,7 @@ fn open(rules: Rules) -> Option<Rig> {
     if rig.is_none() {
         eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
     }
-    let mut rig = rig?;
-    let copy_depth = Sealed {
-        package: &package,
-        device: &rig.device,
-    }
-    .prepare(&COPY_DEPTH)
-    .unwrap_or_else(|error| panic!("the copy of the depth: {error}"));
-    rig.watch(copy_depth);
-    Some(rig)
+    Some((rig?, package))
 }
 
 /// An image large enough that every object of the tests fills whole pixels.
@@ -384,6 +397,50 @@ fn first_image_matches_the_reference_rasterizer() {
         assert_is_the_picture(&rig, &seen, Quat::default());
         assert_eq!(seen.counts.instances_kept, 5);
         assert_eq!(seen.counts.meshlets_overflow, 0);
+    });
+}
+
+/// On the card as on the reference device: a view with nothing new to show submits none of the passes
+/// of the render and sends no byte, image after image; an object that moves draws it again with all of
+/// them, then nothing again, and what the view shows is where the object went. Faults to see failing:
+/// the passes declared without their switch; the version of the scene left out of the facts.
+#[test]
+#[ignore = "draws on the card with the sealed test shaders: run by the step sealed-draw"]
+fn still_view_submits_none_of_its_passes() {
+    within_limit(|| {
+        let Some((mut rig, package)) = open_unwatched(wide()) else {
+            return;
+        };
+        let _ = rig.add(0, cube([-1.5, 0.0, -6.0]));
+        let _ = rig.add(1, cube([0.0, 0.0, -6.0]));
+        let view = main_view(&mut rig, 0);
+        rig.settle();
+        let assert_still = |rig: &mut Rig| {
+            let (_, sent) = rig.brought(0);
+            for turn in 0..STILL {
+                still(rig, 0);
+                assert_eq!(submitted(rig, 0, EVERY), 0, "still image {turn}");
+            }
+            assert_eq!(rig.brought(0).1, sent, "bytes sent for a still scene");
+        };
+        assert_still(&mut rig);
+
+        let every = passes(&rig, 0, EVERY).len();
+        let (_, sent) = rig.brought(0);
+        let moved = rig.move_to(1, [1.5, 0.0, -6.0]);
+        assert!(rig.image(0, &[moved]).is_some_and(ran));
+        assert_eq!(submitted(&rig, 0, EVERY), every, "an object moved");
+        assert!(rig.brought(0).1 > sent, "its placement is sent");
+        assert_still(&mut rig);
+
+        // Read back only now: a view read at each image is drawn at each image.
+        watch(&mut rig, &package);
+        rig.settle();
+        let seen = rig.seen(0, view);
+        let columns = shown(&rig, &seen);
+        let (left, right) = (columns[&0].1, columns[&1].1);
+        let middle = seen.extent[0] as f32 * 0.5;
+        assert!(left < middle && right > middle, "{left} {right}");
     });
 }
 

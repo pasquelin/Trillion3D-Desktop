@@ -1037,9 +1037,9 @@ impl Rig {
         })
     }
 
-    /// The changes of the scenes the images of the output `rank` recorded.
-    pub(super) fn changes_brought(&self, rank: usize) -> u64 {
-        self.outputs[rank].drawn.brought().0
+    /// The changes of the scenes the images of the output `rank` recorded, and the bytes they sent.
+    pub(super) fn brought(&self, rank: usize) -> (u64, u64) {
+        self.outputs[rank].drawn.brought()
     }
 
     /// Reads the scene of the main world.

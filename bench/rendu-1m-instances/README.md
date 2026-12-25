@@ -83,7 +83,6 @@ Le moteur tourne avec ses valeurs par défaut, sauf celles-ci :
 | Réglage | Valeur du banc | Défaut | Pourquoi |
 |---------|----------------|--------|----------|
 | `gpu.headless` | `offscreen` | `none` dans un jeu livré | le banc n'ouvre aucune fenêtre |
-| `render_graph.trial.lost_images` | 60 | 2 | au chargement, l'anneau d'envoi reste plein plusieurs images de suite ; avec 2, le graphe retire parfois les passes neuves et le banc s'arrête (spec 346, « Ce qui reste ») |
 | `shader.package.dir` | `target/t3dd-shaders/dev` | vide | les shaders du dépôt |
 | `render.cull.backface_cone`, `render.cull.small_meshlets` | selon le cas | vrai | chaque cas a son projet, ouvert comme dossier de travail : un jeu livré ne prend ni projet ni réglage d'auteur de sa ligne de commande |
 
@@ -99,7 +98,6 @@ Réglages du banc :
 | `T3DD_RENDU_1M_WARMUP_MS` | 5000 (essai : 500) | 0 au moins | échauffement |
 | `T3DD_RENDU_1M_MEASURE_MS` | 20000 (essai : 2000) | 1 à 120000 | durée comptée |
 | `T3DD_RENDU_1M_WAIT_LIMIT_MS` | 600000 | 1 au moins | attente la plus longue de la scène entière |
-| `T3DD_RENDU_1M_LOST_IMAGES` | 60 | 1 à 60 | `render_graph.trial.lost_images` de chaque projet |
 | `T3DD_RENDU_1M_RUNS` | 3 (essai : 1) | 1 au moins | tours |
 | `T3DD_RENDU_1M_SEED` | 20261224 | tout entier | graine de l'ordre des lancements |
 | `T3DD_RENDU_1M_FPS_LEAST` | 60 | 1 au moins | seuil d'images par seconde |

@@ -61,7 +61,9 @@ image.
 
 **Codes** : `render.unknown_view`, `render.unknown_mesh`, `render.unknown_entity`,
 `render.scene_over_budget`, `render.view_over_capacity`, `render.capability_missing` (avec la
-capacité), `render.policy_unmeasured`, `render.module_not_chosen` ; `geometry.*` pour la construction, dont `geometry.build_over_budget` (géométrie dense).
+capacité), `render.policy_unmeasured`, `render.module_not_chosen` ; ajoutés par `rendu-L2` :
+`render.mesh_invalid` (un nom ou une forme qu'aucun maillage ne prend), `render.scene_busy` (une image lit la
+scène à cet instant : demandez encore), `render.unknown_device` (aucune carte de ce numéro n'est servie) ; `geometry.*` pour la construction, dont `geometry.build_over_budget` (géométrie dense).
 
 #### Précisions de réalisation des commandes (`rendu-L1`)
 
@@ -93,7 +95,9 @@ capacité), `render.policy_unmeasured`, `render.module_not_chosen` ; `geometry.*
   `render.mesh.destroy`, `render.scene.trim`, `render.stats.read`, `render.policy.list`, `render.policy.set`.
 - **Noms** : cette spec disait `render.mesh.register` et `render.mesh.unregister`. Ces verbes ne sont pas dans
   la liste fermée (`t3dd_command::grammar::VERBS`). `create` et `destroy` y sont, avec le même sens.
-- `render.mesh.create` garde la forme sous son nom. Le maillage se construit quand une entité le nomme.
+- `render.mesh.create` garde la forme sous son nom. Le maillage se construit en fond dès qu'une vue montre un
+  monde, dans la scène de ce monde, qu'une entité le nomme ou non : c'est le nom, nouveau, qui lance la tâche
+  (partie 003, « L'enregistrement d'un maillage »). Il se dessine quand une entité le nomme.
 - **`render.instance.list`** avance par `cursor`, sans attendre une image. Une page peut rendre moins
   d'instances que demandé avant la dernière. Le filtre par mobilité vient avec `rendu-mobiles`.
 - **Visibilité par vue** : `may_show` dit si les calques et les drapeaux permettent de voir l'instance. La
@@ -132,10 +136,10 @@ valeur écrite est le point de départ, le banc nommé la fixe.
 | `render.cull.block_levels_from` | entier | 65 536 ; à mesurer | 1 024 à 2²⁴ | blocs | moteur | point de service | — |
 | `render.cull.still_after_steps` | entier | 120 ; à mesurer (rangements par seconde contre blocs marqués) | 1 à 10⁶ | pas | projet | immédiat | — |
 | `render.cull.meshlet_bits_budget_mib` | entier | règle : 1 % de `gpu.memory.budget_bytes` | 0 à 4 096 | Mio | appareil | point de service | une valeur par niveau |
-| `render.cull.visible_capacity` | entier facultatif | vide : la règle de la liste visible (§3.14) : avant `rendu-niveaux`, les paquets de toutes les instances de la scène ; ensuite, un paquet pour 8 pixels de la plus grande vue (règle de départ : un paquet couvre en moyenne plusieurs pixels quand l'erreur est sous le pixel ; à mesurer par `bench/rendu-1m-instances` et la mire `object-detail`) ; bornée par `B` ; grandit seule au point de service | 2¹⁰ à `B` (2²⁵ au défaut de 124 triangles, 2²⁶ à 64 ; `rendu-L1` s'arrête à 2²⁵, §3.14) | paquets | projet, plateforme, utilisateur, session ; la vue avec `rendu-L2` | point de service | — |
+| `render.cull.visible_capacity` | entier facultatif | vide : la règle de la liste visible (§3.14) : avant `rendu-niveaux`, les paquets de toutes les instances de la scène ; ensuite, un paquet pour 8 pixels de la plus grande vue (règle de départ : un paquet couvre en moyenne plusieurs pixels quand l'erreur est sous le pixel ; à mesurer par `bench/rendu-1m-instances` et la mire `object-detail`) ; bornée par `B` ; grandit seule au point de service | 2¹⁰ à `B` (2²⁵ au défaut de 124 triangles, 2²⁶ à 64 ; `rendu-L1` s'arrête à 2²⁵, §3.14) | paquets | projet, plateforme, utilisateur, session ; la vue seule reste à faire (#387) | point de service | — |
 | `render.cull.occlusion_texels` | choix (2, 4, 8) | 2 ; à mesurer (`bench/rendu-occlusion` : temps du test contre paquets éliminés en plus) | 2 à 8 | cases par côté | projet, appareil | recompilation en fond | — |
-| `render.cull.backface_cone` | booléen | vrai ; provenance : un test conservateur (le cône borne les normales du paquet), qui ne retire jamais un triangle visible ; le gain se mesure par `bench/geometrie-paquets` (partie « sur la carte ») | — | — | projet | immédiat | — |
-| `render.cull.small_meshlets` | booléen | vrai ; provenance : la règle « aucun centre de pixel couvert », dans le respect de la gigue (§3.10, leçon de Trillion3D), conservatrice ; gain mesuré par `bench/rendu-1m-instances` | — | — | projet | immédiat | — |
+| `render.cull.backface_cone` | booléen | vrai ; provenance : un test conservateur (le cône borne les normales du paquet), qui ne retire jamais un triangle visible ; le gain se mesure par `bench/geometrie-paquets` (partie « sur la carte ») | — | — | projet, plateforme, utilisateur, session | immédiat | — |
+| `render.cull.small_meshlets` | booléen | vrai ; provenance : la règle « aucun centre de pixel couvert », dans le respect de la gigue (§3.10, leçon de Trillion3D), conservatrice ; gain mesuré par `bench/rendu-1m-instances` | — | — | projet, plateforme, utilisateur, session | immédiat | — |
 | `render.cull.overflow_coarsen_px` | flottant | 0,5 ; à mesurer (images où la vue reste en débordement) | 0,05 à 16 | pixels par image | vue | immédiat | — |
 | `render.cull.overflow_release_permille` | entier | 750 ; à mesurer (va-et-vient sous une demande proche de la capacité) | 100 à 1 000 | ‰ de la capacité | vue | immédiat | — |
 | `render.raster.triangle_cull` | choix (`auto`, `on`, `off`) | `auto` : la table mesurée ; sans mesure, `off` sur une carte à tuiles, `on` ailleurs (Vulkanised 2026, Adreno) | — | — | appareil | recompilation en fond | — |

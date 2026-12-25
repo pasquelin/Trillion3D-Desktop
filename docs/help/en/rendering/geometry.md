@@ -107,11 +107,13 @@ Each refusal has a stable code.
 A triangle whose corners repeat a vertex covers nothing: it is left out, and the report counts
 it.
 
-## Not wired yet
+## By command
 
-- **The commands.** The renderer's commands that build a mesh and describe it
-  (`render.mesh.register`, `render.mesh.get`: its meshlets, its triangles, their mean fill) come
-  with the renderer. Until then, the crate is called from Rust.
+`render.mesh.create` builds a mesh under a name, from a shape or a generator. `render.mesh.get` describes
+one: its meshlets, its triangles, how full its meshlets are, its bytes on the card. See
+[Meshes registered by name](render.md#meshes-registered-by-name).
+
+## Not wired yet
 
 - **Levels of detail.** A built mesh has one level, the finest. The chain of coarser levels
   comes with the simplifier.

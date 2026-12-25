@@ -19,14 +19,19 @@ use crate::scene::table::Place;
 use crate::state::{HeldScene, RenderModule};
 use crate::view::desc::{ViewDesc, ViewOutputId};
 
-/// Fixed (structure): the instances of a page that says no number.
+/// Fixed (structure): the instances of a page that says no number. Not a setting: who asks says
+/// another one by `limit`, for this answer alone.
 const PAGE: u32 = 64;
 /// Fixed (structure): the most instances one may ask at once: an answer a person or a program reads.
+/// Not a setting: it is the range `limit` declares in the schema of the command, and `cursor` gives
+/// the others.
 const PAGE_MOST: u32 = 1024;
 /// Fixed (structure): the slots a page looks at in one loan of the scene, which an image that begins
-/// meanwhile misses.
+/// meanwhile misses. Not a setting: it changes no answer, only where a page is cut between two loans;
+/// a longer loan would make images miss the scene, a shorter one only take more of them.
 const SLOTS_LOOKED_AT: u32 = 4096;
-/// Fixed (structure): the loans a page takes before it gives its cursor back, whatever it found.
+/// Fixed (structure): the loans a page takes before it gives its cursor back, whatever it found. Not a
+/// setting: it bounds the time of one command, and `cursor` goes on from there; no instance is lost.
 const LOANS: u32 = 16;
 
 /// The arguments of `render.instance.list`.

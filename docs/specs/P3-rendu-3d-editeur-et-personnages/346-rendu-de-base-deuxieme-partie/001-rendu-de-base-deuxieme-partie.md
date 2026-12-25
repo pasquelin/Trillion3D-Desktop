@@ -17,10 +17,16 @@
 | la répartition des paquets par somme préfixe (§3.10) | absente : un groupe de fils par instance | fait, essayé sur la carte |
 | le cône de faces arrière, la taille des paquets (§3.10) | absents | fait, essayé sur la carte ; un réglage chacun |
 | la table `RenderPolicy` | en partie : le mot `unmeasured` dans `render.status` | fait : quatre lignes, `unmeasured` |
-| neuf commandes (§9) | absentes | fait ; deux ont changé de nom, et deux réponses sont incomplètes (partie 008) |
+| neuf commandes (§9) | absentes | fait ; deux ont changé de nom, et cinq réponses sont incomplètes (liste ci-dessous) |
 | le banc `bench/rendu-1m-instances` | absent | écrit, essai court passé ; mesure complète à faire |
 
 - Les deux noms : `render.mesh.create` et `render.mesh.destroy`. La partie 008 dit pourquoi.
+- Les cinq réponses incomplètes, chacune reprise dans « Ce qui reste » :
+  - `render.mesh.create` : la clé du maillage ;
+  - `render.policy.list` : la date de mesure ;
+  - `render.stats.read` : les temps de la carte ;
+  - `render.instance.get` : la visibilité mesurée par vue, le niveau de détail et la mobilité ;
+  - `render.instance.list` : le filtre par mobilité.
 - La page d'aide `docs/help/en/rendering/render.md` décrit les commandes et les deux réglages.
 - Les sources de chaque méthode sont dans la partie 004, §3.10 (DEC-313).
 
@@ -32,9 +38,10 @@
 - GitHub a essayé la tête relue, `b43735c4a`, sur macOS et sur Linux (passage 51727676714) et sur Windows
   (passage 51727680968) : tout passe. Depuis, la commande a refait l'empreinte des structures partagées, et
   `develop` est réuni avec la correction de #381.
-- Le lot ajoute trente et un essais sans carte aux crates du moteur. Chacun a été vu rouge avec sa faute, sur
-  GitHub. Les passages sont dans le tableau ci-dessous.
-- Le lot ajoute sept essais sur la carte : six au rendu et un aux noyaux. Les sept passent sur un Mac à Metal 4.
+- Le lot ajoute trente-cinq essais sans carte aux crates du moteur : trente et un à l'écriture, quatre à la
+  relecture. Chacun a été vu rouge avec sa faute, sur GitHub. Les passages sont dans le tableau ci-dessous ; la
+  ligne de la relecture compte aussi un essai de l'exemple et quatre essais complétés.
+- Le lot ajoute huit essais sur la carte : sept au rendu et un aux noyaux. Les huit passent sur un Mac à Metal 4.
   Chacun a été vu rouge avec sa faute (tableau ci-dessous).
 - Le banc a onze essais à lui. La relecture a vu rouge celui des images perdues, pas les dix autres.
 
@@ -61,6 +68,7 @@
 | `meshlet_cull_balances_an_instance_with_many_meshlets` | l'instance cherchée dans son seul groupe ; un paquet écrit à la place du voisin |
 | `more_meshlets_than_a_sum_holds_are_refused` | la retenue de la somme oubliée ; l'anneau de la sonde qui ne grandit pas |
 | `backface_cone_and_small_meshlet_never_drop_a_covered_pixel` | le cône sans le rayon de la sphère ; la taille arrondie vers le bas |
+| `still_view_submits_none_of_its_passes` | l'interrupteur toujours levé : 11 passes à une image immobile ; la version de la scène oubliée : 2 passes au lieu de 13 quand un objet bouge |
 | `encoding_matches_the_processor` | un dessin vide laissé avec ses anciennes valeurs |
 
 ### Ce que la relecture a corrigé
@@ -86,6 +94,7 @@
 | l'éditeur montrait trois passes neuves en anglais, hors de l'étape qui trouve le visible | la table des étapes les connaît |
 | la liste des noms publics de l'éditeur n'avait pas les deux réglages neufs : son essai serait devenu rouge sur `develop` | les deux noms y sont |
 | l'éclairage lisait les réglages de surface à chaque pixel, même sans surface à deux faces | il les lit seulement quand la face tourne le dos |
+| la capture de l'image d'une vue (`render.view.list`, puis `gpu.texture.export`) était refusée, par `gpu.usage_mismatch` : la passe de relecture des comptes ne nomme plus la couleur d'une vue immobile, et c'est elle qui donnait à la texture l'usage de copie, par effet de bord | le graphe le dit : une texture exportée déclare qu'une commande la copie aussi (`copied_outside`), sans passe ajoutée |
 
 ### Ce qui reste
 
@@ -102,8 +111,7 @@ La ligne 240 du plan garde les deux premiers points : elle reste tant qu'ils ne 
 Un défaut du moteur, vu par l'essai du banc, est corrigé sur `develop`, hors de ce lot (#381) : un anneau d'envoi
 plein plusieurs images de suite arrêtait la sortie.
 
-- Le banc garde `render_graph.trial.lost_images` à 60, choisi avant cette correction. La mesure complète dira si la
-  valeur par défaut suffit.
+- Le banc ne change plus `render_graph.trial.lost_images` : il emploie la valeur par défaut du moteur.
 
 La ligne 368 du plan (rendu de la scène) porte ceux-ci, par ses lots :
 
@@ -112,6 +120,9 @@ La ligne 368 du plan (rendu de la scène) porte ceux-ci, par ses lots :
 - Les historiques qui n'avancent pas (R-R1) : le graphe les avance encore à chaque image. Rien ne les lit
   encore. Le lot `rendu-occlusion`, qui les lira le premier, les demande.
 - La visibilité de chaque instance par vue : elle vient avec les bits de `rendu-occlusion`.
+- Le niveau de détail de chaque instance (`render.instance.get` dit zéro) : lot `rendu-niveaux`.
+- La mobilité de chaque instance (`render.instance.get` dit `not_ranged`) et le filtre par mobilité de
+  `render.instance.list` : lot `rendu-mobiles`.
 - `render.policy.measure`, et la date de mesure de `render.policy.list` : lot `rendu-occlusion`.
 
 Les autres ont une issue :

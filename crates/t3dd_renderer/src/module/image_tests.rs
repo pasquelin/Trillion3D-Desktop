@@ -192,16 +192,16 @@ fn an_output_counts_each_change_once() {
         fill(&mut rig, 8);
         open(&mut rig, 0, ViewKind::Main);
         rig.settle();
-        let settled = rig.changes_brought(0);
+        let settled = rig.brought(0).0;
         assert!(settled >= 8, "each instance came");
         let added = rig.add(8, object(8));
         rig.head(0, &[added]);
-        assert_eq!(rig.changes_brought(0), settled, "no pass has run");
+        assert_eq!(rig.brought(0).0, settled, "no pass has run");
         assert!(rig.passes(0).is_some_and(ran));
-        assert_eq!(rig.changes_brought(0), settled + 1);
+        assert_eq!(rig.brought(0).0, settled + 1);
         rig.head(0, &[]);
         let _ = rig.passes(0);
-        assert_eq!(rig.changes_brought(0), settled + 1);
+        assert_eq!(rig.brought(0).0, settled + 1);
     });
 }
 
