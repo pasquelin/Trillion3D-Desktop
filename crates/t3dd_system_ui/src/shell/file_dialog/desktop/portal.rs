@@ -10,7 +10,7 @@ use core::task::Poll;
 use core::time::Duration;
 use std::ffi::OsString;
 use std::io::ErrorKind;
-use std::os::unix::ffi::OsStringExt as _;
+use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 
 use ashpd::desktop::ResponseError;
@@ -26,6 +26,8 @@ use zbus::connection::Builder;
 use zbus::export::futures_core::Stream as _;
 use zbus::fdo::{self, DBusProxy};
 use zbus::names::WellKnownName;
+use zbus::wire::serialized::Context;
+use zbus::wire::{LE, to_bytes};
 
 use super::{Closing, Ended, Shown};
 use crate::codes;
@@ -130,7 +132,7 @@ async fn chosen(
     dialog: &FileDialogRequest,
 ) -> Result<SelectedFiles, Error> {
     let filters = dialog.filters.iter().map(shown_filter);
-    let folder = dialog.start_dir.as_deref().map(FilePath::new).transpose()?;
+    let folder = dialog.start_dir.as_deref().map(on_the_bus).transpose()?;
     let request = if dialog.kind == FileDialogKind::Save {
         let name = Some(dialog.name.as_str()).filter(|name| !name.is_empty());
         let options = SaveFileOptions::default()
@@ -147,6 +149,16 @@ async fn chosen(
         chooser.open_file(parent, &dialog.title, options).await
     };
     request?.response()
+}
+
+/// `folder` as the bus carries it: its bytes, then a zero. `ashpd` makes such a path of what the bus gives
+/// alone.
+fn on_the_bus(folder: &Path) -> Result<FilePath, Error> {
+    let mut bytes = folder.as_os_str().as_bytes().to_vec();
+    bytes.push(0);
+    let carried = to_bytes(Context::new(LE, 0), &bytes).map_err(zbus::Error::from)?;
+    let (folder, _read) = carried.deserialize().map_err(zbus::Error::from)?;
+    Ok(folder)
 }
 
 /// `filter` as the portal shows it.
