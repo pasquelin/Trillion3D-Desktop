@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::io::Read as _;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 
@@ -44,6 +45,8 @@ pub(super) fn started(dialog: &FileDialogRequest, hold: &WindowKeepAlive) -> Opt
     Command::new(PROGRAM)
         .args(arguments(dialog, x11_window(hold)))
         .envs(CLOSED_ENDS_WITH.map(|name| (name, CLOSED.to_string())))
+        // A group of its own, ended whole.
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

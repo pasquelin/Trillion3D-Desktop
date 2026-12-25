@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use t3dd_base::Nanos;
 use t3dd_module::ModuleOpener;
-use t3dd_platform::{HeaderWindows, WindowId};
+use t3dd_platform::{HeaderWindows, WindowClient, WindowId};
 use t3dd_tasks::{DedicatedContext, DedicatedSpec};
 
 use super::{portal, portal_within, ways, zenity};
@@ -103,20 +103,28 @@ impl FileWays {
 }
 
 /// Lets another look begin once this one is over, even when its thread never ran.
-struct Looking(Arc<Shared>);
+struct Looking {
+    shared: Arc<Shared>,
+    windows: WindowClient,
+}
 
 impl Drop for Looking {
     fn drop(&mut self) {
-        self.0.file_ways.looking.store(false, Ordering::Release);
+        let ways = &self.shared.file_ways;
+        ways.looking.swap(false, Ordering::AcqRel);
+        // Asked again meanwhile: the turn that found this one at work left it waiting.
+        if ways.asked.load(Ordering::Acquire) {
+            self.windows.wake_loop();
+        }
     }
 }
 
 impl Looking {
     /// Looks at the desktop; writes nothing once the module stops.
     fn look(&self) {
-        let ways = &self.0.file_ways;
-        let within = portal_within(&self.0.values.load().os_dialog);
-        let stopped = || self.0.stopping.load(Ordering::SeqCst);
+        let ways = &self.shared.file_ways;
+        let within = portal_within(&self.shared.values.load().os_dialog);
+        let stopped = || self.shared.stopping.load(Ordering::SeqCst);
         let portal = zbus::block_on(ways.looker.unless(stopped, portal::is_here(within)));
         if let Some(portal) = portal {
             ways.say(portal, zenity::is_here());
@@ -128,6 +136,7 @@ impl Looking {
 pub(crate) struct WaysLine {
     pub(crate) shared: Arc<Shared>,
     pub(crate) opener: ModuleOpener,
+    pub(crate) windows: WindowClient,
 }
 
 impl SystemPart for WaysLine {
@@ -137,7 +146,10 @@ impl SystemPart for WaysLine {
         if !self.shared.file_ways.begins() {
             return;
         }
-        let looking = Looking(Arc::clone(&self.shared));
+        let looking = Looking {
+            shared: Arc::clone(&self.shared),
+            windows: self.windows.clone(),
+        };
         let body = Box::new(move |_: &DedicatedContext| looking.look());
         let spec = DedicatedSpec::sleeping_service(THREAD_NAME);
         // Refused, the desktop is not known, and a box is asked of it.

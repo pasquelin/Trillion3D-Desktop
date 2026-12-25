@@ -132,6 +132,9 @@ pub mod codes {
         /// The portal of the desktop ended the box without a choice nor a word of the person, or left
         /// while the box was open.
         pub FILE_DIALOG_PORTAL_ENDED = "system_ui.file_dialog.portal_ended";
+        /// A person chose a file whose name is not a text, which a command cannot carry: rename it, or read
+        /// the answer from Rust ([`SystemUi::file_dialog`]).
+        pub FILE_DIALOG_PATH_NOT_TEXT = "system_ui.file_dialog.path_not_text";
         /// The program `zenity` ended by a failure.
         pub FILE_DIALOG_ZENITY_FAILED = "system_ui.file_dialog.zenity_failed";
         /// The thread that waits for the box could not start: raise `task.max_dedicated_threads`.

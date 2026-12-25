@@ -12,7 +12,9 @@ mod set {
     };
 
     use crate::asked::{PENDING, WaitJob, WaitStep};
-    use crate::codes::{BUSY, FILE_DIALOG_INVALID, FILE_DIALOG_UNKNOWN, UNAVAILABLE};
+    use crate::codes::{
+        BUSY, FILE_DIALOG_INVALID, FILE_DIALOG_PATH_NOT_TEXT, FILE_DIALOG_UNKNOWN, UNAVAILABLE,
+    };
     use crate::commands::{WINDOW_MAX_BYTES, file_dialog_path, planned, window_of};
     use crate::file_dialog::{
         FileDialogKind, FileDialogRequest, FileDialogState, FileDialogView, FileFilter,
@@ -294,7 +296,8 @@ mod set {
         /// window closed, the module stopped, or the system took it away.
         #[reflect(trusted)]
         pub origin: Option<String>,
-        /// Why the system showed no box, or ended it itself, where it says so (Linux).
+        /// Why the system showed no box, or ended it itself, where it says so (Linux); or that a file
+        /// chosen is left out of the paths, its name being no text.
         #[reflect(trusted)]
         pub reason: Option<String>,
     }
@@ -324,9 +327,14 @@ mod set {
             WaitStep::Unknown => return Err(CommandError(unknown_file_dialog())),
         };
         let name = if let FileDialogState::Answered(answer) = &state {
-            result.paths = answer.paths.iter().map(|path| text(path)).collect();
+            // Never another path than the one chosen: a file opened or saved in its place.
+            let texts = answer.paths.iter().map(|path| path.to_str());
+            result.paths = texts.flatten().map(str::to_owned).collect();
             result.origin = Some(answer.origin.name().to_owned());
-            result.reason = answer.refusal.map(|code| code.as_str().to_owned());
+            let not_said = result.paths.len() < answer.paths.len();
+            let not_said = not_said.then_some(FILE_DIALOG_PATH_NOT_TEXT);
+            let reason = answer.refusal.or(not_said);
+            result.reason = reason.map(|code| code.as_str().to_owned());
             state.name()
         } else {
             PENDING

@@ -354,9 +354,15 @@ mod desktop {
         let request = boxes.asks("")?;
         boxes.lost(request, codes::FILE_DIALOG_ZENITY_FAILED)?;
 
-        // Closed by a command: the program ends.
+        // A name that is no text is said, never another path.
+        zenity(programs, "printf '/a/\\377.png\\n'")?;
+        let request = boxes.asks("")?;
+        let reason = codes::FILE_DIALOG_PATH_NOT_TEXT;
+        boxes.ends(request, &["\"answered\"", "\"person\"", reason.as_str()])?;
+
+        // Closed by a command: the program ends, with the one it started, which holds its words open.
         let pid = programs.join("pid");
-        let writes = format!("echo $$ > '{}'; exec /bin/sleep 600", pid.display());
+        let writes = format!("echo $$ > '{}'; /bin/sleep 600; exit 0", pid.display());
         zenity(programs, &writes)?;
         let request = boxes.asks("")?;
         let mut runs = String::new();

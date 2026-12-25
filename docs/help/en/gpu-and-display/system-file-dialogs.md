@@ -79,6 +79,7 @@ of them. `system_ui.status` says `blocked` in `file_dialog` when there is neithe
 | `system_ui.file_dialog.portal_refused` | the portal refused the box, is too old to choose a folder, or gave a file that has no path | install `zenity`, or update the portal |
 | `system_ui.file_dialog.portal_ended` | the portal ended the box without a word of the person, or stopped | ask again |
 | `system_ui.file_dialog.zenity_failed` | `zenity` failed | run `zenity --file-selection` in a terminal: it says why |
+| `system_ui.file_dialog.path_not_text` | the person chose a file whose name is not a text; the box is `answered`, and `paths` leaves it out | rename the file, or read the answer from Rust |
 | `system_ui.file_dialog.not_started` | the engine has no thread left for the box | raise `task.max_dedicated_threads` |
 
 ## What the box does not do

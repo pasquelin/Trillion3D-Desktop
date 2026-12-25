@@ -77,7 +77,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 16. **Une boîte, un fil, une connexion au bureau.** Le fil principal lance la boîte et la ferme. Il ne l'attend jamais. Le fil de la boîte dort jusqu'à la réponse, puis finit. Il garde la fenêtre en vie pendant ce temps, car le bureau lit son identifiant.
 17. **L'ordre : le portail, puis `zenity`.** Le réglage `system_ui.os_dialog.linux_file_box` vaut `auto` (cet ordre), `portal` ou `zenity`. Le moteur passe au second seulement si le premier n'a montré aucune boîte. Une boîte déjà montrée n'est jamais demandée deux fois.
 18. **Le portail a un délai pour chaque question avant la boîte** : `system_ui.os_dialog.portal_answer_ms`, 5 000 ms par défaut. La personne a ensuite tout son temps.
-19. **Fermer une boîte du portail, c'est quitter le bus.** `ashpd` 0.14.3 ne donne la demande, et son appel `Close`, qu'après la réponse de la personne. Le portail retire les boîtes d'un programme qui quitte le bus : chaque boîte a donc sa connexion. Une boîte de `zenity` se ferme par la fin de son programme.
+19. **Fermer une boîte du portail, c'est quitter le bus.** `ashpd` 0.14.3 ne donne la demande, et son appel `Close`, qu'après la réponse de la personne. Le portail retire les boîtes d'un programme qui quitte le bus : chaque boîte a donc sa connexion. Une boîte de `zenity` se ferme par la fin de son programme et de tout ce qu'il a lancé : `zenity` est parfois un script qui lance le vrai programme.
 20. **Chaque fin a son nom**, dans le champ `reason` de `system_ui.file_dialog.wait` :
 
     | Cas | Origine | `reason` |
@@ -90,6 +90,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
     | Le portail refuse, ou rend autre chose qu'un chemin | système | `system_ui.file_dialog.portal_refused` |
     | Le portail finit la boîte sans le dire, ou s'arrête | système | `system_ui.file_dialog.portal_ended` |
     | `zenity` échoue | système | `system_ui.file_dialog.zenity_failed` |
+    | Un nom choisi n'est pas un texte : la commande ne le rend pas, l'API Rust si | personne | `system_ui.file_dialog.path_not_text` |
     | Le fil de la boîte ne peut pas partir | système | `system_ui.file_dialog.not_started` |
 
 21. **Un fil court regarde le bureau au départ du module**, puis finit. Il demande au bus si un portail tourne ou peut partir, sans le lancer. Il cherche aussi le programme `zenity`. Le fil principal n'attend rien.

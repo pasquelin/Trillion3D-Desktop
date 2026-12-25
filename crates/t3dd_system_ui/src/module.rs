@@ -388,6 +388,7 @@ fn serve(
             let ways = WaysLine {
                 shared: Arc::clone(&shared),
                 opener: opener.clone(),
+                windows: windows.clone(),
             };
             let followed = Arc::clone(&shared);
             let follow = move || {

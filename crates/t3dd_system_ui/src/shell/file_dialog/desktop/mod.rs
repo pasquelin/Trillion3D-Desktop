@@ -82,9 +82,11 @@ impl Closing {
     }
 
     fn end_program(&self) {
-        if let Some(program) = self.program.locked().as_mut() {
-            // One that ended already has nothing to end.
-            let _ended = program.kill();
+        if let Some(program) = self.program.locked().as_ref() {
+            // Its whole group: one that starts the true program would leave its box on the screen. The
+            // number is still its own, not waited for yet; one that ended already has nothing to end.
+            let group = rustix::process::Pid::from_child(program);
+            let _ended = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
         }
     }
 
@@ -263,6 +265,8 @@ impl SheetsBridge<FileDialogRequest> for DesktopBoxes {
             .spawn_dedicated_indexed(spec, number, body)
             .is_err()
         {
+            // The module stopped as the thread started: it ends too.
+            closing.close();
             return Opening::Absent;
         }
         self.open.push((request, closing));

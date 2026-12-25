@@ -148,7 +148,8 @@ async fn shown(
             ),
         ),
         Some(Err(Error::Response(ResponseError::Cancelled))) => Ok(Ended::GivenUp),
-        Some(Err(Error::Response(ResponseError::Other))) => {
+        // Without an answer, the bus left with the box, which no other way shows again.
+        Some(Err(Error::Response(ResponseError::Other) | Error::NoResponse)) => {
             Ok(Ended::Lost(codes::FILE_DIALOG_PORTAL_ENDED))
         }
         Some(Err(error)) => Err(refusal_of(&error)),

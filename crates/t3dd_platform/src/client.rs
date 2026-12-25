@@ -1011,7 +1011,8 @@ pub struct WindowView {
     pub decorations: bool,
     /// Who draws its header.
     pub header: WindowHeader,
-    /// The holders of its native window: the main thread, and its surface.
+    /// The holders of its native window: the main thread, its surface, and a box of files of Linux; read
+    /// as its surface changes.
     pub holders: u32,
     /// The state of its surface.
     pub surface: SurfaceState,
