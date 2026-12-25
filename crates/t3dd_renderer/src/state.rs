@@ -253,7 +253,7 @@ pub(crate) struct ImageTotals {
     pub(crate) skipped: u64,
     /// The images lost.
     pub(crate) lost: u64,
-    /// The changes of the scenes its images brought the card.
+    /// The changes of the scenes its images recorded, each once.
     pub(crate) changes: u64,
     /// The bytes its images sent for the scenes.
     pub(crate) sent_bytes: u64,

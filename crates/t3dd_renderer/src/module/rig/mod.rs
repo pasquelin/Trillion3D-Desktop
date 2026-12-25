@@ -1032,7 +1032,7 @@ impl Rig {
         })
     }
 
-    /// The changes of the scenes the images of the output `rank` brought the card.
+    /// The changes of the scenes the images of the output `rank` recorded.
     pub(super) fn changes_brought(&self, rank: usize) -> u64 {
         self.outputs[rank].drawn.brought().0
     }

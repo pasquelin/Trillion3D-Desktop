@@ -413,8 +413,11 @@ impl PassRecord for ApplyPass {
             }
             if items.start == 0 {
                 self.link.note_applied(lot.serial, self.generation.serial);
-                let changes = self.link.newly_recorded(lot.changes);
-                self.rank.images.note_changes(changes);
+                // An image whose head missed the scene sends none of its arrays: the next one does.
+                if !self.rank.images.has_missed() {
+                    let changes = self.link.newly_recorded(lot.changes);
+                    self.rank.images.note_changes(changes);
+                }
             }
             Ok(())
         })

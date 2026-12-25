@@ -29,8 +29,8 @@ pub(crate) struct StatsEntry {
     /// The images this entry counts, up to that one: one, unless some followed one another before
     /// the module was served.
     pub images: u64,
-    /// The instances added, changed or removed that these images brought the card, every scene
-    /// together.
+    /// The instances added, changed or removed that these images recorded, every scene together:
+    /// each once, by the first image that does, even one lost after.
     pub changes_applied: u64,
     /// The bytes these images sent to the graphics card for the scenes.
     pub sent_bytes: u64,

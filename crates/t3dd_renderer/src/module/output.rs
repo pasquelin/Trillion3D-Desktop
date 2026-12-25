@@ -443,7 +443,7 @@ impl DrawnOutput {
         self.worlds.iter().map(|world| world.world)
     }
 
-    /// The changes of the scenes its images brought the card, and the bytes they sent.
+    /// The changes of the scenes its images recorded, and the bytes they sent.
     pub(super) fn brought(&self) -> (u64, u64) {
         self.brought.counts()
     }
