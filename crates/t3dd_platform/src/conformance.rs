@@ -1274,7 +1274,7 @@ mod tests {
     /// press acts on what was there before.
     #[test]
     fn a_press_after_the_window_moved_acts_where_the_pointer_is_now() {
-        let (mut driven, _, told) = with_headers();
+        let (mut driven, own, told) = with_headers();
         let window = Driven::native(1);
         let mut host = RunningHost {
             core: &mut driven.core,
@@ -1301,6 +1301,8 @@ mod tests {
             let _taken = host.header_pressed(&mut driven.natives, window);
             assert_eq!(told.locked().pointer, Some([50.0, 9.0]), "{moved:?}");
         }
+        let place = told.locked().places.last().copied();
+        assert_eq!(place, Some((own, position_px)), "its header knows its place");
         // Another window that moves changes nothing; a system that does not say leaves the last word.
         host.header_pointer(&mut driven.natives, window, Some([630.0, 9.0]));
         let other = Driven::native(0);

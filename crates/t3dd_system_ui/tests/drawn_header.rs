@@ -520,7 +520,9 @@ mod x11 {
         let has_menu = hand.manager_has_menu()?;
         let before = hand.shown()?;
         hand.rests_at(&ui, window, head)?;
+        // Held as a hand holds it: the button that is down keeps the pointer from the manager.
         hand.button(SECOND_BUTTON, true)?;
+        std::thread::sleep(CLICK_PAUSE);
         hand.button(SECOND_BUTTON, false)?;
         if has_menu {
             waits(
