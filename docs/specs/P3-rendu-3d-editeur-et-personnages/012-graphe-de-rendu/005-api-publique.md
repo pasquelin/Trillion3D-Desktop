@@ -282,7 +282,8 @@ impl ImageTapesSlot { pub fn reporting(access: &ImageAccess, kept_places: u32, r
    deux conditions tiennent : (1) la passe qui échoue touche elle-même une cellule publiée de nouveau depuis la
    lecture du plan ; (2) la couche graphique refuse un objet qui n'existe plus (`gpu.stale_handle`), ou détruit et
    pas encore retiré (`gpu.use_after_destroy`) : pour la personne, c'est le même cas. Dans le second, la
-   passe dit que sa faute n'accuse pas la forme (`PassRecord::blames`, 2026-12-22). Tout autre refus
+   passe dit que sa faute n'accuse pas la forme (`PassRecord::blames`, 2026-12-22). Une passe à qui l'anneau d'envoi refuse la place, tant qu'il peut
+   grandir, perd son image par `NoReserve` (2026-12-25, partie 002). Tout autre refus
    est `PassFault`, et une seule faute de cette sorte suffit dans l'image. Un producteur qui publie à chaque image
    ne cache donc pas une forme fautive (essai `a_publication_at_each_image_never_hides_a_fault`).
    **Une image incomplète** (`Incomplete`) va à son terme, mais la carte n'a pas tout reçu : un objet a été détruit entre

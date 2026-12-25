@@ -19,6 +19,7 @@ use t3dd_math::PAIR_PARTS;
 
 use crate::client::{WindowChange, WindowClient, WindowPlace, WindowSpec};
 use crate::display::{DisplayKey, DisplaySource};
+use crate::drawn_buttons::WindowEdge;
 use crate::event_line::WindowFrame;
 use crate::header::{HeaderMoment, HeaderWindow};
 use crate::keepalive::WindowKeepAlive;
@@ -334,6 +335,19 @@ pub trait PumpHost {
     /// then goes to no one else. Called while the press is being received: a drag starts from it.
     fn header_pressed(&mut self, out: &mut dyn NativeWindows, window: NativeWindowId) -> bool;
 
+    /// The main button came up in the window `window`, whose header took its press: what that header
+    /// asks then is done.
+    fn header_released(&mut self, out: &mut dyn NativeWindows, window: NativeWindowId);
+
+    /// The second button went down in the window `window`, or came up: whether its header took it, and
+    /// it then goes to no one else.
+    fn header_second(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        window: NativeWindowId,
+        down: bool,
+    ) -> bool;
+
     /// The system notified a change of the displays (§3.8 point 1: a display plugged or
     /// unplugged, a mode, a cadence, a range): they are read again at the next `take_requests`.
     fn displays_notified(&mut self);
@@ -419,6 +433,30 @@ pub trait NativeWindows {
     ///
     /// `window.system_refused`.
     fn drag(&mut self, id: NativeWindowId) -> Result<(), WindowError>;
+
+    /// The system resizes the window `id` by its edge `edge` with the pointer, from the press being
+    /// received.
+    ///
+    /// # Errors
+    ///
+    /// `window.system_refused`.
+    fn drag_edge(&mut self, id: NativeWindowId, edge: WindowEdge) -> Result<(), WindowError>;
+
+    /// Opens the menu the system has for the window `id`, at `at_px` (pixels from its top-left
+    /// corner), where the pointer is.
+    ///
+    /// # Errors
+    ///
+    /// `window.menu_unavailable`, `window.system_refused`.
+    fn window_menu(
+        &mut self,
+        id: NativeWindowId,
+        at_px: [f64; PAIR_PARTS],
+    ) -> Result<(), WindowError>;
+
+    /// Whether that menu opens as the button comes up rather than down: under X11, the pointer is
+    /// held by the window pressed until then, and the menu cannot take it.
+    fn window_menu_on_release(&self) -> bool;
 
     /// The displays of the system, read on the main thread.
     fn displays(&mut self) -> &mut dyn DisplaySource;

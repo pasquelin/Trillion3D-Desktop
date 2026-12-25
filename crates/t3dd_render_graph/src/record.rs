@@ -8,7 +8,6 @@ use t3dd_base::{ErrorCode, HasErrorCode, NameKey};
 use t3dd_gpu::{
     BindIndex, BufferId, BufferRange, BufferRef, PassRecorder, PipelineId, TextureId, UploadSpan,
 };
-use t3dd_module::ServiceRequester;
 
 use crate::compile::form::FormUse;
 use crate::current::{CurrentSlots, CurrentTexture, CurrentTextures};
@@ -108,8 +107,9 @@ pub trait PassRecord: Send + Sync + 'static {
 
     /// Whether a fault `code` of its recording counts against the form. Not for what an image finds
     /// not there yet and a later one finds, nor for what is newer than the form while the passes that
-    /// follow, deposited, are on their way: it loses its image alone. Asked of a fault only. Not
-    /// written by its author: every fault counts.
+    /// follow, deposited, are on their way: it loses its image alone. Asked of a fault only, never of
+    /// `gpu.upload_full` while the upload ring is to grow, which counts against no form. Not written
+    /// by its author: every other fault counts.
     fn blames(&self, code: ErrorCode) -> bool {
         let _ = code;
         true
@@ -241,8 +241,6 @@ pub struct PassContext<'r> {
     pub(crate) uses: &'r [FormUse],
     /// The current textures of the form, as the plan of this image read them.
     pub(crate) current: &'r CurrentSlots,
-    /// What asks the point of service.
-    pub(crate) service: Option<&'r ServiceRequester>,
 }
 
 impl core::fmt::Debug for PassContext<'_> {
@@ -255,18 +253,11 @@ impl core::fmt::Debug for PassContext<'_> {
 }
 
 impl<'r> PassContext<'r> {
-    /// The recorder of the card: its cuts and its header are already set.
+    /// The recorder of the card: its cuts and its header are already set. For the bytes the upload ring
+    /// had no room for (`PassRecorder::upload`, `gpu.upload_full`), the graph asks by itself the point
+    /// of service that grows the ring.
     pub fn recorder(&mut self) -> &mut PassRecorder<'r> {
         &mut self.recorder
-    }
-
-    /// Asks a point of service after this image. A pass whose bytes the upload ring had no room for
-    /// (`PassRecorder::upload`, `gpu.upload_full`) asks it: the ring grows there. One atomic word when
-    /// one is asked already; never a wait.
-    pub fn ask_service(&self) {
-        if let Some(service) = self.service {
-            service.request();
-        }
     }
 
     /// What `token` resolves to in this pass, `None` for a token of another pass or of another

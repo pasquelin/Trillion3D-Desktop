@@ -11,10 +11,11 @@
 
 use std::rc::{Rc, Weak};
 
+use t3dd_math::PAIR_PARTS;
 use t3dd_platform::{
     ChildRole, ChildWindow, DisplayKey, DisplaySource, HeaderWindow, NativeCreated, NativeWindowId,
-    NativeWindows, PlatformEvent, PumpHost, WindowChange, WindowClient, WindowError, WindowFrame,
-    WindowHeader, WindowId, WindowKeepAlive, WindowMode, WindowPlace, WindowSpec,
+    NativeWindows, PlatformEvent, PumpHost, WindowChange, WindowClient, WindowEdge, WindowError,
+    WindowFrame, WindowHeader, WindowId, WindowKeepAlive, WindowMode, WindowPlace, WindowSpec,
 };
 
 use super::EngineWindow;
@@ -506,6 +507,24 @@ impl NativeWindows for Lending<'_> {
         self.natives.drag(id)
     }
 
+    fn drag_edge(&mut self, id: NativeWindowId, edge: WindowEdge) -> Result<(), WindowError> {
+        let id = self.held(id).ok_or_else(|| refused("this is not one"))?;
+        self.natives.drag_edge(id, edge)
+    }
+
+    fn window_menu(
+        &mut self,
+        id: NativeWindowId,
+        at_px: [f64; PAIR_PARTS],
+    ) -> Result<(), WindowError> {
+        let id = self.held(id).ok_or_else(|| refused("this is not one"))?;
+        self.natives.window_menu(id, at_px)
+    }
+
+    fn window_menu_on_release(&self) -> bool {
+        self.natives.window_menu_on_release()
+    }
+
     fn displays(&mut self) -> &mut dyn DisplaySource {
         self.natives.displays()
     }
@@ -517,7 +536,6 @@ mod tests {
     use std::sync::mpsc::{Receiver, Sender, channel};
 
     use t3dd_base::Nanos;
-    use t3dd_math::PAIR_PARTS;
     use t3dd_platform::conformance::{
         NativeLog, NativeOp, ReferenceBackend, ReferenceNatives, one_display,
     };
@@ -675,6 +693,12 @@ mod tests {
         }
 
         fn header_pressed(&mut self, _: &mut dyn NativeWindows, _: NativeWindowId) -> bool {
+            false
+        }
+
+        fn header_released(&mut self, _: &mut dyn NativeWindows, _: NativeWindowId) {}
+
+        fn header_second(&mut self, _: &mut dyn NativeWindows, _: NativeWindowId, _: bool) -> bool {
             false
         }
 

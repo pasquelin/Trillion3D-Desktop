@@ -26,6 +26,7 @@ pub(crate) mod commands;
 pub mod conformance;
 pub mod cursor;
 pub mod display;
+pub mod drawn_buttons;
 pub mod event_line;
 pub(crate) mod facts;
 pub mod full_screen_exit;
@@ -63,6 +64,10 @@ pub use cursor::{CursorIcon, CursorMode};
 pub use display::{
     DisplayInfo, DisplayKey, DisplayListView, DisplayReadOutcome, DisplayReads, DisplaySource,
     DisplayTable, HdrCaps,
+};
+pub use drawn_buttons::{
+    ButtonLayout, DrawnButton, DrawnButtonSize, EdgeBand, HeaderSide, WINDOW_BUTTONS, WindowButton,
+    WindowEdge, edge_at, placed_buttons, side_group,
 };
 pub use event_line::{EventLine, EventLineMaker, EventWindows, WindowFrame};
 pub use full_screen_exit::{GiveBackOnExit, bar_window_to_put_away};
@@ -116,5 +121,8 @@ pub mod codes {
         /// The program that asked this window alone closes it, as a menu or a tooltip it opened:
         /// `window.list` says so (`own_close`).
         pub PROGRAM_CLOSES = "window.program_closes";
+        /// This system, or what manages its windows, has no menu of a window to open: its entries are
+        /// the commands of the window (`window.set`).
+        pub MENU_UNAVAILABLE = "window.menu_unavailable";
     }
 }

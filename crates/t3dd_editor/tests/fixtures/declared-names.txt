@@ -1177,7 +1177,11 @@ setting shader_build.tools.metal
 setting shader_build.tools.slangc
 setting shader_build.tools.spirv_cross
 setting shader_build.tools.spirv_val
+setting system_ui.buttons.drawn_gap_pt
+setting system_ui.buttons.drawn_size_pt
+setting system_ui.buttons.fallback_layout
 setting system_ui.buttons.follow_header
+setting system_ui.buttons.layout
 setting system_ui.buttons.tolerance_pt
 setting system_ui.full_screen.band_fill
 setting system_ui.full_screen.exit_answer_wait_ms
@@ -1188,8 +1192,14 @@ setting system_ui.full_screen.pointer_recalls
 setting system_ui.full_screen.reserve_menu_band
 setting system_ui.full_screen.settle_every_ms
 setting system_ui.full_screen.settle_looks
+setting system_ui.header.desktop_answer_ms
 setting system_ui.header.double_click
+setting system_ui.header.double_click_distance_pt
+setting system_ui.header.double_click_ms
 setting system_ui.header.map_slots
+setting system_ui.header.resize_border_pt
+setting system_ui.header.resize_corner_pt
+setting system_ui.header.second_click
 setting system_ui.header.zones_max
 setting system_ui.notification.enabled
 setting system_ui.os_dialog.answers_kept

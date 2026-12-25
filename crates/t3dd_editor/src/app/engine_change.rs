@@ -665,6 +665,12 @@ mod tests {
             false
         }
 
+        fn header_released(&mut self, _: &mut dyn NativeWindows, _: NativeWindowId) {}
+
+        fn header_second(&mut self, _: &mut dyn NativeWindows, _: NativeWindowId, _: bool) -> bool {
+            false
+        }
+
         fn displays_notified(&mut self) {}
 
         /// Looked at without a rest: the turns of the loop are what the test counts.

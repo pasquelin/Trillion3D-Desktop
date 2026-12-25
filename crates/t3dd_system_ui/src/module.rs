@@ -94,6 +94,7 @@ impl ModuleDefinition for SystemUiModule {
         declared.error_codes(&crate::codes::LIST);
         declared.resources(&SYSTEM_UI_RESOURCES);
         declared.commands(&crate::commands::SET);
+        declared.commands(&crate::desktop_commands::SET);
         declared.commands(&crate::alert_commands::SET);
         declared.commands(&crate::file_dialog_commands::SET);
         declared.commands(&crate::notification_commands::SET);
@@ -118,6 +119,7 @@ impl ModuleDefinition for SystemUiModule {
             events: Events {
                 buttons_changed: context.emitter(crate::commands::BUTTONS_CHANGED.name)?,
                 exit_given_up: context.emitter(crate::commands::EXIT_GIVEN_UP.name)?,
+                desktop_changed: context.emitter(crate::desktop_commands::DESKTOP_CHANGED.name)?,
             },
             alert_answered: context.emitter(crate::alert_commands::ANSWERED.name)?,
             file_dialog_answered: context.emitter(crate::file_dialog_commands::ANSWERED.name)?,
@@ -131,6 +133,8 @@ impl ModuleDefinition for SystemUiModule {
                 box_opened: context.emitter(crate::popup_commands::BOX_OPENED.name)?,
             },
             facts: context.facts_out().clone(),
+            #[cfg(target_os = "linux")]
+            opener: context.opener().clone(),
         }))
     }
 }
@@ -146,6 +150,9 @@ struct Prepared {
     notification_refused: TopicEmitter,
     popups: PopupEvents,
     facts: FactOutbox,
+    /// What starts the thread that follows the desktop.
+    #[cfg(target_os = "linux")]
+    opener: t3dd_module::ModuleOpener,
 }
 
 /// What emits the events of the surfaces.
@@ -176,13 +183,25 @@ impl PopupEvents {
 }
 
 /// What emits the events of the module.
-#[cfg_attr(
-    not(target_os = "macos"),
-    expect(dead_code, reason = "no line emits them there yet")
-)]
 struct Events {
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "linux")),
+        expect(dead_code, reason = "no line emits it there yet")
+    )]
     buttons_changed: TopicEmitter,
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(dead_code, reason = "the exit is asked again under macOS alone")
+    )]
     exit_given_up: TopicEmitter,
+    #[cfg_attr(
+        not(target_os = "linux"),
+        expect(
+            dead_code,
+            reason = "no desktop is followed where the system draws the buttons"
+        )
+    )]
+    desktop_changed: TopicEmitter,
 }
 
 /// The refusal of the installation, the code of `error` kept.
@@ -253,6 +272,9 @@ impl PreparedModule for Prepared {
             .insert_resource(SystemUiState { ui: ui.clone() })
             .map_err(|error| not_installed(&error))?;
         output.resource(HeldResource::of::<SystemUiState>(STATE_RESOURCE));
+        #[cfg(target_os = "linux")]
+        serve(&client, &ui, self.events, self.facts, self.opener)?;
+        #[cfg(not(target_os = "linux"))]
         serve(&client, &ui, self.events, self.facts)?;
         (self.given)(&ui);
         Ok(Box::new(Running {
@@ -332,8 +354,77 @@ fn serve(
         .map_err(|error| error.0)
 }
 
-/// Says that this system is not served.
+/// Hands the loop the line of the headers whose buttons the interface draws; nothing else is served.
+#[cfg(target_os = "linux")]
+fn serve(
+    client: &WindowClient,
+    ui: &SystemUi,
+    events: Events,
+    facts: FactOutbox,
+    opener: t3dd_module::ModuleOpener,
+) -> Result<(), EngineError> {
+    use t3dd_base::MonotonicClock;
+    use t3dd_tasks::{DedicatedContext, DedicatedSpec};
+
+    use crate::desktop::{DesktopChoices, DesktopSource};
+    use crate::drawn::{line::DrawnLine, portal};
+
+    /// Fixed (format): the name of the thread that follows the desktop, in the list of the threads.
+    const THREAD_NAME: &str = "system_ui.desktop";
+
+    no_scrollbars_said(&facts)?;
+    let (shared, windows) = (Arc::clone(&ui.shared), client.clone());
+    let (buttons_changed, desktop_changed) = (events.buttons_changed, events.desktop_changed);
+    client
+        .serve_headers(Box::new(move || {
+            let followed = Arc::clone(&shared);
+            let follow = move || {
+                let within = followed.values.load().header.desktop_answer_ms;
+                let within = core::time::Duration::from_millis(u64::from(within));
+                let kept = Arc::clone(&followed);
+                let body = Box::new(move |_: &DedicatedContext| {
+                    portal::follow(&followed, within, &|| {
+                        desktop_changed.emit(Default::default());
+                        windows.wake_loop();
+                    });
+                });
+                let spec = DedicatedSpec::sleeping_service(THREAD_NAME);
+                if let Err(refused) = opener.spawn_dedicated(spec, body) {
+                    use t3dd_base::HasErrorCode as _;
+                    kept.desktop.say(DesktopChoices {
+                        source: DesktopSource::Refused(refused.code().as_str().to_owned()),
+                        ..DesktopChoices::default()
+                    });
+                }
+            };
+            let clock = MonotonicClock::start();
+            Box::new(DrawnLine::new(
+                shared,
+                Box::new(move |window| {
+                    let raw = window.raw();
+                    let (slot, generation) = (u64::from(raw.index()), raw.generation().get());
+                    buttons_changed.emit([slot, u64::from(generation), 0, 0, 0, 0]);
+                }),
+                Box::new(follow),
+                Box::new(move || clock.now()),
+            ))
+        }))
+        .map_err(|error| error.0)
+}
+
+/// Says that the bars of scrolling the person chose are not read on this system: absent rather than
+/// guessed.
 #[cfg(not(target_os = "macos"))]
+fn no_scrollbars_said(facts: &FactOutbox) -> Result<(), EngineError> {
+    facts.publish(
+        fact_names::PLATFORM_APPEARANCE_SCROLLBARS,
+        t3dd_settings::FactValue::Absent,
+    )?;
+    Ok(())
+}
+
+/// Says that this system is not served.
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn serve(
     client: &WindowClient,
     _ui: &SystemUi,
@@ -341,12 +432,7 @@ fn serve(
     facts: FactOutbox,
 ) -> Result<(), EngineError> {
     client.headers_unavailable();
-    // Absent rather than guessed: `system_ui.status` says this system is not served.
-    facts.publish(
-        fact_names::PLATFORM_APPEARANCE_SCROLLBARS,
-        t3dd_settings::FactValue::Absent,
-    )?;
-    Ok(())
+    no_scrollbars_said(&facts)
 }
 
 /// The module running.
@@ -391,7 +477,8 @@ impl RunningModule for Running {
     /// alert that waits is answered by the button that loses nothing, a box of files is cancelled.
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
         self.client.headers_absent();
-        self.shared.stopping.store(true, Ordering::Release);
+        self.shared.stopping.store(true, Ordering::SeqCst);
+        self.shared.desktop.wake_follower();
         self.alerts.end();
         self.file_dialogs.end();
         self.client.wake_loop();

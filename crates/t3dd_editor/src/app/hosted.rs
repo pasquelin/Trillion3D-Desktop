@@ -534,6 +534,24 @@ impl PumpHost for Hosted<'_> {
         taken
     }
 
+    fn header_released(&mut self, out: &mut dyn NativeWindows, window: NativeWindowId) {
+        if self.windows.is_main(window) {
+            self.lending(out, |host, lent| host.header_released(lent, window));
+        }
+    }
+
+    fn header_second(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        window: NativeWindowId,
+        down: bool,
+    ) -> bool {
+        self.windows.is_main(window)
+            && self
+                .lending(out, |host, lent| host.header_second(lent, window, down))
+                .unwrap_or_default()
+    }
+
     fn displays_notified(&mut self) {
         self.module.serve(|host| host.displays_notified());
     }

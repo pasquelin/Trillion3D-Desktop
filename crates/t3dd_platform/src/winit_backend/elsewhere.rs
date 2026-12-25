@@ -1,10 +1,13 @@
 //! What winit gives of the other systems (Android, iOS): no identity of a display as a number, none
 //! of X11 nor Wayland, and no window over another.
 
-use winit::event_loop::{EventLoop, EventLoopBuilder};
+use t3dd_math::PAIR_PARTS;
+use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopBuilder};
 use winit::monitor::MonitorHandle;
 use winit::window::{Window, WindowAttributes};
 
+use super::no_window_menu;
+use crate::backend::WindowError;
 use crate::client::ChildRole;
 
 /// Whether this system puts a window without a frame where it is asked, over another window: what a
@@ -55,3 +58,27 @@ pub(super) fn maximized(window: &Window) -> bool {
 
 /// No mark of a document not saved on a window of this system: its title says it.
 pub(super) fn document_edited(_window: &Window, _on: bool) {}
+
+/// No menu of a window waits for the button here.
+pub(super) fn menu_on_release(_event_loop: &ActiveEventLoop) -> bool {
+    false
+}
+
+/// No menu of a window here.
+///
+/// # Errors
+///
+/// `window.menu_unavailable`, always.
+pub(super) fn window_menu(_window: &Window, _at_px: [f64; PAIR_PARTS]) -> Result<(), WindowError> {
+    Err(no_window_menu("this system has none"))
+}
+
+/// The attributes of a window whose header is the interface's: no frame of the system.
+pub(super) fn under_own_header(attributes: WindowAttributes) -> WindowAttributes {
+    attributes.with_decorations(false)
+}
+
+/// Not asked here: the pointer that rests is said again.
+pub(super) fn pointer_px(_window: &Window) -> Option<[f64; PAIR_PARTS]> {
+    None
+}
