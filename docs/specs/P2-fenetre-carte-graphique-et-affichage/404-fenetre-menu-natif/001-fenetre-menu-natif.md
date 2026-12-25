@@ -277,6 +277,7 @@ La boucle du menu regarde la file avant de retirer un message. Ce regard suffit 
 | une ligne grisée reste active | `the_rows_read_back_from_windows_are_those_of_the_table` |
 | le service se dit absent sous Windows | `menus_answer_on_every_system` |
 | un en-tête à nous est accepté | `a_header_of_ours_is_said_unavailable` |
+| les en-têtes se disent servis un instant, puis non disponibles (passage 51764119379, sous Linux) | `a_line_without_headers_never_says_them_served` |
 | la lecture de la fenêtre attend le menu (717 ms sans image) | `context_menu_keeps_presenting` |
 | la fermeture ne poste rien (passage 51747408999) | `context_menu_keeps_presenting` et `an_open_menu_keeps_the_images_presented` : chacun s'arrête à 90 s et dit que le menu tient le fil principal |
 | une fermeture en retard efface la plus récente | `a_menu_closed_before_it_opens_never_shows` |
