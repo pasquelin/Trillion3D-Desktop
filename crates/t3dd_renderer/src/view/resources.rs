@@ -83,6 +83,8 @@ pub fn declare_resources(
         )
     });
     set.export_texture(color, Use::Sampled(ReadStage::Fragment))?;
+    // `render.view.get` names it, for `gpu.texture.export` to write the image to a file.
+    set.copied_outside(color)?;
     Ok(ViewResources {
         scene: culled.scene,
         views: culled.views,

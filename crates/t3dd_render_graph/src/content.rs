@@ -114,6 +114,7 @@ impl Feed {
         entry.enter.hash(self);
         entry.leave.hash(self);
         entry.over.hash(self);
+        entry.copied.hash(self);
     }
 
     /// Writes a use.

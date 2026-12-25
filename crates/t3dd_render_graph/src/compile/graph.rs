@@ -122,6 +122,8 @@ pub(crate) struct GraphResource {
     pub(crate) origin: ResourceOrigin,
     pub(crate) enter: Use,
     pub(crate) leave: Option<Use>,
+    /// Whether it may be copied from outside the graph too.
+    pub(crate) copied: bool,
     pub(crate) role: ResourceRole,
     /// Whether it leaves the graph for a use outside it: an import, an export, a history. What a
     /// pass keeping its output writes without an export stays in the graph from one image to the
@@ -257,6 +259,7 @@ impl Graph {
                     origin: resource.origin.clone(),
                     enter: resource.enter,
                     leave: resource.leave,
+                    copied: resource.copied,
                     role,
                     exits: resource.leave.is_some(),
                 });

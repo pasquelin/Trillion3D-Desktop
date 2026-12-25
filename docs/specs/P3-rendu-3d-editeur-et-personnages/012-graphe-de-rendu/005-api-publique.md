@@ -62,6 +62,7 @@ impl PassSetBuilder {
     pub fn import_buffer(&mut self, name: NameKey, from: ImportedBuffer, enter: Use, leave: Use) -> DeclaredBuffer;
     pub fn import_set(&mut self, name: NameKey, set: BindlessSet, version: VersionCell) -> DeclaredSet;
     pub fn export_texture(&mut self, resource: DeclaredTexture, leave: Use) -> Result<(), RenderGraphError>;
+    pub fn copied_outside(&mut self, resource: DeclaredTexture) -> Result<(), RenderGraphError>;   // an export a command may also copy: its use of the card, no pass
     pub fn export_buffer(&mut self, resource: DeclaredBuffer, leave: Use) -> Result<(), RenderGraphError>;
     pub fn image_block(&mut self, name: NameKey, bytes: u32) -> ImageBlockId;
     pub fn pass(&mut self, name: NameKey, record: Box<dyn PassRecord>) -> PassDecl<'_>;

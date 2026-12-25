@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use t3dd_base::test_support::within_limit;
 use t3dd_gpu::QueueRole;
+use t3dd_gpu::test_support::export_texture;
 use t3dd_math::{Quat, WorldPosition};
 use t3dd_render_graph::{PassDecision, PassSetBuilder};
 
@@ -19,14 +20,14 @@ use crate::view::hooks::{SectionHook, ViewFacts, ViewSection};
 use crate::view::resources::ViewResources;
 
 /// Fixed (test): the beginning of the names of every pass of the render.
-const EVERY: &str = "render_";
+pub(super) const EVERY: &str = "render_";
 /// Fixed (test): the visibility buffer of each view.
 const RASTER: &str = "render_raster_instances";
 /// Fixed (test): the images of a view at rest.
-const STILL: u32 = 100;
+pub(super) const STILL: u32 = 100;
 
 /// The passes of the output `rank` whose name begins by `name` that reached the card.
-fn submitted(rig: &Rig, rank: usize, name: &str) -> usize {
+pub(super) fn submitted(rig: &Rig, rank: usize, name: &str) -> usize {
     passes(rig, rank, name)
         .iter()
         .filter(|decision| !matches!(decision, Some(PassDecision::Skip(_)) | None))
@@ -35,7 +36,7 @@ fn submitted(rig: &Rig, rank: usize, name: &str) -> usize {
 
 /// Draws an image of the output `rank` that nothing new comes with.
 #[track_caller]
-fn still(rig: &mut Rig, rank: usize) {
+pub(super) fn still(rig: &mut Rig, rank: usize) {
     let end = rig.image(rank, &[]);
     assert!(end.is_some_and(ran), "the output {rank}: {end:?}");
 }
@@ -92,6 +93,24 @@ fn still_view_submits_none_of_its_passes() {
         assert_eq!(submitted(&rig, 0, RASTER), 1, "the light changed");
         still(&mut rig, 0);
         assert_eq!(submitted(&rig, 0, EVERY), 0);
+    });
+}
+
+/// The image a view names is one the commands read, `gpu.texture.export` first, still or not, whatever
+/// draws the view. Fault seen failing: the colour of a view that no pass copies made without the use
+/// of a copy, and the export refused by `gpu.usage_mismatch`.
+#[test]
+fn the_image_of_a_view_is_read_by_the_commands() {
+    within_limit(|| {
+        let mut rig = Rig::reference(Rules::default());
+        fill(&mut rig, 4);
+        let view = open(&mut rig, 0, ViewKind::Main);
+        rig.settle();
+        still(&mut rig, 0);
+        let texture = rig.views().texture(view);
+        let texture = texture.unwrap_or_else(|| panic!("the view was drawn"));
+        let file = export_texture(&rig.device, texture);
+        assert!(file.as_ref().is_ok_and(|png| !png.is_empty()), "{file:?}");
     });
 }
 

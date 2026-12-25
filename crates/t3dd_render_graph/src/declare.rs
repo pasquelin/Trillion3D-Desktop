@@ -629,6 +629,8 @@ pub(crate) struct DeclaredResourceEntry {
     /// Whether it is laid over what the contributions before it draw into the same cell
     /// (`PassSetBuilder::overlay_texture`): its uses are those of their import.
     pub(crate) over: bool,
+    /// Whether it may be copied from outside the graph too (`PassSetBuilder::copied_outside`).
+    pub(crate) copied: bool,
 }
 
 /// A use declared by a pass.
@@ -783,6 +785,7 @@ impl PassSetBuilder {
             enter: Use::Undefined,
             leave: None,
             over: false,
+            copied: false,
         }))
     }
 
@@ -794,6 +797,7 @@ impl PassSetBuilder {
             enter: Use::Undefined,
             leave: None,
             over: false,
+            copied: false,
         }))
     }
 
@@ -812,6 +816,7 @@ impl PassSetBuilder {
             enter: Use::Sampled(ReadStage::Any),
             leave: Some(Use::Sampled(ReadStage::Any)),
             over: false,
+            copied: false,
         });
         // The two layers share the name of the history: the second is not a second name.
         let current = t3dd_base::saturated_u32(self.set.resources.len());
@@ -821,6 +826,7 @@ impl PassSetBuilder {
             enter: Use::Undefined,
             leave: Some(Use::Sampled(ReadStage::Any)),
             over: false,
+            copied: false,
         });
         if layers < HISTORY_LAYERS_LEAST {
             self.refuse(RenderGraphError::HistoryLayers { name });
@@ -843,6 +849,7 @@ impl PassSetBuilder {
             enter,
             leave: Some(leave),
             over: false,
+            copied: false,
         }))
     }
 
@@ -863,6 +870,7 @@ impl PassSetBuilder {
             enter: held,
             leave: Some(held),
             over: true,
+            copied: false,
         }))
     }
 
@@ -881,6 +889,7 @@ impl PassSetBuilder {
             enter,
             leave: Some(leave),
             over: false,
+            copied: false,
         }))
     }
 
@@ -911,6 +920,25 @@ impl PassSetBuilder {
         leave: Use,
     ) -> Result<(), RenderGraphError> {
         self.export(resource.0, leave)
+    }
+
+    /// The texture `resource`, exported, may also be the source of a copy made outside the graph, at any
+    /// moment: a command that writes it to a file, a tool that reads it. It is made for that, and
+    /// costs no pass: its leave stays the use of what reads it at each image.
+    ///
+    /// # Errors
+    ///
+    /// `render_graph.not_exportable` for a texture that is not exported.
+    pub fn copied_outside(&mut self, resource: DeclaredTexture) -> Result<(), RenderGraphError> {
+        let entry = usize::try_from(resource.0)
+            .ok()
+            .and_then(|rank| self.set.resources.get_mut(rank))
+            .ok_or(RenderGraphError::UnknownResource)?;
+        if entry.leave.is_none() || !matches!(entry.origin, ResourceOrigin::Texture(_)) {
+            return Err(RenderGraphError::NotExportable { name: entry.name });
+        }
+        entry.copied = true;
+        Ok(())
     }
 
     /// Marks a buffer of the graph exported.

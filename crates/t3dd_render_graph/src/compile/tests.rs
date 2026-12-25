@@ -955,6 +955,42 @@ fn a_kept_output_enters_by_its_last_use() -> Result<(), RenderGraphError> {
     Ok(())
 }
 
+/// A texture exported to be shown may also be copied outside the graph, said once, without a pass that
+/// names a copy; one that does not leave the graph is refused. Fault to see failing: the use left out
+/// of those the texture is made for, and a command that writes the image to a file refused by the card.
+#[test]
+fn a_texture_shown_may_be_copied_outside() -> Result<(), RenderGraphError> {
+    let usage = |copied: bool| {
+        let mut builder = PassSetBuilder::new(ContributionId(1), 0);
+        let out = output(&mut builder);
+        let view = builder.texture(name_key("view"), &whole(TextureFormat::Rgba8Unorm));
+        assert!(matches!(
+            builder.copied_outside(view),
+            Err(RenderGraphError::NotExportable { .. })
+        ));
+        builder.export_texture(view, Use::Sampled(ReadStage::Fragment))?;
+        if copied {
+            builder.copied_outside(view)?;
+        }
+        clear(&mut builder, "draw", view);
+        clear(&mut builder, "show", out);
+        let form = compiled(builder.finish()?, &input(ApiFamily::Vulkan))?;
+        let shape = form
+            .resources
+            .iter()
+            .find(|resource| resource.name == name_key("view"))
+            .and_then(|resource| resource.shape);
+        match shape {
+            Some(ResourceShape::Texture { usage, .. }) => {
+                Ok::<_, RenderGraphError>(usage.contains(TextureUsage::COPY_SOURCE))
+            }
+            _ => panic!("the view is sized"),
+        }
+    };
+    assert_eq!((usage(false)?, usage(true)?), (false, true));
+    Ok(())
+}
+
 /// The uses of the card of a history hold what both of its layers are used for, and those of an
 /// export what it leaves for. Fault seen failing: the layer of the image before sampled from a
 /// texture made for writes alone, an export read outside from a texture not made to be read.

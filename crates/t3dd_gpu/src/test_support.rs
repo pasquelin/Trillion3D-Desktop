@@ -25,6 +25,21 @@ pub use window::{LendableWindow, WatchRefusal, watched_device, window_surface};
 /// reaches it.
 pub const TEST_DEVICE_WAIT_LIMIT: core::time::Duration = core::time::Duration::from_secs(5);
 
+/// The bytes of the PNG file `gpu.texture.export` writes of the first level of `texture`, by the same
+/// checks and the same read.
+///
+/// # Errors
+///
+/// What the command refuses: `gpu.usage_mismatch` for a texture made without the use of a copy.
+pub fn export_texture(
+    device: &crate::GpuDevice,
+    texture: crate::TextureId,
+) -> Result<Vec<u8>, t3dd_command::CommandError> {
+    use crate::commands::read::{ReadPart, texture_png};
+    let until = std::time::Instant::now() + TEST_DEVICE_WAIT_LIMIT;
+    texture_png(device, texture, ReadPart::FIRST_LEVEL, until).map(|(png, ..)| png)
+}
+
 // The bound stays under the default of `gpu.wait.max_ms`, checked as the crate builds: above it,
 // the waits of the tests are refused (`gpu.out_of_bounds`), never waited.
 const _: () = assert!(
