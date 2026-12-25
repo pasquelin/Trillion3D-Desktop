@@ -15,7 +15,7 @@ design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-e
 
 # The menus of the system, which `muda` opens by a call that is not safe Rust; the handle of the
 # window; the maths, for the parts of a point; the message that closes a menu, and the hook that
-# holds the paints asked under it
+# keeps from `winit` what it cannot serve under a menu
 # (docs/specs/P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif/001-fenetre-menu-natif.md,
 # « Frontière non Rust de la part Windows »). Every other system builds an empty crate.
 [target.'cfg(windows)'.dependencies]

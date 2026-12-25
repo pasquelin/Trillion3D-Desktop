@@ -11,8 +11,8 @@ type Closes = Box<dyn Fn() + Send>;
 #[derive(Default)]
 struct Held {
     open: Option<(u64, Closes)>,
-    /// The request closed last while it was not the one open. The numbers are never given twice in the
-    /// life of a module, nor is this kept longer.
+    /// The highest request closed while it was not the one open: two threads may close two of them in
+    /// the other order. The numbers only grow in the life of a module, nor is this kept longer.
     closed: Option<u64>,
 }
 
@@ -26,7 +26,7 @@ impl MenuDoor {
         let mut held = self.0.locked();
         match &held.open {
             Some((open, closes)) if *open == request => closes(),
-            _ => held.closed = Some(request),
+            _ => held.closed = held.closed.max(Some(request)),
         }
     }
 
@@ -88,6 +88,10 @@ mod tests {
         door.close(1);
         assert!(!door.opens(1, closes()));
         assert!(door.opens(2, closes()), "the next one opens");
+        door.shut();
+        door.close(4);
+        door.close(3);
+        assert!(!door.opens(4, closes()), "a late closing of the one before");
         assert_eq!(count.load(Ordering::Relaxed), 0);
     }
 }

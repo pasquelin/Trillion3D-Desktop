@@ -11,7 +11,7 @@ use t3dd_math::PAIR_PARTS;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CANCELMODE};
 
-use crate::held_paints::HeldPaints;
+use crate::menu_filter::MenuFilter;
 
 /// The window a menu is opened over, named from any thread; it does not keep the window alive.
 #[derive(Clone, Copy, Debug)]
@@ -44,14 +44,14 @@ impl MenuOwner {
 /// names. The system moves it to stay on the screen.
 ///
 /// Called on the thread of the window, which it holds until then; a paint asked of a window of this
-/// thread meanwhile comes after it. A handle of another kind than Win32 opens nothing.
+/// thread meanwhile comes after it, a raw motion of the mouse never. A handle of another kind than Win32 opens nothing.
 pub fn pop_up_menu(window: &WindowHandle<'_>, menu: &muda::Menu, at_px: [f64; PAIR_PARTS]) -> bool {
     let Some(MenuOwner(owner)) = MenuOwner::of(window) else {
         return false;
     };
     let [x, y] = at_px;
     let at = PhysicalPosition::new(x, y).into();
-    let _held = HeldPaints::new();
+    let _filter = MenuFilter::new();
     // SAFETY: `owner` is the handle of a window alive: `window` borrows it for the whole call.
     unsafe { menu.show_context_menu_for_hwnd(owner.get(), Some(at)) }
 }

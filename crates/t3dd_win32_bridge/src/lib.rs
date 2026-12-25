@@ -3,7 +3,7 @@
 //! Empty on another system.
 
 #[cfg(windows)]
-mod held_paints;
+mod menu_filter;
 #[cfg(windows)]
 mod system_menu;
 
