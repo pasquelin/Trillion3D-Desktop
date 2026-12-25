@@ -1302,7 +1302,11 @@ mod tests {
             assert_eq!(told.locked().pointer, Some([50.0, 9.0]), "{moved:?}");
         }
         let place = told.locked().places.last().copied();
-        assert_eq!(place, Some((own, position_px)), "its header knows its place");
+        assert_eq!(
+            place,
+            Some((own, position_px)),
+            "its header knows its place"
+        );
         // Another window that moves changes nothing; a system that does not say leaves the last word.
         host.header_pointer(&mut driven.natives, window, Some([630.0, 9.0]));
         let other = Driven::native(0);
