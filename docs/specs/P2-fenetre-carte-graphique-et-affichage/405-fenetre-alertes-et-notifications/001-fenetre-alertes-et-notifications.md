@@ -130,7 +130,7 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 | `usernotifications-rs` 0.6.0 | interface sûre, licence MIT ou Apache-2.0, clic et affichage devant compris. Sa construction compile du Swift et demande Xcode 16. Dépendance non accordée |
 | `objc2-user-notifications` seule, sans `unsafe` | l'envoi et le retrait sont sûrs. Le clic exige un objet qui réalise un protocole : `objc2` ne le permet que par `unsafe`. L'accord se lit par un pointeur |
 
-   `usernotifications-rs` est donc la seule piste sans `unsafe` chez nous qui semble couvrir tout le besoin. Elle n'a pas été essayée. Son `unsafe` existe aussi, mais dans son propre code. L'agent qui conduit tranche (règle 07).
+   `usernotifications-rs` est donc la seule piste sans `unsafe` chez nous qui semble couvrir tout le besoin. Elle n'a pas été essayée. Son `unsafe` existe aussi, mais dans son propre code. L'agent qui conduit a tranché le 2026-12-25 : elle n'est pas retenue. Chaque construction du moteur compilerait du Swift et demanderait Xcode 16. Le mainteneur a accordé la liaison, et rien d'autre.
 
 3. **Ce que le code enveloppe, et ce qui le tient.**
 
@@ -144,7 +144,7 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 
    **Raison de P219.** Le code compare l'identifiant reçu aux deux constantes du système, et non à un texte recopié. Apple ne publie pas ce texte. S'il changeait, une copie ne reconnaîtrait plus le clic, sans aucune erreur. Lire une constante d'une bibliothèque du système demande un `unsafe` en Rust.
 
-La crate est déjà dans la liste des crates-frontière. L'agent qui conduit y ajoute le nom de la bibliothèque.
+La crate est déjà dans la liste des crates-frontière. L'agent qui conduit y a ajouté le nom de la bibliothèque le 2026-12-25.
 
 ## Sources (macOS, API publiques seulement ; lues le 2026-12-24)
 
