@@ -25,15 +25,16 @@
 //! gives the same answers and the same fingerprints as a run without it (spec 343, point 7).
 //!
 //! Image by image (design §3.16 point 2, plan of tests line 84): the script
-//! `scripts/frame-lockstep.jsonl` passes the main track to lockstep at step 120, at the boundary
-//! after its line, once the stage of trial is there. Played on one worker of frame, then on eight,
-//! each step turning for a time drawn at random, the fingerprint of each image of the stage is the
-//! same, no image is skipped and no time is dropped: the image is a function of its number alone.
-//! The way of offline rendering, where a frame advances a fixed time whatever the real time and
-//! the duration of the frame (Unity, `Time.captureDeltaTime`,
-//! <https://docs.unity3d.com/ScriptReference/Time-captureDeltaTime.html>), with one step more:
-//! the mode is taken at a boundary while the game plays, where a movie mode that cannot be
-//! toggled while the project runs asks a restart (Godot, "Creating movies",
+//! `scripts/frame-lockstep.jsonl` asks lockstep of the main track at step 120, once the stage of
+//! trial is there; the track takes it once the version of the setting reached its world. Played on
+//! one worker of frame, then on eight, each step turning for a time drawn at random, the
+//! fingerprint of each image of the stage is the same, no image is skipped, lockstep drops no
+//! time: the image is a function of its number alone. The way of offline rendering, where a frame
+//! advances a fixed time whatever the real time and the duration of the frame (Unity,
+//! `Time.captureDeltaTime`,
+//! <https://docs.unity3d.com/ScriptReference/Time-captureDeltaTime.html>), with one step more: the
+//! mode is taken at a boundary while the game plays, where a movie mode that cannot be toggled
+//! while the project runs asks a restart (Godot, "Creating movies",
 //! <https://docs.godotengine.org/en/stable/tutorials/animation/creating_movies.html>).
 //!
 //! When two fingerprints differ, the test does not stop at "somewhere in these 100 steps": it
@@ -53,13 +54,15 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use p1_simulation::output_stage::{self, ShownPrint, TrialReadout};
 use p1_simulation::world_demo;
 use t3dd_base::mix::xorshift;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EngineError, HostKind, HostSet, ModuleName};
 use t3dd_command::{Grants, Registry, Script, ScriptLine, ScriptRun, Status};
 use t3dd_ecs::{EcsError, FingerprintForm, World, system};
-use t3dd_frame::clock::SimClock;
+use t3dd_frame::clock::{ClockMode, SimClock};
+use t3dd_frame::settings::FrameTimeSettings;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
     RunningModule, ServiceContext, StartOutput,
@@ -212,6 +215,17 @@ struct Drive {
     rested_since: Option<Instant>,
     /// The rests the hand held whole.
     rests_held: u32,
+    /// What a run image by image follows, when the run is one.
+    images: Option<ImageByImage>,
+}
+
+impl Drive {
+    /// The last step the run plays before its stop is asked.
+    fn last(&self) -> u64 {
+        self.images
+            .as_ref()
+            .map_or(self.prints.last(), ImageByImage::last)
+    }
 }
 
 /// The run going on, if one is.
@@ -246,6 +260,9 @@ fn drive_replay(world: &mut World) -> Result<(), EcsError> {
     }
     drive.first_step.get_or_insert(tick.0);
     drive.seen = tick.0;
+    if let Some(images) = drive.images.as_mut() {
+        images.at_step(world, tick.0, &drive.registry);
+    }
     let next = drive.run.step_now(&drive.registry);
     drive.run.at_step(next);
     // The script holds no checkpoint: the fingerprints are the host's.
@@ -436,13 +453,16 @@ fn holds_at_rest(drive: &mut Drive) -> bool {
 
 /// Whether the main track stands paused, as `frame.status` says it.
 fn main_stands_paused(commands: &Registry) -> bool {
-    answer(commands, "frame.status", "{}").is_some_and(|status| {
-        status["result"]["tracks"].as_array().is_some_and(|tracks| {
-            tracks
-                .iter()
-                .any(|track| track["main"] == true && track["state"] == "paused")
-        })
-    })
+    main_track(commands).is_some_and(|track| track["state"] == "paused")
+}
+
+/// The main track, as `frame.status` says it at once.
+fn main_track(commands: &Registry) -> Option<serde_json::Value> {
+    answer(commands, "frame.status", "{}")?["result"]["tracks"]
+        .as_array()?
+        .iter()
+        .find(|track| track["main"] == true)
+        .cloned()
 }
 
 /// Whether the hand acts: an answer of the replay of `drive` is awaited, which may be that of a
@@ -468,7 +488,7 @@ fn look(drive: &mut Drive, commands: &Registry) {
         let reason = format!("the replay stopped: {stopped}");
         return give_up(drive, commands, reason);
     }
-    if drive.seen >= drive.prints.last() {
+    if drive.seen >= drive.last() {
         drive.stop_asked = true;
         ask_stop(commands);
     }
@@ -667,6 +687,7 @@ fn replayed_among(
         rest,
         rested_since: None,
         rests_held: 0,
+        images: None,
     });
     // The hand of the host: while the track stands paused, neither its steps nor its lots of
     // service run, and the lines that resume it are given from here.
@@ -993,19 +1014,18 @@ fn a_game_action_during_steps_played_at_once_lets_the_replay_go_on() {
 /// the maintainer of 2026-12-18).
 const LOCKSTEP_IMAGES: u64 = 100_000;
 
-/// The script image by image of the example, as its file holds it: the main track passes to
+/// The script image by image of the example, as its file holds it: the main track is asked
 /// lockstep at step 120, once the module of the game has deposited the stage of trial (a start
 /// in lockstep with no stage yet is refused, `frame.lockstep_needs_output`).
 const LOCKSTEP_SCRIPT: &str = include_str!("../scripts/frame-lockstep.jsonl");
 
-/// Fixed (test): the step at which the script image by image passes to lockstep, as it says it.
+/// Fixed (test): the step at which the script image by image asks lockstep, as it says it.
 const LOCKSTEP_FROM: u64 = 120;
 
-/// Fixed (test): the steps after the lot of the line whose images are not compared: the step
-/// whose boundary applies the line, and the first image of the first turn. The clock mode is
-/// read when the lot of the line comes back, and taken before the next lot: the steps of that
-/// lot, `frame.sim.max_ticks_per_job` at most, still play in real time.
-const LOCKSTEP_SETTLE: u64 = 2;
+/// Fixed (test): the most steps between the line that asks lockstep and the last one that may play in
+/// real time. A few steps on a machine at rest, some tens under load: a version of the settings
+/// that comes thousands of steps late is a fault of the engine, not of the load.
+const SWITCH_MOST: u64 = 5_000;
 
 /// Fixed (test): the steps of an image in lockstep: the stage of trial draws at the cadence of the
 /// project, the rate of the steps, so the rule `auto` gives one step per image.
@@ -1024,59 +1044,114 @@ const SMALL_SWARM: [&str; 2] = [
 /// Fixed (test): the seeds of the durations drawn for the steps of the two runs.
 const JITTER_SEEDS: [u64; 2] = [0x9E37_79B9_7F4A_7C15, 0xD1B5_4A32_D192_ED03];
 
-/// Fixed (test): how often the reader of the fingerprints of the stage empties its ring.
-const PRINTS_PERIOD: Duration = Duration::from_millis(1);
+/// What the host follows of a run image by image, at each of its steps.
+struct ImageByImage {
+    /// The images in lockstep it shows at least before its stop.
+    asked: u64,
+    /// The stage of the run before, if any: never read for this run.
+    before: Option<Arc<TrialReadout>>,
+    /// The fingerprints of its images, the oldest first.
+    prints: Vec<ShownPrint>,
+    /// The last step that may have played in real time, once lockstep reached the copies of the
+    /// world. A call that sets a value is answered at its step, but the version it makes reaches
+    /// the world by the lots of service, at a later boundary: how many steps later depends on the
+    /// load of the machine, so that boundary is read, never supposed. The conductor reads the mode
+    /// when the lot that applied it comes back, and the track takes it before its next lot: the
+    /// steps left of that lot, `max_ticks_per_job` at most with the step of the boundary, still
+    /// play in real time.
+    settled: Option<u64>,
+    /// The main track as `frame.status` says it at the first step past `settled`. Real time drops
+    /// the lag of a loaded machine, as designed: what it dropped before the switch is told apart
+    /// from what lockstep would drop. What would be dropped at the switch itself, before the first
+    /// step past `settled`, is not seen.
+    entered: Option<serde_json::Value>,
+}
+
+impl ImageByImage {
+    /// At the step `tick`, in the graph of the step: the fingerprints shown since the step
+    /// before, then the boundary of the switch. No image runs ahead of the steps, so the ring of
+    /// the stage never holds more than the images between two steps: a thread apart, which the
+    /// workers of the engine pass by their priority, may be kept from its processor for more
+    /// images than the ring holds.
+    fn at_step(&mut self, world: &World, tick: u64, registry: &Registry) {
+        self.take_prints();
+        match self.settled {
+            None if lockstep_applied(world) => {
+                self.settled = main_track(registry)
+                    .and_then(|track| count_of(&track["max_ticks_per_job"]))
+                    .map(|lot| tick + lot - 1);
+            }
+            Some(settled) if tick > settled && self.entered.is_none() => {
+                self.entered = main_track(registry);
+            }
+            _ => {}
+        }
+    }
+
+    /// The fingerprints the stage of this run holds, taken out of its ring.
+    fn take_prints(&mut self) {
+        if let Some(shared) = served_since(self.before.as_ref()) {
+            while let Some(print) = shared.next_print() {
+                self.prints.push(print);
+            }
+        }
+    }
+
+    /// The last step it plays before its stop is asked: the images asked, and one more step,
+    /// since the image of a step is shown before the next step plays.
+    fn last(&self) -> u64 {
+        self.settled.unwrap_or(LOCKSTEP_FROM) + self.asked * STEPS_PER_IMAGE + 1
+    }
+}
+
+/// Whether the copies of `world` hold lockstep, the mode its next lot is played in.
+fn lockstep_applied(world: &World) -> bool {
+    let mut applied = false;
+    let _busy = world.with_settings(FrameTimeSettings::DECL, &mut |copy, _| {
+        applied = t3dd_reflect::value_as::<FrameTimeSettings>(copy)
+            .is_some_and(|time| time.clock_mode == ClockMode::Lockstep);
+    });
+    applied
+}
 
 /// What a run in lockstep showed: the fingerprint of each image, the fingerprints the ring of
-/// the stage let go, and the main track as `frame.status` said it after the run.
+/// the stage let go, the last step that may have played in real time, and the main track as
+/// `frame.status` said it once in lockstep, then after the run.
 struct LockstepRun {
-    prints: Vec<p1_simulation::output_stage::ShownPrint>,
+    prints: Vec<ShownPrint>,
     lost: u64,
+    settled: Option<u64>,
+    entered: Option<serde_json::Value>,
     track: serde_json::Value,
 }
 
-/// What a run in lockstep leaves turning, ended when it drops, a failure included: the reader of
-/// the fingerprints and the durations drawn for the steps.
-struct LockstepGuard {
-    running: Arc<AtomicBool>,
-}
+/// The durations drawn for the steps of a run in lockstep, ended when it drops, a failure
+/// included.
+struct Jitter;
 
-impl Drop for LockstepGuard {
+impl Drop for Jitter {
     fn drop(&mut self) {
-        self.running.store(false, Ordering::Release);
         JITTER.store(0, Ordering::Release);
     }
 }
 
 /// A run of the script image by image, in real time until it passes to lockstep (a clock mode
 /// given on the command line would hold over the script), then `images` images in lockstep, on
-/// `workers`, its steps turning for times drawn from `seed`. One step per image: the run stops
-/// `images` steps after the switch. `more`: arguments given after the others.
+/// `workers`, its steps turning for times drawn from `seed`. The host asks the stop once
+/// `images` images are shown in lockstep, whatever the step of the switch. `more`: arguments given
+/// after the others.
 fn lockstep_run(images: u64, workers: &str, seed: u64, more: &[&str]) -> LockstepRun {
-    use p1_simulation::output_stage;
     let folder = Folder::new();
-    let stop = format!(
-        "--set=frame.run.stop_after_ticks={}",
-        LOCKSTEP_FROM + images * STEPS_PER_IMAGE
-    );
     let [spawn, lifespan] = SMALL_SWARM;
     JITTER.store(seed, Ordering::Release);
-    // The stage of the run before, if any: never read for this run.
+    let jitter = Jitter;
     let before = output_stage::last_served();
-    let mut arguments = vec![
-        stop.as_str(),
-        spawn,
-        lifespan,
-        SESSION_SEED,
-        workers,
-        SLEEP_OFF,
-    ];
+    let mut arguments = vec![spawn, lifespan, SESSION_SEED, workers, SLEEP_OFF];
     arguments.extend_from_slice(more);
     let (engine, registry) = started(&folder, &PRESENT, &arguments);
     let script = Script::parse(LOCKSTEP_SCRIPT)
         .unwrap_or_else(|error| panic!("the script image by image reads: {error}"));
-    // The host gives the line of the script at its step; no fingerprint of the world, no stop
-    // asked: the run stops by itself.
+    // The host gives the line of the script at its step; no fingerprint of the world.
     *DRIVE.locked() = Some(Drive {
         registry: Arc::clone(&registry),
         run: ScriptRun::new(
@@ -1099,38 +1174,21 @@ fn lockstep_run(images: u64, workers: &str, seed: u64, more: &[&str]) -> Lockste
         rest: Duration::ZERO,
         rested_since: None,
         rests_held: 0,
+        images: Some(ImageByImage {
+            asked: images,
+            before: before.clone(),
+            prints: Vec::new(),
+            settled: None,
+            entered: None,
+        }),
     });
-    // The reader of the fingerprints, a thread of the test: it empties the ring of the stage
-    // while the run lasts, then once more after it.
-    let running = Arc::new(AtomicBool::new(true));
-    // A failure below ends the reader and the drawn durations too, never left turning.
-    let guard = LockstepGuard {
-        running: Arc::clone(&running),
-    };
-    let reader = {
-        let running = Arc::clone(&running);
-        let before = before.clone();
-        std::thread::spawn(move || {
-            let mut prints = Vec::new();
-            loop {
-                let going = running.load(Ordering::Acquire);
-                if let Some(shared) = served_since(before.as_ref()) {
-                    while let Some(print) = shared.next_print() {
-                        prints.push(print);
-                    }
-                }
-                if !going {
-                    return prints;
-                }
-                std::thread::sleep(PRINTS_PERIOD);
-            }
-        })
-    };
     run_to_its_stop(engine);
-    let drive = DRIVE
+    drop(jitter);
+    let mut drive = DRIVE
         .locked()
         .take()
         .unwrap_or_else(|| panic!("the run kept its script"));
+    assert_eq!(drive.given_up, None, "the run went to its stop");
     assert!(drive.run.is_done(), "the script image by image played");
     assert!(
         drive
@@ -1142,31 +1200,27 @@ fn lockstep_run(images: u64, workers: &str, seed: u64, more: &[&str]) -> Lockste
     );
     assert_eq!(drive.first_step, Some(0), "its system saw the first step");
     assert!(drive.gaps.is_empty(), "no step skipped: {:?}", drive.gaps);
-    drop(guard);
-    let prints = reader
-        .join()
-        .unwrap_or_else(|_| panic!("the reader of the fingerprints ends"));
+    let mut images = drive
+        .images
+        .take()
+        .unwrap_or_else(|| panic!("the run kept its images"));
+    // The images of its last steps.
+    images.take_prints();
     let lost = served_since(before.as_ref()).map_or(0, |shared| shared.prints_lost());
-    let status = answer(&registry, "frame.status", "{}")
-        .unwrap_or_else(|| panic!("frame.status answers at once"));
-    let track = status["result"]["tracks"]
-        .as_array()
-        .and_then(|tracks| tracks.iter().find(|track| track["main"] == true))
-        .cloned()
-        .unwrap_or_else(|| panic!("the main track is said: {status}"));
+    let track = main_track(&registry).unwrap_or_else(|| panic!("the main track is said"));
     LockstepRun {
-        prints,
+        prints: images.prints,
         lost,
+        settled: images.settled,
+        entered: images.entered,
         track,
     }
 }
 
 /// The stage the module of the game deposited last, unless it is `before`, the stage of a run
 /// before this one.
-fn served_since(
-    before: Option<&Arc<p1_simulation::output_stage::TrialReadout>>,
-) -> Option<Arc<p1_simulation::output_stage::TrialReadout>> {
-    p1_simulation::output_stage::last_served()
+fn served_since(before: Option<&Arc<TrialReadout>>) -> Option<Arc<TrialReadout>> {
+    output_stage::last_served()
         .filter(|shared| before.is_none_or(|before| !Arc::ptr_eq(shared, before)))
 }
 
@@ -1177,27 +1231,15 @@ fn count_of(value: &serde_json::Value) -> Option<u64> {
         .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
 }
 
-/// The steps after which every image of `run` played its steps in lockstep: the line, the most
-/// steps of the lot that applied it (`max_ticks_per_job` of the track, as `frame.status` says
-/// it), and the steps that settle.
-fn switched_by(run: &LockstepRun) -> u64 {
-    let lot = count_of(&run.track["max_ticks_per_job"])
-        .unwrap_or_else(|| panic!("the steps of a lot are said: {}", run.track));
-    LOCKSTEP_FROM + lot + LOCKSTEP_SETTLE
-}
-
-/// The images whose steps all played in lockstep in `run`: from the second after the switch
-/// settled, each with the newest step it shows and its fingerprint.
+/// The images whose steps all played in lockstep in `run`, those that show a step past its
+/// `settled`: each with the newest step it shows and its fingerprint.
 fn in_lockstep(run: &LockstepRun) -> Vec<(u64, u64, String)> {
-    let switched = switched_by(run);
-    let first = run
-        .prints
-        .iter()
-        .position(|print| print.newest_step.is_some_and(|step| step > switched))
-        .unwrap_or(run.prints.len());
+    let settled = run
+        .settled
+        .unwrap_or_else(|| panic!("lockstep reached the world: {}", run.track));
     run.prints
         .iter()
-        .skip(first + 1)
+        .skip_while(|print| print.newest_step.is_none_or(|step| step <= settled))
         .filter_map(|print| Some((print.image, print.newest_step?, print.hash.to_string())))
         .collect()
 }
@@ -1205,8 +1247,8 @@ fn in_lockstep(run: &LockstepRun) -> Vec<(u64, u64, String)> {
 /// The script image by image played twice, `images` images in lockstep each, on one worker of
 /// frame then on eight, the durations of the steps drawn at random from another seed: the
 /// fingerprints of the images shown are the same to the bit, no image is skipped, each shows
-/// the end of its own steps, and no time is dropped (plan of tests, line 84). At 10⁵ images, each
-/// run takes some 55 seconds in a build for development, two runs: about two minutes.
+/// the end of its own steps, and lockstep drops no time (plan of tests, line 84). At 10⁵ images,
+/// each run takes some 55 seconds in a build for development, two runs: about two minutes.
 fn lockstep_output_is_a_function_of(images: u64) {
     let _alone = ENGINES.locked();
     let runs = [
@@ -1217,32 +1259,47 @@ fn lockstep_output_is_a_function_of(images: u64) {
         assert_eq!(run.track["clock_mode"], "lockstep", "{workers} workers");
         assert_eq!(run.lost, 0, "{workers} workers: no fingerprint lost");
         let count = |name: &str| count_of(&run.track[name]);
-        assert_eq!(
-            count("drops"),
-            Some(0),
-            "{workers} workers: no time dropped"
-        );
-        assert_eq!(
-            count("dropped_ticks"),
-            Some(0),
-            "{workers} workers: no step dropped"
-        );
+        let entered = run
+            .entered
+            .as_ref()
+            .unwrap_or_else(|| panic!("{workers} workers: the main track read in lockstep"));
+        for dropped in ["drops", "dropped_ticks"] {
+            let before = count_of(&entered[dropped]);
+            assert!(before.is_some(), "{workers} workers: {dropped} said");
+            assert_eq!(
+                count(dropped),
+                before,
+                "{workers} workers: {dropped}: nothing dropped in lockstep"
+            );
+        }
         assert_eq!(
             count("lockstep_substeps"),
             Some(STEPS_PER_IMAGE),
             "{workers} workers: one step per image"
         );
         let shown = in_lockstep(run);
-        // The images of the switch and of the end of the run aside.
         assert!(
-            shown.len() as u64 + switched_by(run) - LOCKSTEP_FROM + 2 >= images,
-            "{workers} workers: {} images in lockstep of {images}, of {} images; first {:?}, last \
-             {:?}; the track {}",
+            shown.len() as u64 >= images,
+            "{workers} workers: {} images in lockstep of {images}, of {} images; past step {:?}, \
+             first {:?}, last {:?}; the track {}",
             shown.len(),
             run.prints.len(),
+            run.settled,
             shown.first(),
             shown.last(),
             run.track
+        );
+        assert!(
+            run.settled
+                .is_some_and(|settled| settled <= LOCKSTEP_FROM + SWITCH_MOST),
+            "{workers} workers: lockstep came late, past step {:?}",
+            run.settled
+        );
+        // The first shows the first step past the switch.
+        assert_eq!(
+            shown.first().map(|first| first.1),
+            run.settled.map(|settled| settled + STEPS_PER_IMAGE),
+            "{workers} workers: the first image in lockstep shows its own steps"
         );
         // No image skipped, and each shows the end of its own steps.
         for pair in shown.windows(2) {
@@ -1264,7 +1321,7 @@ fn lockstep_output_is_a_function_of(images: u64) {
             .map(|(_, step, hash)| (step, hash))
             .collect::<Vec<_>>()
     });
-    // Each run switched after its own lot: compared from the first step both show.
+    // Each run switched at its own boundary: compared from the first step both show.
     let from = one
         .first()
         .zip(eight.first())
@@ -1279,6 +1336,10 @@ fn lockstep_output_is_a_function_of(images: u64) {
             .collect::<Vec<_>>(),
     );
     let common = one.len().min(eight.len());
+    assert!(
+        common as u64 + SWITCH_MOST >= images,
+        "only {common} images of {images} compared between the two runs"
+    );
     if let Some(at) = (0..common).find(|&at| one.get(at) != eight.get(at)) {
         panic!(
             "the images differ from the {at}th in lockstep: {:?} on one worker, {:?} on eight",
