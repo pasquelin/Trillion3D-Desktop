@@ -85,12 +85,65 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 24. **Un menu du clic droit ferme les surfaces** (spec 407), comme une alerte. L'événement `system_ui.os_box_opened` le dit : 2, un menu. Demandé sur une surface, le menu s'ouvre au même endroit de l'écran, sur la fenêtre au-dessous. Il s'ouvre un tour après, pour que la boucle cache d'abord les surfaces. **Limite** : un menu de la barre, ouvert par la personne, ne ferme pas les surfaces. L'avis d'AppKit demanderait un `unsafe`.
 25. **Une alerte ou une boîte de fichiers ferme le menu du clic droit ouvert.** Le menu tient le fil principal, qui montre la boîte : sans cela, la boîte attendait la fermeture du menu. Le menu se dit « fermé sans choix ».
 
+### Part Windows : le menu du clic droit
+
+Cette part sert `system_ui.context_menu.*` sous Windows. Elle ne sert ni la barre, ni les alertes, ni les notifications.
+
+26. **Le menu est celui du système**, fait par `muda` à partir de la même table. Le code qui fait les lignes est commun à macOS et à Windows : une seule écriture (DEC-265). Les commandes, les réglages, les événements et les refus sont ceux des précisions 2, 4, 6 à 10, 14, 15, 17, 20, 21, 24 et 25.
+27. **Chaque service dit son propre chemin.** Sous Windows, `system_ui.status` dit `context_menu` : `system`, et `app_menu` : `absent`. `system_ui.app_menu.set` y reste refusé par `system_ui.unavailable`. Un en-tête à nous (`header: own`) y reste refusé par `window.header_unavailable`.
+28. **Windows garde lui-même le menu sur l'écran.** Le point demandé devient le coin haut et gauche du menu. Près d'un bord, Windows déplace le menu.
+29. **Un menu ouvert tient le fil principal**, comme sous macOS (14.7). `TrackPopupMenu` fait tourner sa propre boucle de messages, et rend la main à la fermeture. Les images viennent d'autres fils : elles continuent. Deux essais le prouvent sous Windows : `context_menu_keeps_presenting` et `an_open_menu_keeps_the_images_presented`. Il n'existe pas encore de réalisation Direct3D 12 : le second essai présente sur la réalisation de référence, sans écran.
+30. **Fermer un menu depuis un autre fil.** Une commande ferme le menu pendant que le fil principal est tenu. Elle poste `WM_CANCELMODE` à la fenêtre du menu. Le traitement par défaut de Windows ferme alors le menu. Le message attend dans la file : il ne se perd pas si le menu n'a pas encore commencé sa boucle.
+31. **Une porte garde l'ordre** entre l'ouverture et la fermeture. Elle retient la demande ouverte et sa fenêtre. Une fermeture venue avant l'ouverture empêche le menu de se montrer. Une fermeture venue après la fin du menu ne poste rien.
+32. **Un titre de groupe est une ligne grisée** : Windows n'a pas de titre de groupe (source 12). Le trait, la coche, l'image et le sous-menu sont ceux de Windows.
+33. **Un raccourci est seulement montré.** Windows ne l'écoute pas dans un menu du clic droit. `Meta` n'a pas de signe dans un menu de Windows : la ligne se montre sans raccourci. Emploie `Ctrl`.
+34. **Limites, dues à `muda`** : seul le bouton gauche choisit une ligne. Le menu s'ouvre toujours à droite du point, même si la personne a choisi l'autre côté dans Windows.
+35. **La crate de frontière est `t3dd_win32_bridge`**, le nom prévu par la présentation (spec 011, 14.10, marque FW11). Elle naît ici, avec un seul fichier. `win32-pont-L1` y ajoutera les siens.
+36. **La ligne du plan reste ouverte.** Restent dus : sous Windows, le menu de l'application derrière l'icône à gauche de l'en-tête (il attend la forme de l'en-tête, spec 403) et `system_ui.app_menu.layout` ; sous Linux, les menus que nous dessinons ; sous les deux, les alertes et les notifications (leurs specs).
+
+### Frontière non Rust de la part Windows (règle 07, DEC-083)
+
+**1. La recherche** (web, le 2026-12-25). Cherché : une bibliothèque Rust sûre qui ouvre un menu de Windows au-dessus d'une fenêtre donnée ; une version plus récente de `muda` ; une voie de `winit` ; une voie sûre pour fermer le menu.
+
+**2. Pourquoi rien ne convient** :
+
+| Piste | Ce qui l'écarte |
+|-------|-----------------|
+| `muda` 0.21.2, et 0.22.3 la plus récente (sources 9 et 10) | L'ouverture (`show_context_menu_for_hwnd`) est `unsafe` dans les deux. |
+| `winit` 0.30.13, `show_window_menu` (source 11) | Sûr, mais ouvre le menu de la fenêtre (réduire, fermer), pas nos lignes. |
+| `winapi-easy` 0.3.0 (source 13) | Son ouverture est sûre. Elle ne rend pas la ligne choisie : le choix part en message à la fenêtre, que `winit` ne nous montre pas sans pointeur brut. Elle demande aussi un paquet neuf, et une seconde écriture des lignes, contraire à DEC-265. |
+| `winsafe` (source 14) | Ouvrir et lire le choix y est sûr. Tirer la fenêtre de sa poignée y est `unsafe` (`from_ptr`), et poster un message aussi. On pourrait lire sans `unsafe` la fenêtre au premier plan, mais ce n'est pas toujours la nôtre. Paquet neuf et seconde écriture des lignes. |
+| Fermer par `set_enable` de `winit` (sources 8 et 11) | Sûr : désactiver la fenêtre envoie `WM_CANCELMODE`. Mais l'appel attend le fil principal, coupe le clavier et la souris de la fenêtre, et se perd si le menu n'a pas encore commencé. |
+| Fermer par `EndMenu` (source 7) | Il ne ferme que le menu du fil qui l'appelle. Le nôtre est tenu. |
+
+**3. Ce que l'`unsafe` enveloppe**, dans `crates/t3dd_win32_bridge/src/system_menu.rs` :
+
+| Appel | Invariant |
+|-------|-----------|
+| `muda::ContextMenu::show_context_menu_for_hwnd` | La poignée est celle d'une fenêtre vivante. Elle est empruntée (`WindowHandle`) pour toute la durée de l'appel, sur le fil principal qui possède la fenêtre. |
+| `PostMessageW(fenêtre, WM_CANCELMODE, 0, 0)` | Le message ne porte aucun pointeur. La fenêtre vient de l'ouverture en cours : la porte la retire avant que l'emprunt finisse. Une poignée morte rendrait une erreur, sans accès à la mémoire. |
+
+La crate ne nomme aucun type du moteur. Elle est vide hors de Windows.
+
 ## Sources (macOS, API publiques seulement ; lues le 2026-12-24)
 
 1. Ouvrir un menu : [`popUp(positioning:at:in:)`](https://developer.apple.com/documentation/appkit/nsmenu/popup(positioning:at:in:)). Rend vrai quand une ligne est choisie, faux quand le menu est fermé sans choix.
 2. Fermer un menu : [`cancelTracking()`](https://developer.apple.com/documentation/appkit/nsmenu/canceltracking()). « Dismisses the menu and ends all menu tracking ».
 3. La barre : [`mainMenu`](https://developer.apple.com/documentation/appkit/nsapplication/mainmenu), que l'application lit et change.
 4. La bibliothèque des menus : [`muda`](https://docs.rs/muda), version 0.21 déjà prise par le dépôt ; un seul lecteur des clics par processus.
+
+### Sources de la part Windows (lues le 2026-12-25)
+
+5. Ouvrir un menu : [`TrackPopupMenu`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-trackpopupmenu). Rend le numéro de la ligne choisie, ou zéro.
+6. Fermer un menu : [`WM_CANCELMODE`](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-cancelmode). Le traitement par défaut « cancels internal menu processing ». [`PostMessageW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postmessagew) pose un message dans la file du fil de la fenêtre, sans attendre.
+7. [`EndMenu`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-endmenu) : « Ends the calling thread's active menu ».
+8. [`EnableWindow`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enablewindow) : désactiver une fenêtre envoie `WM_CANCELMODE` avant que l'appel rende la main.
+9. [`muda::ContextMenu`](https://docs.rs/muda/0.21.2/x86_64-pc-windows-msvc/muda/trait.ContextMenu.html) : « The `hwnd` must be a valid window HWND ». Lu dans le source de la version 0.21.2.
+10. [Le dépôt de `muda`](https://github.com/tauri-apps/muda/blob/dev/README.md), version 0.22.3 : l'appel y est encore `unsafe`.
+11. `winit` 0.30.13, source de `show_window_menu` et de `set_enable` : [`Window`](https://docs.rs/winit/0.30.13/winit/window/struct.Window.html), [extension de Windows](https://docs.rs/winit/0.30.13/winit/platform/windows/trait.WindowExtWindows.html).
+12. [`PredefinedMenuItem::section_header`](https://docs.rs/muda/0.21.2/muda/struct.PredefinedMenuItem.html) : sous Windows, « rendered as a disabled menu item ».
+13. [`winapi-easy` 0.3.0, `ui/menu.rs`](https://docs.rs/crate/winapi-easy/0.3.0/source/src/ui/menu.rs).
+14. `winsafe` : [`HWND`](https://docs.rs/winsafe/latest/winsafe/struct.HWND.html), [`HMENU`](https://rodrigocfd.github.io/winsafe/src/winsafe/user/handles/hmenu.rs.html).
 
 ## Choix du mainteneur
 
@@ -99,7 +152,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 | 2026-12-24 | 13 : où va le menu de l'application sous Windows et Linux | « Icône à gauche (Recommandé) » | Choix (a). Une icône, à gauche de notre en-tête, ouvre le menu de fenêtre de Windows. Fichier, Édition… y sont ajoutés en sous-menus. Sous Linux : la barre du haut de l'écran sur KDE, notre propre menu sur GNOME. |
 | 2026-12-24 | 19 : les surfaces du système sous Linux | « Les nôtres (Recommandé) » | Sous Linux, nous dessinons les menus du clic droit, les alertes et les bulles, chacun dans une petite fenêtre à part, jamais dans la fenêtre de l'éditeur. Nous dessinons aussi les boutons de fenêtre. Pour ce lot : les menus du clic droit. |
 
-Ce lot n'écrit aucun code pour Windows ni pour Linux. Sa ligne du plan reste ouverte pour cette part.
+La part macOS n'écrit aucun code pour Windows ni pour Linux. La part Windows écrit le menu du clic droit de Windows (précisions 26 à 36). La ligne du plan reste ouverte pour ce qui est dû.
 
 ## Attend
 
