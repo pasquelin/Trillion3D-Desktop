@@ -250,4 +250,13 @@ Sources de la part Windows, lues le 2026-12-25 :
 - **Part Windows, contrôles sur GitHub**, le 2026-12-25 : 51809047478 (Windows) et 51809047666 (macOS et Linux). Un seul essai y échoue, et `develop` l'a sans ce lot : les synonymes de l'éditeur (issue #393). Les vraies alertes et les vraies notifications passent sur la machine Windows.
 - **Part Windows, fautes vues rouges** : six pour les alertes (51805950611), cinq pour les notifications et le départ de la boucle (51801409393), cinq pour les essais unitaires, sur le Mac. Une faute reste verte : deux boîtes à la fois sur une fenêtre, car le recouvrement dure trop peu.
 - **Part Windows, deux défauts trouvés par ces essais et corrigés** : une alerte fermée par une commande laissait sa fenêtre sourde (précision 31) ; la boucle des fenêtres partait six minutes trop tard (précision 39).
-- **Part Windows** : la relecture complète et la conformité restent à faire.
+- **Part Windows, relecture complète**, le 2026-12-25 : faite par des agents neufs, en quatre tours. Le dernier ne trouve aucun défaut. Défauts corrigés :
+  - la lecture de l'état inscrivait le programme dans le registre, et disait « accordé » sans réponse de Windows ;
+  - une inscription échouée n'était jamais refaite ;
+  - les dernières notifications pouvaient rester dans le centre après la fin du programme ;
+  - un texte trop long faisait refuser la notification ; un message trop long pouvait pousser les boutons d'une alerte hors de l'écran ;
+  - deux programmes au nom sans signe simple partageaient une identité ;
+  - une alerte ouverte pendant l'arrêt du module pouvait rester à l'écran.
+- **Part Windows, après la relecture** : 51818710618 (Windows). Les vraies alertes et les vraies notifications passent ; seul l'essai de l'issue #393 échoue.
+- **Part Windows, fautes de la relecture vues rouges** : l'inscription par une lecture (51814498159), le texte non coupé (51819021619). Une faute reste verte : la fenêtre rendue seulement sans bouton (51819021619). Windows répond donc sans bouton à une boîte fermée par `WM_QUIT`.
+- **Part Windows** : la conformité reste à faire.

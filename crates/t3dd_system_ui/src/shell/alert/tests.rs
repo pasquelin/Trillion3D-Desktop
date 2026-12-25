@@ -298,7 +298,11 @@ fn the_end_takes_every_alert_away() {
     tried.alerts.end();
     tried.serve_at(5);
     assert!(tried.line.ended());
-    assert_eq!(tried.line.due(), None, "no turn asked for one that never shows");
+    assert_eq!(
+        tried.line.due(),
+        None,
+        "no turn asked for one that never shows"
+    );
     assert!(tried.shown().is_empty());
     assert_eq!(tried.state(request), answered(1, AlertOrigin::System));
 }
