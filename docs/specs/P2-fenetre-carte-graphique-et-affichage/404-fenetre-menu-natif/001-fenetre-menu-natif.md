@@ -102,7 +102,7 @@ Cette part sert `system_ui.context_menu.*` sous Windows. Elle ne sert ni la barr
 33. **Un raccourci est seulement montré.** Windows ne l'écoute pas dans un menu du clic droit. `Meta` n'a pas de signe dans un menu de Windows : la ligne se montre sans raccourci. Emploie `Ctrl`.
 34. **Limites, dues à `muda`** : seul le bouton gauche choisit une ligne. Le menu s'ouvre toujours à droite du point, même si la personne a choisi l'autre côté dans Windows.
 35. **La crate de frontière est `t3dd_win32_bridge`**, le nom prévu par la présentation (spec 011, 14.10, marque FW11). Elle naît ici, avec un seul fichier. `win32-pont-L1` y ajoutera les siens.
-36. **La ligne du plan reste ouverte.** Restent dus : sous Windows, le menu de l'application derrière l'icône à gauche de l'en-tête (il attend la forme de l'en-tête, spec 403) et `system_ui.app_menu.layout` ; sous Linux, les menus que nous dessinons ; sous les deux, les alertes et les notifications (leurs specs).
+36. **La ligne du plan reste ouverte.** Restent dus : sous Windows, le menu de l'application derrière l'icône à gauche de l'en-tête (il attend la forme de l'en-tête, spec 403), `system_ui.app_menu.layout`, et l'éditeur dessiné hors du fil principal, avec une image redemandée après le menu ; sous Linux, les menus que nous dessinons ; sous les deux, les alertes et les notifications (leurs specs).
 37. **Le contrôle d'une branche `lot/windows-<nom>` ouvre de vrais menus sous Windows.** Une étape de `lot.yml` lance les deux essais en vraie fenêtre. Elle tourne seulement quand le lot touche les fenêtres, ou `Cargo.lock`. Une branche `lot/<nom>` ne tourne pas sous Windows (précision 23). Dans le premier essai, Windows reçoit deux touches, comme d'une personne : la ligne choisie revient avec l'origine « personne ». Un essai qui dure plus de 90 s s'arrête et dit pourquoi : un menu que rien n'a fermé tient le fil principal.
 38. **Les mouvements bruts de la souris ne sont pas écoutés pendant un menu.** `winit` les garderait sans borne jusqu'à la fermeture, puis les donnerait tous au jeu d'un coup : la vue sauterait. L'écoute est coupée avant l'ouverture et rendue après, par `listen_device_events` de `winit` (source 11), sans `unsafe`. Sous macOS, cet appel ne fait rien.
 
@@ -145,7 +145,7 @@ La crate ne nomme aucun type du moteur. Elle est vide hors de Windows.
 8. [`EnableWindow`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enablewindow) : désactiver une fenêtre envoie `WM_CANCELMODE` avant que l'appel rende la main.
 9. [`muda::ContextMenu`](https://docs.rs/muda/0.21.2/x86_64-pc-windows-msvc/muda/trait.ContextMenu.html) : « The `hwnd` must be a valid window HWND ». Lu dans le source de la version 0.21.2.
 10. [Le dépôt de `muda`](https://github.com/tauri-apps/muda/blob/dev/README.md), version 0.22.3 : l'appel y est encore `unsafe`.
-11. `winit` 0.30.13, source de `show_window_menu` et de `set_enable` : [`Window`](https://docs.rs/winit/0.30.13/winit/window/struct.Window.html), [extension de Windows](https://docs.rs/winit/0.30.13/winit/platform/windows/trait.WindowExtWindows.html).
+11. `winit` 0.30.13, source de `show_window_menu`, de `set_enable` et de `listen_device_events` ([`ActiveEventLoop`](https://docs.rs/winit/0.30.13/winit/event_loop/struct.ActiveEventLoop.html)) : [`Window`](https://docs.rs/winit/0.30.13/winit/window/struct.Window.html), [extension de Windows](https://docs.rs/winit/0.30.13/winit/platform/windows/trait.WindowExtWindows.html).
 12. [`PredefinedMenuItem::section_header`](https://docs.rs/muda/0.21.2/muda/struct.PredefinedMenuItem.html) : sous Windows, « rendered as a disabled menu item ».
 13. [`winapi-easy` 0.3.0, `ui/menu.rs`](https://docs.rs/crate/winapi-easy/0.3.0/source/src/ui/menu.rs).
 14. `winsafe` : [`HWND`](https://docs.rs/winsafe/latest/winsafe/struct.HWND.html), [`HMENU`](https://rodrigocfd.github.io/winsafe/src/winsafe/user/handles/hmenu.rs.html).
@@ -255,7 +255,7 @@ La boucle présente encore des images pendant qu'un menu est ouvert (`an_open_me
 
 La boucle du menu regarde la file avant de retirer un message. Ce regard suffit à effacer une demande sans zone à peindre. Aucun remède n'est donc écrit. L'essai `context_menu_keeps_presenting` garde ce fait : il échoue au-dessus de 500 ms.
 
-**Les mouvements bruts de la souris** (précision 38), passage 51752133576. L'essai envoie 100 mouvements pendant chaque menu. Écoutés, 100 arrivent au moteur dès la fermeture du premier menu. Non écoutés, aucun n'arrive ; ceux faits hors des menus arrivent encore.
+**Les mouvements bruts de la souris** (précision 38), passage 51752133576. Un essai de la branche de mesure, non gardé, envoie 100 mouvements pendant chaque menu. Écoutés, 100 arrivent au moteur dès la fermeture du premier menu. Non écoutés, aucun n'arrive ; ceux faits hors des menus arrivent encore.
 
 **Fautes vues rouges sous Windows**, au passage 51737508224, sauf si la ligne en dit un autre ou un essai de la relecture (passages 51750948240 et 51752133576) :
 

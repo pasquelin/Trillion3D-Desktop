@@ -79,7 +79,8 @@ still down.
 
 The menu holds the main thread while it is open. The images, the simulation and the sound go on. What
 asks the main thread waits: a new size, a new title, the bar. `system_ui.status` counts that time
-(`context_menu_held_ms`). The motions of the mouse made in the menu never reach the game.
+(`context_menu_held_ms`). Under Windows, the motions of the mouse made in the
+menu never reach the game.
 
 From Rust, at your point of service:
 
