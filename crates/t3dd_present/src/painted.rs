@@ -602,7 +602,7 @@ impl Section {
 
     /// Sends it by the upload ring and copies its rectangles into `to`, which holds `extent`
     /// texels: whether it is recorded. `false` when the ring has no room: too small, it grows at the
-    /// next points of service, and the next images send it again. No fault: the form would be given
+    /// next points of service, which the graph asks, and the next images send it again. No fault: the form would be given
     /// up for it.
     fn send(
         &self,
@@ -622,7 +622,6 @@ impl Section {
         let range = match sent {
             Ok(range) => range,
             Err(GpuError::UploadFull { .. }) => {
-                ctx.ask_service();
                 shared.painted.refused.store(true, Ordering::Release);
                 OutputCounters::count(&shared.counters.painted_refused);
                 return Ok(false);

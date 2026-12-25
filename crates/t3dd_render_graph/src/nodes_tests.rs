@@ -536,6 +536,75 @@ fn an_upload_refused_grows_the_ring_under_a_graph_with_blocks() {
     }
 }
 
+/// A pass that uploads `bytes` in the region of its image, reads no image block, and asks the point
+/// of service nothing itself.
+struct AsksRoom {
+    bytes: usize,
+    /// Whether an upload refused fails the pass, and loses its image.
+    fails: bool,
+}
+
+impl PassRecord for AsksRoom {
+    fn record(
+        &self,
+        ctx: &mut PassContext<'_>,
+        _items: core::ops::Range<u32>,
+    ) -> Result<(), RecordFault> {
+        match ctx.recorder().upload(self.bytes, &mut |_| {}) {
+            Err(error) if self.fails => Err(RecordFault { code: error.code() }),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// A pass the upload ring has no room for is not at fault while the ring is to grow, however long: a
+/// load in the background holds its buffer here, over more images than a form may lose. The point of
+/// service that grows it is asked, whether the pass fails or goes on without its bytes. The ring
+/// grown, the image leaves. Fault to see failing: every refusal of the ring blamed, the form given up
+/// on a slow machine (#381).
+#[test]
+fn a_pass_that_waits_for_a_larger_ring_blames_no_form() {
+    let bytes = usize::try_from(opening_region_bytes() * 2).unwrap_or(usize::MAX);
+    for fails in [true, false] {
+        let mut rig = Rig::of(0, |_, _| Box::new(AsksRoom { bytes, fails }));
+        let device = Arc::clone(&rig._device);
+        let serve = || {
+            service_point(&device).unwrap_or_else(|error| panic!("served: {error}"));
+        };
+        serve();
+        let held = device
+            .begin_background_region()
+            .unwrap_or_else(|error| panic!("a background region: {error}"));
+        for image in 0..GROWING_IMAGES {
+            assert_eq!(rig.image().contains(&"notice"), !fails, "image {image}");
+            assert!(rig.owner.asked(), "the ring grows at a point of service");
+            let outcome = &rig.image.outcome;
+            if fails {
+                assert_eq!(outcome.last().lost, Some(ImageLoss::NoReserve));
+            }
+            let blamed = (outcome.lost_images(), outcome.gives_up());
+            assert_eq!(blamed, (0, false), "image {image}");
+            serve();
+        }
+        assert_eq!(device.upload_ring().switched(), 0, "held all along");
+        drop(held);
+        for _ in 0..GROWING_IMAGES {
+            serve();
+            let _ = rig.image();
+        }
+        assert_eq!(device.upload_ring().switched(), 1);
+        assert!(rig.image().contains(&"notice"), "the image leaves");
+    }
+}
+
+/// A pass that says the upload ring full, which refused nothing to its image, is at fault as for any
+/// other code. Fault to see failing: the code alone excused, a pass wrong for ever never given up.
+#[test]
+fn a_ring_said_full_that_refused_nothing_blames_the_form() {
+    let faults = (vec![Some(ImageLoss::PassFault); 3], 3);
+    assert_eq!(losses_of(t3dd_gpu::codes::UPLOAD_FULL, false), faults);
+}
+
 /// The image blocks themselves larger than a region: the image is lost before it records, its
 /// region given back, and the ring grows for it. Fault seen failing: the region of the image lost
 /// kept as written, never sealed, its refusal never read.

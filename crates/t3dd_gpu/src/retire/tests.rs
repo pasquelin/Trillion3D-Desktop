@@ -3008,6 +3008,15 @@ fn a_region_never_passes_the_view_of_the_card() {
     }
     let said = format!("a view of the card reads {bound} bytes at most");
     assert_eq!(lines(before, &said), 1);
+    // What an image is refused now lasts, and the journal says there is nothing to raise.
+    let said = format!("as large as it may be, regions of {bound} bytes");
+    assert_eq!(lines(before, &said), 1);
+    assert!(device.hold_image_region(0));
+    assert!(matches!(
+        device.take_upload_chunk(0, set * 4, &mut no_write),
+        Err(GpuError::UploadFull { .. })
+    ));
+    assert!(ring.has_refused(0) && !ring.makes_room(0));
 }
 
 /// Fixed (test): the threads that take slices of one region at once.

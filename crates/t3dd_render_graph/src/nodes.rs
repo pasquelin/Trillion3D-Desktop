@@ -1310,7 +1310,6 @@ impl OutputImage {
             lost_uses: self.lost_uses.get(pass.uses.clone()).unwrap_or(&[]),
             uses: self.form.uses_at(position),
             current: &self.current,
-            service: self.service.get(),
         };
         // The items of the unit: an even share of the items of the pass, contiguous.
         let items = u64::from(pass.items.max(1));
@@ -1377,16 +1376,36 @@ impl OutputImage {
     }
 
     /// Why an image is lost once a pass on which it depends failed: the device that ends; its
-    /// passes, when one of its faults `blames` them; what they read, replaced or not there yet,
-    /// otherwise.
-    fn fault_loss(&self, blames: bool) -> ImageLoss {
+    /// passes, when one of its faults `blames` them; the upload ring, when one `waits` for it to
+    /// grow; what they read, replaced or not there yet, otherwise.
+    fn fault_loss(&self, blames: bool, waits: bool) -> ImageLoss {
         if self.access.enter().is_none() {
             ImageLoss::DeviceEnded
         } else if blames {
             ImageLoss::PassFault
+        } else if waits {
+            ImageLoss::NoReserve
         } else {
             ImageLoss::Retaken
         }
+    }
+
+    /// Whether what the upload ring refused to the passes of this image waits for a larger ring: a
+    /// pass that failed for it is not at fault, whatever pass it is. Asks the point of service that
+    /// grows the ring for any refusal, that of a pass that went on without its bytes included: no
+    /// pass has to. Read once per image, its passes ended: a few loads.
+    fn upload_waits_for_room(&self, region: u32) -> bool {
+        let Some(device) = self.access.enter() else {
+            return false;
+        };
+        let ring = device.upload_ring();
+        if !ring.has_refused(region) {
+            return false;
+        }
+        if let Some(service) = self.service.get() {
+            service.request();
+        }
+        ring.makes_room(region)
     }
 
     /// Whether the pass at `position` failed by `code` for a texture replaced during the image
@@ -1503,13 +1522,15 @@ impl OutputImage {
         if let Some(head) = state.head.take()
             && list.push(ImageTape::Recorded(head)).is_err()
         {
-            return self.lose(self.fault_loss(true));
+            return self.lose(self.fault_loss(true, false));
         }
         let facts = self.facts();
         let kept_on = self.kept.load(Ordering::Relaxed);
         let mut block = 0u32;
         let mut lost = false;
         let mut blames = false;
+        let room_comes = self.upload_waits_for_room(facts.region);
+        let mut waits = false;
         for position in 0..self.form.passes.len() {
             let Some(pass) = self.form.pass_at(position) else {
                 continue;
@@ -1553,8 +1574,12 @@ impl OutputImage {
                     // again at the next image.
                     if !broken {
                         self.note_fault(pass.name, refused);
-                        blames |= pass.record.blames(refused)
-                            && !self.failed_for_a_replacement(position, refused);
+                        if room_comes && refused == t3dd_gpu::codes::UPLOAD_FULL {
+                            waits = true;
+                        } else {
+                            blames |= pass.record.blames(refused)
+                                && !self.failed_for_a_replacement(position, refused);
+                        }
                     }
                     state.plan.forget(&self.form, position);
                     if let Some(flag) = state.broken.get_mut(position) {
@@ -1615,7 +1640,7 @@ impl OutputImage {
             }
         }
         if lost {
-            return self.lose(self.fault_loss(blames));
+            return self.lose(self.fault_loss(blames, waits));
         }
         self.current.note_entries(self.outcome.image(), |position| {
             Self::submitted(state, position)

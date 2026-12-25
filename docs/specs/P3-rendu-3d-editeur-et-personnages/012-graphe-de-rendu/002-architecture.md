@@ -151,7 +151,22 @@ jamais un plantage, jamais une image à moitié faite présentée.
 le trouvera. Dans le second, la forme est plus ancienne que ce qu'elle lit, et sa suite, déjà déposée,
 compile ou attend (spec `014-rendu-de-la-scene`, partie 003, précision 24). Le graphe dit une suite refusée
 par `OutputOutcome::next_form_refused`. L'image se perd seule, comme pour une texture
-remplacée. Sans mot de la passe, toute faute accuse la forme.
+remplacée. Sans mot de la passe, toute faute accuse la forme, sauf celle qui suit.
+
+**Une passe qui attend la place de l'anneau d'envoi** (2026-12-25, #381). L'anneau d'envoi grandit au point de
+service, jamais pendant une image. Une machine chargée perd donc plusieurs images avant qu'il ait grandi.
+
+1. Le graphe lit, au rassemblement, si l'anneau a refusé des octets à cette image (`UploadRing::has_refused`).
+   Il demande alors lui-même le point de service. Aucune passe n'a à le faire, même celle qui continue sans ses octets.
+2. Une faute `gpu.upload_full` n'accuse pas la forme tant que l'anneau peut grandir (`UploadRing::makes_room`).
+   L'image se perd par `NoReserve`. La règle est la même pour toutes les passes, sans mot de leur part.
+3. L'anneau ne peut plus grandir dans trois cas : le budget retient sa croissance, la carte refuse son tampon,
+   ou une région a sa taille la plus grande. La faute accuse alors la forme, comme toute autre. Le journal (canal
+   `gpu`) en dit la raison et, s'il y en a un, le réglage à monter.
+4. Une passe qui dit `gpu.upload_full` sans que l'anneau lui ait rien refusé reste en faute.
+
+Essais `a_pass_that_waits_for_a_larger_ring_blames_no_form`, `a_ring_said_full_that_refused_nothing_blames_the_form`,
+`a_refusal_waits_until_no_larger_ring_comes`.
 
 **Ce que la passe en faute dit** (2026-12-20). L'enregistrement rend le code de ce qui l'arrête : la
 faute du code de la passe, le refus de la carte à l'ouverture ou à la fin de la bande, ou

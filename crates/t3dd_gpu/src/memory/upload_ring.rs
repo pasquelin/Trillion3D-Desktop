@@ -559,6 +559,10 @@ pub struct UploadRing {
     /// Whether the journal said a growth held since the last change of the buffer or the last
     /// growth point the budget did not hold.
     growth_held_said: AtomicBool,
+    /// Whether the last service point that read a refusal found no larger ring for it: the budget
+    /// held it, the realization refused it, or a region is as large as it may be. Written by the
+    /// service point alone; false again once a larger buffer is made.
+    at_most: AtomicBool,
 }
 
 /// Fixed (format): the bits of the generation in the word of a buffer of the ring, its low half;
@@ -766,6 +770,7 @@ impl UploadRing {
             switch_refusal_said: AtomicBool::new(false),
             growth_held: AtomicU64::new(0),
             growth_held_said: AtomicBool::new(false),
+            at_most: AtomicBool::new(false),
         })
     }
 
@@ -1053,6 +1058,10 @@ impl UploadRing {
     fn note_switch_refused(&self, bytes: u64, error: &GpuError) {
         // Relaxed: as `UploadRing::wanted_bytes`.
         self.ahead.store(0, Ordering::Relaxed);
+        if self.wanted.load(Ordering::Relaxed) != 0 {
+            // Relaxed: as in `UploadRing::makes_room`.
+            self.at_most.store(true, Ordering::Relaxed);
+        }
         // Relaxed: counts written by the service point alone, read by the commands.
         self.switch_refused.fetch_add(1, Ordering::Relaxed);
         if !self.switch_refusal_said.swap(true, Ordering::Relaxed) {
@@ -1063,6 +1072,40 @@ impl UploadRing {
                 bytes,
                 error.code(),
                 self.region_bytes()
+            );
+        }
+    }
+
+    /// Whether the region `region` refused a slice for want of room since its opening. One load.
+    pub fn has_refused(&self, region: u32) -> bool {
+        // Relaxed: asked after the passes of the image, which its nodes order.
+        self.region(region)
+            .is_ok_and(|held| held.refused_slices.load(Ordering::Relaxed) != 0)
+    }
+
+    /// Whether what the region `region` refused since its opening waits for a larger ring, which a
+    /// service point is to make: whoever was refused sends it again later, and is not at fault.
+    /// `false` when the region refused nothing, and once a service point found the ring as large as
+    /// it may be: the refusal then lasts. Two loads.
+    pub fn makes_room(&self, region: u32) -> bool {
+        // Relaxed: a word written by the service point; read one image late at worst.
+        self.has_refused(region) && !self.at_most.load(Ordering::Relaxed)
+    }
+
+    /// Notes that no region larger than the current ones exists for the `needed` bytes one refused,
+    /// and says it in the journal, once until the ring changes. At the service point.
+    fn note_at_most(&self, needed: u64) {
+        if !self.at_most.swap(true, Ordering::Relaxed) {
+            journal!(
+                warn,
+                GPU_CHANNEL,
+                t3dd_base::joined_text!(
+                    "the upload ring is as large as it may be, regions of {} bytes: an image that sends {} bytes stays refused (",
+                    crate::model::error::codes::UPLOAD_FULL.as_str(),
+                    "); no setting raises that bound, send fewer bytes in one image"
+                ),
+                self.region_bytes(),
+                needed
             );
         }
     }
@@ -1537,6 +1580,11 @@ impl GpuDevice {
                 (true, 0)
             }
             (Some(wanted), None) => {
+                // Relaxed: as `UploadRing::wanted_bytes`.
+                let needed = ring.wanted.load(Ordering::Relaxed);
+                if needed != 0 && ring.fit.fit(needed) <= current {
+                    ring.note_at_most(needed);
+                }
                 if wanted > current {
                     let wanted = ring.fitted(wanted);
                     if wanted > current {
@@ -1609,6 +1657,7 @@ impl GpuDevice {
             Ok(Growth::Held { permitted }) => {
                 // Relaxed: counts written by the service point alone, read by the commands.
                 ring.growth_held.fetch_add(1, Ordering::Relaxed);
+                ring.at_most.store(true, Ordering::Relaxed);
                 if !ring.growth_held_said.swap(true, Ordering::Relaxed) {
                     journal!(
                         warn,
@@ -1616,7 +1665,9 @@ impl GpuDevice {
                         t3dd_base::joined_text!(
                             "the upload ring did not grow to regions of {} bytes: {} bytes are left under the critical threshold of a budget of {} bytes, where regions of {} bytes at most hold, not above their {} bytes; an upload past a region stays refused (",
                             crate::model::error::codes::UPLOAD_FULL.as_str(),
-                            ")"
+                            "); raise ",
+                            crate::GpuMemorySettings::CRITICAL_PERMILLE_NAME,
+                            ", or load less at once"
                         ),
                         wanted,
                         room,
@@ -1857,6 +1908,7 @@ impl GpuDevice {
                 coming.region_bytes.store(bytes, Ordering::Relaxed);
                 coming.footprint.store(footprint, Ordering::Relaxed);
                 coming.slot.store(slot_word(slot), Ordering::Relaxed);
+                ring.at_most.store(false, Ordering::Relaxed);
                 self.objects.ask_service();
             }
             Err(error) => ring.note_switch_refused(bytes, &error),
@@ -1976,6 +2028,7 @@ impl GpuDevice {
         // A refusal, and a growth held, after this change are said again.
         ring.switch_refusal_said.store(false, Ordering::Relaxed);
         ring.growth_held_said.store(false, Ordering::Relaxed);
+        ring.at_most.store(false, Ordering::Relaxed);
         ring.open_background(backend, objects.queues.native(QueueRole::Main), align);
         true
     }
@@ -3102,6 +3155,40 @@ mod tests {
                 .take_upload_chunk(0, past, &mut write_nothing)
                 .is_ok()
         );
+    }
+
+    /// What an image was refused waits for a larger ring until a service point finds none: held by
+    /// the budget, the refusal lasts; the budget open again, the ring grows and the word falls. A
+    /// region that refused nothing waits for nothing. Fault to see failing: every refusal taken for
+    /// one that waits, a pass that asks too much never at fault.
+    #[test]
+    fn a_refusal_waits_until_no_larger_ring_comes() {
+        use crate::retire::tests::device_with_budget;
+
+        static BUDGET: AtomicU64 = AtomicU64::new(OPEN_BUDGET);
+        let device = budgeted_ring(&BUDGET, device_with_budget);
+        let ring = device.upload_ring();
+        let set = ring.region_bytes();
+        // An image that asks twice a region, then is lost.
+        let refuse = || {
+            assert!(device.hold_image_region(0));
+            assert!(!ring.has_refused(0) && !ring.makes_room(0));
+            assert!(matches!(
+                device.take_upload_chunk(0, set * 2, &mut write_nothing),
+                Err(GpuError::UploadFull { .. })
+            ));
+            assert!(ring.has_refused(0));
+            let waits = ring.makes_room(0);
+            device.abandon_upload_region(0);
+            waits
+        };
+        assert!(refuse(), "no service point looked yet");
+        leave_room_served(&device, &BUDGET, 1);
+        assert_eq!((ring.region_bytes(), ring.growth_held()), (set, 1));
+        assert!(!refuse(), "the budget holds the ring");
+        open_budget(&device, &BUDGET, false);
+        assert!(ring.region_bytes() >= set * 2);
+        assert!(!ring.at_most.load(Ordering::Relaxed));
     }
 
     #[test]
