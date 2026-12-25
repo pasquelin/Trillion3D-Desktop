@@ -109,7 +109,10 @@ mod hand {
 /// The alert of Windows, found by the title of its bar and answered by the keys of a person.
 #[cfg(all(debug_assertions, windows))]
 mod hand {
-    use crate::user32::{CLICK, KEY, tell};
+    use crate::user32::{CLICK, tell};
+
+    /// Fixed (format): the message of a key pressed.
+    const KEY: u32 = 0x0100;
 
     /// Fixed (format): the keys pressed, by the numbers of Windows.
     pub(crate) const ENTER: u32 = 0x0D;

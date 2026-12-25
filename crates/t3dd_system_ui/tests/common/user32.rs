@@ -3,8 +3,7 @@
 
 use crate::powershell::powershell;
 
-/// Fixed (format): the message of a key pressed, and that of a button clicked.
-pub(crate) const KEY: u32 = 0x0100;
+/// Fixed (format): the message of a button clicked.
 pub(crate) const CLICK: u32 = 0x0111;
 
 /// What `question` gives, `Next` finding the window after another by its title.
