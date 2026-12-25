@@ -89,7 +89,10 @@ impl SystemPart for NotificationsLine {
 
     fn serve(&mut self, _windows: &mut dyn HeaderWindows, _now: Nanos) {
         if self.notifications.asked.ended() {
-            self.withdraw_ended();
+            // All of them, one still being answered included: this line is not called again.
+            for request in self.posted.drain(..) {
+                self.bridge.withdraw(request);
+            }
             self.ended = true;
             return;
         }
@@ -123,7 +126,10 @@ impl SystemPart for NotificationsLine {
                     self.notifications
                         .refuse(request, NotificationRefusal::Disabled);
                 }
-                NotificationState::Asked if !self.asked.contains(&request) => {
+                NotificationState::Asked
+                    if !self.asked.contains(&request)
+                        && self.notifications.may_ask(settings.kept) =>
+                {
                     self.asked.push(request);
                     self.bridge.ask(request);
                 }

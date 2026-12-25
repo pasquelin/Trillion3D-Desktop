@@ -116,11 +116,7 @@ impl Tried {
         let _ = self.turn();
         self.notifications.say_allowed(request, true);
         assert!(self.turn().contains(&format!("post {request}")));
-        assert!(
-            self.notifications
-                .asked
-                .say(request, NotificationState::Shown)
-        );
+        self.notifications.say_shown(request);
         request
     }
 }
@@ -205,10 +201,43 @@ fn a_notification_replaced_or_closed_leaves_the_screen() {
     let mut tried = Tried::new();
     let first = tried.posted(None);
     let second = ask(&tried.notifications, Some(first), KEPT);
-    assert_eq!(tried.turn(), ["withdraw 1", "ask 2"]);
-    assert!(tried.notifications.asked.close(second));
+    assert_eq!(tried.turn(), ["ask 2"], "it stays until the other comes");
     tried.notifications.say_allowed(second, true);
+    assert_eq!(tried.turn(), ["post 2"]);
+    tried.notifications.say_shown(second);
+    assert_eq!(tried.turn(), ["withdraw 1"]);
+    let third = ask(&tried.notifications, None, KEPT);
+    assert_eq!(tried.turn(), ["ask 3"]);
+    assert!(tried.notifications.asked.close(third));
+    tried.notifications.say_allowed(third, true);
     assert_eq!(tried.turn(), [""; 0], "closed meanwhile: never shown");
+}
+
+/// A person who never answers: the questions the system holds are bounded, and an answer asks the next.
+#[test]
+fn the_questions_without_an_answer_are_bounded() {
+    let mut tried = Tried::new();
+    let mut one = Values::default();
+    one.notification.kept = 1;
+    tried.values.values.store(Arc::new(one));
+    let first = ask(&tried.notifications, None, KEPT);
+    let _ = ask(&tried.notifications, None, KEPT);
+    assert_eq!(tried.turn(), ["open", "ask 1"]);
+    assert!(tried.notifications.asked.close(first));
+    assert_eq!(tried.turn(), [""; 0], "the system still holds the first");
+    tried.notifications.say_allowed(first, true);
+    assert_eq!(tried.turn(), ["ask 2"]);
+}
+
+/// The turn that comes as the module stops, before each one is answered: none stays on the screen.
+#[test]
+fn a_stop_leaves_no_notification_behind() {
+    let mut tried = Tried::new();
+    let _ = tried.posted(None);
+    let _ = tried.posted(None);
+    tried.notifications.asked.begin_end();
+    assert_eq!(tried.turn(), ["withdraw 1", "withdraw 2"]);
+    assert!(tried.line.ended());
 }
 
 /// The module stops: what is on the screen goes, then the line is done.

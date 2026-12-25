@@ -40,7 +40,7 @@ mod set {
         /// The rest.
         #[reflect(length(0..=MESSAGE_MAX_BYTES))]
         pub body: String,
-        /// The request of the notification this one takes the place of.
+        /// The request of the notification this one takes the place of, once the system took this one.
         pub replaces: Option<u64>,
         /// The words of its button; absent, it has none.
         #[reflect(length(1..=TITLE_MAX_BYTES))]
@@ -358,8 +358,8 @@ mod set {
         ctx: &ObserveCtx<'_>,
     ) -> Result<NotificationStatus, CommandError> {
         ctx.with_module_state::<SystemUiState, _>(|state| {
-            let authorization = state.ui.notification_authorization();
             let refusal = state.ui.notification_blocked();
+            let authorization = state.ui.notifications.authorization();
             let (reason, hint) = reason_and_hint(refusal);
             NotificationStatus {
                 path: notification_path(refusal).to_owned(),

@@ -251,7 +251,8 @@ pub struct NotificationSettings {
               scope = user, sources = "user, session", writer = player)]
     pub sound: bool,
 
-    /// Whether a notification shows while the program is in front too.
+    /// Whether a notification shows on the screen while the program is in front too. Off, it goes in
+    /// silence to the centre of notifications of the system, where a person finds it.
     #[reflect(editor(
         title = "Notifications while the program is in front",
         category = "general"

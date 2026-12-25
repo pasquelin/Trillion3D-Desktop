@@ -89,9 +89,9 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 19. **Une notification est une demande gardée**, comme une alerte : un numéro, une attente, un événement à la fin. La même écriture sert les alertes, les boîtes de fichiers et les notifications (`src/asked.rs`).
 20. **Le centre de notifications vit dans `t3dd_metal_bridge`** (fonction F40), comme la feuille (précision 17), et non dans `t3dd_apple_bridge` (FA8), qui n'existe pas. Ses cinq lignes d'audit sont P216 à P220. Le dossier est plus bas.
 21. **Le paquet se lit avant tout appel.** Un identifiant ne suffit pas : l'éditeur nu porte déjà une liste de propriétés dans son programme. Le service exige l'identifiant et un dossier qui finit par `.app`. Le type `NotificationCenter` n'existe qu'après cette lecture.
-22. **La personne est demandée à la première notification**, jamais au démarrage. macOS demande une fois, puis répond d'après ce qu'elle a dit. `system_ui.notification.status` lit l'accord sans rien demander ; la valeur rendue est la dernière lue.
-23. **Une notification ignorée n'a pas de fin.** macOS ne dit pas qu'une personne l'a laissée passer. Le réglage `system_ui.notification.kept` borne donc l'attente : au-delà, la plus ancienne part.
-24. **Trois réglages de plus** : `.sound` (éteint), `.while_in_front` (allumé), `.kept` (16). 14.8 ne prévoit aucun réglage par genre : macOS montre les trois niveaux de la même façon, et la personne règle le reste dans les réglages du système.
+22. **La personne est demandée à la première notification**, jamais au démarrage. macOS demande une fois, puis répond d'après ce qu'elle a dit. `system_ui.notification.status` lit l'accord sans rien demander ; la valeur rendue est la dernière lue. La demande porte toujours sur les alertes et le son : macOS ne la refait pas quand une personne allume le son plus tard. Tant que la personne ne répond pas, le système garde chaque demande. Il en garde donc `.kept` au plus.
+23. **Une notification ignorée n'a pas de fin.** macOS ne dit pas qu'une personne l'a laissée passer. Le réglage `system_ui.notification.kept` borne donc l'attente : au-delà, la plus ancienne part. Une notification remplacée ne compte pas. Elle quitte l'écran quand macOS a pris la nouvelle, jamais avant.
+24. **Trois réglages de plus** : `.sound` (éteint), `.while_in_front` (allumé), `.kept` (16). `.while_in_front` éteint, la notification va en silence dans le centre du système : elle ne se perd pas. 14.8 ne prévoit aucun réglage par genre : macOS montre les trois niveaux de la même façon, et la personne règle le reste dans les réglages du système.
 25. **Le petit paquet est fait par une commande de l'outillage**, `dev.notification_bundle.create`, et retiré par `dev.notification_bundle.clear`. Il vit dans le dossier de compilation. L'éditeur écrit lui-même son paquet (`--app-bundle`) : la fiche du paquet garde une seule écriture. L'outil le signe sans identité, contrôle la signature, et ne refait rien si l'éditeur n'a pas changé. Le choix 1 demande en plus que l'éditeur le fasse seul à la première notification : cette part reste due (« Attend »).
 26. **Mesuré sur la machine macOS de GitHub, le 2026-12-24** (passage 51661964863, branche de mesure supprimée), avec un petit programme d'essai, non l'éditeur :
 
@@ -160,4 +160,10 @@ La crate est déjà dans la liste des crates-frontière. L'agent qui conduit y a
 - **Contrôles sur GitHub** : 51602292248 (macOS et Linux) ; 51584922165 (macOS, Linux et Windows) ; 51580516317 (essais en vraie fenêtre sous macOS, et six fautes vues rouges).
 - **Notifications sous macOS, contrôles sur GitHub** : 51680496132 (macOS et Linux) ; 51680500173 (macOS, Linux et Windows) ; 51661964863 et 51664822061 (mesures de la précision 26, outil du paquet lancé sur l'éditeur, dix-sept fautes posées).
 - **Fautes** : quinze ont été vues rouges du premier coup ou après la correction de l'outil. Deux sont d'abord restées vertes : une notification remise avant l'accord, et la marche à suivre oubliée. Les deux essais ont été renforcés, puis vus rouges.
-- **Notifications, relecture complète et conformité** : pas encore faites.
+- **Notifications, relecture complète** : faite par des agents neufs. Ses défauts sont corrigés :
+  - une notification remplacée partait avant la nouvelle, et en poussait une autre dehors ;
+  - une notification pouvait rester à l'écran après l'arrêt du module ;
+  - une notification arrivée devant, `.while_in_front` éteint, se perdait sans un mot ;
+  - les demandes d'accord sans réponse n'avaient pas de borne ;
+  - un titre fait de signes invisibles passait, pour une notification comme pour une alerte ;
+  - l'état lu après un refus ne se relisait pas.

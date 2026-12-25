@@ -68,6 +68,7 @@ pub mod commands {
 
     /// Put the editor in a bundle signed on this machine, for the notifications of macOS.
     ///
+    /// Close the editor opened from the bundle first, or macOS brings the old one back in front.
     /// Builds the editor, has it write its bundle in the folder `notification-bundle` of the target
     /// directory, signs it without an identity and checks the signature. Never opens it, installs
     /// nothing. Answers `unchanged` when the editor did not change: a bundle signed again may have to be

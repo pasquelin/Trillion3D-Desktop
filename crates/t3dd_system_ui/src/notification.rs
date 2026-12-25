@@ -6,6 +6,8 @@
 //! draws one. The reasons are read in the order a person can act on them, and nothing of the system is
 //! called once one holds. The main thread hands the others to the system (`shell::notification`).
 
+#[cfg(any(target_os = "macos", test))]
+use core::sync::atomic::AtomicU32;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
@@ -26,7 +28,7 @@ pub struct NotificationRequest {
     pub title: String,
     /// The rest; may be empty.
     pub body: String,
-    /// The notification this one takes the place of, which goes away as it comes.
+    /// The notification this one takes the place of, which goes away once the system took this one.
     pub replaces: Option<u64>,
     /// The words of its button; none without one. A press on the body is told too.
     pub action: Option<String>,
@@ -208,6 +210,9 @@ pub(crate) struct NotificationShared {
     authorization: AtomicU8,
     /// What the person said is to be read again.
     read: AtomicBool,
+    /// The questions the system did not answer yet: a person may never answer one.
+    #[cfg(any(target_os = "macos", test))]
+    asking: AtomicU32,
     refused: RefusalTell,
     /// Asks another turn of the main thread.
     wake: Box<dyn Fn() + Send + Sync>,
@@ -233,6 +238,8 @@ impl NotificationShared {
             asked: Arc::new(AskedShared::new(ended)),
             authorization: AtomicU8::new(0),
             read: AtomicBool::new(false),
+            #[cfg(any(target_os = "macos", test))]
+            asking: AtomicU32::new(0),
             refused,
             wake,
         }
@@ -256,20 +263,37 @@ impl NotificationShared {
     /// Keeps `notification`, in the room of the one it replaces; else the oldest that waits goes when
     /// `kept` of them do, for a person may never answer one, and the system does not say it. One more is
     /// never refused.
-    fn ask(&self, notification: NotificationRequest, values: &Values) -> Result<u64, EngineError> {
+    ///
+    /// The one it replaces stays until the system takes this one ([`Self::say_shown`]); one not shown yet
+    /// goes at once, and what it was to replace is replaced by this one.
+    fn ask(
+        &self,
+        mut notification: NotificationRequest,
+        values: &Values,
+    ) -> Result<u64, EngineError> {
         let kept = values.notification.kept.max(1);
         let rooms = OsDialogSettings {
             queue: u32::MAX,
             ..values.os_dialog.clone()
         };
-        if let Some(replaced) = notification.replaces {
-            self.asked.close(replaced);
+        let replaced = notification.replaces.and_then(|of| self.asked.view(of));
+        if let Some(replaced) = replaced.filter(|of| of.state != NotificationState::Shown) {
+            self.asked.close(replaced.request);
+            notification.replaces = replaced.asked.replaces;
         }
-        while self.asked.waiting() >= kept {
-            let Some(oldest) = self.asked.pending().first().map(|kept| kept.request) else {
-                break;
-            };
-            self.asked.answer(oldest, None, AnswerOrigin::System);
+        let pending = self.asked.pending();
+        let replaced = |request| {
+            notification.replaces == Some(request)
+                || pending
+                    .iter()
+                    .any(|one| one.asked.replaces == Some(request))
+        };
+        let standing = pending.iter().filter(|one| !replaced(one.request));
+        let count = t3dd_base::saturated_u32(standing.clone().count());
+        let over = count.saturating_add(1).saturating_sub(kept);
+        for (_, oldest) in (0..over).zip(standing) {
+            self.asked
+                .answer(oldest.request, None, AnswerOrigin::System);
         }
         let request = self
             .asked
@@ -292,19 +316,42 @@ impl NotificationShared {
         self.authorization.store(said as u8, Ordering::Release);
     }
 
+    /// Whether one more question may be asked: at most `kept` wait for the system, which holds each of
+    /// them until the person answers. The others are asked as an answer comes.
+    pub(crate) fn may_ask(&self, kept: u32) -> bool {
+        let free = self.asking.load(Ordering::Acquire) < kept.max(1);
+        if free {
+            self.asking.fetch_add(1, Ordering::AcqRel);
+        }
+        free
+    }
+
+    /// The system took `request`: the one it replaces goes away.
+    pub(crate) fn say_shown(&self, request: u64) {
+        if self.asked.say(request, NotificationState::Shown)
+            && let Some(replaced) = self
+                .asked
+                .view(request)
+                .and_then(|kept| kept.asked.replaces)
+        {
+            self.asked.close(replaced);
+        }
+    }
+
     /// The person allows `request`, or not: the main thread hands it to the system, or it is refused.
     pub(crate) fn say_allowed(&self, request: u64, allowed: bool) {
+        self.asking.fetch_sub(1, Ordering::AcqRel);
         if allowed {
             self.say_authorization(NotificationAuthorization::Granted);
-            if self.asked.say(request, NotificationState::Allowed) {
-                self.asked.note_changed();
-                (self.wake)();
-            }
+            self.asked.say(request, NotificationState::Allowed);
         } else {
             self.refuse(request, NotificationRefusal::Denied);
             // The system says a refusal of the person and its own alike: only the reading tells them apart.
-            self.ask_read();
+            self.read.store(true, Ordering::Release);
         }
+        // Even when `request` ended meanwhile: another may wait for its question.
+        self.asked.note_changed();
+        (self.wake)();
     }
 
     /// The system does not show `request`.
@@ -406,11 +453,11 @@ impl SystemUi {
     }
 
     /// Why the next notification would be refused, as far as it is known: [`Self::notification_refusal`],
-    /// then what the person said, as last read.
+    /// then what the person said, as last read; it is read again, for they may have changed it since.
     pub(crate) fn notification_blocked(&self) -> Option<NotificationRefusal> {
         let denied = NotificationAuthorization::Denied;
         self.notification_refusal().or_else(|| {
-            (self.notifications.authorization() == denied).then_some(NotificationRefusal::Denied)
+            (self.notification_authorization() == denied).then_some(NotificationRefusal::Denied)
         })
     }
 
@@ -513,11 +560,32 @@ pub(crate) mod tests {
         let (shared, ends) = shared();
         let first = ask(&shared, None, 2);
         let second = ask(&shared, None, 2);
+        assert!(shared.asked.say(second, NotificationState::Shown));
         let third = ask(&shared, Some(second), 2);
-        let waiting: Vec<u64> = shared.asked.pending().iter().map(|k| k.request).collect();
-        assert_eq!(waiting, [first, third]);
+        let waiting = || -> Vec<u64> { shared.asked.pending().iter().map(|k| k.request).collect() };
+        assert_eq!(waiting(), [first, second, third]);
+        shared.say_shown(third);
+        assert_eq!(waiting(), [first, third]);
         let gone = (second, NotificationEnd::Dismissed, AnswerOrigin::Command);
         assert_eq!(*ends.locked(), [gone]);
+    }
+
+    /// The one on the screen goes only for one that comes: replaced by one never shown, then by another,
+    /// it stays until the system takes the last; the system takes none, it stays.
+    #[test]
+    fn a_notification_replaced_stays_until_the_other_comes() {
+        let (shared, _) = shared();
+        let first = ask(&shared, None, 4);
+        shared.say_shown(first);
+        let second = ask(&shared, Some(first), 4);
+        let third = ask(&shared, Some(second), 4);
+        assert!(shared.asked.waits(first) && !shared.asked.waits(second));
+        shared.refuse(third, NotificationRefusal::Failed);
+        assert!(shared.asked.waits(first), "nothing took its place");
+        let fourth = ask(&shared, Some(first), 4);
+        let fifth = ask(&shared, Some(fourth), 4);
+        shared.say_shown(fifth);
+        assert!(!shared.asked.waits(first) && shared.asked.waits(fifth));
     }
 
     /// Words a person cannot see are no words: the system would show an empty notification.

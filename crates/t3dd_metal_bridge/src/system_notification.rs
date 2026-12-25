@@ -59,9 +59,9 @@ pub enum NotificationPermission {
 /// How a notification shows while the program is in front.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct NotificationInFront {
-    /// Whether it shows at all.
-    pub shown: bool,
-    /// Whether it plays its sound.
+    /// Whether it shows on the screen; else it goes in silence to the list of the centre.
+    pub banner: bool,
+    /// Whether it plays its sound as it shows.
     pub sound: bool,
 }
 
@@ -159,12 +159,12 @@ impl NotificationDelegate {
     }
 }
 
-/// How the system shows a notification that comes while the program is in front.
+/// How the system shows a notification that comes while the program is in front: always in the list of
+/// the centre, for one shown nowhere would be lost without a word.
 fn presentation(rule: NotificationInFront) -> UNNotificationPresentationOptions {
-    let mut options = UNNotificationPresentationOptions::empty();
-    if rule.shown {
+    let mut options = UNNotificationPresentationOptions::List;
+    if rule.banner {
         options |= UNNotificationPresentationOptions::Banner;
-        options |= UNNotificationPresentationOptions::List;
         if rule.sound {
             options |= UNNotificationPresentationOptions::Sound;
         }
@@ -390,8 +390,8 @@ mod tests {
     #[test]
     fn a_notification_in_front_follows_its_rule() {
         type Options = UNNotificationPresentationOptions;
-        let rule = |shown, sound| presentation(NotificationInFront { shown, sound });
-        assert_eq!(rule(false, true), Options::empty());
+        let rule = |banner, sound| presentation(NotificationInFront { banner, sound });
+        assert_eq!(rule(false, true), Options::List);
         assert_eq!(rule(true, false), Options::Banner | Options::List);
         assert_eq!(
             rule(true, true),
@@ -418,7 +418,7 @@ mod tests {
                 }
             }),
             in_front: Box::new(|| NotificationInFront {
-                shown: true,
+                banner: true,
                 sound: false,
             }),
         });

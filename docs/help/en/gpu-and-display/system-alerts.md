@@ -101,7 +101,7 @@ t3dd call system_ui.notification.status --args '{}'
 | `body` | the rest |
 | `level` | `info` (the default), `warning`, `error`; macOS shows the three alike |
 | `action` | the words of its button; absent, it has none. A press on the body is told too |
-| `replaces` | the request of the notification this one takes the place of |
+| `replaces` | the request of the notification this one takes the place of; it leaves the screen once the system took this one |
 
 The system shows a notification, or refuses it. The engine never draws one in its place: say the words
 in your line of state.
@@ -138,7 +138,8 @@ cargo xtask call dev.notification_bundle.create --args '{"release": true}'
 Run the line its result gives in `open`: macOS refuses, without asking the person, the notifications of a
 program started by its path inside the bundle. The bundle is in the target directory; nothing is installed.
 `dev.notification_bundle.clear` removes it. The editor made again is a new program for macOS, which may
-ask you again.
+ask you again. Close the editor opened from the bundle before you make it again: else macOS brings the old
+one back in front.
 
 ## Commands and events
 
@@ -179,7 +180,7 @@ ask you again.
 | `system_ui.os_dialog.look_every_ms` | 10 to 1000 | 50 | how often an alert that cannot show yet is tried again; also the longest step of `system_ui.alert.wait`, which gives its thread back between two |
 | `system_ui.notification.enabled` | true, false | true | whether the system may be asked to show a notification |
 | `system_ui.notification.sound` | true, false | false | whether a notification plays the sound of the system |
-| `system_ui.notification.while_in_front` | true, false | true | whether one shows while the program is in front too |
+| `system_ui.notification.while_in_front` | true, false | true | whether one shows on the screen while the program is in front too; off, it goes in silence to the centre of notifications |
 | `system_ui.notification.kept` | 1 to 256 | 16 | the most notifications that wait for a person; past it, the oldest goes |
 
 ## Cost

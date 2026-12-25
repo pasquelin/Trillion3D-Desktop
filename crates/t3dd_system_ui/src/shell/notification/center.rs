@@ -13,7 +13,7 @@ use super::NotificationBridge;
 use crate::asked::AnswerOrigin;
 use crate::notification::{
     NotificationAuthorization, NotificationEnd, NotificationRefusal, NotificationRequest,
-    NotificationShared, NotificationState,
+    NotificationShared,
 };
 use crate::settings::NotificationSettings;
 use crate::state::Shared;
@@ -89,7 +89,7 @@ impl NotificationBridge for SystemCenter {
             Box::new(move || {
                 let values = shared.values.load();
                 NotificationInFront {
-                    shown: values.notification.while_in_front,
+                    banner: values.notification.while_in_front,
                     sound: values.notification.sound,
                 }
             }),
@@ -138,7 +138,7 @@ impl NotificationBridge for SystemCenter {
                 &words,
                 Box::new(move |taken| {
                     if taken {
-                        notifications.asked.say(request, NotificationState::Shown);
+                        notifications.say_shown(request);
                     } else {
                         notifications.refuse(request, NotificationRefusal::Failed);
                     }

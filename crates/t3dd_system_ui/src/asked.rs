@@ -311,6 +311,14 @@ impl<R: Asked> AskedShared<R> {
     }
 }
 
+#[cfg(test)]
+impl<R: Asked> AskedShared<R> {
+    /// The first half of [`Self::end`]: the module stops, no box is answered yet.
+    pub(crate) fn begin_end(&self) {
+        self.ended.store(true, Ordering::Release);
+    }
+}
+
 /// What the main thread reads and writes.
 #[cfg(any(target_os = "macos", test))]
 impl<R: Asked> AskedShared<R> {

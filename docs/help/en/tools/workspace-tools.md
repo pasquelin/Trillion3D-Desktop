@@ -2095,6 +2095,8 @@ program. This command builds the editor, has it write its bundle (`--app-bundle`
 `notification-bundle` of the target directory, signs it on this machine without an identity, and checks
 the signature. It never opens the bundle and installs nothing. The result gives the `bundle` and the line
 that opens it, `open`. The command answers `unchanged` when the editor did not change.
+Close the editor opened from the bundle before you make it again: else macOS brings the old one back in
+front.
 
 `clear` removes that folder. What you allowed stays in the settings of the system, page Notifications. On
 another system both commands are refused.
