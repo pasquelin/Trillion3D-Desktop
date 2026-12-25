@@ -68,6 +68,11 @@ t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }
 # Where the content of the title bar of the system was, once the full screen is given back.
 t3dd_window_buttons_plan = { path = "../t3dd_window_buttons_plan" }
 
+# The menu of the right click of the system, made by `muda`, opened and closed by the boundary crate.
+[target.'cfg(windows)'.dependencies]
+muda = { workspace = true }
+t3dd_win32_bridge = { path = "../t3dd_win32_bridge" }
+
 [dev-dependencies]
 # The counter of the allocations of one thread, for the test of a move of the pointer.
 allocation-counter = { workspace = true }

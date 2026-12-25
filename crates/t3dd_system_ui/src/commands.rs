@@ -63,7 +63,8 @@ mod set {
     #[reflect(name = "system_ui.status_result", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct Status {
-        /// Whether this system is served: a window may be created with `header: own`.
+        /// Whether this system is served whole: a window may be created with `header: own`. Where it
+        /// is not, a menu, an alert or a surface may be all the same: read its own field.
         pub available: bool,
         /// Why it is not; absent when it is.
         #[reflect(trusted)]
@@ -152,7 +153,7 @@ mod set {
                 reason: (!available).then(|| UNAVAILABLE.as_str().to_owned()),
                 app_menu: path.to_owned(),
                 app_menu_shown: state.ui.app_menu_shown(),
-                context_menu: path.to_owned(),
+                context_menu: path_name(state.ui.context_menu_available()).to_owned(),
                 context_menu_held_ms: state.ui.menus.held_ms(),
                 menu_choices_lost: state.ui.menus.choices_lost(),
                 alert: path.to_owned(),

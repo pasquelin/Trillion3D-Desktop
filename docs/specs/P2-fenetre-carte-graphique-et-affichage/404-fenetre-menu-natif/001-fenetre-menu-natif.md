@@ -35,13 +35,14 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 
 | Où | Fichiers |
 |----|----------|
-| `crates/t3dd_system_ui/`, au lot seul | `src/menu.rs`, `src/menu_commands.rs`, `src/shell/menu/`, `tests/system_menus.rs`, `tests/context_menu.rs` |
-| `crates/t3dd_system_ui/`, partagés avec les specs 403, 405, 406 et 407 | `Cargo.toml`, `src/lib.rs`, `src/module.rs`, `src/module_tests.rs`, `src/state.rs`, `src/settings.rs`, `src/commands.rs`, `src/test_support.rs`, `src/shell/mod.rs` ; pour l'attente commune : `src/asked.rs`, `src/alert_commands.rs`, `src/file_dialog_commands.rs`, `src/shell/sheet.rs` ; pour fermer les surfaces : `src/popup.rs`, `src/popup_commands.rs`, `src/alert.rs`, `src/file_dialog.rs`, `src/shell/popup/tests.rs` |
+| `crates/t3dd_system_ui/`, au lot seul | `src/menu.rs`, `src/menu_commands.rs`, `src/shell/menu/` (part Windows : `made.rs`, le code commun à macOS et à Windows ; `win32.rs` ; `door.rs`), `tests/system_menus.rs`, `tests/context_menu.rs` |
+| `crates/t3dd_system_ui/`, partagés avec les specs 403, 405, 406 et 407 | `Cargo.toml`, `src/lib.rs`, `src/module.rs`, `src/module_tests.rs`, `src/state.rs`, `src/settings.rs`, `src/commands.rs`, `src/test_support.rs`, `src/shell/mod.rs`, `src/shell/line.rs` ; pour l'attente commune : `src/asked.rs`, `src/alert_commands.rs`, `src/file_dialog_commands.rs`, `src/shell/sheet.rs` ; pour fermer les surfaces : `src/popup.rs`, `src/popup_commands.rs`, `src/alert.rs`, `src/file_dialog.rs`, `src/shell/popup/tests.rs` |
 | `crates/t3dd_metal_bridge/` | `src/system_menu.rs`, sa ligne dans `src/lib.rs`, les options de `Cargo.toml` |
+| `crates/t3dd_win32_bridge/` (part Windows) | crate de frontière neuve : `Cargo.toml`, `src/lib.rs`, `src/system_menu.rs` |
 | `examples/p2-fenetre/` | `tests/menu_keeps_presenting.rs`, `Cargo.toml` (dépendances d'essai) |
 | Éditeur, la section des réglages seulement | `src/engine_settings.rs`, `tests/fixtures/declared-names.txt`, `tests/fixtures/engine-sets.txt` |
 | Aide | `docs/help/en/README.md`, `gpu-and-display/system-menus.md`, `gpu-and-display/system-popups.md`, `gpu-and-display/window-header.md`, `editor/editor.md` |
-| Outils | `tools/crates.tsv` et la carte des crates (`docs/regles/16-decoupage-en-crates.md`), `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/lot.yml` (précision 23) |
+| Outils | `tools/crates.tsv` et la carte des crates (`docs/regles/16-decoupage-en-crates.md`), `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/lot.yml` (précisions 23 et 37) |
 | Specs | celle-ci ; l'audit de la carte graphique (spec 010, ligne F37) ; les surfaces (spec 407, précision 14) ; l'outillage de P1 (spec 008, contrôle d'une branche Windows) |
 
 **Dépend de** : `fenetre-en-tete` (spec 403), fusionné : le module, sa ligne sur le fil principal.
@@ -53,8 +54,9 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 1. Un menu du clic droit du système s'ouvre sous macOS (14.12). La barre de menus du système vient de la même table.
 2. Chaque essai nommé est vert, et sa faute a été vue rouge.
 3. Au repos, le service n'alloue rien et ne demande aucun réveil.
-4. Aucun `unsafe` neuf.
-5. Sous Windows et Linux, tout compile. Le service répond « non disponible » par son nom.
+4. Aucun `unsafe` neuf sous macOS. Sous Windows, deux appels, dossier fait (« Frontière non Rust de la part Windows »).
+5. Sous Windows et Linux, tout compile. Ce qui n'y est pas servi répond « non disponible » par son nom.
+   Sous Windows, un vrai menu du clic droit s'ouvre, se ferme et rend un choix, sur une machine de GitHub.
 6. Une passe en fenêtre vraie ouvre un menu, le ferme et lit un choix, avec l'accord du mainteneur.
 
 ## Précisions écrites par ce lot
@@ -100,6 +102,7 @@ Cette part sert `system_ui.context_menu.*` sous Windows. Elle ne sert ni la barr
 34. **Limites, dues à `muda`** : seul le bouton gauche choisit une ligne. Le menu s'ouvre toujours à droite du point, même si la personne a choisi l'autre côté dans Windows.
 35. **La crate de frontière est `t3dd_win32_bridge`**, le nom prévu par la présentation (spec 011, 14.10, marque FW11). Elle naît ici, avec un seul fichier. `win32-pont-L1` y ajoutera les siens.
 36. **La ligne du plan reste ouverte.** Restent dus : sous Windows, le menu de l'application derrière l'icône à gauche de l'en-tête (il attend la forme de l'en-tête, spec 403) et `system_ui.app_menu.layout` ; sous Linux, les menus que nous dessinons ; sous les deux, les alertes et les notifications (leurs specs).
+37. **Le contrôle d'un lot ouvre de vrais menus sous Windows.** Une étape de `lot.yml` lance les deux essais en vraie fenêtre, seulement quand le lot touche les fenêtres. Dans le premier, Windows reçoit deux touches, comme d'une personne : la ligne choisie revient avec l'origine « personne ».
 
 ### Frontière non Rust de la part Windows (règle 07, DEC-083)
 

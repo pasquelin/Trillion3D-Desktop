@@ -7,8 +7,8 @@ follow the keyboard, and a screen reader reads them.
 | System | State |
 |--------|-------|
 | macOS | served |
-| Windows | not available yet: the interface shows its own menus. `system_ui.status` says `app_menu: absent` and `context_menu: absent` |
-| Linux and the others | the same answers. Linux has no menu of the right click of its own: the interface of the engine will draw it |
+| Windows | the menu of the right click is served: `system_ui.status` says `context_menu: system`. The bar is not available yet (`app_menu: absent`): the interface shows its own |
+| Linux and the others | not available yet: the interface shows its own menus. `system_ui.status` says `app_menu: absent` and `context_menu: absent`. Linux has no menu of the right click of its own: the interface of the engine will draw it |
 
 A new project does not take the module: add it with `t3dd project.module.add`
 ([Modules](../engine-core/modules.md)). It requires `window`. The editor does not use these menus yet:
@@ -26,7 +26,7 @@ A table lists a menu before the rows that hang from it, and the rows in the orde
 | `words` | what it says, already in the language of the person |
 | `on` | whether a `tick` is ticked |
 | `greyed` | shown, never chosen, with what hangs from it |
-| `keys` | its shortcut: `Shift+Meta+KeyS` names the place of the key (on macOS, its letter), `Meta+s` the sign it types |
+| `keys` | its shortcut: `Shift+Meta+KeyS` names the place of the key (on macOS, its letter), `Meta+s` the sign it types. Under Windows, give `Ctrl+KeyS`: `Meta` has no sign in its menus |
 
 From Rust, an action also takes a picture (`MenuPicture`): a square of pixels, four bytes each. A picture that is
 not full is refused. A command cannot give one: `system_ui.app_menu.get` does not say it.
@@ -134,6 +134,9 @@ none: `ui.context_menu(request)` says `Dismissed`.
   `system_ui.context_menu.destroy` then says it `dismissed`, though a row was chosen.
   In the bar, the system changes the tick of the row chosen, and nothing puts back the one of your
   table. `system_ui.menu.simulate` works all the same.
+- Under Windows a shortcut is only shown in the menu of the right click: it chooses nothing by itself. A
+  heading is a greyed row. The left button of the mouse chooses a row, the right one does not. The menu
+  always opens to the right of its point, even if the person set the other side in Windows.
 - On macOS `Meta+KeyA` is the shortcut of the letter `a`, wherever the keyboard has it: the system knows
   no place of a key.
 - `app_menu_shown` does not see a bar that another owner puts over yours. Give a table again to show it.
@@ -151,7 +154,9 @@ two pointers and, while a menu of yours lives, looks at the queue of the clicks,
 
 Two tests open a menu over a real window and close it. The second one runs a game that presents its
 images, on the graphics card where it meets the floor of the engine, and measures that they go on while the menu is open. They never run in the
-daily check. Leave the mouse and the keyboard alone meanwhile. On a Mac with a screen:
+daily check; the check of a lot runs them under Windows when the lot touches the windows. Leave the mouse
+and the keyboard alone meanwhile: under Windows the first one presses two keys itself. On a Mac or a
+Windows machine with a screen:
 
 ```
 T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test context_menu
@@ -160,5 +165,7 @@ T3DD_WINDOW_LOOP_TESTS=1 cargo test -p p2-fenetre --test menu_keeps_presenting
 
 ## For the developers of the engine
 
-`crates/t3dd_system_ui/src/menu.rs` (the table and its checks), `src/shell/menu/` (the main thread and
-AppKit), `crates/t3dd_metal_bridge/src/system_menu.rs` (the menu at a point of a window).
+`crates/t3dd_system_ui/src/menu.rs` (the table and its checks), `src/shell/menu/` (the main thread, the
+menus made of the table, AppKit and Windows). The menu at a point of a window:
+`crates/t3dd_metal_bridge/src/system_menu.rs` (macOS), `crates/t3dd_win32_bridge/src/system_menu.rs`
+(Windows).

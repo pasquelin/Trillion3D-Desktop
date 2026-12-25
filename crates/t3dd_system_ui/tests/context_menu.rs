@@ -2,8 +2,9 @@
 //! on the main thread
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif/001-fenetre-menu-natif.md`).
 //!
-//! **Run only when asked**: it opens a window, and two menus it closes itself. Leave the mouse and the
-//! keyboard alone meanwhile. To run it, on a machine with a screen:
+//! **Run only when asked**: it opens two windows, and menus it closes itself; under Windows it presses
+//! two keys in the last one. Leave the mouse and the keyboard alone meanwhile. To run it, under macOS or
+//! Windows, on a machine with a screen:
 //!
 //! ```text
 //! T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test context_menu
@@ -14,15 +15,15 @@
 #[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
 mod one_test_on_main;
 
-#[cfg(all(debug_assertions, target_os = "macos"))]
+#[cfg(all(debug_assertions, any(target_os = "macos", windows)))]
 #[path = "common/hosted.rs"]
 mod hosted;
 
 /// The name of the one test of the binary.
 const NAME: &str = "context_menu_keeps_presenting";
 
-#[cfg(all(debug_assertions, target_os = "macos"))]
-mod apple {
+#[cfg(all(debug_assertions, any(target_os = "macos", windows)))]
+mod real_window {
     use std::time::{Duration, Instant};
 
     use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
@@ -32,12 +33,9 @@ mod apple {
     use t3dd_platform::test_support::{WINDOW_LOOP_NOT_ASKED, window_loop_tests_asked};
     use t3dd_platform::winit_backend::WinitBackend;
     use t3dd_platform::{WindowClient, WindowHeader, WindowId};
-    use t3dd_system_ui::{
-        ContextMenuState, MenuChoice, MenuFrom, MenuOrigin, MenuRow, MenuRowKind, SystemUi,
-        system_ui,
-    };
+    use t3dd_system_ui::{ContextMenuState, MenuChoice, MenuFrom, MenuOrigin, SystemUi, system_ui};
 
-    use crate::hosted::{Hosted, args, client, run_loop};
+    use crate::hosted::{Hosted, args, ask_window, client, run_loop};
 
     static SYSTEM_UI: PresentModule = PresentModule::new(
         t3dd_system_ui::MODULE_NAME,
@@ -61,16 +59,6 @@ mod apple {
         until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || done())
             .then_some(())
             .ok_or_else(|| what.to_owned())
-    }
-
-    /// A bar of one menu.
-    fn bar() -> Vec<MenuRow> {
-        vec![MenuRow {
-            id: 9,
-            kind: MenuRowKind::Menu,
-            words: "App".into(),
-            ..MenuRow::default()
-        }]
     }
 
     /// Opens the menu by its command, `request` the number it is to have.
@@ -117,12 +105,12 @@ mod apple {
         eprintln!("the longest time between two images, the menu shut: {shut:?}");
 
         open(hosted, ui, window, 1)?;
-        // The menu holds the main thread: a bar asked now waits, the images do not.
-        ui.set_app_menu(Some(bar()))
-            .map_err(|error| format!("{error:?}"))?;
+        // The menu holds the main thread: a window asked now waits, the images do not.
+        let second = ask_window(client, WindowHeader::System);
+        let made = || client.window(second).is_ok_and(|view| view.created);
         let gap = longest_gap(client, window);
         eprintln!("the longest time between two images, the menu open: {gap:?}");
-        if ui.context_menu(1) != Some(ContextMenuState::Open) || ui.app_menu_shown() {
+        if ui.context_menu(1) != Some(ContextMenuState::Open) || made() {
             return Err(
                 "the menu did not hold the main thread for the time of the test".to_owned(),
             );
@@ -138,9 +126,8 @@ mod apple {
         if !waited.contains("\"state\":\"dismissed\"") {
             return Err(format!("{closed} then {waited}"));
         }
-        until("the bar shows once the menu is closed", || {
-            ui.app_menu_shown()
-        })?;
+        until("the second window opens once the menu is closed", made)?;
+        close(client, second)?;
         eprintln!("{}", hosted.call("system_ui.status", "{}"));
 
         open(hosted, ui, window, 2)?;
@@ -154,16 +141,49 @@ mod apple {
         if came != Some(wanted) {
             return Err(format!("{came:?} instead of {wanted:?}"));
         }
-        // Another table shows only once the main thread turns again.
-        ui.set_app_menu(Some(bar()))
-            .map_err(|error| format!("{error:?}"))?;
-        until("the menu closed lets the main thread go", || {
-            ui.app_menu_shown()
-        })?;
+        #[cfg(windows)]
+        a_person_chooses(hosted, ui, window)?;
+        // The main thread closes the window only once the menu closed let it go.
+        close(client, window)
+    }
+
+    fn close(client: &WindowClient, window: WindowId) -> Result<(), String> {
         client
             .request_destroy(window)
             .map_err(|error| format!("{error:?}"))?;
         until("the window closes", || client.window(window).is_err())
+    }
+
+    /// The keys of a person choose the first row, by the system alone: what `muda` names comes back as
+    /// the choice of a person.
+    #[cfg(windows)]
+    fn a_person_chooses(
+        hosted: &mut Hosted,
+        ui: &SystemUi,
+        window: WindowId,
+    ) -> Result<(), String> {
+        open(hosted, ui, window, 3)?;
+        let keys = "(New-Object -ComObject WScript.Shell).SendKeys('{DOWN}{ENTER}')";
+        let pressed = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", keys])
+            .status()
+            .map_err(|error| format!("the keys: {error}"))?;
+        if !pressed.success() {
+            return Err(format!("the keys: {pressed}"));
+        }
+        until("the keys choose the first row", || {
+            ui.context_menu(3) == Some(ContextMenuState::Chosen(1))
+        })?;
+        let wanted = MenuChoice {
+            from: MenuFrom::Context(3),
+            row: 1,
+            origin: MenuOrigin::Person,
+        };
+        let came = ui.next_menu_choice();
+        if came != Some(wanted) {
+            return Err(format!("{came:?} instead of {wanted:?}"));
+        }
+        Ok(())
     }
 
     pub(crate) fn run() -> Ran {
@@ -184,4 +204,8 @@ mod apple {
     }
 }
 
-one_test_on_main!(NAME, all(debug_assertions, target_os = "macos"), apple::run);
+one_test_on_main!(
+    NAME,
+    all(debug_assertions, any(target_os = "macos", windows)),
+    real_window::run
+);

@@ -56,10 +56,13 @@ t3dd_platform = { path = "../../crates/t3dd_platform", features = ["conformance"
 # the main thread.
 libtest-mimic = { workspace = true }
 
-# The menu of the system the test of a window opens over the images, and the card they go to.
+# The card the images of the test of a window go to.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 t3dd_gpu = { path = "../../crates/t3dd_gpu", features = ["conformance"] }
 t3dd_gpu_metal = { path = "../../crates/t3dd_gpu_metal" }
+
+# The menu of the system that test opens over the images.
+[target.'cfg(any(target_os = "macos", windows))'.dev-dependencies]
 t3dd_math = { path = "../../crates/t3dd_math" }
 t3dd_system_ui = { path = "../../crates/t3dd_system_ui" }
 

@@ -47,7 +47,7 @@ mod set {
         /// Whether it shows greyed, never chosen.
         pub greyed: bool,
         /// Its shortcut, as `Shift+Meta+KeyS` (the place of the key; on macOS, its letter) or
-        /// `Meta+s` (the sign typed).
+        /// `Meta+s` (the sign typed). Windows shows `Ctrl`, `Shift` and `Alt`, never `Meta`.
         #[reflect(length(1..=KEYS_MAX_BYTES))]
         pub keys: Option<String>,
     }
@@ -281,7 +281,7 @@ mod set {
     ) -> HandlerResult {
         let (window, rows) = (window_of(&args.window)?, rows_of(&args.rows)?);
         *result = ctx.with_module_state::<SystemUiState, _>(|state| {
-            if !state.ui.available() {
+            if !state.ui.context_menu_available() {
                 return Ok(ContextMenuCreateResult {
                     request: None,
                     path: path_name(false).to_owned(),
@@ -309,7 +309,7 @@ mod set {
     ) -> Result<Plan, CommandError> {
         let (window, rows) = (window_of(&args.window)?, rows_of(&args.rows)?);
         let opens = ctx.with_module_state::<SystemUiState, _>(|state| {
-            if !state.ui.available() {
+            if !state.ui.context_menu_available() {
                 return Ok(false);
             }
             state

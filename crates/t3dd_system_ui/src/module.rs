@@ -18,7 +18,8 @@ use t3dd_settings::{FieldBits, SettingSetDecl, SettingSetValue, fact_names};
 
 use crate::alert::AlertShared;
 use crate::file_dialog::FileDialogShared;
-use crate::menu::{MenuFrom, MenuShared, MenuTold};
+use crate::menu::{MenuCloser, MenuFrom, MenuShared, MenuTold};
+
 use crate::notification::NotificationShared;
 use crate::popup::{PopupShared, PopupTold};
 use crate::settings::{
@@ -224,13 +225,16 @@ impl MenuEvents {
     }
 }
 
-/// Closes the menu of a request open on the screen.
-fn close_menu(request: u64) {
-    #[cfg(target_os = "macos")]
-    crate::shell::menu::appkit::close(request);
-    // No menu of the system opens elsewhere yet.
-    #[cfg(not(target_os = "macos"))]
-    let _ = request;
+/// What closes the menu of a request open on the screen, asked from any thread.
+#[cfg(target_os = "macos")]
+fn menu_closer() -> MenuCloser {
+    Box::new(crate::shell::menu::appkit::close)
+}
+
+/// No menu of the system opens there yet.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn menu_closer() -> MenuCloser {
+    Box::new(|_| {})
 }
 
 /// The refusal of the installation, the code of `error` kept.
@@ -255,11 +259,20 @@ impl PreparedModule for Prepared {
                 ),
             ));
         };
+        #[cfg(not(windows))]
+        let close_menu = menu_closer();
+        #[cfg(windows)]
+        let door = Arc::new(crate::shell::menu::door::MenuDoor::default());
+        #[cfg(windows)]
+        let close_menu: MenuCloser = {
+            let door = Arc::clone(&door);
+            Box::new(move |request| door.close(request))
+        };
         let menu_events = self.menu_events;
         let menus = Arc::new(MenuShared::new(
             self.values.menu.choices_max,
             Box::new(move |told| menu_events.tell(told)),
-            Box::new(close_menu),
+            close_menu,
         ));
         let shared = Arc::new(Shared::new(client.slots(), self.values));
         let (answered, loop_client) = (self.alert_answered, client.clone());
@@ -308,6 +321,9 @@ impl PreparedModule for Prepared {
             .insert_resource(SystemUiState { ui: ui.clone() })
             .map_err(|error| not_installed(&error))?;
         output.resource(HeldResource::of::<SystemUiState>(STATE_RESOURCE));
+        #[cfg(windows)]
+        serve(&client, &ui, self.events, self.facts, door)?;
+        #[cfg(not(windows))]
         serve(&client, &ui, self.events, self.facts)?;
         (self.given)(&ui);
         Ok(Box::new(Running {
@@ -385,7 +401,7 @@ fn serve(
                 }),
             );
             Box::new(SystemLine {
-                header,
+                header: Some(Box::new(header)),
                 // The menus last: one that opens holds the main thread.
                 parts: vec![
                     Box::new(alerts),
@@ -398,8 +414,35 @@ fn serve(
         .map_err(|error| error.0)
 }
 
+/// Hands the loop the line of the menu of the right click; nothing else is served.
+#[cfg(windows)]
+fn serve(
+    client: &WindowClient,
+    ui: &SystemUi,
+    _events: Events,
+    facts: FactOutbox,
+    door: Arc<crate::shell::menu::door::MenuDoor>,
+) -> Result<(), EngineError> {
+    use crate::shell::line::SystemLine;
+    use crate::shell::menu::{line::MenusLine, win32::Win32Menus};
+
+    let (shared, menus) = (Arc::clone(&ui.shared), Arc::clone(&ui.menus));
+    client
+        .serve_headers(Box::new(move || {
+            let menus = MenusLine::new(menus, shared, Box::new(Win32Menus::new(door)));
+            Box::new(SystemLine {
+                header: None,
+                parts: vec![Box::new(menus)],
+            })
+        }))
+        .map_err(|error| error.0)?;
+    // The line is served all the same: a window that asks `header: own` is refused by its name.
+    client.headers_unavailable();
+    no_scrollbars_said(&facts)
+}
+
 /// Says that this system is not served.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn serve(
     client: &WindowClient,
     _ui: &SystemUi,
@@ -407,7 +450,13 @@ fn serve(
     facts: FactOutbox,
 ) -> Result<(), EngineError> {
     client.headers_unavailable();
-    // Absent rather than guessed: `system_ui.status` says this system is not served.
+    no_scrollbars_said(&facts)
+}
+
+/// Says that the bars of scrolling the person chose are not read on this system: absent rather than
+/// guessed.
+#[cfg(not(target_os = "macos"))]
+fn no_scrollbars_said(facts: &FactOutbox) -> Result<(), EngineError> {
     facts.publish(
         fact_names::PLATFORM_APPEARANCE_SCROLLBARS,
         t3dd_settings::FactValue::Absent,

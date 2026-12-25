@@ -4333,6 +4333,7 @@ dependencies = [
  "t3dd_system_ui",
  "t3dd_tasks",
  "t3dd_topology",
+ "t3dd_win32_bridge",
  "t3dd_window_buttons_plan",
 ]
 
@@ -4421,6 +4422,15 @@ version = "0.0.0"
 [[package]]
 name = "t3dd_wasm_host"
 version = "0.0.0"
+
+[[package]]
+name = "t3dd_win32_bridge"
+version = "0.0.0"
+dependencies = [
+ "muda",
+ "raw-window-handle",
+ "windows 0.62.2",
+]
 
 [[package]]
 name = "t3dd_window_buttons_plan"

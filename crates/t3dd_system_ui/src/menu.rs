@@ -123,7 +123,8 @@ pub struct MenuRow {
     pub greyed: bool,
     /// Its shortcut: the keys held then the key, joined by `+` (`Shift+Meta+KeyS`). One sign alone at
     /// the end (`Meta+s`) is the sign the key types; a name (`KeyS`) is its place on the
-    /// keyboard. macOS shows and hears the letter of that name, wherever the keyboard has it.
+    /// keyboard. macOS shows and hears the letter of that name, wherever the keyboard has it. Windows
+    /// shows it and does not hear it; it has no sign for `Meta`: the row shows without a shortcut.
     pub keys: Option<String>,
     /// Its picture; shown by an action alone.
     pub picture: Option<MenuPicture>,
@@ -231,7 +232,7 @@ pub(crate) type MenuCloser = Box<dyn Fn(u64) + Send + Sync>;
 /// A menu of the right click the main thread is to open.
 #[derive(Debug)]
 #[cfg_attr(
-    not(any(target_os = "macos", test)),
+    not(any(target_os = "macos", windows, test)),
     expect(dead_code, reason = "no line opens it there yet")
 )]
 pub(crate) struct ContextAsked {
@@ -496,7 +497,7 @@ impl Awaited for MenuShared {
 }
 
 /// What the main thread reads and writes.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 impl MenuShared {
     /// Whether the module stopped.
     pub(crate) fn ended(&self) -> bool {
@@ -562,11 +563,11 @@ fn rows_refused(why: ErrorMessage) -> EngineError {
 
 /// Whether the system reads the shortcut `keys`; asked only where the menus are served.
 fn keys_read(keys: &str) -> bool {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
-        crate::shell::menu::appkit::keys_read(keys)
+        crate::shell::menu::made::keys_read(keys)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         !keys.is_empty()
     }
@@ -743,7 +744,7 @@ impl SystemUi {
         anchor_px: Rect,
         rows: &[MenuRow],
     ) -> Result<(), EngineError> {
-        self.serving("the menu of the right click")?;
+        self.serving_where(self.context_menu_available(), "the menu of the right click")?;
         if !anchor_px.parts().iter().all(|part| part.is_finite()) {
             return Err(rows_refused(t3dd_base::message!(
                 "the place of the menu is not finite"
@@ -807,7 +808,11 @@ impl SystemUi {
 
     /// The checks of [`SystemUi::choose_menu_row`], nothing chosen.
     pub(crate) fn checked_choice(&self, request: Option<u64>, row: u32) -> Result<(), EngineError> {
-        self.serving("the menus")?;
+        if request.is_some() {
+            self.serving_where(self.context_menu_available(), "the menu of the right click")?;
+        } else {
+            self.serving("the bar of menus")?;
+        }
         let rows = match request {
             None => self.menus.bar(),
             Some(request) => self

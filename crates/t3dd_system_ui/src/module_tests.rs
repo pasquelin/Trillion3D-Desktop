@@ -212,10 +212,12 @@ const BAR_ROWS: &str = "{\"rows\":[{\"id\":1,\"kind\":\"menu\",\"words\":\"File\
 fn menus_answer_on_every_system() {
     let mut hosted = Hosted::new();
     let window = hosted.window(WindowHeader::System);
-    let served = cfg!(target_os = "macos");
-    let path = if served { "system" } else { "absent" };
+    let bar_served = cfg!(target_os = "macos");
+    let served = cfg!(any(target_os = "macos", windows));
+    let path_of = |served: bool| if served { "system" } else { "absent" };
+    let path = path_of(served);
     let status = hosted.call("system_ui.status", "{}");
-    for menu in ["app_menu", "context_menu"] {
+    for (menu, path) in [("app_menu", path_of(bar_served)), ("context_menu", path)] {
         assert!(
             status.contains(&format!("\"{menu}\":\"{path}\"")),
             "{status}"
@@ -234,7 +236,7 @@ fn menus_answer_on_every_system() {
     let bar = hosted.call("system_ui.app_menu.set", BAR_ROWS);
     assert_eq!(
         bar.contains(crate::codes::UNAVAILABLE.as_str()),
-        !served,
+        !bar_served,
         "{bar}"
     );
     // Closed by now, or never asked: nothing waits.
@@ -287,7 +289,7 @@ fn the_menu_that_waits_is_listed_with_its_rows() {
     ] {
         assert!(list.contains(&said), "{said}: {list}");
     }
-    if cfg!(target_os = "macos") {
+    if cfg!(any(target_os = "macos", windows)) {
         let refused = hosted.call(
             "system_ui.menu.simulate",
             &format!("{{\"request\":\"{request}\",\"row\":7}}"),
@@ -327,9 +329,9 @@ fn a_bar_is_asked_read_back_driven_and_undone_by_commands() {
     assert!(!said.contains("Save"), "{said}");
 }
 
-/// Off the main thread of the process no menu opens: the one asked is said dismissed, never left
-/// waiting.
-#[cfg(target_os = "macos")]
+/// Where no menu can open (off the main thread of the process, or over the windows of the reference
+/// loop, which are none of the system), the one asked is said dismissed, never left waiting.
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn a_menu_of_the_right_click_is_awaited_by_a_command() {
     let mut hosted = Hosted::new();

@@ -7,8 +7,8 @@
 //! that draws does, and reads the images `present` counts as presented: before the menu, then while
 //! it is open.
 //!
-//! On a machine whose card meets the floor of the engine, the images reach the screen by Metal. On
-//! another one, as the machines of the check, the reference backend takes them: the conductor, the
+//! On a Mac whose card meets the floor of the engine, the images reach the screen by Metal. On
+//! another one, as the machines of the check, and under Windows, the reference backend takes them: the conductor, the
 //! graph and the thread that presents are the same, but nothing reaches the screen. The test says
 //! which one ran.
 //!
@@ -27,8 +27,8 @@ mod one_test_on_main;
 /// The name of the one test of the binary.
 const NAME: &str = "an_open_menu_keeps_the_images_presented";
 
-#[cfg(all(debug_assertions, target_os = "macos"))]
-mod apple {
+#[cfg(all(debug_assertions, any(target_os = "macos", windows)))]
+mod real_window {
     use std::sync::{Arc, Mutex, Weak};
     use std::time::{Duration, Instant};
 
@@ -41,10 +41,9 @@ mod apple {
     use t3dd_command::{CallRequest, CallSource, Grants, Registry};
     use t3dd_engine::test_support::launch_arguments;
     use t3dd_engine::{EngineBuilder, ExitCause, error_text};
-    use t3dd_gpu::conformance::auto_adapter;
     use t3dd_gpu::{
-        BackgroundState, BackgroundSubmit, DeviceObject, GpuDevice, GpuError, TextureFormat,
-        TextureId, module_device,
+        BackgroundState, BackgroundSubmit, DeviceObject, GpuDevice, TextureFormat, TextureId,
+        module_device,
     };
     use t3dd_math::Rect;
     use t3dd_module::{
@@ -369,22 +368,32 @@ mod apple {
         Ok(())
     }
 
+    /// Whether a card of this machine takes the images to the screen.
+    #[cfg(target_os = "macos")]
+    fn reaches_the_screen() -> Result<bool, String> {
+        match t3dd_gpu::conformance::auto_adapter(&t3dd_gpu_metal::REALIZATION) {
+            Ok(_) => Ok(true),
+            Err(t3dd_gpu::GpuError::NoUsableAdapter { .. }) => Ok(false),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    /// No backend of the engine draws under Windows yet.
+    #[cfg(windows)]
+    fn reaches_the_screen() -> Result<bool, String> {
+        Ok(false)
+    }
+
     pub(crate) fn run() -> Ran {
         if !window_loop_tests_asked() {
             return Ok(Some(WINDOW_LOOP_NOT_ASKED));
         }
-        let backend: &[&str] = match auto_adapter(&t3dd_gpu_metal::REALIZATION) {
-            Ok(_) => {
-                eprintln!("the images go to the screen, by Metal");
-                &[]
-            }
-            Err(GpuError::NoUsableAdapter { .. }) => {
-                eprintln!(
-                    "no card at the floor: the images go to the reference, not to the screen"
-                );
-                &["--set", "gpu.backend=reference"]
-            }
-            Err(error) => return Err(error.to_string()),
+        let backend: &[&str] = if reaches_the_screen()? {
+            eprintln!("the images go to the screen, by Metal");
+            &[]
+        } else {
+            eprintln!("no card at the floor: the images go to the reference, not to the screen");
+            &["--set", "gpu.backend=reference"]
         };
         let folder = TestFolder::new(NAME);
         let arguments = launch_arguments(folder.path(), &folder.path().join("project"), backend);
@@ -406,4 +415,8 @@ mod apple {
     }
 }
 
-one_test_on_main!(NAME, all(debug_assertions, target_os = "macos"), apple::run);
+one_test_on_main!(
+    NAME,
+    all(debug_assertions, any(target_os = "macos", windows)),
+    real_window::run
+);

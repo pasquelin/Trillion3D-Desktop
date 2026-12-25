@@ -32,9 +32,10 @@
 //! colours, a bubble. It is taken from one pool, placed by the work area of its screen, and closed by
 //! what closes a list.
 //!
-//! Served under macOS. On another system the module runs and says it is not available
-//! ([`SystemUi::available`]); a window that asks `header: own` is refused there by its name,
-//! an alert is left to the dialog of the interface; a box of files and a surface are refused.
+//! Served under macOS. Under Windows the menu of the right click alone is
+//! ([`SystemUi::context_menu_available`]). For what a system does not serve, the module runs and says
+//! it is not available ([`SystemUi::available`]); a window that asks `header: own` is refused there by
+//! its name, an alert is left to the dialog of the interface; a box of files and a surface are refused.
 //!
 //! The module serves the windows of the module `window`. A program whose interface draws outside of
 //! the world takes the service by `SystemUiModule::new`.
@@ -59,7 +60,7 @@ pub(crate) mod notification_commands;
 pub mod popup;
 pub(crate) mod popup_commands;
 pub mod settings;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) mod shell;
 pub mod state;
 #[cfg(all(
@@ -98,8 +99,8 @@ pub const EXIT_GIVEN_UP_TOPIC: &str = commands::EXIT_GIVEN_UP.name;
 pub mod codes {
     t3dd_base::error_codes! {
         list LIST;
-        /// This system is not served yet: its windows keep the header of the system, and the
-        /// interface shows its own menus.
+        /// This system does not serve what was asked yet: its windows keep the header of the system, and
+        /// the interface shows its own surfaces. `system_ui.status` says each.
         pub UNAVAILABLE = "system_ui.unavailable";
         /// The row of the buttons is not one: give three finite numbers, the height above zero,
         /// the two others not below it; or none of the three.

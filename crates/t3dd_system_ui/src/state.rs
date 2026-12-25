@@ -180,7 +180,7 @@ impl Shared {
     }
 
     /// When what cannot show at `now` is tried again (`system_ui.os_dialog.look_every_ms`).
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", windows, test))]
     pub(crate) fn next_look(&self, now: Nanos) -> Nanos {
         let every = self.values.load().os_dialog.look_every_ms;
         now.saturating_add(t3dd_base::NanoDuration::from_millis(every))
@@ -300,9 +300,15 @@ pub struct SystemUi {
 }
 
 impl SystemUi {
-    /// Whether this system is served; the reason is always that its part is not written yet.
+    /// Whether this system is served whole; the reason is always that its part is not written yet.
     pub fn available(&self) -> bool {
         self.available
+    }
+
+    /// Whether the menu of the right click is the system's: under Windows it is, though the rest is not
+    /// served yet.
+    pub fn context_menu_available(&self) -> bool {
+        self.available || cfg!(windows)
     }
 
     /// Whether this service serves: no more once the module is switched off, whose next start gives
@@ -425,7 +431,12 @@ impl SystemUi {
 
     /// Whether `what` is served here and now.
     pub(crate) fn serving(&self, what: &'static str) -> Result<(), EngineError> {
-        if !self.available {
+        self.serving_where(self.available, what)
+    }
+
+    /// Whether `what`, which this system serves when `here`, is served now.
+    pub(crate) fn serving_where(&self, here: bool, what: &'static str) -> Result<(), EngineError> {
+        if !here {
             return Err(EngineError::new(
                 codes::UNAVAILABLE,
                 t3dd_base::message!("{what} is not available on this system yet", what = what;

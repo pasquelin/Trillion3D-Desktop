@@ -75,3 +75,17 @@ jobs:
         env:
           # See ci.yml: the virtual machines may hide the time-stamp counter of the processor.
           TRACY_NO_INVARIANT_CHECK: "1"
+      # The menu of the right click of Windows, over real windows nobody watches: only for a lot that
+      # touches what opens it.
+      - name: Real menus under Windows
+        if: runner.os == 'Windows'
+        run: |
+          if git diff --quiet "$(git merge-base origin/develop HEAD)" HEAD -- crates/t3dd_system_ui crates/t3dd_win32_bridge crates/t3dd_platform examples/p2-fenetre; then
+            echo "the lot touches no window"
+            exit 0
+          fi
+          cargo test --locked -p t3dd_system_ui --test context_menu -- --nocapture
+          cargo test --locked -p p2-fenetre --test menu_keeps_presenting -- --nocapture
+        env:
+          T3DD_WINDOW_LOOP_TESTS: "1"
+          TRACY_NO_INVARIANT_CHECK: "1"
