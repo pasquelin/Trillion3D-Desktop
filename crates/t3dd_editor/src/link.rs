@@ -9,6 +9,7 @@
 //! The settings `link.*` it opens with are the host's, as its start resolved them; those that take
 //! effect without a restart follow their changes. Nothing here runs on the thread of the window.
 
+use std::cmp::Ordering;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -45,29 +46,28 @@ impl Kept {
     fn next_limit(&self) -> Grants {
         let now = self.settings.grants_of(false);
         let opened = self.started.within(self.limit);
+        // What follows for a scope, by its levels: unchanged, taken back, or given again.
+        let follows = |now: u8, opened: u8, limit: u8| match now.cmp(&opened) {
+            Ordering::Equal => limit,
+            Ordering::Less => now,
+            Ordering::Greater => limit.max(now),
+        };
         let mut next = Grants::NONE;
         for effect in Effect::ALL {
-            let level = |grants: Grants| (grants.grants(effect), grants.confirms(effect));
-            let admitted = if level(now) == level(opened) {
-                self.limit.admits(effect)
-            } else if level(now) == level(now.within(self.started))
-                && level(now) != level(self.started)
-            {
-                now.admits(effect)
-            } else {
-                Some(false)
+            // Refused, once confirmed, granted.
+            let level = |grants: Grants| match grants.admits(effect) {
+                None => 0_u8,
+                Some(true) => 1,
+                Some(false) => 2,
             };
-            next = match admitted {
-                Some(false) => next.grant(effect),
-                Some(true) => next.under_confirmation(effect),
-                None => next,
+            next = match follows(level(now), level(opened), level(self.limit)) {
+                0 => next,
+                1 => next.under_confirmation(effect),
+                _ => next.grant(effect),
             };
         }
-        let admin = if now.admin() == opened.admin() {
-            self.limit.admin()
-        } else {
-            now.admin() || !self.started.admin()
-        };
+        let admin = |grants: Grants| u8::from(grants.admin());
+        let admin = follows(admin(now), admin(opened), admin(self.limit)) != 0;
         if admin { next.grant_admin() } else { next }
     }
 }
@@ -694,6 +694,14 @@ pub(crate) mod tests {
         let third = after(&second, given());
         assert!(!edits(&third), "still taken back");
         assert!(third.taken_back().is_some());
+        // Given again, once confirmed: not more in the next one, whatever this one started with.
+        let once = without(Effect::Edit).under_confirmation(Effect::Edit);
+        for starts in [given(), told(once), told(without(Effect::Edit))] {
+            let asks = after(&third, starts);
+            asks.follow(&told(once));
+            let next = after(&asks, given()).now().grants_of(false);
+            assert_eq!(next.admits(Effect::Edit), Some(true));
+        }
         // Given again.
         third.follow(&told(all));
         assert!(edits(&after(&third, given())));
