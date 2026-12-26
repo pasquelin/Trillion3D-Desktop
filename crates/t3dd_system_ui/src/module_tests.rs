@@ -868,6 +868,19 @@ fn a_surface_answers_on_every_system() {
     hosted.serves_until("the pool is whole", |_| {
         ui.popups.state().pool.len() == kept
     });
+    // The window of the closed surface keeps its size, those never raised are of one pixel; nothing
+    // presents here, so none holds a thread. Fault seen failing: the sizes left out.
+    let pooled = ui.popups.state().pool.last().map(|kept| kept.size_px);
+    let said = hosted.call("system_ui.popup.list", "{}");
+    let [width, height] = pooled.unwrap_or_default();
+    assert!(width > 1 && height > 1, "{said}");
+    assert!(
+        said.contains(&format!("\"size_px\":[{width},{height}]"))
+            && said.contains("\"size_px\":[1,1]"),
+        "{said}"
+    );
+    let status = hosted.call("system_ui.status", "{}");
+    assert!(status.contains("\"popup_pool_threads\":0"), "{status}");
 }
 
 /// Windows shows the name of the program on its notifications: the one its settings say, else its own.

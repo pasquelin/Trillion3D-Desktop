@@ -18,6 +18,10 @@ mod one_test_on_main;
 #[path = "common/hosted.rs"]
 mod hosted;
 
+#[cfg(all(debug_assertions, windows))]
+#[path = "common/powershell.rs"]
+mod powershell;
+
 /// The name of the one test of the binary.
 const NAME: &str = "window_popup";
 
@@ -167,6 +171,7 @@ mod real_window {
         use t3dd_win32_bridge::work_area;
 
         use super::*;
+        use crate::powershell::powershell;
 
         /// Fixed (test): between two gestures of the hand.
         const PAUSE: Duration = Duration::from_millis(60);
@@ -274,12 +279,24 @@ mod real_window {
                 .open_popup(request)
                 .map_err(|error| format!("{error:?}"))?;
             in_place(client, &placed)?;
+            let seen = || hand.surface().and_then(Hand::opacity);
+            until("Windows shows the bubble whole", || seen() == Some(u8::MAX))
+                .map_err(|error| format!("{error}: {:?}", seen()))?;
             clicks(hand, client, owner, placed.rect_px.centre())?;
             closes(ui, bubble, "the press goes through the bubble")?;
 
             // Near the bottom of the screen, a list goes above its button, inside the work area.
             let frame = hand.frame().ok_or("a window")?;
             let work = work_area(frame.centre()).ok_or("a work area")?;
+            let said = powershell(
+                "Add-Type -AssemblyName System.Windows.Forms; \
+                 $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea; \
+                 \"$($area.X) $($area.Y) $($area.Width) $($area.Height)\"",
+            )?;
+            let ours = work.parts().map(|part| part.to_string()).join(" ");
+            if said != ours {
+                return Err(format!("the work area: {ours} instead of {said}"));
+            }
             let top = work.bottom() - frame.height;
             moves(client, owner, [60, top.round() as i32])?;
             let low = Rect::of([20.0, 330.0, 100.0, 20.0]);
@@ -330,7 +347,15 @@ mod real_window {
                 .map_err(|error| format!("{error:?}"))?;
             until("the first window closes", || client.window(first).is_err())?;
             stays(ui, list, "its first owner gone")?;
-            in_place(client, &placed)?;
+            // Asked of Windows itself, which destroys a window along with the one that owns it.
+            let shown = Hand::over_title("header")
+                .and_then(Hand::surface)
+                .and_then(Hand::frame);
+            if !shown.is_some_and(|frame| frame.near(&placed.rect_px, 1.0)) {
+                return Err(format!(
+                    "it went with its first owner: {shown:?}, {placed:?}"
+                ));
+            }
             eprintln!("{}", hosted.call("system_ui.popup.list", "{}"));
             eprintln!("{}", hosted.call("system_ui.status", "{}"));
             client

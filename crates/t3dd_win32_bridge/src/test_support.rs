@@ -11,8 +11,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetWindowRect, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetCursorPos,
-    SetForegroundWindow, WHEEL_DELTA, WM_NCHITTEST,
+    FindWindowW, GW_HWNDPREV, GW_OWNER, GetLayeredWindowAttributes, GetWindow, GetWindowRect,
+    IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow,
+    WHEEL_DELTA, WM_NCHITTEST,
 };
 use windows::core::{PCWSTR, w};
 
@@ -111,6 +112,32 @@ impl Hand {
             )
         };
         (sent.0 != 0).then_some(answer)
+    }
+
+    /// The nearest window shown in front of this one that it owns: the surface raised over it.
+    pub fn surface(self) -> Option<Self> {
+        let mut at = self.window();
+        loop {
+            // SAFETY: the system checks the number of the window, and answers a number.
+            at = unsafe { GetWindow(at, GW_HWNDPREV) }.ok()?;
+            // SAFETY: as above.
+            let owner = unsafe { GetWindow(at, GW_OWNER) };
+            // SAFETY: as above.
+            let shown = unsafe { IsWindowVisible(at) }.as_bool();
+            if shown && owner.is_ok_and(|owner| owner == self.window()) {
+                return Some(Self(at.0.expose_provenance().cast_signed()));
+            }
+        }
+    }
+
+    /// How much a window that lets the pointer through is seen, up to 255; none for another window, and
+    /// before it is told, when Windows does not show it.
+    pub fn opacity(self) -> Option<u8> {
+        let mut opacity = 0_u8;
+        // SAFETY: the system checks the number of the window; `opacity` lives through the call.
+        unsafe { GetLayeredWindowAttributes(self.window(), None, Some(&raw mut opacity), None) }
+            .ok()?;
+        Some(opacity)
     }
 
     /// The rectangle of the window on the screen, in pixels.
