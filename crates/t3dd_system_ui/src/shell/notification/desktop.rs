@@ -57,8 +57,9 @@ const CLOSED_BY_THE_PERSON: u32 = 2;
 /// Fixed (format): what a service may be able to do: read the body as markup, show a button.
 const READS_MARKUP: &str = "body-markup";
 const SHOWS_ACTIONS: &str = "actions";
-/// Fixed (format): the urgency of a notification: one a desktop may keep off the screen, and any other.
+/// Fixed (format): the urgency of a notification: one a desktop may keep off the screen.
 const LOW: u8 = 0;
+/// Fixed (format): the urgency of any other.
 const NORMAL: u8 = 1;
 /// Fixed (format): the sound of a message, by its name in the themes of sounds of the desktops.
 const SOUND: &str = "message-new-instant";
@@ -99,11 +100,27 @@ const fn ways(chosen: LinuxNotifier, sandboxed: bool) -> &'static [LinuxNotifier
     }
 }
 
-/// The service, the object and the interface of `way`.
-const fn address(way: LinuxNotifier) -> [&'static str; 3] {
+/// Where a way is, on the bus.
+struct Address {
+    service: &'static str,
+    object: &'static str,
+    /// The interface that shows notifications.
+    part: &'static str,
+}
+
+/// Where `way` is.
+const fn address(way: LinuxNotifier) -> Address {
     match way {
-        LinuxNotifier::Portal => [portal::SERVICE, portal::OBJECT, PORTAL_PART],
-        LinuxNotifier::Auto | LinuxNotifier::Service => [SERVICE, SERVICE_OBJECT, SERVICE],
+        LinuxNotifier::Portal => Address {
+            service: portal::SERVICE,
+            object: portal::OBJECT,
+            part: PORTAL_PART,
+        },
+        LinuxNotifier::Auto | LinuxNotifier::Service => Address {
+            service: SERVICE,
+            object: SERVICE_OBJECT,
+            part: SERVICE,
+        },
     }
 }
 
@@ -151,11 +168,11 @@ struct Way {
 
 impl Way {
     async fn new(connection: &Connection, of: LinuxNotifier) -> zbus::Result<Self> {
-        let [service, object, part] = address(of);
+        let to = address(of);
         let proxy: Proxy<'static> = proxy::Builder::new(connection)
-            .destination(service)
-            .path(object)
-            .interface(part)
+            .destination(to.service)
+            .path(to.object)
+            .interface(to.part)
             // Read again each time: the desktop may start another service meanwhile.
             .cache_properties(CacheProperties::No)
             .build()
@@ -272,7 +289,8 @@ impl Bus {
     async fn shown_by_the_service(
         &mut self,
         posted: &Posted,
-        [identity, name]: [&str; 2],
+        identity: &str,
+        name: &str,
     ) -> zbus::Result<()> {
         let asked = &posted.notification;
         let before = asked.replaces.and_then(|of| self.shown.get(&of));
@@ -527,9 +545,11 @@ impl Desktop<'_> {
         };
         let here = self.answered(async {
             for &way in ways {
-                let [service, ..] = address(way);
                 // A bus that does not say it leaves the service to be asked.
-                if is_named(&connection, service).await.unwrap_or(true) {
+                if is_named(&connection, address(way).service)
+                    .await
+                    .unwrap_or(true)
+                {
                     return true;
                 }
             }
@@ -582,7 +602,7 @@ impl Desktop<'_> {
             return;
         }
         let (waking, way) = (self.waking, self.way);
-        let program = [self.identity, self.name];
+        let (identity, name) = (self.identity, self.name);
         let called = self.names.name(request);
         let shown = self.reached().map(|bus| {
             let over = || waking.given_up();
@@ -590,7 +610,7 @@ impl Desktop<'_> {
                 if way == LinuxNotifier::Portal {
                     bus.shown_by_the_portal(posted, &called).await
                 } else {
-                    bus.shown_by_the_service(posted, program).await
+                    bus.shown_by_the_service(posted, identity, name).await
                 }
             };
             zbus::block_on(waking.sleeper.unless(over, question))

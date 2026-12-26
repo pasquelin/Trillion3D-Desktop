@@ -375,6 +375,8 @@ mod desktop {
         ] {
             let request = program.asks("")?;
             let id = desktop.next()?.id;
+            // What is told before the answer to the call speaks of another notification.
+            program.shown("service")?;
             match why {
                 None => tells(bus, word, &(id, "default"))?,
                 Some(why) => tells(bus, word, &(id, why))?,
