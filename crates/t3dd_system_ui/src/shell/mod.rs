@@ -14,6 +14,7 @@ pub(crate) mod line;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod popup;
 pub(crate) mod sheet;
+#[cfg(any(target_os = "macos", test))]
 pub(crate) mod tips;
 
 use t3dd_base::Nanos;

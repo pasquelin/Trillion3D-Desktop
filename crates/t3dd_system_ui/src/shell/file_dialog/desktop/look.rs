@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use t3dd_base::Nanos;
 use t3dd_module::ModuleOpener;
-use t3dd_platform::{HeaderWindows, WindowClient, WindowId};
+use t3dd_platform::{HeaderWindows, WindowClient};
 use t3dd_tasks::{DedicatedContext, DedicatedSpec};
 
 use super::{portal, portal_within, ways, zenity};
@@ -139,8 +139,6 @@ pub(crate) struct WaysLine {
 }
 
 impl SystemPart for WaysLine {
-    fn closing(&mut self, _window: WindowId) {}
-
     fn serve(&mut self, _windows: &mut dyn HeaderWindows, _now: Nanos) {
         if !self.shared.file_ways.begins() {
             return;
