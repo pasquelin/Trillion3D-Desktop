@@ -463,7 +463,7 @@ pub struct OsDialogSettings {
 
     /// How long the desktop has to answer each question before it shows a box of files under Linux, and
     /// each question about a notification; the person then has all their time. Taken by the next box, and
-    /// by the notifications as they reach the desktop.
+    /// by the next notification once the desktop shows none of the program.
     #[reflect(range(100..=60000), unit = "ms", editor(title = "Wait for the boxes and notifications of the desktop", category = "general"))]
     #[setting(default = 5000, machine = none,
               origin = "reasoning: the first question starts the portal, seconds on a slow disk; no window waits for it",
@@ -507,8 +507,8 @@ pub struct OsDialogSettings {
 #[settings(domain = "system_ui", group = none)]
 pub struct SystemUiSettings {
     /// The identity Windows and a desktop of Linux know the program by, that of its notifications: letters,
-    /// digits, dots, dashes and low lines; under Linux, the name of its file `.desktop`. Empty, it is the one the program gives itself, else one made of the name
-    /// of its file. macOS reads it from the bundle.
+    /// digits, dots, dashes and low lines; under Linux, the name of its file `.desktop`. Empty, it is the
+    /// one the program gives itself, else one made of the name of its file. macOS reads it from the bundle.
     #[reflect(length(0..=IDENTITY_BYTES_MOST), editor(title = "Identity of the program", category = "general"))]
     #[setting(default = String::new(), machine = none,
               origin = "reasoning: one identity for a program, not for each project it opens (011-presentation 14.8)",
@@ -517,8 +517,8 @@ pub struct SystemUiSettings {
     pub app_id: String,
 
     /// The name of the program in the title of its alerts and on its notifications, under Windows; under
-    /// Linux, on its notifications. Empty, it is the one the program gives itself, else the name of its file. macOS reads it from
-    /// the bundle.
+    /// Linux, on its notifications. Empty, it is the one the program gives itself, else the name of its
+    /// file. macOS reads it from the bundle.
     #[reflect(length(0..=IDENTITY_BYTES_MOST), editor(title = "Name of the program", category = "general"))]
     #[setting(default = String::new(), machine = none,
               origin = "reasoning: the name of the file is the one name every program has",
@@ -581,8 +581,9 @@ pub struct NotificationSettings {
               scope = global, sources = "user, session", writer = player)]
     pub kept: u32,
 
-    /// The longest the end of the module, or of the program, waits for Windows, or for the desktop of Linux, to take
-    /// its last notifications away; past it, they may stay in the centre, where a press does nothing. macOS is not waited for.
+    /// The longest the end of the module, or of the program, waits for Windows, or for the desktop of
+    /// Linux, to take its last notifications away; past it, they may stay in the centre, where a press
+    /// does nothing. macOS is not waited for.
     #[reflect(range(0..=5000), unit = "ms", editor(title = "Wait for the last notifications", category = "general"))]
     #[setting(default = 500, machine = none,
               origin = "reasoning: a few calls to a service of the system, and an exit nobody sees wait",

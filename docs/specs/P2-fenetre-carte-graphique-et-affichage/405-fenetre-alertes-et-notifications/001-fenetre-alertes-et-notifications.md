@@ -140,7 +140,7 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 45. **Deux raisons de refus de plus**, chacune avec son conseil. L'événement `refused` les porte par les mots 5 et 6.
     - `system_ui.notification.no_service` : rien ne montre de notification, ou le programme tourne sans session de bureau.
     - `system_ui.notification.silent` : le bureau ne répond pas à temps.
-46. **Chaque question au bureau a un délai** : `system_ui.os_dialog.portal_answer_ms`, déjà là pour les boîtes de fichiers. La connexion au bus, son délai et la lecture d'un refus vivent une seule fois, dans `src/bus.rs`. Un service qui répond après ce délai peut encore montrer une notification dite refusée : le bureau ne permet pas de la reprendre sans son numéro.
+46. **Chaque question au bureau a un délai** : `system_ui.os_dialog.portal_answer_ms`, déjà là pour les boîtes de fichiers. La connexion au bus, son délai et la lecture d'un refus vivent une seule fois, dans `src/bus.rs`. Un service qui répond après ce délai peut encore montrer une notification dite refusée : le bureau ne permet pas de la reprendre sans son numéro. Le portail la connaît par notre nom : elle lui est retirée. Un délai changé sert à la notification suivante, dès que le bureau n'en montre plus aucune du programme : une connexion garde le sien.
 47. **Un fil à part sert les notifications**, le même code sous Windows et sous Linux (`asker.rs`). Il dort entre deux appels et entre deux signaux du bureau. Une question en cours est abandonnée quand la fin a trop attendu (`system_ui.notification.stop_wait_ms`).
 48. **Ce que dit la fin d'une notification** :
 
@@ -152,7 +152,7 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
     | le service ou le portail part, ou le bus tombe | `dismissed`, origine `system` |
 
     - Le portail ne dit pas qu'une personne ferme une notification : elle reste `shown`.
-    - Un signal arrivé avant la réponse qui donne un numéro parle d'une autre notification : il est ignoré.
+    - Un signal arrivé avant la réponse qui donne un numéro parle d'une autre notification : il est ignoré. Un signal d'un autre service que celui qui l'a prise aussi : un service qui prend la place d'un autre redonne les mêmes numéros.
 49. **Les mots de la personne restent des mots.** Un service qui lit du balisage reçoit un corps échappé. Un autre reçoit le texte simple. Un bouton est envoyé seulement à un service qui sait en montrer.
 50. **Le son et la notification silencieuse.** `suppress-sound` part toujours avec la notification. Le nom du son est `message-new-instant`. Avec `.while_in_front` éteint et le programme devant, l'urgence est basse et sans son. GNOME la met dans sa liste seule (source 18) ; un autre bureau peut la montrer. Le portail reçoit `display-hint: tray` à partir de sa version 2.
 51. **Linux ne dit pas ce que la personne a choisi** : `authorization` vaut `unknown`. Il vaut `denied` quand le portail refuse au nom de la personne. `bundle` est `system_ui.app_id`, sinon l'identité tirée du nom du programme. Le bureau la reçoit comme nom du fichier `.desktop`.
@@ -343,9 +343,9 @@ Sources de la part Linux (lues le 2026-12-26) :
 
 | Cas | Ce que l'essai prouve |
 |-----|-----------------------|
-| `service` | sans service : refus `no_service` ; les mots envoyés ; le bouton, le corps, la fermeture par la personne, la fin du temps ; le remplacement à la même place ; un service muet : refus `silent` ; un service qui part, puis un autre ; la fin de la boucle avec un bureau muet |
+| `service` | sans service : refus `no_service` ; les mots envoyés ; le bouton, le corps, la fermeture par la personne, la fin du temps ; le remplacement à la même place ; un service muet : refus `silent` ; un délai baissé pendant la marche ; un autre service qui redonne le même numéro ; un service qui part, puis un autre ; la fin de la boucle avec un bureau muet |
 | `quiet` | le son ; l'urgence basse et le silence quand le programme est devant ; l'arrêt du module retire tout |
-| `portal` | le portail absent alors que le service est là ; les mots envoyés, le bouton ; le refus `NotAllowed` ; le portail qui part |
+| `portal` | le portail absent alors que le service est là ; les mots envoyés, le bouton ; le refus `NotAllowed` ; le portail qui répond trop tard, et la notification retirée ; le portail qui part |
 | `end` | la fin du programme retire la notification du bureau |
 
 - **Part Linux, Wayland** : une notification ne connaît aucune fenêtre, et la voie est la même. Le Wayland de GitHub ne met aucune fenêtre devant : l'essai y serait sans objet.

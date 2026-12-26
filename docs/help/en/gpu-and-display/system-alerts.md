@@ -215,7 +215,9 @@ take a notification it never shows.
 - A desktop that shows no button still shows the notification.
 - With `while_in_front` off, a notification asked while the program is in front has a low urgency and no sound. GNOME
   puts it in its list alone. Another desktop may still show it.
-- A desktop that answers too late may still show a notification said `silent`.
+- A service that answers too late may still show a notification said `silent`. The portal is asked to take it away.
+- A change of `system_ui.os_dialog.portal_answer_ms` serves the next notification once the desktop shows none of your
+  program.
 
 ## Commands and events
 

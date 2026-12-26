@@ -37,13 +37,15 @@ mod desktop {
 
     use t3dd_base::sync::MutexThroughPoison as _;
     use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
-    use t3dd_base::{ErrorCode, HostKind, HostSet};
-    use t3dd_module::PresentModule;
+    use t3dd_base::{ErrorCode, HostKind, HostProfile, HostSet, NO_MODULES};
+    use t3dd_module::{PresentModule, ServeLent, ServiceContext};
     use t3dd_platform::test_support::outcome::Ran;
     use t3dd_platform::test_support::{WINDOW_LOOP_NOT_ASKED, window_loop_tests_asked};
     use t3dd_platform::winit_backend::WinitBackend;
     use t3dd_platform::{WindowClient, WindowHeader};
-    use t3dd_settings::SettingSetValue;
+    use t3dd_settings::commands::SettingsService;
+    use t3dd_settings::test_support::{TEST_SAVES_SOURCE, test_settings_service, write_in_session};
+    use t3dd_settings::{SettingSetValue, SettingValue, SettingsBuilder};
     use t3dd_system_ui::{LinuxNotifier, NotificationSettings, OsDialogSettings, codes};
     use zbus::OwnedVariant;
 
@@ -73,8 +75,10 @@ mod desktop {
 
     /// How long the desktop has to answer in the test.
     const ANSWERS_WITHIN_MS: u32 = 3000;
-    /// How long the loop takes at most to end while the desktop is silent: above the wait its thread is
-    /// given, below the time of one question.
+    /// How long it has once the person lowered it.
+    const ANSWERS_SOON_MS: u32 = 300;
+    /// How long the loop takes at most to end while the desktop is silent, and a question to fail once the
+    /// delay is lowered: above the wait of each, below the time of one question before.
     const STOPS_WITHIN: Duration = Duration::from_millis(ANSWERS_WITHIN_MS as u64 * 9 / 10);
 
     /// A notification the desktop was asked.
@@ -101,6 +105,8 @@ mod desktop {
         closed: Arc<Mutex<Vec<String>>>,
         /// Whether it takes a question and never answers.
         silent: Arc<AtomicBool>,
+        /// The questions it holds without an answer.
+        held: Arc<AtomicU32>,
         /// Whether the person refuses the notifications of the program.
         refuses: Arc<AtomicBool>,
         last: Arc<AtomicU32>,
@@ -109,6 +115,7 @@ mod desktop {
     impl Desktop {
         async fn answers(&self) {
             if self.silent.load(Ordering::Relaxed) {
+                self.held.fetch_add(1, Ordering::Relaxed);
                 core::future::pending::<()>().await;
             }
         }
@@ -215,6 +222,8 @@ mod desktop {
                 actions: Vec::new(),
                 hints: words,
             });
+            // Taken, and said too late.
+            self.0.answers().await;
             Ok(())
         }
 
@@ -246,9 +255,43 @@ mod desktop {
     /// What the module is asked.
     struct Program {
         hosted: Hosted,
+        /// The settings, as a person changes them while the program runs.
+        settings: SettingsService,
     }
 
     impl Program {
+        fn new(client: WindowClient, settings: &[Box<dyn SettingSetValue>]) -> Done<Self> {
+            let hosted = Hosted::new(&SYSTEM_UI, client, settings);
+            let profile = HostProfile::Development;
+            let mut builder = SettingsBuilder::new(NO_MODULES, HostKind::Game, profile);
+            for (module, declared) in hosted.host.declarations() {
+                for set in declared.setting_sets() {
+                    builder
+                        .add_set(module, set)
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            let (registry, _) = builder.freeze().map_err(|error| error.to_string())?;
+            let settings = test_settings_service(registry, TEST_SAVES_SOURCE);
+            Ok(Self { hosted, settings })
+        }
+
+        /// The person gives the desktop `within_ms` to answer, while the module runs.
+        fn lets_answer(&mut self, within_ms: u32) -> Done<()> {
+            let name = OsDialogSettings::PORTAL_ANSWER_MS_NAME;
+            let value = SettingValue::Unsigned(u64::from(within_ms));
+            write_in_session(&mut self.settings, &self.hosted.commands, name, value)?;
+            let mut context = ServiceContext::main(&mut self.hosted.world);
+            let lent = ServeLent {
+                settings: Some(&mut self.settings),
+                budget: None,
+            };
+            if self.hosted.host.serve(&mut context, lent).settings_told == 0 {
+                return Err("the module is told no setting".into());
+            }
+            Ok(())
+        }
+
         /// Asks the notification of `fields`: the number of its request.
         fn asks(&mut self, fields: &str) -> Done<u64> {
             let args = format!("{{\"title\":\"The import is done\"{fields}}}");
@@ -401,6 +444,34 @@ mod desktop {
         desktop.loses(&before.to_string())
     }
 
+    /// Another service takes the place of the one that showed a notification, and gives its number to one of
+    /// its own, before the thread knows it: what it says of that one ends nothing of ours.
+    /// Fault seen failing: the numbers read whoever says them.
+    fn another_service_speaks_of_its_own(
+        program: &mut Program,
+        desktop: &Desktop,
+        bus: &zbus::Connection,
+    ) -> Done<()> {
+        let request = program.asks("")?;
+        let id = desktop.next()?.id;
+        program.shown("service")?;
+        desktop.held.store(0, Ordering::Relaxed);
+        desktop.silent.store(true, Ordering::Relaxed);
+        let held = program.asks("")?;
+        until("the service holds a question", || {
+            desktop.held.load(Ordering::Relaxed) > 0
+        })?;
+        zbus::block_on(bus.release_name(SERVICE))?;
+        let other = served(&Desktop::default())?;
+        tells(&other, "NotificationClosed", &(id, 2_u32))?;
+        program.ends(request, &["\"dismissed\"", "\"origin\":\"system\""])?;
+        program.refused(held, codes::NOTIFICATION_SILENT)?;
+        desktop.silent.store(false, Ordering::Relaxed);
+        zbus::block_on(other.release_name(SERVICE))?;
+        zbus::block_on(bus.request_name(SERVICE))?;
+        Ok(())
+    }
+
     /// A service that does not answer, one that leaves, and the stop of the module.
     fn a_service_in_trouble(
         mut program: Program,
@@ -412,6 +483,18 @@ mod desktop {
         loop_goes_on(&mut program.hosted)?;
         let silent = codes::NOTIFICATION_SILENT;
         program.refused(request, silent)?;
+
+        // The delay a person changes is that of the next one: the hint of the refusal says to raise it.
+        // Fault seen failing: the delay of the first connection kept.
+        program.lets_answer(ANSWERS_SOON_MS)?;
+        let asked = Instant::now();
+        let request = program.asks("")?;
+        program.refused(request, silent)?;
+        let took = asked.elapsed();
+        if took > STOPS_WITHIN {
+            return Err(format!("the delay changed is not taken: {took:?}").into());
+        }
+        program.lets_answer(ANSWERS_WITHIN_MS)?;
         desktop.silent.store(false, Ordering::Relaxed);
 
         // It leaves with the notification it showed, and another one comes.
@@ -442,12 +525,12 @@ mod desktop {
     }
 
     fn service_case(client: WindowClient) -> Done<Left> {
-        let hosted = Hosted::new(&SYSTEM_UI, client, &[answers_within()]);
-        let mut program = Program { hosted };
+        let mut program = Program::new(client, &[answers_within()])?;
         without_a_service(&mut program)?;
         let desktop = Desktop::default();
         let bus = served(&desktop)?;
         by_the_service(&mut program, &desktop, &bus)?;
+        another_service_speaks_of_its_own(&mut program, &desktop, &bus)?;
         a_service_in_trouble(program, &desktop, bus)
     }
 
@@ -460,8 +543,7 @@ mod desktop {
             ..NotificationSettings::default()
         };
         let settings: [Box<dyn SettingSetValue>; 2] = [answers_within(), Box::new(quiet)];
-        let hosted = Hosted::new(&SYSTEM_UI, client, &settings);
-        let mut program = Program { hosted };
+        let mut program = Program::new(client, &settings)?;
         let desktop = Desktop::default();
         let _bus = served(&desktop)?;
         program.asks("")?;
@@ -493,8 +575,7 @@ mod desktop {
             ..NotificationSettings::default()
         };
         let settings: [Box<dyn SettingSetValue>; 2] = [answers_within(), Box::new(by_portal)];
-        let hosted = Hosted::new(&SYSTEM_UI, client, &settings);
-        let mut program = Program { hosted };
+        let mut program = Program::new(client, &settings)?;
         let desktop = Desktop::default();
         // The service is there, and the person chose the portal alone.
         let _service = served(&desktop)?;
@@ -526,6 +607,15 @@ mod desktop {
         )?;
         desktop.loses(&asked.called)?;
 
+        // One it takes and answers too late is refused, and may show: it is taken away.
+        // Fault seen failing: a late one left there.
+        desktop.silent.store(true, Ordering::Relaxed);
+        let request = program.asks("")?;
+        let late = desktop.next()?;
+        program.refused(request, codes::NOTIFICATION_SILENT)?;
+        desktop.loses(&late.called)?;
+        desktop.silent.store(false, Ordering::Relaxed);
+
         desktop.refuses.store(true, Ordering::Relaxed);
         let request = program.asks("")?;
         program.refused(request, codes::NOTIFICATION_DENIED)?;
@@ -544,8 +634,7 @@ mod desktop {
     /// The program ends with a notification on the screen. The desktop is played by the program that runs
     /// the cases, which outlives this one and looks that nothing stays there.
     fn end_case(client: WindowClient) -> Done<Left> {
-        let hosted = Hosted::new(&SYSTEM_UI, client, &[answers_within()]);
-        let mut program = Program { hosted };
+        let mut program = Program::new(client, &[answers_within()])?;
         program.asks("")?;
         program.shown("service")?;
         Ok(None)

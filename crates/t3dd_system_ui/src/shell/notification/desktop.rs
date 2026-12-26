@@ -206,7 +206,7 @@ struct Shown {
     id: u32,
     /// Where the answer that gave this number came: what was said before speaks of another one.
     since: Sequence,
-    /// Who took it, on the bus: it is lost when this one leaves.
+    /// Who took it, on the bus: it is lost when this one leaves, and no other one speaks of it.
     owner: String,
 }
 
@@ -386,18 +386,24 @@ impl Bus {
         let owner = owner
             .await
             .map_err(|error| zbus::Error::FDO(Box::new(error)))?;
-        let answer = way
-            .proxy
-            .call_method("AddNotification", &(called, words))
-            .await?;
         let shown = Shown {
             way: LinuxNotifier::Portal,
             id: 0,
-            since: answer.recv_position(),
+            since: Sequence::default(),
             owner: owner.to_string(),
         };
+        let answer = way
+            .proxy
+            .call_method("AddNotification", &(called, words))
+            .await;
+        // One the portal was slow to take may show later: it is withdrawn by its name, which is ours.
+        if let Err(error) = &answer
+            && refusal_of(error) != BusRefusal::Silent
+        {
+            return answer.map(drop);
+        }
         self.shown.insert(posted.request, shown);
-        Ok(())
+        answer.map(drop)
     }
 
     /// Takes `request`, called `called`, off the screen. What the desktop refuses is gone already.
@@ -419,10 +425,16 @@ impl Bus {
         };
     }
 
-    /// The request the service numbers `id` in a word heard at `at`.
-    fn numbered(&self, id: u32, at: Sequence) -> Option<u64> {
+    /// The request the service numbers `id` in the word `said`. Another service gives the same numbers
+    /// again: it speaks of its own.
+    fn numbered(&self, id: u32, said: &Message) -> Option<u64> {
+        let (header, at) = (said.header(), said.recv_position());
+        let by = header.sender()?.as_str();
         let of = |shown: &Shown| {
-            shown.way == LinuxNotifier::Service && shown.id == id && shown.since < at
+            shown.way == LinuxNotifier::Service
+                && shown.id == id
+                && shown.owner == by
+                && shown.since < at
         };
         let mut shown = self.shown.iter();
         shown
@@ -469,6 +481,11 @@ impl Desktop<'_> {
         for request in left {
             self.withdraw(request);
         }
+        self.leave();
+    }
+
+    /// Leaves the bus, if it was reached.
+    fn leave(&mut self) {
         if let Some(bus) = self.bus.take() {
             let _closed = self.answered(bus.connection.close());
         }
@@ -512,11 +529,17 @@ impl Desktop<'_> {
         ways(chosen, ashpd::is_sandboxed())
     }
 
-    /// The bus, reached at its first need.
+    /// The bus, reached at its first need, and again for another delay: a connection keeps its own. Not
+    /// while the desktop shows a notification, whose end is said there alone.
     fn reached(&mut self) -> Result<&mut Bus, NotificationRefusal> {
+        let within = self.shared.values.load().os_dialog.portal_answer_ms;
+        let within = Duration::from_millis(u64::from(within));
+        let kept =
+            |bus: &Bus| !bus.shown.is_empty() || bus.connection.method_timeout() == Some(within);
+        if !self.bus.as_ref().is_none_or(kept) {
+            self.leave();
+        }
         if self.bus.is_none() {
-            let within = self.shared.values.load().os_dialog.portal_answer_ms;
-            let within = Duration::from_millis(u64::from(within));
             let over = || self.waking.given_up();
             let made = connection(Builder::session(), &self.waking.sleeper, over, within);
             let connection = match made {
@@ -701,7 +724,7 @@ fn ended(
             .contains_key(&request)
             .then_some((request, end, AnswerOrigin::Person));
     }
-    let of = |id| bus.numbered(id, said.recv_position());
+    let of = |id| bus.numbered(id, said);
     match word {
         PRESSED => {
             let (id, pressed): (u32, String) = body.deserialize().ok()?;
