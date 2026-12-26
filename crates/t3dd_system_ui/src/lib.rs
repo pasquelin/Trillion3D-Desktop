@@ -8,7 +8,9 @@
 //! its boxes of files
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers/001-fenetre-boites-de-fichiers.md`);
 //! the windows its lists and its bubbles open in
-//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/407-fenetre-surfaces/001-fenetre-surfaces.md`).
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/407-fenetre-surfaces/001-fenetre-surfaces.md`);
+//! the bubbles of help of the system
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/408-fenetre-bulles-du-systeme/001-fenetre-bulles-du-systeme.md`).
 //!
 //! The interface draws its header in a window created with `header: own`. It says here where the row
 //! of the buttons is ([`SystemUi::set_row`]) and by which parts the window is dragged
@@ -32,26 +34,38 @@
 //! colours, a bubble. It is taken from one pool, placed by the work area of its screen, and closed by
 //! what closes a list.
 //!
+//! A bubble of help ([`SystemUi::set_tip`]) is a text the system shows over a part of a window, while
+//! the pointer rests on it. Where the system has none, the interface draws its own in a surface.
+//!
 //! Under Linux the interface draws the buttons too: the module says which, where and in which state
 //! ([`SystemButtonsState::drawn`]), as the desktop chose them ([`SystemUi::desktop`]), and answers
 //! their clicks, the edges that resize the window and the menu of the window.
 //!
-//! The rest is served under macOS. Under Windows the menu of the right click
-//! ([`SystemUi::context_menu_available`]), the alerts ([`SystemUi::alert_available`]) and the
-//! notifications ([`SystemUi::notifications_available`]) are too. For what a system does not serve, the module runs and says
+//! Under Windows a setting chooses (`system_ui.buttons.drawn_by`): the buttons of Windows, drawn by it
+//! through the transparent part of the image ([`SystemUi::say_image_lets_through`]), or those of the
+//! interface, as under Linux; [`SystemButtonsState::interface_because`] says why a window has ours.
+//! The menu of the right click ([`SystemUi::context_menu_available`]), the alerts
+//! ([`SystemUi::alert_available`]) and the notifications ([`SystemUi::notifications_available`]) are
+//! served there too.
+//!
+//! Under Linux the boxes of files are the desktop's: its portal shows them, or the program `zenity`
+//! ([`SystemUi::file_dialogs_available`]).
+//!
+//! The rest is served under macOS alone. For what a system does not serve, the module runs and says
 //! it is not available ([`SystemUi::available`]); a window that asks `header: own` is refused by its
 //! name where no header is served ([`SystemUi::header_available`]), an alert is left to the dialog of
-//! the interface; a box of files and a surface are refused.
+//! the interface; a surface is refused, and a box of files too where none is served.
 //!
 //! The module serves the windows of the module `window`. A program whose interface draws outside of
 //! the world takes the service by `SystemUiModule::new`.
 //!
 //! At rest it costs nothing: no timer, no point of service; under Linux, from the first window whose
-//! buttons are drawn, one thread that sleeps until the desktop says a change; under Windows, one while an
-//! alert shows, and one that sleeps between two notifications, from the first one or the first reading
-//! of what the person chose; the loop of the windows
-//! wakes for it only while a change of the full screen settles, while a box cannot show yet, or once to
-//! take back what draws a window hidden for long.
+//! buttons are drawn, one thread that sleeps until the desktop says a change, one more for each box of
+//! files open, and a short one, as the module starts, that looks what the desktop has to show them;
+//! under Windows, one while an alert shows, and one that sleeps between two notifications, from the
+//! first one or the first reading of what the person chose; the loop of the windows wakes for it only
+//! while a change of the full screen settles, while a box cannot show yet, or once to take back what
+//! draws a window hidden for long.
 
 pub mod alert;
 pub(crate) mod alert_commands;
@@ -59,7 +73,7 @@ pub(crate) mod asked;
 pub(crate) mod commands;
 pub mod desktop;
 pub(crate) mod desktop_commands;
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", windows, test))]
 pub(crate) mod drawn;
 pub mod file_dialog;
 pub(crate) mod file_dialog_commands;
@@ -73,14 +87,17 @@ pub(crate) mod notification_commands;
 pub mod popup;
 pub(crate) mod popup_commands;
 pub mod settings;
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) mod shell;
+pub(crate) mod sleeper;
 pub mod state;
 #[cfg(all(
     target_os = "macos",
     any(test, all(feature = "test-support", debug_assertions))
 ))]
 pub mod test_support;
+pub mod tip;
+pub(crate) mod tip_commands;
 
 pub use alert::{
     AlertAnswer, AlertButton, AlertLevel, AlertOrigin, AlertRequest, AlertRole, AlertState,
@@ -103,11 +120,14 @@ pub use notification::{
 };
 pub use popup::{CloseCause, RaisedWindowPlaced, RaisedWindowRequest};
 pub use settings::{
-    BandFill, ButtonsSettings, FullScreenSettings, HeaderDoubleClick, HeaderSecondClick,
-    HeaderSettings, MenuSettings, NotificationSettings, OsDialogSettings, PopupSettings,
-    SystemUiSettings,
+    BandFill, ButtonsDrawnBy, ButtonsSettings, FullScreenSettings, HeaderDoubleClick,
+    HeaderSecondClick, HeaderSettings, LinuxFileBox, MenuSettings, NotificationSettings,
+    OsDialogSettings, PopupSettings, SystemUiSettings,
 };
-pub use state::{ButtonsPlace, DrawnButtons, FullScreenBar, SystemButtonsState, SystemUi};
+pub use state::{
+    ButtonsPlace, DrawnButtons, FullScreenBar, InterfaceBecause, SystemButtonsState, SystemUi,
+};
+pub use tip::{TipPath, TipState, TipView};
 
 /// Fixed (format): the topic of an exit from the full screen given up; its words: the slot and the
 /// generation of the window, then how many times it was sent.
@@ -141,6 +161,24 @@ pub mod codes {
         pub FILE_DIALOG_INVALID = "system_ui.file_dialog.invalid";
         /// No box of files of this request is kept.
         pub FILE_DIALOG_UNKNOWN = "system_ui.file_dialog.unknown";
+        /// The desktop has no portal that shows boxes of files, and no program `zenity` either:
+        /// install `xdg-desktop-portal` with its part for the desktop, or `zenity`.
+        pub FILE_DIALOG_NO_DESKTOP_BOX = "system_ui.file_dialog.no_desktop_box";
+        /// The portal of the desktop did not answer in the time of
+        /// `system_ui.os_dialog.portal_answer_ms`, and no other way showed the box.
+        pub FILE_DIALOG_PORTAL_SILENT = "system_ui.file_dialog.portal_silent";
+        /// The portal of the desktop refused to show the box, or answered what is not a path.
+        pub FILE_DIALOG_PORTAL_REFUSED = "system_ui.file_dialog.portal_refused";
+        /// The portal of the desktop ended the box without a choice nor a word of the person, or left
+        /// while the box was open.
+        pub FILE_DIALOG_PORTAL_ENDED = "system_ui.file_dialog.portal_ended";
+        /// A person chose a file whose name is not a text, which a command cannot carry: rename it, or read
+        /// the answer from Rust ([`SystemUi::file_dialog`]).
+        pub FILE_DIALOG_PATH_NOT_TEXT = "system_ui.file_dialog.path_not_text";
+        /// The program `zenity` ended by a failure.
+        pub FILE_DIALOG_ZENITY_FAILED = "system_ui.file_dialog.zenity_failed";
+        /// The thread that waits for the box could not start: raise `task.max_dedicated_threads`.
+        pub FILE_DIALOG_NOT_STARTED = "system_ui.file_dialog.not_started";
         /// Too many boxes of the system wait for an answer: answer or close one.
         pub BUSY = "system_ui.busy";
         /// The request does not make a notification.
@@ -161,5 +199,7 @@ pub mod codes {
         pub POPUP_UNKNOWN = "system_ui.popup.unknown";
         /// The window the surface is asked over is hidden, minimised, or not on the screen yet.
         pub POPUP_OWNER_NOT_SHOWN = "system_ui.popup.owner_not_shown";
+        /// The request does not make a bubble of help: its part of the window or its text is not one.
+        pub TOOLTIP_INVALID = "system_ui.tooltip.invalid";
     }
 }

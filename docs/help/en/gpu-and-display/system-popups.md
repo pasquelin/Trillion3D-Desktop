@@ -9,7 +9,8 @@ bubble. It may go past the edges of its window, and it stays whole on the screen
 | Windows, Linux and the others | not available yet: `system_ui.unavailable`; the list stays closed, set the value by its field or its command |
 
 A new project does not take the module; it requires `window`. The editor does not use these surfaces yet:
-it opens its own.
+it opens its own, and refuses those of a program: one raised over a window of the editor closes at once, with
+the cause 8.
 
 ## Raise a list
 
@@ -60,7 +61,7 @@ its owner. A press in it takes the keyboard, and the module gives it back at onc
 A surface closes with the one it is raised over. The key Escape and the press still reach the interface:
 a press on the button of an open list closes the list first.
 
-A bubble of the system itself is another thing: this module shows none yet.
+A bubble of help the system draws is another thing: [the bubbles of help of the system](system-tooltips.md).
 
 ## From Rust
 
@@ -118,8 +119,10 @@ Each is taken at once, `pool` comprised.
 ## Cost
 
 No window before the first surface, unless `prewarm` is on. Then the pool: hidden windows, which wake
-nothing. A surface raised from the pool makes no window and allocates nothing. The loop of the windows wakes
-once, after `keep_ms`, to take back the images of a hidden window.
+nothing. A surface raised from the pool makes no window and allocates nothing. The windows the pool lacks are
+asked once each time a surface is raised, a window of the program is shown or closes, or a setting changes. One
+that is refused is not asked again before that. The loop of the windows wakes once, after `keep_ms`,
+to take back the images of a hidden window.
 
 ## The test that raises surfaces
 

@@ -98,8 +98,6 @@ impl NotificationsLine {
 }
 
 impl SystemPart for NotificationsLine {
-    fn closing(&mut self, _window: WindowId) {}
-
     fn serve(&mut self, _windows: &mut dyn HeaderWindows, now: Nanos) {
         if self.notifications.asked.ended() {
             // All of them, one still being answered included.

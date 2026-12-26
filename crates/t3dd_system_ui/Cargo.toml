@@ -72,13 +72,19 @@ t3dd_window_buttons_plan = { path = "../t3dd_window_buttons_plan" }
 
 # The choices of the desktop, read on the bus of the session by the portal of the settings
 # (docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md); read on
-# a thread of its own.
+# a thread of its own. The boxes of files of the desktop, and the handles of the window they are attached to
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers/001-fenetre-boites-de-fichiers.md).
 [target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { workspace = true }
+raw-window-handle = { workspace = true }
+# The end of `zenity` with all it started.
+rustix = { workspace = true, features = ["process"] }
 zbus = { workspace = true }
 
-# The menu of the right click of the system, made by `muda`, opened and closed by the boundary crate,
-# as the alerts. The notifications, by the safe projections of the system, under an identity written in
-# the registry of the person
+# The buttons Windows draws in a header of ours, and its menu of places, by the boundary crate; the
+# menu of the right click of the system, made by `muda`, opened and closed by it, as the alerts. The
+# notifications, by the safe projections of the system, under an identity written in the registry of
+# the person
 # (docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md).
 [target.'cfg(windows)'.dependencies]
 muda = { workspace = true }
@@ -112,7 +118,8 @@ unicode-segmentation = { workspace = true }
 # What the tests read in the menus of AppKit (the rows, their ticks and their keys) and in its boxes,
 # and the keys they press.
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-objc2-app-kit = { workspace = true, features = ["NSCell", "NSEvent", "NSGraphicsContext", "NSImage", "NSMenu", "NSMenuItem"] }
+objc2-app-kit = { workspace = true, features = ["NSCell", "NSEvent", "NSGraphicsContext", "NSImage", "NSMenu", "NSMenuItem", "NSScreen"] }
+objc2-core-graphics = { workspace = true, features = ["CGError", "CGRemoteOperation"] }
 objc2-foundation = { workspace = true, features = ["NSGeometry"] }
 
 # The menus of the system over the reference loop, which the main thread runs: no window, no menu
@@ -141,10 +148,26 @@ name = "drawn_header"
 path = "tests/drawn_header.rs"
 harness = false
 
+# The boxes of files of the desktop over a real window of X11 or of Wayland; run only when asked.
+[[test]]
+name = "desktop_file_dialog"
+path = "tests/desktop_file_dialog.rs"
+harness = false
+
 # The hand of a person on the server of X11, and the portal of the desktop, played by the test.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 x11rb = { workspace = true, features = ["xtest"] }
 zbus = { workspace = true, features = ["service"] }
+
+# The hand of a person over a window of Windows, and what the screen shows.
+[target.'cfg(windows)'.dev-dependencies]
+t3dd_win32_bridge = { path = "../t3dd_win32_bridge", features = ["test-support"] }
+
+# The header whose buttons Windows draws, or the interface, over a real window; run only when asked.
+[[test]]
+name = "caption_buttons"
+path = "tests/caption_buttons.rs"
+harness = false
 
 # The alerts of the system made and read back on the main thread: none shown.
 [[test]]
@@ -180,6 +203,12 @@ harness = false
 [[test]]
 name = "window_popup"
 path = "tests/window_popup.rs"
+harness = false
+
+# The bubble of help of the system over a real window; run only when asked.
+[[test]]
+name = "window_tip"
+path = "tests/window_tip.rs"
 harness = false
 
 [lints]

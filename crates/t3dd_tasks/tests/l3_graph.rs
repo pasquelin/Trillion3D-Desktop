@@ -2625,8 +2625,8 @@ const LIGHT_TURNS: u32 = 20;
 /// then stays within it.
 const LIGHT_TURNS_SPREAD_MOST: u32 = LIGHT_TURNS / 4;
 
-/// The runs `heavy_nodes_spread` tries.
-const TRIES: u32 = 8;
+/// The cost of a wake `heavy_nodes_spread` weighs its moves with: far below one node of 10^5 moves.
+const HEAVY_WAKE: NanoDuration = NanoDuration(1_000);
 
 #[test]
 fn heavy_nodes_spread() {
@@ -2634,12 +2634,18 @@ fn heavy_nodes_spread() {
         let mut config = config(3);
         config.graph.node_timing = true;
         let mut harness = Harness::new(&config, &one_level(4));
+        // Never the wake the machine calibrated: a loaded one may give it a cost above the moves.
+        pose_wake_cost(&harness.scheduler, HEAVY_WAKE);
         let seen = counter();
+        // Set once the cost of the moves is learned: from then on a node lasts until a second
+        // participant took one, so that a worker woken but kept off the cores is waited for, and
+        // the lot never ends before it. Nobody woken, the first node waits to its bound.
+        let meets = Arc::new(AtomicBool::new(false));
         // A gate first: every other worker asleep when the moves are released.
         let quiet = Gate::new();
         let mut nodes = vec![gate(&quiet)];
         nodes.extend((0..8).map(|_| {
-            let seen = Arc::clone(&seen);
+            let (seen, meets) = (Arc::clone(&seen), Arc::clone(&meets));
             // A node of a store of 10^5 moves, in one block.
             NodeSpec::new(
                 "moves",
@@ -2655,6 +2661,11 @@ fn heavy_nodes_spread() {
                         for step in 0..100_000_u32 {
                             position = core::hint::black_box(position + f64::from(step) * 0.5);
                         }
+                        if meets.load(Ordering::Acquire) {
+                            let _met = poll::until_within(TEST_INNER_WAIT_LIMIT, || {
+                                seen.load(Ordering::Acquire).count_ones() >= 2
+                            });
+                        }
                     }),
                 })),
             )
@@ -2662,9 +2673,8 @@ fn heavy_nodes_spread() {
         nodes.push(excl("end", |_, _| ExclusiveOutcome::Finish));
         let slot = harness.install(GraphSpec::new("test", nodes));
         taught(&mut harness, slot);
-        // A loaded machine may keep the workers woken off their cores for a whole run: one run
-        // of several that spreads is enough.
-        let spread = (0..TRIES).any(|_| quiet_turn(&mut harness, &quiet, &seen, slot) >= 2);
+        meets.store(true, Ordering::Release);
+        let spread = quiet_turn(&mut harness, &quiet, &seen, slot) >= 2;
         assert!(spread, "heavy nodes stayed on one participant");
     });
 }

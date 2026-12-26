@@ -1,4 +1,5 @@
-//! The window a menu or an alert of the system is opened over.
+//! A window of Windows, named by its number: the one a menu or an alert of the system is opened over, or
+//! whose buttons are the system's.
 
 use core::num::NonZeroIsize;
 

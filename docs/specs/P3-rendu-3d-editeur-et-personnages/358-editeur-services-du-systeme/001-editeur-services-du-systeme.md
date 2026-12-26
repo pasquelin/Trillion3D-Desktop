@@ -11,6 +11,7 @@
 3. Passer le banc B11 (14.12) sur la machine de mesure.
 4. Choisir la place du sélecteur de couleur : la réserve, ou une fenêtre de l'éditeur (précision 9 de la spec 407). Le mainteneur choisit.
 5. Essayer une liste sur deux écrans réels d'échelles différentes.
+6. Faire accepter par l'éditeur les fenêtres de la réserve : il les refuse encore (précision 25 de la spec 407).
 
 ## Reçu de la spec 404 (menu natif)
 

@@ -5,6 +5,7 @@
 use core::any::Any;
 use core::num::NonZeroUsize;
 use core::ops::Range;
+use core::sync::atomic::Ordering;
 
 use t3dd_base::{ModuleName, NanoDuration};
 use t3dd_collections::BoundedQueue;
@@ -51,8 +52,8 @@ pub fn growing(start: (u32, u32), most: (u32, u32)) -> SchedulerConfig {
 }
 
 /// The scheduler of `config` on the machine `topology`, its threads given by `threads`, whose
-/// workers of service, waited ones aside, are held once they made what they keep, before they
-/// pose their class, while `hold` is set — at most the bound of the waits of the tests: they
+/// workers of service, waited ones aside, and helpers of preparation are held once they made what
+/// they keep, before they pose their class, while `hold` is set — at most the bound of the waits of the tests: they
 /// search nothing meanwhile, as a worker a loaded machine keeps off the cores from its birth
 /// (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`). The start waits for them as for any worker of service.
 ///
@@ -115,6 +116,30 @@ pub fn spawn_command_steps(
     priority: JobPriority,
 ) -> Result<JobHandle, TaskError> {
     crate::job::spawn_in_command_place(&scheduler.shared, job, priority)
+}
+
+/// Whether each thread `scheduler` made to run work — its workers, its helpers of preparation —
+/// made what it keeps: its ring of the journal and its arena, at its birth, before it takes its
+/// class. The start waits for the workers of frame, and for those of service a bounded time only;
+/// the opening of a window of preparation waits for no helper. A test that counts what the process
+/// allocates waits for all of them first.
+pub fn every_thread_provisioned(scheduler: &Scheduler) -> bool {
+    scheduler.shared.slots.iter().all(|slot| {
+        !slot.occupant().lives_as_worker() || slot.state.provisioned.load(Ordering::Acquire) != 0
+    })
+}
+
+/// Whether each helper of preparation of `scheduler` sleeps, its birth and its first turns behind
+/// it; true with none. It allocates nothing: a window that counts the allocations may read it.
+pub fn every_helper_asleep(scheduler: &Scheduler) -> bool {
+    scheduler.shared.preparation.sets.iter().all(|set| {
+        let asleep = set
+            .asleep
+            .iter()
+            .filter(|asleep| asleep.load(Ordering::SeqCst))
+            .count();
+        asleep >= usize::try_from(set.alive()).unwrap_or(usize::MAX)
+    })
 }
 
 /// An exclusive node that finishes at once, doing nothing.

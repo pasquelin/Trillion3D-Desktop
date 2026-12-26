@@ -340,7 +340,7 @@ mod set {
     ) -> Result<JobStep, CommandError> {
         let state = match WaitJob::<AlertShared>::step(ctx, args.request, args.timeout_ms) {
             WaitStep::Again => return Ok(JobStep::Continue),
-            WaitStep::Over(state) => state,
+            WaitStep::Over(kept) => kept.state,
             WaitStep::Unknown => return Err(CommandError(unknown_alert())),
         };
         let name = if let AlertState::Answered(answer) = state {

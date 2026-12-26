@@ -6,6 +6,7 @@
 //! written, its thread gone —, which a loaded machine may delay into the window; and no warning of
 //! the standard harness, which writes one for a test still running after 60 s.
 
+mod born;
 mod l5_graphs;
 mod switch_common;
 
@@ -45,6 +46,7 @@ fn main() -> ExitCode {
 fn node_counters_allocate_nothing() -> Ran {
     let allocated = within_limit(|| {
         let (scheduler, mut me) = start(true);
+        born::wait_until_born(&scheduler);
         let system = System::new();
         let read = Arc::new(Mutex::new(None));
         let kept = Arc::clone(&read);

@@ -773,13 +773,19 @@ fn next_due(due: u64, period: u64, now: u64) -> (u64, u64) {
 /// their due past, and the next round fires them at once. The dues are sorted in the arena of
 /// the task: no allocation.
 fn fire(ctx: &TaskContext<'_>, _payload: TaskPayload) {
+    fire_round(ctx, ctx.shared.clock.now().0);
+}
+
+/// The round of `fire` at `now`: the instant is given, so that a test plays the table on a time of
+/// its own, whatever the machine.
+#[inline(always)]
+fn fire_round(ctx: &TaskContext<'_>, now: u64) {
     let shared = ctx.shared;
     let table = &shared.timers;
     let _round = RoundEnd {
         shared,
         poser: ctx.participant,
     };
-    let now = shared.clock.now().0;
     let due = ctx
         .scratch()
         .alloc_slice_fill_copy(table.cases.len(), (0_u64, 0_u64, 0_usize));
@@ -1118,5 +1124,183 @@ mod tests {
         assert_eq!(next_due(100, 10, 100), (110, 0));
         assert_eq!(next_due(100, 10, 105), (110, 0));
         assert_eq!(next_due(100, 10, 135), (140, 3));
+    }
+}
+
+/// The table played on a given time: each round at the very deadline the table asked, so what is
+/// read is the table's alone, never the lateness of the machine.
+#[cfg(test)]
+mod given_time_tests {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    use std::collections::BTreeSet;
+    use std::sync::Mutex;
+
+    use t3dd_base::sync::MutexThroughPoison;
+    use t3dd_base::{NanoDuration, Nanos};
+    use t3dd_topology::CpuTopology;
+
+    use super::{TimerSpec, fire_round};
+    use crate::fixed::{TaskKind, TaskPayload, TaskTraits};
+    use crate::participant::{
+        Scheduler, SchedulerConfig, TaskContext, TaskError, fraction_of, until,
+    };
+    use crate::queue::Band;
+
+    /// Milliseconds in nanoseconds.
+    const MS: u64 = 1_000_000;
+    /// How far ahead of the clock of the scheduler the given time starts: an hour, so that the
+    /// keeper of time never fires the table itself.
+    const AHEAD: u64 = 3_600_000 * MS;
+    /// Six timers of near periods.
+    const PERIODS_MS: [u64; 6] = [40, 41, 42, 43, 44, 45];
+    /// How long they run, on the given time.
+    const RUN_FOR: u64 = 1_200 * MS;
+
+    /// What a test plays on its given time.
+    struct Played {
+        /// The instant of the round under way.
+        now: AtomicU64,
+        /// What left: its timer and the instant of its round.
+        left: Mutex<Vec<(u64, u64)>>,
+    }
+
+    /// What each test of the module plays: the payload of a timer says its number, then its test.
+    static PLAYED: [Played; 2] = [const {
+        Played {
+            now: AtomicU64::new(0),
+            left: Mutex::new(Vec::new()),
+        }
+    }; 2];
+    /// The test of the six timers, in `PLAYED`.
+    const SIX: usize = 0;
+    /// The test of the two windows, in `PLAYED`.
+    const TWO: usize = 1;
+
+    fn note_left(_: &TaskContext<'_>, payload: TaskPayload) {
+        let test = if payload.0[1] == 0 { SIX } else { TWO };
+        let now = PLAYED[test].now.load(Ordering::Acquire);
+        PLAYED[test].left.locked().push((payload.0[0], now));
+    }
+
+    static NOTE_LEFT: TaskKind = TaskKind {
+        name: "test.note_left",
+        run: note_left,
+    };
+
+    /// Plays every round of the table of `scheduler` up to `end` for `test`, each at the deadline
+    /// the table asked: what left.
+    fn play(scheduler: &Scheduler, test: usize, end: u64) -> Result<Vec<(u64, u64)>, TaskError> {
+        PLAYED[test].left.locked().clear();
+        let played = scheduler.spawn_boxed(
+            Band::Service,
+            TaskTraits::default(),
+            Box::new(move |ctx| {
+                while let Some(at) = ctx.shared.sleep.deadline()
+                    && at.0 <= end
+                {
+                    PLAYED[test].now.store(at.0, Ordering::Release);
+                    fire_round(ctx, at.0);
+                }
+            }),
+        )?;
+        assert!(until(|| scheduler.is_finished(played)));
+        Ok(PLAYED[test].left.locked().clone())
+    }
+
+    /// Runs the six timers with `fraction` of tolerance for `RUN_FOR`: the rounds they cost, and
+    /// the distinct dues that passed. Each left in its window — never before its due, never after
+    /// its window —, no period skipped, in the order of the dues.
+    fn six_timers(fraction: f64) -> Result<(u64, usize), TaskError> {
+        let mut config = SchedulerConfig::for_tests(1, 1);
+        config.timers.tolerance_fraction = fraction;
+        let scheduler = Scheduler::start(&config, &CpuTopology::given_one_level(4)?)?;
+        let start = scheduler.clock().now().0 + AHEAD;
+        for (timer, period) in (0..).zip(PERIODS_MS) {
+            scheduler.arm_timer(TimerSpec {
+                name: "test.six",
+                module: t3dd_base::test_support::TEST_MODULE,
+                kind: &NOTE_LEFT,
+                payload: TaskPayload([timer, SIX as u64, 0, 0]),
+                first_due: Nanos(start + period * MS),
+                period: Some(NanoDuration(period * MS)),
+                tolerance_ns: None,
+            })?;
+        }
+        let left = play(&scheduler, SIX, start + RUN_FOR)?;
+        let status = scheduler.status().timers;
+        assert_eq!(status.skipped_periods, 0);
+        let mut fired = [0_u64; PERIODS_MS.len()];
+        let mut dues = BTreeSet::new();
+        // The departures leave in the order of their dues, then of their arming (§12): the
+        // couples (due, timer) never go down.
+        let mut last = (0, 0);
+        for (timer, now) in left {
+            let at = usize::try_from(timer).unwrap_or(0);
+            let period = PERIODS_MS[at] * MS;
+            fired[at] += 1;
+            let due = start + period * fired[at];
+            let window_end = due + fraction_of(NanoDuration(period), fraction);
+            assert!(
+                (due..=window_end).contains(&now),
+                "timer {timer} left at {now}, out of its window {due} to {window_end}"
+            );
+            assert!((due, timer) >= last, "timer {timer} left before its turn");
+            last = (due, timer);
+            dues.insert(due);
+        }
+        // Every due whose window ended was served, whatever the timer.
+        for (period, fired) in PERIODS_MS.iter().zip(fired) {
+            let window = fraction_of(NanoDuration(period * MS), fraction);
+            assert!(fired >= (RUN_FOR - window) / (period * MS));
+        }
+        Ok((status.rounds, dues.len()))
+    }
+
+    /// Timers whose windows overlap leave together: without a tolerance, one round per distinct
+    /// due; with one of 1/8, fewer rounds than without, though every due is served in its window
+    /// and in order.
+    #[test]
+    fn timers_coalesce_within_tolerance() -> Result<(), TaskError> {
+        let (alone, dues) = six_timers(0.0)?;
+        assert_eq!(usize::try_from(alone), Ok(dues), "one round per due");
+        let (together, _) = six_timers(1.0 / 8.0)?;
+        assert!(
+            together < alone,
+            "{together} rounds with a tolerance of 1/8, {alone} without: nothing coalesced"
+        );
+        Ok(())
+    }
+
+    /// A wide window and a narrow one that overlaps it, of two timers of one due: both leave in one
+    /// round, at the end of the narrow window, after both dues — never before a due, never after a
+    /// window — and free their cases.
+    #[test]
+    fn timer_never_fires_before_due_nor_after_window() -> Result<(), TaskError> {
+        let scheduler = Scheduler::start(
+            &SchedulerConfig::for_tests(1, 1),
+            &CpuTopology::given_one_level(4)?,
+        )?;
+        let wide_due = scheduler.clock().now().0 + AHEAD;
+        let narrow_due = wide_due + 10 * MS;
+        let narrow_end = narrow_due + 5 * MS;
+        let arm = |timer, due, tolerance| {
+            scheduler.arm_timer(TimerSpec {
+                name: "test.window",
+                module: t3dd_base::test_support::TEST_MODULE,
+                kind: &NOTE_LEFT,
+                payload: TaskPayload([timer, TWO as u64, 0, 0]),
+                first_due: Nanos(due),
+                period: None,
+                tolerance_ns: Some(tolerance),
+            })
+        };
+        let wide = arm(0, wide_due, 200 * MS)?;
+        arm(1, narrow_due, 5 * MS)?;
+        let left = play(&scheduler, TWO, wide_due + 200 * MS)?;
+        assert_eq!(left, [(0, narrow_end), (1, narrow_end)]);
+        let status = scheduler.status().timers;
+        assert_eq!((status.rounds, status.armed), (1, 0));
+        assert!(!scheduler.disarm_timer(wide));
+        Ok(())
     }
 }

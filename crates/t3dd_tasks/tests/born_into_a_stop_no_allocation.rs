@@ -22,6 +22,7 @@ mod poll;
 mod wait;
 
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::process::ExitCode;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 
@@ -32,7 +33,20 @@ use t3dd_base::test_support::{Lift, TEST_WAIT_LIMIT, held_until};
 use t3dd_tasks::test_support::{WorkerRole, worker_role_of};
 use t3dd_tasks::{Count, NativeThreads, Scheduler, SchedulerConfig, TaskError, ThreadProvider};
 
+/// The `main` of the programs whose windows count every allocation, shared by them, included by
+/// path: the standard harness allocates on its own thread while a test runs.
+#[path = "../../t3dd_base/tests/common/window_tests.rs"]
+mod window_tests;
+
 t3dd_alloc::install_counting_allocator!();
+
+/// Runs the test of the program on the main thread, as the arguments choose it.
+fn main() -> ExitCode {
+    window_tests::run_window_tests(&[(
+        "a_worker_born_into_a_stop_allocates_nothing",
+        a_worker_born_into_a_stop_allocates_nothing,
+    )])
+}
 
 /// The workers of service of the test.
 const SERVICE_WORKERS: u32 = 2;
@@ -115,7 +129,6 @@ impl ThreadProvider for KeptOff {
     }
 }
 
-#[test]
 fn a_worker_born_into_a_stop_allocates_nothing() {
     let config = SchedulerConfig {
         frame_workers: Count::Set(1),

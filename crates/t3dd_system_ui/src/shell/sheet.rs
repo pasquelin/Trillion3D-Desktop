@@ -39,8 +39,8 @@ pub(crate) enum Opening {
     Absent,
 }
 
-/// What receives the end of a box: the choice, none without one, and who ended it. Always called, or the
-/// box would wait for ever.
+/// What receives the end of a box, on any thread: the choice, none without one, and who ended it. Always
+/// called, or the box would wait for ever.
 pub(crate) type Chosen<R> = Box<dyn Fn(Option<<R as Asked>::Choice>, AnswerOrigin) + Send>;
 
 /// The calls to the system for the boxes of one kind, on the main thread.
@@ -170,7 +170,7 @@ impl<R: Shown> SystemPart for SheetsLine<R> {
         }
     }
 
-    fn closing(&mut self, window: WindowId) {
+    fn closing(&mut self, window: WindowId, _: &dyn HeaderWindow) {
         let (asked, bridge) = (&self.asked, &mut self.bridge);
         self.open.retain(|&(request, of)| {
             if of == window {

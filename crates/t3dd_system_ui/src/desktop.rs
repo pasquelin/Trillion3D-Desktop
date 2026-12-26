@@ -3,16 +3,15 @@
 //! the buttons and their sides, the double click and the second click on a header, light or dark. One
 //! thread writes it, the main thread and the commands read it: nothing waits on another.
 
-use core::sync::atomic::{Ordering, fence};
-use core::task::Waker;
 use std::sync::Arc;
 
-use arc_swap::{ArcSwap, ArcSwapOption};
+use arc_swap::ArcSwap;
 #[cfg(any(target_os = "linux", test))]
 use t3dd_math::PAIR_PARTS;
 use t3dd_platform::ButtonLayout;
 
 use crate::settings::{HeaderDoubleClick, HeaderSecondClick, Values};
+use crate::sleeper::Sleeper;
 
 /// Where the choices of the desktop come from.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -91,22 +90,14 @@ impl DesktopChoices {
 #[derive(Debug, Default)]
 pub(crate) struct DesktopShared {
     choices: ArcSwap<DesktopChoices>,
-    /// What wakes the thread that follows the desktop.
-    follower: ArcSwapOption<Waker>,
+    /// The thread that follows the desktop.
+    pub(crate) follower: Sleeper,
 }
 
 impl DesktopShared {
     /// What the desktop chose, as last read.
     pub(crate) fn choices(&self) -> Arc<DesktopChoices> {
         self.choices.load_full()
-    }
-
-    /// Wakes the thread that follows the desktop, which then reads what was written before this call.
-    pub(crate) fn wake_follower(&self) {
-        fence(Ordering::SeqCst);
-        if let Some(waker) = self.follower.swap(None) {
-            waker.wake_by_ref();
-        }
     }
 }
 
@@ -116,13 +107,6 @@ impl DesktopShared {
     /// Writes what the desktop chose.
     pub(crate) fn say(&self, choices: DesktopChoices) {
         self.choices.store(Arc::new(choices));
-    }
-
-    /// `waker` wakes the thread from now on: what it waits for is read after this call.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn follower_waits(&self, waker: &Waker) {
-        self.follower.store(Some(Arc::new(waker.clone())));
-        fence(Ordering::SeqCst);
     }
 }
 

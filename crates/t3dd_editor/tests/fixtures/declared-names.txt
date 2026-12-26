@@ -1179,6 +1179,7 @@ setting shader_build.tools.spirv_cross
 setting shader_build.tools.spirv_val
 setting system_ui.app_id
 setting system_ui.app_name
+setting system_ui.buttons.drawn_by
 setting system_ui.buttons.drawn_gap_pt
 setting system_ui.buttons.drawn_size_pt
 setting system_ui.buttons.fallback_layout
@@ -1214,7 +1215,9 @@ setting system_ui.notification.stop_wait_ms
 setting system_ui.notification.while_in_front
 setting system_ui.os_dialog.answers_kept
 setting system_ui.os_dialog.button_signs_most
+setting system_ui.os_dialog.linux_file_box
 setting system_ui.os_dialog.look_every_ms
+setting system_ui.os_dialog.portal_answer_ms
 setting system_ui.os_dialog.queue
 setting system_ui.os_dialog.text_lines_most
 setting system_ui.os_dialog.text_signs_most

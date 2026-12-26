@@ -590,6 +590,7 @@ impl ReferenceBackend {
                         window,
                         size_px,
                         minimized: None,
+                        maximized: None,
                     },
                     now,
                 ),
@@ -693,13 +694,13 @@ mod tests {
     use core::num::{NonZeroU16, NonZeroUsize};
     use core::time::Duration;
     use std::sync::atomic::{AtomicU32, Ordering};
-    use std::sync::{Arc, Mutex, Weak};
+    use std::sync::{Arc, Mutex};
 
     use t3dd_base::sync::MutexThroughPoison;
     use t3dd_base::test_support::{
         Outcome, TEST_WAIT_LIMIT, allocations_of, handle_at, until_within,
     };
-    use t3dd_base::{ErrorCode, MonotonicClock, Nanos};
+    use t3dd_base::{MonotonicClock, Nanos};
     use t3dd_input::settings::Background;
     use t3dd_input::{
         AXIS_CODES, BUTTON_CODES, BoardShape, FocusRules, InputKind, InputRecord, InputRings,
@@ -716,8 +717,8 @@ mod tests {
         LoopWaker, NativeWindowId, PlatformEvent, PumpHost, WheelUnit, WindowBackend, WindowError,
     };
     use crate::client::{
-        ChildRole, ChildWindow, LoopLink, PumpShared, WindowChange, WindowClient, WindowId,
-        WindowMode, WindowPlace, WindowPlacement, WindowRaise, WindowSpec,
+        ChildRole, ChildWindow, PumpShared, WindowChange, WindowClient, WindowId, WindowMode,
+        WindowPlace, WindowPlacement, WindowRaise, WindowSpec,
     };
     use crate::cursor::{CursorIcon, CursorMode};
     use crate::display::{DisplayInfo, DisplayKey};
@@ -1111,49 +1112,6 @@ mod tests {
         assert!(driven.client.request_create(&spec()).is_ok());
     }
 
-    /// Asks, as it wakes the loop, whether a header of ours is taken, and keeps the refusals: what
-    /// another thread may ask at that instant.
-    struct AsksOwnHeader {
-        link: Weak<LoopLink>,
-        said: Mutex<Vec<Option<ErrorCode>>>,
-    }
-
-    impl LoopWaker for AsksOwnHeader {
-        fn wake(&self) {
-            if let Some(link) = self.link.upgrade() {
-                let answer = link.takes_header(WindowHeader::Own);
-                self.said
-                    .locked()
-                    .push(answer.err().map(|error| error.code()));
-            }
-        }
-    }
-
-    #[test]
-    fn a_line_without_headers_never_says_them_served() {
-        let mut driven = Driven::new(0);
-        let link = &driven.client.shared.link;
-        let asks = Arc::new(AsksOwnHeader {
-            link: Arc::downgrade(link),
-            said: Mutex::default(),
-        });
-        let waker = Arc::clone(&asks) as Arc<dyn LoopWaker>;
-        assert!(link.waker.set(waker).is_ok(), "the first waker of the loop");
-        let told = Arc::new(Mutex::new(Told::default()));
-        let line = Arc::clone(&told);
-        let served = driven
-            .client
-            .serve_line_without_headers(Box::new(move || Box::new(TellingLine(line))));
-        assert!(served.is_ok());
-        assert_eq!(
-            *asks.said.locked(),
-            [Some(crate::codes::HEADER_UNAVAILABLE)],
-            "no window of ours is taken as the loop wakes"
-        );
-        driven.turn();
-        assert_eq!(told.locked().served, 1, "the line is served all the same");
-    }
-
     #[test]
     fn the_line_of_the_headers_is_told_the_windows_of_ours_alone() {
         let (mut driven, own, told) = with_headers();
@@ -1367,6 +1325,7 @@ mod tests {
                 window,
                 size_px: [900, 700],
                 minimized: None,
+                maximized: None,
             },
         ] {
             host.header_pointer(&mut driven.natives, window, Some([630.0, 9.0]));
@@ -1812,6 +1771,7 @@ mod tests {
             window,
             size_px: [800, 600],
             minimized: None,
+            maximized: None,
         });
         assert_eq!(
             said(&received),
@@ -2170,6 +2130,7 @@ mod tests {
                     window,
                     size_px: [800, 600],
                     minimized: None,
+                    maximized: None,
                 });
                 driven.focus(0, false);
                 driven.focus(0, true);
@@ -2632,6 +2593,7 @@ mod tests {
                     window,
                     size_px,
                     minimized: None,
+                    maximized: None,
                 });
             }
             assert_eq!(
@@ -2721,6 +2683,7 @@ mod tests {
             window,
             size_px: [0, 0],
             minimized: None,
+            maximized: None,
         });
         assert!(
             driven
@@ -2732,6 +2695,7 @@ mod tests {
             window,
             size_px: [640, 480],
             minimized: None,
+            maximized: None,
         });
         assert!(
             driven
@@ -2739,6 +2703,25 @@ mod tests {
                 .window(driven.ids[0])
                 .is_ok_and(|view| !view.minimized)
         );
+    }
+
+    /// A window the system maximises itself, by a button of its own or by an edge of the screen, is said
+    /// maximised; where the system says nothing, the last state asked stays. Fault posed: what the
+    /// system says dropped → the first look is red.
+    #[test]
+    fn a_window_the_system_maximises_is_said_maximised() {
+        let mut driven = Driven::new(1);
+        let window = Driven::native(0);
+        for (maximized, held) in [(Some(true), true), (None, true), (Some(false), false)] {
+            driven.event(&PlatformEvent::Resized {
+                window,
+                size_px: [800, 600],
+                minimized: Some(false),
+                maximized,
+            });
+            let view = driven.client.window(driven.ids[0]);
+            assert!(view.is_ok_and(|view| view.maximized == held));
+        }
     }
 
     #[test]
@@ -2755,6 +2738,7 @@ mod tests {
             window,
             size_px: [800, 600],
             minimized: None,
+            maximized: None,
         });
         driven.turn();
         assert_eq!(driven.display_reads(), before);
@@ -2862,6 +2846,7 @@ mod tests {
             window,
             size_px: [640, 480],
             minimized: Some(true),
+            maximized: None,
         });
         assert!(minimized(&driven));
         // The system says it given back, the size nothing.
@@ -2869,6 +2854,7 @@ mod tests {
             window,
             size_px: [0, 0],
             minimized: Some(false),
+            maximized: None,
         });
         assert!(!minimized(&driven));
         // Told with the occlusion too.

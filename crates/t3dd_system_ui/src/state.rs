@@ -13,7 +13,7 @@ use t3dd_platform::{
     WindowButton, WindowClient, WindowHeader, WindowId, WindowPartCell, WindowPartWriter,
 };
 
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 use t3dd_platform::WindowPart;
 
 use crate::alert::AlertShared;
@@ -24,6 +24,7 @@ use crate::menu::MenuShared;
 use crate::notification::NotificationShared;
 use crate::popup::PopupShared;
 use crate::settings::{BandFill, Values};
+use crate::tip::TipShared;
 
 /// Where the buttons of a window are.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -110,11 +111,41 @@ impl DrawnButtons {
     }
 
     /// The rectangle of all of them, when they are on one side.
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", windows, test))]
     pub(crate) fn whole_group(&self) -> Option<Rect> {
         match [HeaderSide::Left, HeaderSide::Right].map(|side| self.group(side)) {
             [Some(whole), None] | [None, Some(whole)] => Some(whole),
             _ => None,
+        }
+    }
+}
+
+/// Why the interface draws the buttons of a window.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InterfaceBecause {
+    /// The system draws none in a header of ours.
+    SystemHasNone,
+    /// The person chose it (`system_ui.buttons.drawn_by`).
+    Chosen,
+    /// The image of the window hides what is under it: the system would draw its buttons unseen
+    /// ([`SystemUi::say_image_lets_through`]).
+    ImageOpaque,
+    /// The window is in full screen, where the system draws none.
+    FullScreen,
+    /// The system was asked, and draws none yet: it is asked again each time the loop
+    /// serves the headers.
+    SystemRefused,
+}
+
+impl InterfaceBecause {
+    /// Fixed (format): its name in a command.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::SystemHasNone => "system_has_none",
+            Self::Chosen => "chosen",
+            Self::ImageOpaque => "image_opaque",
+            Self::FullScreen => "full_screen",
+            Self::SystemRefused => "system_refused",
         }
     }
 }
@@ -137,6 +168,8 @@ pub struct SystemButtonsState {
     pub top_band: Option<ReservedBand>,
     /// The buttons to draw; absent where the system draws them, or there are none.
     pub drawn: Option<DrawnButtons>,
+    /// Why the interface draws them; absent where it does not.
+    pub interface_because: Option<InterfaceBecause>,
 }
 
 impl SystemButtonsState {
@@ -182,6 +215,7 @@ struct Slot {
     state: ArcSwapOption<Of<SystemButtonsState>>,
     exit: ArcSwapOption<Of<ExitAsked>>,
     signs: AtomicBool,
+    lets_through: ArcSwapOption<Of<bool>>,
 }
 
 /// What `cell` says of `window`.
@@ -220,6 +254,11 @@ pub(crate) struct Shared {
     pub(crate) desktop: DesktopShared,
     /// Why the system refused the last press a header gave it.
     press_refused: ArcSwapOption<ErrorCode>,
+    /// What the last box of files was asked of, where the system has several ways.
+    file_box_way: ArcSwapOption<&'static str>,
+    /// What the desktop has to show a box of files.
+    #[cfg(target_os = "linux")]
+    pub(crate) file_ways: crate::shell::file_dialog::desktop::look::FileWays,
 }
 
 impl Shared {
@@ -231,11 +270,14 @@ impl Shared {
             stopping: AtomicBool::new(false),
             desktop: DesktopShared::default(),
             press_refused: ArcSwapOption::empty(),
+            file_box_way: ArcSwapOption::empty(),
+            #[cfg(target_os = "linux")]
+            file_ways: Default::default(),
         }
     }
 
     /// When what cannot show at `now` is tried again (`system_ui.os_dialog.look_every_ms`).
-    #[cfg(any(target_os = "macos", windows, test))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
     pub(crate) fn next_look(&self, now: Nanos) -> Nanos {
         let every = self.values.load().os_dialog.look_every_ms;
         now.saturating_add(t3dd_base::NanoDuration::from_millis(every))
@@ -263,6 +305,15 @@ impl Shared {
             .swap(next)
             .filter(|of| of.window == window)
             .map(|of| of.said)
+    }
+
+    /// Notes whether the image of `window` lets what is under it through: whether that changed.
+    pub(crate) fn say_lets_through(&self, window: WindowId, said: bool) -> bool {
+        self.slot(window).is_some_and(|slot| {
+            let next = Some(Arc::new(Of { window, said }));
+            let before = slot.lets_through.swap(next);
+            before.is_some_and(|of| of.window == window && of.said) != said
+        })
     }
 
     /// The parts of the header of `window`.
@@ -293,6 +344,12 @@ impl Shared {
     /// Why the system refused the last press a header gave it; none, and it refused none.
     pub(crate) fn press_refused(&self) -> Option<ErrorCode> {
         self.press_refused.load().as_deref().copied()
+    }
+
+    /// The name in a command of what the last box of files was asked of; none before the first one,
+    /// and where the system has one way alone.
+    pub(crate) fn file_box_way(&self) -> Option<&'static str> {
+        self.file_box_way.load().as_deref().copied()
     }
 
     /// Whether close and zoom of `window` show their signs, in full screen.
@@ -327,8 +384,15 @@ impl Shared {
 }
 
 /// What the main thread writes where the interface draws the buttons.
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(target_os = "linux", windows, test))]
 impl Shared {
+    /// Whether the image of `window` lets what is under it through.
+    pub(crate) fn lets_through(&self, window: WindowId) -> bool {
+        self.slot(window)
+            .and_then(|slot| said_of(&slot.lets_through, window))
+            .unwrap_or(false)
+    }
+
     /// Counts a press of a header the system refused, by `code`.
     pub(crate) fn say_press_refused(&self, code: ErrorCode) {
         self.counts.presses_refused.fetch_add(1, Ordering::Relaxed);
@@ -336,8 +400,16 @@ impl Shared {
     }
 }
 
+#[cfg(target_os = "linux")]
+impl Shared {
+    /// Writes that a box of files is asked of `way`.
+    pub(crate) fn say_file_box_way(&self, way: &'static str) {
+        self.file_box_way.store(Some(Arc::new(way)));
+    }
+}
+
 /// What the main thread writes, whoever draws the buttons.
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 impl Shared {
     /// Writes where the buttons of `window` are now.
     pub(crate) fn say_state(&self, window: WindowId, said: SystemButtonsState) {
@@ -354,6 +426,7 @@ impl Shared {
             slot.state.store(None);
             slot.exit.store(None);
             slot.signs.store(false, Ordering::Relaxed);
+            slot.lets_through.store(None);
         }
     }
 
@@ -374,6 +447,7 @@ pub struct SystemUi {
     pub(crate) file_dialogs: Arc<FileDialogShared>,
     pub(crate) notifications: Arc<NotificationShared>,
     pub(crate) popups: Arc<PopupShared>,
+    pub(crate) tips: Arc<TipShared>,
     pub(crate) windows: WindowClient,
     pub(crate) available: bool,
 }
@@ -391,9 +465,10 @@ impl SystemUi {
     }
 
     /// Whether the interface draws the buttons of a window whose header is ours, where
-    /// [`SystemButtonsState::drawn`] says.
+    /// [`SystemButtonsState::drawn`] says. Under Windows, a window whose buttons are the system's has
+    /// none there, and keeps [`SystemButtonsState::rect_pt`] transparent.
     pub fn draws_buttons(&self) -> bool {
-        cfg!(target_os = "linux")
+        cfg!(any(target_os = "linux", windows))
     }
 
     /// What the desktop chose for its windows, where the interface draws their buttons.
@@ -502,6 +577,21 @@ impl SystemUi {
             ));
         }
         self.own(window)
+    }
+
+    /// Says whether the image of `window` lets what is under it through where it is transparent: what
+    /// presents it knows. Not said, it does not. Under Windows, the buttons of the system are seen by
+    /// that alone; elsewhere it changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`SystemUi::set_row`], its numbers aside.
+    pub fn say_image_lets_through(&self, window: WindowId, lets: bool) -> Result<(), EngineError> {
+        self.own(window)?;
+        if self.shared.say_lets_through(window, lets) {
+            self.windows.wake_loop();
+        }
+        Ok(())
     }
 
     /// The buttons of `window`, as the main thread last left them; the system's before its first

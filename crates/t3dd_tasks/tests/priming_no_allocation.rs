@@ -5,22 +5,38 @@
 //! nothing. One test in this program, so that no other test allocates
 //! while its windows are open.
 
+mod born;
 mod bound;
 mod l4_common;
 mod poll;
 
 use core::cell::RefCell;
 use core::sync::atomic::{AtomicU64, Ordering};
+use std::process::ExitCode;
 
 use l4_common::{one_level, until, within};
 use t3dd_alloc::counting::AllocationWindow;
 use t3dd_base::{ErrorCode, ModuleName};
+use t3dd_tasks::test_support::WithoutTimekeeper;
 use t3dd_tasks::{
     Band, PrimingKind, PrimingSpec, PrimingState, Scheduler, SchedulerConfig, TaskContext,
     TaskError, TaskKind, TaskPayload,
 };
 
+/// The `main` of the programs whose windows count every allocation, shared by them, included by
+/// path: the standard harness allocates on its own thread while a test runs.
+#[path = "../../t3dd_base/tests/common/window_tests.rs"]
+mod window_tests;
+
 t3dd_alloc::install_counting_allocator!();
+
+/// Runs the test of the program on the main thread, as the arguments choose it.
+fn main() -> ExitCode {
+    window_tests::run_window_tests(&[(
+        "an_ordinary_task_allocates_nothing_after_priming",
+        an_ordinary_task_allocates_nothing_after_priming,
+    )])
+}
 
 thread_local! {
     /// What a module keeps per thread, made at its first use: one allocation per thread.
@@ -132,14 +148,20 @@ fn first_use() -> usize {
     })
 }
 
-/// A started scheduler, warm: its workers ran tasks that do not touch the value.
+/// A started scheduler, warm: its workers were born and ran tasks that do not touch the value.
 fn warm() -> Result<Scheduler, TaskError> {
-    let scheduler = Scheduler::start(&SchedulerConfig::for_tests(FRAME, SERVICE), &one_level(8))?;
+    // Without the timekeeper: a priming task is played everywhere once the workers played it, and
+    // that thread, which runs no ordinary task, may play it later, inside a window.
+    let scheduler = Scheduler::start_with(
+        &SchedulerConfig::for_tests(FRAME, SERVICE),
+        &one_level(8),
+        Box::new(WithoutTimekeeper),
+    )?;
+    born::wait_until_born(&scheduler);
     burst(&scheduler, &PLAIN)?;
     Ok(scheduler)
 }
 
-#[test]
 fn an_ordinary_task_allocates_nothing_after_priming() {
     let (primed, enlisting, witness, once) = within(|| {
         let scheduler = warm()?;

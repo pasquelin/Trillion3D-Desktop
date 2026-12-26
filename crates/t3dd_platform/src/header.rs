@@ -25,6 +25,7 @@ use crate::cursor::CursorIcon;
 use crate::display::DisplayKey;
 use crate::drawn_buttons::WindowEdge;
 use crate::event_line::WindowFrame;
+use crate::keepalive::WindowKeepAlive;
 
 /// Who draws the header of a window.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -205,6 +206,11 @@ impl WindowPartWriter {
 pub trait HeaderWindow {
     /// Its handle; `None` when the system gives none.
     fn handle(&self) -> Option<WindowHandle<'_>>;
+    /// A hold of it, for a thread that reads its handles while the system shows a box over it: the
+    /// window stays until the hold is let go. `None` for a window that is none of the system.
+    fn keep_alive(&self) -> Option<WindowKeepAlive> {
+        None
+    }
     /// Its scale: pixels to the point.
     fn scale(&self) -> f64;
     /// Whether it takes the whole screen, as the library of windows says it: true from the start

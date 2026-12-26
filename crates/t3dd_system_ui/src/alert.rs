@@ -596,7 +596,7 @@ pub(crate) mod tests {
         assert!(matches!(job.waited(request, u32::MAX), WaitStep::Again));
         alerts.answer(request, Some(0), AlertOrigin::Person);
         let over = job.waited(request, u32::MAX);
-        assert!(matches!(over, WaitStep::Over(AlertState::Answered(_))));
+        assert!(matches!(over, WaitStep::Over(kept) if kept.state.answer().is_some()));
         assert!(matches!(job.waited(9, 0), WaitStep::Unknown));
     }
 
@@ -605,10 +605,12 @@ pub(crate) mod tests {
         let (alerts, _) = shared();
         let request = ask(&alerts, 0, delete(false));
         assert_eq!(
-            alerts.waited(request, Duration::ZERO),
+            alerts
+                .waited(request, Duration::ZERO)
+                .map(|kept| kept.state),
             Some(AlertState::Asked)
         );
-        assert_eq!(alerts.waited(request + 1, Duration::ZERO), None);
+        assert!(alerts.waited(request + 1, Duration::ZERO).is_none());
         std::thread::scope(|scope| {
             let waits =
                 scope.spawn(|| alerts.waited(request, t3dd_base::test_support::TEST_WAIT_LIMIT));
@@ -616,7 +618,8 @@ pub(crate) mod tests {
             std::thread::sleep(t3dd_base::test_support::TEST_PAUSE);
             let answered = std::time::Instant::now();
             alerts.answer(request, Some(0), AlertOrigin::Person);
-            let answer = waits.join().ok().flatten().and_then(AlertState::answer);
+            let kept = waits.join().ok().flatten();
+            let answer = kept.and_then(|kept| kept.state.answer());
             assert_eq!(answer.map(|answer| answer.button), Some(0));
             // Woken by the answer, not by the end of its delay.
             assert!(answered.elapsed() < t3dd_base::test_support::TEST_WAIT_LIMIT / 2);

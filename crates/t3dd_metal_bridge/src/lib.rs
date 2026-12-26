@@ -43,7 +43,7 @@
 //! AppKit on the row and their signs, the band of the menu bar read (F36); a menu of the system
 //! opened at a point of a window (F37); an alert or a box of files of the system attached to a window
 //! (F38); a window shown without the keyboard (F39); the notifications of the system, and the click of
-//! a person on one (F40).
+//! a person on one (F40); the bubble of help of the system over a window (F41).
 //!
 //! **Every `unsafe` of the crate** is a native call of the audit (its `// SAFETY:` names the line
 //! P of the audit it rests on and what holds it), or a mark `Send` or `Sync` of the `unsafe` of
@@ -91,6 +91,8 @@ mod system_menu;
 mod system_notification;
 #[cfg(target_os = "macos")]
 mod system_sheet;
+#[cfg(target_os = "macos")]
+mod system_tip;
 mod table;
 mod times;
 mod upload;
@@ -98,7 +100,7 @@ mod window_buttons;
 #[cfg(target_os = "macos")]
 mod windows_at_exit;
 
-// The surface of the crate: the functions of the audit it holds (F1 to F40) and the types
+// The surface of the crate: the functions of the audit it holds (F1 to F41) and the types
 // they take and give; nothing else is public.
 pub use access::{
     ACCESS_RECORD_BYTES, AccessCheck, AccessCheckReport, AccessEntry, AccessMask, CutEntry,
@@ -166,6 +168,8 @@ pub use system_notification::{
 pub use system_sheet::{
     BoxMaker, Sheet, SheetEnded, SheetOpening, SystemBox, open_sheet, show_without_focus,
 };
+#[cfg(target_os = "macos")]
+pub use system_tip::{pointer_in_window, set_system_tip};
 #[cfg(feature = "table-measure")]
 pub use table::take_table_time;
 pub use table::{NativeSlot, NotYet, ReleaseRefusal, prime_this_thread};

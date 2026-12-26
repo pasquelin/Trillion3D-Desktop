@@ -28,6 +28,7 @@ use crate::state::Shared;
 struct Double {
     inner_px: Rc<Cell<[i32; 2]>>,
     active: Rc<Cell<bool>>,
+    minimised: Rc<Cell<Option<WindowId>>>,
 }
 
 impl HeaderWindows for Double {
@@ -53,8 +54,8 @@ impl Desk for Double {
     fn screens(&mut self) -> Vec<Screen> {
         screens()
     }
-    fn shown(&self, _: WindowId) -> bool {
-        true
+    fn shown(&self, window: WindowId) -> bool {
+        self.minimised.get() != Some(window)
     }
     fn focused(&self, _: WindowId) -> bool {
         false
@@ -89,6 +90,11 @@ fn focus(focused: bool) -> PlatformEvent<'static> {
         minimized: None,
     }
 }
+
+const MOVED: PlatformEvent<'static> = PlatformEvent::Moved {
+    window: NATIVE,
+    position_px: [0, 0],
+};
 
 const PRESS: PlatformEvent<'static> = PlatformEvent::MouseButton {
     window: NATIVE,
@@ -320,16 +326,12 @@ fn a_surface_over_a_window_gone_meanwhile_closes() {
 fn a_change_of_the_owner_or_a_box_of_the_system_closes_its_surfaces() {
     let mut bench = Bench::new(PopupSettings::default());
     let owner = bench.windows[0];
-    let moved = PlatformEvent::Moved {
-        window: NATIVE,
-        position_px: [0, 0],
-    };
     let (list, _) = bench.open(owner, |_| {});
-    bench.event(0, &moved);
+    bench.event(0, &MOVED);
     bench.serve(0);
     assert!(bench.closed().is_empty(), "it is where it was");
     bench.desk.inner_px.set([40, 0]);
-    bench.event(0, &moved);
+    bench.event(0, &MOVED);
     bench.serve(0);
     assert_eq!(bench.closed(), [(list, CloseCause::OwnerChanged)]);
 
@@ -477,4 +479,67 @@ fn hidden_pool_costs_no_wake() {
     let mut all = Vec::new();
     let _ = bench.client.windows(&mut all);
     assert_eq!(all.len(), places + 2);
+}
+
+/// A window of the program closes, minimised or not, and the hidden windows over it with it: the pool
+/// is made again over another. Fault seen failing: no window kept until the next surface, `prewarm` on.
+#[test]
+fn the_pool_is_made_again_when_the_window_under_it_closes() {
+    let settings = PopupSettings {
+        prewarm: true,
+        ..PopupSettings::default()
+    };
+    let places = settings.places();
+    for minimised in [false, true] {
+        let mut bench = Bench::new(settings.clone());
+        let owner = bench.windows[0];
+        if minimised {
+            bench.desk.minimised.set(Some(owner));
+            bench.event(0, &MOVED);
+            bench.serve(0);
+        }
+        let pool = |bench: &Bench| -> Vec<WindowId> {
+            let state = bench.popups.state();
+            state.pool.iter().map(|kept| kept.window).collect()
+        };
+        let first = pool(&bench);
+        assert_eq!(first.len(), places);
+        // The loop closes the children first, and may close their parent at a later turn.
+        for window in first {
+            let _ = bench.client.request_destroy(window);
+            bench.line.closed(window);
+        }
+        bench.serve(0);
+        bench.line.closed(owner);
+        bench.serve(0);
+        assert_eq!(pool(&bench).len(), places, "minimised: {minimised}");
+    }
+}
+
+/// A program that refuses the windows of the pool, as the editor does over its own: they are asked
+/// once for each surface raised, and the surface is told closed. Fault seen failing: a window refused
+/// asked again at each turn, which wakes the loop for ever.
+#[test]
+fn a_window_refused_is_not_asked_again_until_the_next_surface() {
+    let mut bench = Bench::new(PopupSettings::default());
+    let owner = bench.windows[0];
+    for _ in 0..2 {
+        let (list, _) = bench.open(owner, |_| {});
+        let mut asked = 0;
+        for _ in 0..10 {
+            bench.serve(0);
+            let state = bench.popups.state();
+            let raised = state.open.iter().map(|open| open.placed.window);
+            let kept = state.pool.iter().map(|kept| kept.window);
+            let refused: Vec<WindowId> = raised.chain(kept).collect();
+            drop(state);
+            asked += refused.len();
+            for window in refused {
+                let _ = bench.client.request_destroy(window);
+                bench.line.closed(window);
+            }
+        }
+        assert_eq!(asked, PopupSettings::default().places());
+        assert_eq!(bench.closed(), [(list, CloseCause::WindowLost)]);
+    }
 }

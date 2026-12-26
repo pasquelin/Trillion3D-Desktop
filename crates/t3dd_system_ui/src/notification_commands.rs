@@ -253,7 +253,7 @@ mod set {
             WaitJob::<AskedShared<NotificationRequest>>::step(ctx, args.request, args.timeout_ms);
         let state = match step {
             WaitStep::Again => return Ok(JobStep::Continue),
-            WaitStep::Over(state) => state,
+            WaitStep::Over(kept) => kept.state,
             WaitStep::Unknown => return Err(CommandError(unknown_notification())),
         };
         let name = if let NotificationState::Ended(end, origin) = state {

@@ -114,10 +114,12 @@ written, whatever the limit of the close.
 - **The document** (`src/documents.rs`, `src/view_tools.rs`): its tab, and over the 3D view the column of tools and the bar
   beside it; the tripod of the axes and the readout of the camera at the bottom right.
 - **The status bar**: the buttons of the low zone, the counts of entities.
-- **The bubbles of help** (`crates/t3dd_controls/src/widgets/tooltip.rs`): once the pointer has rested a second on
-  a control, a small window of the system without a frame, drawn by the editor and that the
-  pointer goes through, says what the control does (else its name) and its shortcut in brackets;
-  it goes when the pointer leaves, at a press, at a key.
+- **The bubbles of help** (`crates/t3dd_controls/src/widgets/tooltip.rs`): once the pointer has rested on
+  a control, a bubble says what the control does (else its name) and its shortcut in brackets;
+  it goes when the pointer leaves, at a press, at a key. On macOS the system draws it, after its own
+  delay ([the bubbles of help of the system](../gpu-and-display/system-tooltips.md)). Elsewhere, or with
+  `editor.tooltip.host` at `own`, the editor draws it after a second, in a small window without a frame
+  the pointer goes through.
 - **The menu of a right click on a row of the tree** (`src/scene_menu.rs`): the row is chosen,
   and the menu opens under the pointer, a window of the system as every menu; its eighteen lines
   are those of the style, in its order. Rename, frame, hide or show, and delete play the commands
@@ -183,8 +185,8 @@ tries again, the window that holds it waking it sooner, and the end of the devic
 `editor.view.bands`, `threads_most` and `bands_per_thread` (how the view the processor draws is cut and shared among the workers of the engine). Some lines
 are greyed, and say why: the lines of a set the engine declares but the editor does not apply
 yet, those the build fixes, and those only a platform or a scene sets; « Reduce motion », since the editor has no animation to reduce yet. The choice `system` of
-`editor.tooltip.host` says that the engine has not the system's bubbles yet: with it, no bubble
-shows but the readout's. `editor.unbuilt.list` lists all of them, each with what its line says,
+`editor.tooltip.host` says why it shows none: on Windows, the engine does not ask the system's bubbles yet; Linux
+has none. With it, no bubble shows there but the readout's. `editor.unbuilt.list` lists all of them, each with what its line says,
 answered at the next image. The history goes back to a step at a
 click, and is forgotten once the person agreed.
 

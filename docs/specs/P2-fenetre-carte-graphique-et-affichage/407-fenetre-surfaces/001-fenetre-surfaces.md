@@ -1,7 +1,7 @@
 # 407 — `fenetre-surfaces`
 
 - **Famille** : P2
-- **État** : PAS FAIT
+- **État** : EN COURS. La part macOS est faite (fusionnée le 2026-12-24). Les parts Windows et Linux ne sont pas faites.
 - **Ce que c'est** : le temps de la fenêtre pour le service « surfaces (les listes, le sélecteur de couleur et les bulles dans des fenêtres de la réserve unique) » de `system_ui` (contenu écrit ci-dessous)
 
 ## La ligne du plan, telle qu'écrite
@@ -73,6 +73,8 @@ Une « surface » est une petite fenêtre sans cadre, au-dessus d'une fenêtre d
 21. **`system_ui.popup.destroy` ne rend pas la cause de la fermeture** : l'événement la donne, pour cette surface comme pour les autres.
 22. **`system_ui.popup.list` ne donne pas la taille des fenêtres en réserve**, et `system_ui.status` ne donne pas le nombre de fils. 14.8 les demandait : la part Windows et Linux les ajoute, ou dit pourquoi non.
 23. **Les enregistrements `SystemUiAnswer`, `RaisedPlaced` et `RaisedClosed` de 14.1 n'existent pas** : les événements du service les remplacent.
+24. **La réserve demande les fenêtres qui lui manquent à quatre moments, une fois à chacun** : une surface s'ouvre, une fenêtre du programme se montre, une fenêtre du programme se ferme, un réglage du module change. Le refus d'une fenêtre ne relance jamais la réserve.
+25. **L'éditeur refuse encore toute surface de ce service** : il ne prête que ses propres fenêtres. La surface se ferme aussitôt, avec la cause 8 (sa fenêtre a disparu). La spec 358 ouvre ce passage.
 
 ## Sources (macOS, API publiques seulement)
 
@@ -93,9 +95,11 @@ Les signatures ont été lues le 2026-12-24 dans les paquets `objc2-app-kit` 0.3
 
 ## Rapport
 
-PAS FAIT ; la part macOS est faite. Relecture complète et conformité faites le 2026-12-24, chacune par un agent neuf.
+La part macOS est faite. Les parts Windows et Linux ne sont pas faites. Relecture complète et conformité faites le 2026-12-24, chacune par un agent neuf.
 
 - **Contrôles** : 51623539675 (macOS et Linux verts), 51639161762 (Windows et Linux verts).
 - **Fautes vues rouges** : 51623548211. Treize fautes rouges sans fenêtre, trois rouges avec de vraies fenêtres sous macOS.
 - **Vraie fenêtre sous macOS** : `window_popup` vert six fois sur six, dans le même passage.
+- **Défaut corrigé après la fusion** : une fenêtre refusée relançait la réserve, qui la redemandait à chaque tour, sans fin (précision 24). Essais : `a_window_refused_is_not_asked_again_until_the_next_surface` ; `a_window_the_editor_did_not_open_is_refused`, pour le refus de l'éditeur.
+- **Défauts corrigés à la relecture** : la réserve restait vide quand la fenêtre sous elle se fermait, réduite ou non. Essai : `the_pool_is_made_again_when_the_window_under_it_closes`. Un réglage changé pendant un tour de la boucle pouvait se perdre : corrigé sans essai, car aucun essai ne reproduit cet instant. Quatre fautes de plus vues rouges, sur la machine de travail.
 - **Reste** : Windows, Linux, le banc B11, l'essai sur deux écrans, le dessin dans les surfaces (spec 358).

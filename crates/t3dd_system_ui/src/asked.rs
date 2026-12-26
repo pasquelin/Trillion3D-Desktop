@@ -106,6 +106,9 @@ pub(crate) struct Kept<R: Asked> {
     pub(crate) parent: Option<WindowId>,
     /// What was asked.
     pub(crate) asked: Arc<R>,
+    /// The name in a command of what it was asked of last; none before, and where the system has one way
+    /// alone.
+    pub(crate) way: Option<&'static str>,
 }
 
 impl<R: Asked> Clone for Kept<R> {
@@ -115,6 +118,7 @@ impl<R: Asked> Clone for Kept<R> {
             state: self.state.clone(),
             parent: self.parent,
             asked: Arc::clone(&self.asked),
+            way: self.way,
         }
     }
 }
@@ -220,6 +224,7 @@ impl<R: Asked> AskedShared<R> {
             state,
             parent,
             asked: Arc::new(asked),
+            way: None,
         });
         drop(requests);
         self.note_changed();
@@ -308,7 +313,7 @@ impl<R: Asked> AskedShared<R> {
 }
 
 /// What the main thread reads and writes.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 impl<R: Asked> AskedShared<R> {
     /// Whether the module stopped.
     pub(crate) fn ended(&self) -> bool {
@@ -336,6 +341,17 @@ impl<R: Asked> AskedShared<R> {
     }
 }
 
+/// What the thread of a box writes, where the system has several ways to show one.
+#[cfg(target_os = "linux")]
+impl<R: Asked> AskedShared<R> {
+    /// Writes that `request` is asked of `way` now.
+    pub(crate) fn say_way(&self, request: u64, way: &'static str) {
+        if let Some(kept) = self.requests.locked().of(request) {
+            kept.way = Some(way);
+        }
+    }
+}
+
 /// Where a step of a `wait` command leaves its job.
 pub(crate) enum WaitStep<S> {
     /// Not answered yet, and time is left: the job is taken again.
@@ -348,7 +364,7 @@ pub(crate) enum WaitStep<S> {
 
 /// Requests whose end a `wait` command awaits: the boxes of one kind, the menus of the right click.
 pub(crate) trait Awaited: 'static {
-    /// Where a request stands.
+    /// What a wait reads of a request: where it stands, and what is kept with it.
     type State;
 
     /// Where `request` stands once it is answered, or after `timeout`; none when it is not kept.
@@ -362,9 +378,9 @@ pub(crate) trait Awaited: 'static {
 }
 
 impl<R: Asked> Awaited for AskedShared<R> {
-    type State = R::State;
+    type State = Kept<R>;
 
-    fn waited(&self, request: u64, timeout: Duration) -> Option<R::State> {
+    fn waited(&self, request: u64, timeout: Duration) -> Option<Kept<R>> {
         let requests = self.requests.locked();
         let (mut requests, _) =
             self.answered
@@ -373,11 +389,11 @@ impl<R: Asked> Awaited for AskedShared<R> {
                         .of(request)
                         .is_some_and(|kept| R::waits(&kept.state))
                 });
-        requests.of(request).map(|kept| kept.state.clone())
+        requests.of(request).cloned()
     }
 
-    fn waits(state: &R::State) -> bool {
-        R::waits(state)
+    fn waits(kept: &Kept<R>) -> bool {
+        R::waits(&kept.state)
     }
 
     fn wait_max_ms(values: &Values) -> u32 {

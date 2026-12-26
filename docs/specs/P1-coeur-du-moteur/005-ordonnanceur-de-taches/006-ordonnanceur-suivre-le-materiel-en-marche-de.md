@@ -229,7 +229,8 @@ seul à découper, qui décide).
   sont légers, sur le seul critère de leur coût estimé face au réveil de la machine.
 - Test : `light_nodes_stay_on_one_worker` (cent nœuds de magasin d'une ligne : aucun réveil ; l'essai
   pose lui-même le coût du réveil, car l'étalonnage de Windows le lit trop bas, issue #193),
-  `heavy_nodes_spread` (huit nœuds de 10⁵ déplacements : au moins deux participants).
+  `heavy_nodes_spread` (huit nœuds de 10⁵ déplacements : au moins deux participants ; l'essai pose
+  aussi le coût du réveil, qu'une machine chargée peut étalonner au-dessus des déplacements, issue #383).
   `[à mesurer : bench/ordonnanceur, « équilibrage », pour `task.wake_worth_ratio`]`.
 
 ### 3.21 Une topologie donnée, pour les tests et les autres machines

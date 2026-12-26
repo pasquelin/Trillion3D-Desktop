@@ -79,6 +79,8 @@ impl MenusLine {
     }
 }
 
+// Nothing is attached to a window that closes: a menu open holds the main thread, which says a window is
+// about to close only once the menu is closed. One asked over it is dismissed at the next turn.
 impl SystemPart for MenusLine {
     fn serve(&mut self, windows: &mut dyn HeaderWindows, now: Nanos) {
         self.again = None;
@@ -145,10 +147,6 @@ impl SystemPart for MenusLine {
             self.unnamed = None;
         }
     }
-
-    /// Nothing is attached to the window: a menu open holds the main thread, which says a window is
-    /// about to close only once the menu is closed. One asked over it is dismissed at the next turn.
-    fn closing(&mut self, _: WindowId) {}
 
     fn due(&self) -> Option<Nanos> {
         self.again

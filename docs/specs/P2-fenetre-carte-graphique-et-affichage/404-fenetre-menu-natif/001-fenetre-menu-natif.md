@@ -95,7 +95,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 Cette part sert `system_ui.context_menu.*` sous Windows. Elle ne sert ni la barre, ni les alertes, ni les notifications.
 
 26. **Le menu est celui du système**, fait par `muda` à partir de la même table. Le code qui fait les lignes est commun à macOS et à Windows : une seule écriture (DEC-265). Les commandes, les réglages, les événements et les refus sont ceux des précisions 2, 4, 6 à 10, 14, 15, 17, 20, 21, 24 et 25.
-27. **Chaque service dit son propre chemin.** Sous Windows, `system_ui.status` dit `context_menu` : `system`, et `app_menu` : `absent`. `system_ui.app_menu.set` y reste refusé par `system_ui.unavailable`. Un en-tête à nous (`header: own`) y reste refusé par `window.header_unavailable`. Ce refus vaut dès que le module démarre : une seule écriture dit que les en-têtes ne sont pas disponibles (`serve_line_without_headers`).
+27. **Chaque service dit son propre chemin.** Sous Windows, `system_ui.status` dit `context_menu` : `system`, et `app_menu` : `absent`. `system_ui.app_menu.set` y reste refusé par `system_ui.unavailable`. Un en-tête à nous (`header: own`) y est servi par la part Windows de la spec 403. La ligne des en-têtes, les alertes, les notifications et le menu tiennent dans une seule ligne de la boucle.
 28. **Windows garde lui-même le menu sur l'écran.** Le point demandé devient le coin haut et gauche du menu. Près d'un bord, Windows déplace le menu.
 29. **Un menu ouvert tient le fil principal**, comme sous macOS (14.7). `TrackPopupMenu` fait tourner sa propre boucle de messages, et rend la main à la fermeture. Les images viennent d'autres fils : elles continuent. Deux essais le prouvent sous Windows : `context_menu_keeps_presenting` et `an_open_menu_keeps_the_images_presented`. Il n'existe pas encore de réalisation Direct3D 12 : le second essai présente sur la réalisation de référence, sans écran.
     - **La question de 14.14 a sa réponse : non, la boucle du menu ne sert pas les demandes de fenêtre.** Elles attendent la fermeture du menu, comme sous macOS.
@@ -284,8 +284,8 @@ La boucle du menu regarde la file avant de retirer un message. Ce regard suffit 
 | la fermeture d'une demande ferme le menu d'une autre | `the_menu_open_alone_is_closed` |
 | une ligne grisée reste active | `the_rows_read_back_from_windows_are_those_of_the_table` |
 | le service se dit absent sous Windows | `menus_answer_on_every_system` |
-| un en-tête à nous est accepté | `a_header_of_ours_is_said_unavailable` |
-| les en-têtes se disent servis un instant, puis non disponibles (passage 51764119379, sous Linux) | `a_line_without_headers_never_says_them_served` |
+| un en-tête à nous est accepté | `a_header_of_ours_is_said_unavailable` ; sans objet sous Windows depuis la part Windows de la spec 403 |
+| les en-têtes se disent servis un instant, puis non disponibles (passage 51764119379, sous Linux) | `a_line_without_headers_never_says_them_served`, retiré avec `serve_line_without_headers` : les trois systèmes servent les en-têtes depuis la part Windows de la spec 403 |
 | la lecture de la fenêtre attend le menu (717 ms sans image) | `context_menu_keeps_presenting` |
 | la fermeture ne poste rien (passage 51747408999) | `context_menu_keeps_presenting` et `an_open_menu_keeps_the_images_presented` : chacun s'arrête à 90 s et dit que le menu tient le fil principal |
 | une fermeture en retard efface la plus récente | `a_menu_closed_before_it_opens_never_shows` |
