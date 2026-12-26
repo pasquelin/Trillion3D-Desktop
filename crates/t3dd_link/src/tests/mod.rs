@@ -1124,6 +1124,31 @@ fn blocked_unread(unread: Duration) -> Outcome<(Stepped, UnixStream, Instant)> {
 /// Fixed (structure): how long a client of the tests of a cut may leave an answer unread.
 const UNREAD: Duration = Duration::from_millis(10);
 
+/// The answer of a call given as the endpoint stops reaches its client before the end of its
+/// connection: the editor stops its entry point right after it answered the change of project. Faults
+/// posed: the answers left in the queue of the registry as the loop ends, or in the buffer of the
+/// connection → the client reads the end of the link.
+#[test]
+fn an_answer_given_as_the_endpoint_stops_is_read() -> Outcome {
+    let (registry, main, _other) = two_tracks(TrackId::MAIN.to_raw() + 1)?;
+    let start = Instant::now();
+    let mut stepped = Stepped::open_on(Arc::clone(&registry), LinkSettings::default())?;
+    let mut raw = stepped.raw_greeted_then(|sent| {
+        push_call(sent, 1, "probe.step.run", r#"{"bytes":1}"#);
+        push_call(sent, 2, "command.status", "{}");
+    })?;
+    stepped.turn_until(start, |_| readable(&raw))?;
+    welcomed(&mut raw)?;
+    // Answered at once, the first call waits for the boundary of its track.
+    assert_eq!(answer_of(&read_raw(&mut raw)?)?.0, Some(2));
+    // Its answer goes to the queue of the registry, no turn after it.
+    registry.close_track_for_good(main, None);
+    stepped.endpoint.close_all();
+    assert_eq!(answer_of(&read_raw(&mut raw)?)?.0, Some(1));
+    assert!(ended(&mut raw)?, "then the connection ends");
+    Ok(())
+}
+
 #[test]
 fn a_client_that_reads_nothing_is_cut() -> Outcome {
     let (mut stepped, mut raw, start) = blocked_unread(UNREAD)?;

@@ -4,8 +4,12 @@
 //! end. The state alone, read by the status bar, the view and `editor.project.get_change`; the
 //! window plays the change ([`crate::app`]).
 
+use t3dd_base::{BuiltDetail, ErrorMessage, NoNames};
+use t3dd_command::{StoragePath, StorageRoot};
+
+use crate::engine_host::NotStarted;
 use crate::history::Point;
-use crate::labels::Label;
+use crate::labels::{self, Label, Language};
 
 /// Where a change of project is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -66,6 +70,18 @@ pub(crate) const A_BOX: &str = "box";
 /// Fixed (format): a world being made, or a scene being read.
 pub(crate) const A_WORLD: &str = "world";
 
+/// The file of the project whose fault kept it from opening, as the engine refused it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct FaultyFile {
+    /// Its whole path.
+    pub(crate) path: String,
+    /// The line and the column of the fault, from 1; zeros when it could not be read at all.
+    pub(crate) line: u32,
+    pub(crate) column: u32,
+    /// The fault alone.
+    fault: String,
+}
+
 /// The change of project asked last.
 #[derive(Debug, Default)]
 pub(crate) struct ProjectChange {
@@ -74,8 +90,8 @@ pub(crate) struct ProjectChange {
     project: String,
     /// The folder of the project whose engine served last: where the editor goes back to.
     served: String,
-    /// Why it failed, in words.
-    error: String,
+    /// Why it failed.
+    error: NotStarted,
     /// Whether no engine serves the editor: the same project asked again starts one.
     no_engine: bool,
     /// How many were asked since the launch: what tells one from another, the numbers of the calls
@@ -109,7 +125,7 @@ impl ProjectChange {
         self.waits_for = NOTHING;
         self.step = ChangeStep::Reading;
         self.project = folder;
-        self.error.clear();
+        self.error = NotStarted::default();
         self.admitted = Some(admitted);
     }
 
@@ -121,10 +137,18 @@ impl ProjectChange {
     }
 
     /// The change ends without its project, for `why`.
-    pub(crate) fn fail(&mut self, why: String) {
+    pub(crate) fn fail(&mut self, why: NotStarted) {
         self.step = ChangeStep::Failed;
         self.waits_for = NOTHING;
         self.error = why;
+    }
+
+    /// The project of the launch did not open, for `why`, no engine serving the editor: `before`, the
+    /// one opened last before it, empty when none is known, is where the editor goes back to.
+    pub(crate) fn fail_at_launch(&mut self, project: String, before: String, why: NotStarted) {
+        self.serves(project, true);
+        self.served = before;
+        self.fail(why);
     }
 
     /// Whether the folder `folder`, read, is the one this change waits for: a folder read again
@@ -152,7 +176,72 @@ impl ProjectChange {
     }
 
     pub(crate) fn error(&self) -> &str {
-        &self.error
+        &self.error.text
+    }
+
+    /// The code of the refusal of the engine; empty when it gave none.
+    pub(crate) fn error_code(&self) -> &str {
+        let refused = self.error.refused.as_ref();
+        refused.map_or("", |refused| refused.code.as_str())
+    }
+
+    /// What the engine says to do about its refusal; empty when it gave none.
+    pub(crate) fn remedy(&self) -> String {
+        let mut said = String::new();
+        if let Some(refused) = &self.error.refused {
+            // Writing into a `String` cannot fail.
+            let _written = refused.message.write_hint(&NoNames, &mut said);
+        }
+        said
+    }
+
+    /// The file whose fault kept the project from opening, when that is why.
+    pub(crate) fn faulty_file(&self) -> Option<FaultyFile> {
+        let refused = self.error.refused.as_ref()?;
+        let ErrorMessage::Built(built) = &refused.message else {
+            return None;
+        };
+        let mut file = None;
+        let mut rest = FaultyFile::default();
+        for (name, detail) in &built.details {
+            match (*name, detail) {
+                (t3dd_engine::FILE_DETAIL, BuiltDetail::Text(path)) => file = Some(path),
+                (t3dd_engine::FAULT_DETAIL, BuiltDetail::Text(fault)) => {
+                    rest.fault.clone_from(fault);
+                }
+                (t3dd_engine::LINE_DETAIL, BuiltDetail::Unsigned(line)) => {
+                    rest.line = u32::try_from(*line).unwrap_or(u32::MAX);
+                }
+                (t3dd_engine::COLUMN_DETAIL, BuiltDetail::Unsigned(column)) => {
+                    rest.column = u32::try_from(*column).unwrap_or(u32::MAX);
+                }
+                _ => {}
+            }
+        }
+        let file = file?;
+        rest.path = match StoragePath::parse(file) {
+            Some(path) if path.root == StorageRoot::Project => {
+                // Its parts one by one, so that each system writes them its own way.
+                let mut inside = std::path::PathBuf::from(&self.project);
+                inside.extend(path.relative.split('/'));
+                inside.display().to_string()
+            }
+            _ => file.clone(),
+        };
+        Some(rest)
+    }
+
+    /// Why it failed, as the person reads it in `language`: the file to correct and the place of its
+    /// fault, when that is why.
+    pub(crate) fn error_said(&self, language: Language) -> String {
+        match self.faulty_file() {
+            Some(file) if file.line > 0 => {
+                let (line, column) = (file.line.to_string(), file.column.to_string());
+                let words = [file.path.as_str(), &line, &column, &file.fault];
+                labels::filled(Label::ProjectFileFaulty.text(language), &words)
+            }
+            _ => self.error.text.clone(),
+        }
     }
 
     /// Which one it is among those asked since the launch.
@@ -208,7 +297,7 @@ mod tests {
             assert!(change.step().under_way() && change.no_engine());
             assert!(change.step().said().is_some(), "{step:?}");
         }
-        change.fail("the disk".to_owned());
+        change.fail("the disk".to_owned().into());
         assert!(!change.step().under_way(), "asked again");
         assert_eq!(
             (change.project(), change.served(), change.error()),
@@ -258,5 +347,50 @@ mod tests {
         let later = history.point();
         assert!(!change.admits(true, later));
         assert!(change.admits(false, later), "nothing to lose");
+    }
+
+    /// A project of the launch that did not open is a change that failed: its file is named whole, in
+    /// the language of the person, and the editor goes back to the one opened before it.
+    #[test]
+    fn a_launch_that_failed_names_the_file_to_correct() {
+        let details = vec![
+            (
+                t3dd_engine::FILE_DETAIL,
+                BuiltDetail::Text("project:settings/project.toml".to_owned()),
+            ),
+            (
+                t3dd_engine::FAULT_DETAIL,
+                BuiltDetail::Text("key with no value".to_owned()),
+            ),
+            (t3dd_engine::LINE_DETAIL, BuiltDetail::Unsigned(3)),
+            (t3dd_engine::COLUMN_DETAIL, BuiltDetail::Unsigned(6)),
+        ];
+        static HINT: t3dd_base::MessageTemplate =
+            t3dd_base::MessageTemplate::checked("{what}", &["what"], Some("correct it"), None);
+        let refused = t3dd_base::EngineError::built(
+            t3dd_engine::FILE_REFUSED,
+            &HINT,
+            "refused".to_owned(),
+            details,
+        );
+        let mut change = ProjectChange::default();
+        change.fail_at_launch("one".to_owned(), "two".to_owned(), refused.into());
+        assert_eq!(change.step(), ChangeStep::Failed);
+        assert_eq!((change.project(), change.served()), ("one", "two"));
+        assert!(change.no_engine());
+        assert_eq!(change.error_code(), "engine.file_refused");
+        assert_eq!(change.remedy(), "correct it");
+        let file = std::path::Path::new("one")
+            .join("settings")
+            .join("project.toml");
+        let file = file.display().to_string();
+        for language in [Language::French, Language::English] {
+            let said = change.error_said(language);
+            for word in [&file, "3", "6", "key with no value"] {
+                assert!(said.contains(word), "{said}");
+            }
+        }
+        change.ask("two".to_owned(), History::new(1).point(), 1);
+        assert_eq!((change.error_code(), change.faulty_file()), ("", None));
     }
 }

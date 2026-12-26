@@ -373,15 +373,10 @@ fn a_replayed_removal_removes_nothing() -> Outcome {
     Ok(())
 }
 
-#[test]
-fn an_unreadable_file_of_the_player_is_set_aside() -> Outcome {
+/// A write over the file of the player that holds `damaged` sets it aside, every byte kept.
+fn set_aside_by_a_write(damaged: &[u8]) -> Outcome {
     let mut host = player_host();
-    // Bytes that are no text: the file cannot be read.
-    if host
-        .storage
-        .write(&player_file()?, &[0xff, 0xfe, 0x00])
-        .is_err()
-    {
+    if host.storage.write(&player_file()?, damaged).is_err() {
         return Err("the file is written".into());
     }
     let set = host.run(
@@ -405,8 +400,23 @@ fn an_unreadable_file_of_the_player_is_set_aside() -> Outcome {
         .into_iter()
         .find(|(path, _)| path.relative.starts_with(&stem))
         .ok_or("the file set aside")?;
-    assert_eq!(aside.1, [0xff, 0xfe, 0x00]);
+    assert_eq!(aside.1, damaged);
     Ok(())
+}
+
+#[test]
+fn an_unreadable_file_of_the_player_is_set_aside() -> Outcome {
+    // Bytes that are no text: the file cannot be read.
+    set_aside_by_a_write(&[0xff, 0xfe, 0x00])
+}
+
+/// A text that is no JSON, a comma forgotten by hand, holds the choices of the person: the next
+/// write keeps it beside the new file. Fault posed: the text was written over, its entries lost.
+#[test]
+fn a_file_of_the_player_that_is_no_json_is_set_aside() -> Outcome {
+    set_aside_by_a_write(
+        br#"{"format": "t3dd.settings.v1", "values": {"calls.count": 7 "calls.title": "mine"}}"#,
+    )
 }
 
 #[test]

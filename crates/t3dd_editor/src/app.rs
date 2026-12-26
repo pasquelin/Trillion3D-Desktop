@@ -552,18 +552,22 @@ struct JoinedHost {
     engine: Option<t3dd_engine::MainThreadEngine>,
     /// What its entry point opens with ([`crate::engine_host::Served`]).
     entry: Option<crate::link::EntryValues>,
+    /// Why there is no host, when there is none.
+    absent: Option<crate::engine_host::NotStarted>,
+    /// What its start refused of the files of settings.
+    files_refused: Vec<t3dd_engine::FileRefused>,
 }
 
 impl JoinedHost {
     /// No host, for `why`, said in the terminal: the declared defaults, but what the command line of
     /// `options` gives, which holds all the same.
-    fn without_host(why: String, options: &Options) -> Self {
+    fn without_host(why: crate::engine_host::NotStarted, options: &Options) -> Self {
         t3dd_base::say_error!(
             "t3dd-editor: the editor opens without the host of the engine: {why}"
         );
         Self {
             settings: crate::engine_settings::EngineSettings::without_host_given(
-                why,
+                why.text.clone(),
                 &options.given,
             ),
             link: None,
@@ -571,6 +575,8 @@ impl JoinedHost {
             track: None,
             engine: None,
             entry: None,
+            absent: Some(why),
+            files_refused: Vec::new(),
         }
     }
 }
@@ -595,6 +601,8 @@ fn join_host(start: crate::engine_host::HostStart, options: &Options) -> JoinedH
                 track,
                 engine,
                 entry: served.entry,
+                absent: None,
+                files_refused: served.files_refused,
             }
         }
         Err(absent) => JoinedHost {
@@ -675,6 +683,8 @@ pub(crate) fn open_settings(
         track: _track,
         engine: _,
         entry: _,
+        absent: _,
+        files_refused: _,
     } = join_host(start, options);
     // The schema the thread of the host reads, taken before the test looks at the lines.
     if let Some(link) = link.as_mut() {
@@ -4015,7 +4025,7 @@ impl Running {
     fn change_not_read(&mut self, folder: &str, why: String) {
         let change = &mut self.session.editor.change;
         if change.reads(folder) {
-            change.fail(why);
+            change.fail(why.into());
             // Said to the person, who is asked what follows without an engine.
             self.change_ask_due = !self.quiet;
         }
@@ -4107,7 +4117,7 @@ impl Running {
             return true;
         }
         let why = Label::RefusedUnsaved.text(self.language);
-        editor.change.fail(why.to_owned());
+        editor.change.fail(why.to_owned().into());
         self.open_project(folder.to_owned(), Source::Window);
         false
     }
@@ -4319,7 +4329,7 @@ impl Running {
             title,
             message: message.to_owned(),
             save,
-            discard,
+            discard: Some(discard),
             stay: Label::SetCancel.text(self.language),
         };
         self.scene_ask = Some(asks::save_alert(&question, &self.window));
@@ -4708,7 +4718,7 @@ impl Running {
             title,
             message,
             save,
-            discard,
+            discard: Some(discard),
             stay,
         };
         self.rescue_ask = Some((asks::save_alert(&question, &self.window), copy));
@@ -10008,7 +10018,7 @@ impl App {
             // without a host.
             let language = self.options.language.unwrap_or_else(Language::of_system);
             let why = Label::EngineStopped.text(language).to_owned();
-            self.joined = Some(JoinedHost::without_host(why, &self.options));
+            self.joined = Some(JoinedHost::without_host(why.into(), &self.options));
             self.lends_its_window = false;
             return;
         };
@@ -10082,7 +10092,7 @@ impl App {
             } else {
                 let language = self.options.language.unwrap_or_else(Language::of_system);
                 let why = Label::EngineHostNotStopped.text(language).to_owned();
-                JoinedHost::without_host(why, &self.options)
+                JoinedHost::without_host(why.into(), &self.options)
             };
             // What the editor opens with comes from the project kept: its size, its language, its
             // zoom, its font, its full screen.
@@ -10138,6 +10148,8 @@ impl App {
             track,
             engine: _,
             entry,
+            absent,
+            files_refused,
         } = self
             .joined
             .take()
@@ -10253,9 +10265,10 @@ impl App {
         let project = std::path::absolute(&self.options.project)
             .unwrap_or_else(|_| self.options.project.clone());
         session.editor.scene.in_project(project.clone());
-        let hosted = session.settings.absent().is_none();
-        let served = project.display().to_string();
-        session.editor.change.serves(served, !hosted);
+        session
+            .editor
+            .change
+            .serves(project.display().to_string(), absent.is_some());
         // The rescue copies of the person; a measure is never stopped by their question.
         session.editor.rescue.folder = self.preferences_file(crate::rescue::FOLDER);
         session.editor.rescue.search = self.options.spin.is_none() && self.options.sweep.is_none();
@@ -10320,6 +10333,22 @@ impl App {
             if let Some(projects) = read_kept(&path, read, named, log, &mut self.events) {
                 session.editor.restore_kept().recent_projects = projects;
             }
+        }
+        engine_change::log_files_refused(&mut log, language, &files_refused);
+        // The project of the launch did not open: the person is asked what follows, as after a
+        // change, the project opened last before it the one to go back to.
+        let change_ask_due = absent.is_some() && !self.options.unattended();
+        if let Some(why) = absent {
+            let project = session.editor.change.project().to_owned();
+            let recent = &session.editor.kept().recent_projects;
+            let before = recent.iter().find(|known| **known != project).cloned();
+            let change = &mut session.editor.change;
+            change.fail_at_launch(project, before.unwrap_or_default(), why);
+            let said = change.error_said(language);
+            log.noted(
+                [Label::ProjectOpen.text(language), &said, ""],
+                (command::LogLevel::Error, command::LogTopic::Project),
+            );
         }
         let recent_file = self
             .preferences_file(crate::session::RECENT_PROJECTS_FILE)
@@ -10412,7 +10441,7 @@ impl App {
             wake,
             own_link: engine_change::OwnLink::of(entry),
             change_asked: None,
-            change_ask_due: false,
+            change_ask_due,
             change_ask: None,
             change_notice: None,
             first_scene_due: false,

@@ -6,11 +6,13 @@
 
 use std::sync::Arc;
 
-use t3dd_engine::MainThreadEngine;
+use t3dd_engine::{FileRefused, MainThreadEngine};
 
 use super::*;
 use crate::asks::Keep;
-use crate::engine_host::{EDITOR_BESIDE, EngineHostLink, HostEnd, HostStart, HostWake, Served};
+use crate::engine_host::{
+    EDITOR_BESIDE, EngineHostLink, HostEnd, HostStart, HostWake, NotStarted, Served,
+};
 use crate::link::{EntryValues, OwnEntry};
 use crate::project_change::ChangeStep;
 
@@ -37,7 +39,7 @@ enum Look {
     Serves(Box<(EngineHostLink, Served)>),
     /// It is given up, with what is still to end: an end that did not come in time, or, when a start
     /// failed, why.
-    Fails(Vec<HostEnd>, Option<String>),
+    Fails(Vec<HostEnd>, Option<NotStarted>),
 }
 
 impl EngineChange {
@@ -216,7 +218,7 @@ impl App {
                 running.host_ends.extend(ends);
                 let why = why.unwrap_or_else(|| {
                     let label = Label::EngineHostNotStopped;
-                    label.text(running.language).to_owned()
+                    NotStarted::from(label.text(running.language).to_owned())
                 });
                 running.change_failed(why);
             }
@@ -271,6 +273,18 @@ fn open_scene_at_start(host: &mut Host, start: &str) {
     if let Some(refused) = host.lend(command::commands::SceneOpenCommand::REF.name, &args) {
         t3dd_base::say_error!("t3dd-editor: the scene {start} is not opened at the launch");
         host.give_back(refused);
+    }
+}
+
+/// The log says what the start of a host refused of the files of settings, `refused`, and went on
+/// without.
+pub(super) fn log_files_refused(log: &mut Log, language: Language, refused: &[FileRefused]) {
+    let title = Label::SettingsFileRefused.text(language);
+    for file in refused {
+        log.noted(
+            [title, &file.path, &file.why],
+            (LogLevel::Warning, LogTopic::Project),
+        );
     }
 }
 
@@ -365,6 +379,7 @@ impl Running {
     ) -> Option<Option<MainThreadEngine>> {
         self.play_calls_waiting();
         let engine = served.engine.take();
+        let files_refused = std::mem::take(&mut served.files_refused);
         let joined = serve_with(
             (&mut self.host, &mut self.session),
             (&mut link, &mut served),
@@ -380,10 +395,11 @@ impl Running {
                     // It never ran.
                     let _report = engine.stop();
                 }
-                self.change_failed(why);
+                self.change_failed(why.into());
                 return None;
             }
         }
+        log_files_refused(&mut self.log, self.language, &files_refused);
         self.engine_window = engine
             .as_ref()
             .and_then(|_| engine_window_of(&link, served.system_ui_on));
@@ -402,11 +418,12 @@ impl Running {
 
     /// The project did not open, for `why`: said in the log and in a question, the editor going on
     /// without an engine; a program reads it at the entry point the editor opens itself.
-    fn change_failed(&mut self, why: String) {
-        self.log_project_refused(&why);
-        self.session.settings.leave_host(why.clone());
+    fn change_failed(&mut self, why: NotStarted) {
+        self.session.settings.leave_host(why.text.clone());
         self.first_scene_due = false;
         self.session.editor.change.fail(why);
+        let said = self.session.editor.change.error_said(self.language);
+        self.log_project_refused(&said);
         self.change_ask_due = !self.quiet;
         let registry = self.host.shared_registry();
         if let Err(why) = self.own_link.open(registry, &self.wake) {
@@ -474,15 +491,17 @@ impl Running {
         );
         if !change.no_engine() {
             let close = Label::SetOk.text(language);
-            let said = (title.as_str(), change.error());
+            let said = change.error_said(language);
+            let said = (title.as_str(), said.as_str());
             self.change_notice = Some(asks::notice(said, close, &self.window));
             return;
         }
         let question = asks::SaveQuestion {
             title,
-            message: filled(Label::ProjectFailedMessage, change.error()),
+            message: filled(Label::ProjectFailedMessage, &change.error_said(language)),
             save: Label::TryAgain.text(language),
-            discard: Label::ProjectBack.text(language),
+            // A first launch knows no project to go back to.
+            discard: (!change.served().is_empty()).then(|| Label::ProjectBack.text(language)),
             stay: Label::ProjectStay.text(language),
         };
         let asked = change.asked();
@@ -607,8 +626,10 @@ mod tests {
                     self.own_link
                         .open(self.host.shared_registry(), &self.wake)?;
                     let why = why.unwrap_or_default();
-                    self.session.editor.change.fail(why.clone());
-                    let _sent = self.said.send(Said::Failed(why));
+                    let asked = self.asked.0.display().to_string();
+                    let change = &mut self.session.editor.change;
+                    change.fail_at_launch(asked, String::new(), why.clone());
+                    let _sent = self.said.send(Said::Failed(why.text));
                 }
             }
             Ok(())
@@ -860,6 +881,51 @@ mod tests {
         });
         assert!(kept, "the session as it was");
     }
+
+    /// A project whose file of settings is no TOML does not open on the defaults in silence: the
+    /// change fails, a program reads the code, the file, the place of the fault and what to do, the
+    /// file stays as the person left it, and the project opens once it is corrected. Faults posed:
+    /// the start only warns of a file refused whole → the project opens on the defaults, state
+    /// `ready`; the refusal carried as its text alone → no code, no file, no line.
+    #[test]
+    fn a_project_whose_settings_are_damaged_is_not_opened_and_its_fault_is_said() {
+        const DAMAGED: &str = "this is no TOML\n";
+        let mut turn = host_turn();
+        let (good, bad) = (turn.alone(), turn.alone());
+        let file = bad.project().join(t3dd_settings::PROJECT_FILE);
+        let written = std::fs::write(&file, DAMAGED);
+        assert!(written.is_ok(), "{written:?}");
+        let runtime = good.runtime();
+        let (kept, _) = in_a_loop(|tell, said| {
+            let _told = tell.send(Told::Open(good.project(), good.facts_with_runtime()));
+            let _first = serves(said);
+            let _told = tell.send(Told::Open(bad.project(), bad.facts_with_runtime()));
+            match said.recv_timeout(TEST_WAIT_LIMIT) {
+                Ok(Said::Failed(why)) => assert!(why.contains("line 1"), "{why}"),
+                Ok(Said::Serves(..)) => panic!("opened on the defaults"),
+                Err(error) => panic!("the loop says it: {error}"),
+            }
+            assert!(until(|| announced_whole(&runtime).is_some()));
+            let own = announced_whole(&runtime).unwrap_or_default();
+            let change = answered_by(&own, "editor.project.get_change", "{}");
+            let read = &change["result"];
+            assert_eq!(read["state"], "failed", "{change}");
+            assert_eq!(read["error_code"], "engine.file_refused", "{change}");
+            let named = read["file"].as_str().map(Path::new);
+            assert_eq!(named, Some(file.as_path()), "{change}");
+            assert_eq!(read["line"], 1, "{change}");
+            assert_ne!(read["column"], 0, "{change}");
+            let remedy = read["remedy"].as_str().unwrap_or_default();
+            assert!(remedy.contains("correct the file"), "{change}");
+            let left = std::fs::read_to_string(&file).ok();
+            assert_eq!(left.as_deref(), Some(DAMAGED), "never written");
+            assert!(std::fs::write(&file, "").is_ok(), "corrected");
+            let _told = tell.send(Told::Open(bad.project(), bad.facts_with_runtime()));
+            let _again = serves(said);
+        });
+        assert!(kept, "the session as it was");
+    }
+
     /// What the person took back from the agents for the session stays taken back in the engine of
     /// the next project, from the first agent its entry point serves on, and in its settings; what
     /// she added is not passed on. Faults posed: the values of the engine before not read → the agent

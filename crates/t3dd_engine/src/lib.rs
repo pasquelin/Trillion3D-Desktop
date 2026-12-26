@@ -49,7 +49,8 @@ pub mod test_support;
 mod working;
 
 pub use boot::error::{
-    ARGUMENT_INVALID, EngineError, FACT_INVALID, FILE_REFUSED, said as error_text,
+    ARGUMENT_INVALID, COLUMN_DETAIL, EngineError, FACT_INVALID, FAULT_DETAIL, FILE_DETAIL,
+    FILE_REFUSED, LINE_DETAIL, said as error_text,
 };
 pub use boot::{
     BootStep, HostLaunch, MachineReads, MainTrackHolder, ProgramCommands, RunningHost, start,
@@ -59,8 +60,9 @@ pub use boot::{
 /// a tool calls `engine.stop` on a host it launched by `EngineStopCommand`.
 pub use engine_commands::markers::*;
 pub use host::{
-    HostState, HostStatus, LaunchGrants, ProgramBoundaryReport, ProgramStep, ProgramTrack,
-    ProgramTrackOpener, ProgramTrackRefused, Serve, ServedBy, ServerCounters, SetFollower,
+    FileRefused, HostState, HostStatus, LaunchGrants, ProgramBoundaryReport, ProgramStep,
+    ProgramTrack, ProgramTrackOpener, ProgramTrackRefused, Serve, ServedBy, ServerCounters,
+    SetFollower,
 };
 pub use run::{Engine, EngineBuilder, ExitCause, ExitReport, MainThreadEngine, TurnsWake};
 pub use service_only::{LoopWaker, LotReport, ServiceOnlyLoop, journal_drain_on_its_way};

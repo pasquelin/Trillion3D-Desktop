@@ -60,6 +60,15 @@ pub(crate) struct DeclaredSettings {
     pub(crate) codes: Vec<(ModuleName, Vec<&'static t3dd_base::CodeList>)>,
 }
 
+/// What a file of settings holds that the start refused, and went on without.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileRefused {
+    /// The file, `root:relative`.
+    pub path: String,
+    /// Why: the code, the place and the fault.
+    pub why: String,
+}
+
 /// The state of the host, counted by its loop and read without a lock by `engine.host.status`;
 /// published with the registry of commands. It holds nothing that holds the registry: the
 /// counters of the server by a weak reference, the wakes by their counter alone.
@@ -102,11 +111,13 @@ pub struct HostState {
     pub(crate) server: OnceLock<Weak<dyn ServerCounters>>,
     /// The followers of the sets the program passed, by their rank in the launch.
     pub(crate) followers: Box<[OnceLock<SetFollower>]>,
+    /// What the start refused of the files of settings.
+    pub(crate) files_refused: Box<[FileRefused]>,
 }
 
 impl HostState {
-    /// A state for a host that passes `sets`.
-    pub(crate) fn new(sets: usize) -> Self {
+    /// A state for a host that passes `sets`, started without `files_refused`.
+    pub(crate) fn new(sets: usize, files_refused: Box<[FileRefused]>) -> Self {
         Self {
             lots: AtomicU64::new(0),
             changed_lots: AtomicU64::new(0),
@@ -121,6 +132,7 @@ impl HostState {
             serving: AtomicBool::new(false),
             server: OnceLock::new(),
             followers: (0..sets).map(|_| OnceLock::new()).collect(),
+            files_refused,
         }
     }
 
@@ -407,6 +419,12 @@ impl ServedBy {
         rank_of(&self.sets, set)
             .and_then(|rank| self.state.followers.get(rank))
             .is_some_and(|slot| slot.set(follower).is_ok())
+    }
+
+    /// What the start refused of the files of settings, and went on without: what it says on the
+    /// standard error, for a program that shows it.
+    pub fn files_refused(&self) -> &[FileRefused] {
+        &self.state.files_refused
     }
 
     /// Whether `module`, one the program declares, starts on: `module.<name>.initial_state` as the

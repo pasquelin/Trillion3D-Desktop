@@ -487,7 +487,7 @@ pub(crate) fn user_save_run(
         })
         .ok_or_else(internal)?;
     let dry_run = ctx.dry_run();
-    let read = match read_settings_text(&mut ctx.files(), &path, &limits) {
+    let mut read = match read_settings_text(&mut ctx.files(), &path, &limits) {
         Ok(read) => read,
         // A file that cannot be read (too big, not UTF-8) is set aside, as at the start
         // (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.13, `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 4), then written anew.
@@ -511,24 +511,24 @@ pub(crate) fn user_save_run(
         .handed()
         .and_then(|handed| handed.downcast_ref::<UserWrite>())
         .ok_or_else(internal)?;
-    let kept = match &read {
+    let (whole_refused, kept) = match &read {
         Some(read) => {
             let origin = FileOrigin {
                 layer,
                 path: Box::from(path_text.as_str()),
                 content: read.content,
             };
-            parse_player_file_keeping(
+            let (parsed, kept) = parse_player_file_keeping(
                 &read.text,
                 origin,
                 index,
                 &write.own,
                 &limits,
                 &write.refused_lists,
-            )
-            .1
+            );
+            (parsed.whole_refused, kept)
         }
-        None => KeptEntries::default(),
+        None => (false, KeptEntries::default()),
     };
     if kept.is_too_new() {
         // A file of a newer engine is never written over: nothing to write, nothing to retry.
@@ -536,6 +536,18 @@ pub(crate) fn user_save_run(
         result.written = false;
         return Ok(JobStep::Done);
     }
+    // A text that is no JSON gives no entry to copy back: written over, every choice it holds would
+    // go with it. It is set aside like a file that cannot be read.
+    if whole_refused && !dry_run {
+        set_aside_unreadable(&mut ctx.files(), &path, &suffix, &stamp_of_today())
+            .map_err(|error| settings_file_error(&error))?;
+        read = None;
+    }
+    // Taken again: the storage was lent meanwhile.
+    let write = ctx
+        .handed()
+        .and_then(|handed| handed.downcast_ref::<UserWrite>())
+        .ok_or_else(internal)?;
     let game_version = kept
         .meta()
         .iter()

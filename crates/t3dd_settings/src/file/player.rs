@@ -190,10 +190,12 @@ pub(crate) fn parse_player_file_keeping(
                 .errors
                 .push(FileError::at_start(codes::FILE_VERSION_TOO_NEW, TOO_NEW));
             kept.too_new = true;
+            parsed.whole_refused = true;
             return (parsed, kept);
         }
         Err(Oversize::TooBig(error)) => {
             parsed.errors.push(error);
+            parsed.whole_refused = true;
             return (parsed, kept);
         }
     }
@@ -217,6 +219,7 @@ pub(crate) fn parse_player_file_keeping(
                     .errors
                     .push(lines.error(codes::FILE_INVALID, span, error.message));
             }
+            parsed.whole_refused = true;
             return (parsed, kept);
         }
     };
@@ -234,6 +237,7 @@ pub(crate) fn parse_player_file_keeping(
             span,
             "a file of settings is an object",
         ));
+        parsed.whole_refused = true;
         return (parsed, kept);
     };
     // The format first, wherever it is: a file of a newer engine is not read.
@@ -248,6 +252,7 @@ pub(crate) fn parse_player_file_keeping(
                     .errors
                     .push(lines.error(codes::FILE_VERSION_TOO_NEW, value.span, TOO_NEW));
                 kept.too_new = true;
+                parsed.whole_refused = true;
                 return (parsed, kept);
             }
             FormatCheck::Foreign => parsed.errors.push(lines.error(

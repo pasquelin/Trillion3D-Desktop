@@ -38,8 +38,8 @@ use t3dd_command::{
     SubscriptionId, TopicId, WorldAccess, WorldRead,
 };
 use t3dd_engine::{
-    EngineBuilder, HostLaunch, MainThreadEngine, MainTrackHolder, ProgramCommands, ProgramStep,
-    ProgramTrack, ProgramTrackOpener, ServedBy, error_text, start_declaring,
+    EngineBuilder, FileRefused, HostLaunch, MainThreadEngine, MainTrackHolder, ProgramCommands,
+    ProgramStep, ProgramTrack, ProgramTrackOpener, ServedBy, error_text, start_declaring,
 };
 use t3dd_module::{
     BuildMark, InitialState, ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule,
@@ -601,12 +601,14 @@ pub(crate) struct Served {
     /// What the entry point of the host opens with, for the one the editor opens itself while no
     /// engine serves it; none when the module `link` is off.
     pub(crate) entry: Option<crate::link::EntryValues>,
+    /// What the start refused of the files of settings, and went on without: said in the log.
+    pub(crate) files_refused: Vec<FileRefused>,
 }
 
 /// A host started on its thread, not yet joined. Dropped unjoined (a launch that stops early), its
 /// end stops the host and joins its thread ([`HostEnd`]).
 pub(crate) struct HostStart {
-    ready: Receiver<Result<Served, String>>,
+    ready: Receiver<Result<Served, NotStarted>>,
     end: Option<HostEnd>,
     wake: Arc<HostWake>,
     /// How long its stop is waited for ([`stop_bound`]), whatever ends it: a close, a launch that
@@ -614,11 +616,43 @@ pub(crate) struct HostStart {
     stop_wait: Duration,
 }
 
+/// Why a host did not start: the text the terminal says, and the refusal of the engine it comes from,
+/// when it gave one, whose code, place and hint the person and a program read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct NotStarted {
+    pub(crate) text: String,
+    pub(crate) refused: Option<Box<EngineError>>,
+}
+
+impl From<String> for NotStarted {
+    fn from(text: String) -> Self {
+        Self {
+            text,
+            refused: None,
+        }
+    }
+}
+
+impl From<EngineError> for NotStarted {
+    fn from(refused: EngineError) -> Self {
+        Self {
+            text: error_text(&refused),
+            refused: Some(Box::new(refused)),
+        }
+    }
+}
+
+impl std::fmt::Display for NotStarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
 /// Why the editor has no host, and the end of a host still starting when the wait for it ran
 /// out: kept by the editor until it closes, then joined like any other.
 pub(crate) struct Absent {
     /// What the window says.
-    pub(crate) why: String,
+    pub(crate) why: NotStarted,
     /// The host still starting, already told to stop as soon as it serves.
     pub(crate) end: Option<HostEnd>,
 }
@@ -819,7 +853,7 @@ impl HostStart {
                 let host = match start_declaring(launch, &MODULES, &DIRECTORY) {
                     Ok(host) => host,
                     Err(error) => {
-                        let _ = ready_given.send(Err(error_text(&error)));
+                        let _ = ready_given.send(Err(error.into()));
                         return;
                     }
                 };
@@ -833,7 +867,7 @@ impl HostStart {
         let thread = match thread {
             Ok(thread) => Some(thread),
             Err(error) => {
-                let _ = refused.send(Err(format!("the thread of the host: {error}")));
+                let _ = refused.send(Err(format!("the thread of the host: {error}").into()));
                 None
             }
         };
@@ -889,18 +923,18 @@ impl HostStart {
     /// The link of the window with what the host answered, `came`, within `wait`.
     fn joined(
         &mut self,
-        came: Result<Result<Served, String>, RecvTimeoutError>,
+        came: Result<Result<Served, NotStarted>, RecvTimeoutError>,
         wait: Duration,
     ) -> Result<(EngineHostLink, Served), Absent> {
-        let absent = |why: String| Absent { why, end: None };
+        let absent = |why: NotStarted| Absent { why, end: None };
         let mut served = match came {
             Ok(Ok(served)) => served,
             // The thread ends at once: its end joins it here.
             Ok(Err(why)) => return Err(absent(why)),
             Err(RecvTimeoutError::Disconnected) => {
-                return Err(absent(String::from(
-                    "the host of the engine ended before it served",
-                )));
+                return Err(absent(
+                    String::from("the host of the engine ended before it served").into(),
+                ));
             }
             Err(RecvTimeoutError::Timeout) => {
                 // Told to stop as soon as it serves; joined when the editor closes, within the bound
@@ -915,7 +949,8 @@ impl HostStart {
                         "the host of the engine did not start within {} ms ({setting})",
                         wait.as_millis(),
                         setting = crate::settings::EngineHostSettings::START_WAIT_MS_NAME
-                    ),
+                    )
+                    .into(),
                     end,
                 });
             }
@@ -929,7 +964,7 @@ impl HostStart {
                 end
             }),
         )
-        .map_err(absent)?;
+        .map_err(|why| absent(why.into()))?;
         link.schema = served.schema.take();
         // The works of the loop, whose thread joins the host, are tasks of its scheduler.
         if let Some(tasks) = served.tasks.take() {
@@ -950,8 +985,9 @@ enum Beside {
 
 /// Starts, on the calling thread, a host whose conductor runs the modules of the editor beside it.
 /// Without what the display of the engine needs (no card), it starts again with those modules
-/// declared alone: the editor then presents its main window itself.
-fn start_beside(launch: HostLaunch) -> Result<Beside, String> {
+/// declared alone: the editor then presents its main window itself. A file of the project refused is
+/// no fault of the display: the start ends there.
+fn start_beside(launch: HostLaunch) -> Result<Beside, NotStarted> {
     let start = |modules: &'static [&'static PresentModule]| {
         EngineBuilder::new(launch.kind, launch.profile)
             .arguments(launch.arguments.clone())
@@ -960,9 +996,12 @@ fn start_beside(launch: HostLaunch) -> Result<Beside, String> {
             .modules(modules, &DIRECTORY, NO_MARK)
             .paused()
             .start()
-            .map_err(|error| error_text(&error))
     };
-    let mut engine = start(&RUNNING).or_else(|why| {
+    let mut engine = start(&RUNNING).or_else(|refused| {
+        if refused.code == t3dd_engine::FILE_REFUSED {
+            return Err(refused);
+        }
+        let why = error_text(&refused);
         t3dd_base::say_error!("t3dd-editor: the engine does not present the main window: {why}");
         start(&MODULES)
     })?;
@@ -996,7 +1035,10 @@ fn bridge(
     served: &ServedBy,
     follow: Follows,
     (wake, opens_link): (&Arc<HostWake>, Sender<BridgeOrder>),
-    ready: (&Sender<Result<Served, String>>, Option<MainThreadEngine>),
+    ready: (
+        &Sender<Result<Served, NotStarted>>,
+        Option<MainThreadEngine>,
+    ),
     orders: &Receiver<BridgeOrder>,
 ) {
     let values = crate::link::EntryValues::of(served);
@@ -1089,7 +1131,10 @@ fn serve_the_editor(
         Sender<BridgeOrder>,
         Option<crate::link::EntryValues>,
     ),
-    (ready, engine): (&Sender<Result<Served, String>>, Option<MainThreadEngine>),
+    (ready, engine): (
+        &Sender<Result<Served, NotStarted>>,
+        Option<MainThreadEngine>,
+    ),
 ) {
     let commands = served.commands();
     let follows = FollowBox::new();
@@ -1110,7 +1155,9 @@ fn serve_the_editor(
             }),
         );
         if !followed {
-            let _ = ready.send(Err(format!("the host does not follow {}", set.type_name)));
+            let _ = ready.send(Err(
+                format!("the host does not follow {}", set.type_name).into()
+            ));
             return;
         }
         if let Some(values) = served.resolved(set).and_then(copy) {
@@ -1137,6 +1184,7 @@ fn serve_the_editor(
         engine,
         tasks: served.task_opener(),
         entry,
+        files_refused: served.files_refused().to_vec(),
     }));
     // An editor open already looks at its turns.
     wake.wake();
@@ -1817,7 +1865,32 @@ mod tests {
         let Err(absent) = refused else {
             panic!("a project that is no folder is refused");
         };
-        assert!(absent.why.contains("no-such-folder"), "{}", absent.why);
+        assert!(absent.why.text.contains("no-such-folder"), "{}", absent.why);
+    }
+
+    /// A line refused in the file of the project, and the file of the person that is no JSON, stop no
+    /// start: the host serves on the rest, and what it left out is handed to the editor, which says
+    /// it. Fault posed: only the standard error said it → nothing to say.
+    #[test]
+    fn what_the_start_leaves_out_of_the_settings_is_handed_to_the_editor() {
+        const LINE_REFUSED: &str = "[values]\n\"no.such\" = 1\n";
+        let mut turn = crate::test_kit::host_turn();
+        let folder = turn.alone_on(Some(LINE_REFUSED));
+        let person = folder.user().join("t3dd/projects/project");
+        let written = std::fs::create_dir_all(&person)
+            .and_then(|()| std::fs::write(person.join("settings.json"), "{ no JSON"));
+        assert!(written.is_ok(), "{written:?}");
+        let (link, served) = folder
+            .start(&[])
+            .unwrap_or_else(|why| panic!("the host starts: {why}"));
+        let said = &served.files_refused;
+        let says = |file: &str, line: &str| {
+            said.iter()
+                .any(|refused| refused.path.ends_with(file) && refused.why.contains(line))
+        };
+        assert!(says("project.toml", "line 2"), "{said:?}");
+        assert!(says("settings.json", "line 1"), "{said:?}");
+        drop(link);
     }
 
     /// The thread of a host is always joined: a start dropped before its join (a launch that stops

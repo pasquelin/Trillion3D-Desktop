@@ -92,6 +92,7 @@ folder of the program. A path outside these folders is refused.
 A file that cannot be read, or a value out of its bounds, is said on the standard error and in
 the journal, and left out; with `--set setting.strict_files=true`, the start stops instead,
 says the file, the line, the column and the admitted range, and the program returns a failure.
+The editor always stops on a file of the project refused whole (`engine.file_refused`).
 A start refused writes nothing on the standard output. One host runs at a time in a program: a
 second start while one runs is refused first, before anything is read or touched
 (`engine.host_already_running`, naming the kind and profile of the host that runs); once that
@@ -105,7 +106,9 @@ session and the command line set it, or not UTF-8) is also set aside when the ho
 `setting.strict_files` stops the start first: renamed next to itself, its name followed by
 `setting.unreadable_user_file_suffix` and the date (`settings.json.unreadable.2026-11-29`;
 a second one set aside the same day takes a counter after the date, `.1`, then `.2`), never
-read again and never removed; the new name is said on the standard error and in the journal.
+read again and never removed; the new name is said on the standard error and in the journal. A
+player's file that is text but no JSON stays in place at the start, and is set aside the same way
+before the first write over it.
 
 ## An exchange
 

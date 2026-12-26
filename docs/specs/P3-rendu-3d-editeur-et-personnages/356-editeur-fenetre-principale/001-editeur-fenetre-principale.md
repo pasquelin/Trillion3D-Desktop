@@ -118,6 +118,10 @@ Les trois dernières crates s'ajoutent à la liste de départ. Sans les deux pre
 - La scène de `--scene` s'ouvre seulement dans le projet du lancement, au retour aussi.
 - La scène de départ attend que la scène d'avant ait fini de se fermer. L'éditeur la demande alors.
 - Un dossier illisible ne change rien : l'ancien moteur sert toujours. Un avis dit la raison à la personne. Sans moteur, les trois choix se montrent.
+- Un fichier de réglages du projet abîmé est un échec : `settings/project.toml`, un fichier de plateforme ou un profil que le moteur ne peut pas lire du tout. L'éditeur n'ouvre jamais ce projet avec les réglages par défaut. Il dit le fichier, la ligne et la colonne. Il ne change pas ce fichier.
+- Le lancement (`--project`) suit la même règle. « Revenir au projet précédent » mène alors au dernier autre projet ouvert. Sans projet connu, ce choix ne se montre pas.
+- Une seule ligne refusée n'arrête rien : le reste du fichier vaut (spec 168 des réglages, §3.11). Le fichier de réglages de la personne et le fichier Global n'arrêtent rien non plus. Le journal de l'éditeur dit chaque fichier ou ligne laissés de côté.
+- Un jeu, un outil et un serveur gardent leur règle : ils démarrent sans le fichier abîmé, sauf avec `setting.strict_files`.
 - Les valeurs d'essai des réglages partent avec le moteur. Seuls les droits retirés aux IA restent (« Réponse à une IA »).
 
 ### Travail non enregistré
@@ -131,6 +135,8 @@ Les trois dernières crates s'ajoutent à la liste de départ. Sans les deux pre
 
 - `editor.project.open` répond `pending`, et nomme `editor.project.get_change`.
 - `editor.project.get_change` dit l'étape (`ready`, `reading`, `stopping`, `starting`, `failed`), le numéro de l'appel, le projet, celui d'avant et l'erreur.
+- Quand le moteur refuse le projet, elle dit aussi le code (`error_code`), le fichier (`file`), la ligne (`line`), la colonne (`column`) et le remède (`remedy`).
+- Une réponse déjà donnée part avant la coupure de la liaison. Si la liaison casse avant la réponse, le relais nomme `editor.project.get_change`.
 - Le relais compare ce numéro au sien. Si un autre changement a pris la place, il rend la réponse `pending`, jamais « faite ».
 - L'arrêt de l'ancien moteur coupe la liaison de l'IA. Le nouveau moteur ouvre la sienne, avec un nouveau secret.
 - Le relais `t3dd` (terminal, MCP, UTCP) se rattache seul au même programme. Il lit l'étape jusqu'à la fin, puis rend l'issue : faite, ou en erreur. Il n'envoie jamais deux fois l'ouverture.
@@ -333,3 +339,36 @@ Fautes posées sous macOS, chacune puis retirée. Toutes sont rouges :
 - **Dû** : `discard` ne demande un accord que par MCP. Par le terminal ou la liaison, `editor.project.open` et
   `editor.scene.open` perdent le travail non enregistré sans accord. La promesse de « Travail non enregistré »
   reste due ; une issue est à ouvrir.
+
+**Essai réel, 2026-12-26.** Tête `986369d0f`, macOS 27.2, Apple M2 Max. Environ 50 changements de projet par
+`editor.project.open`.
+
+| Mesure | Résultat |
+|---|---|
+| Fils du programme | de 37 à 43, sans hausse |
+| Mémoire (`footprint`), 26 derniers changements | de 1150 à 1297 Mo ; la hausse passe de 18 à environ 2 Mo par changement |
+| Objets alloués, six derniers changements | stables : 127 678, puis 127 339 |
+| Fuites (`leaks`) | 0 |
+
+- Le mainteneur a essayé l'éditeur le 2026-12-25. Il répond « Tout va bien ».
+- **Défaut trouvé** : l'essai 12 ne tenait pas. Un `settings/project.toml` abîmé s'ouvrait avec les réglages par
+  défaut, état `ready`, sans erreur.
+- **Défaut trouvé** : une réponse sur 50 environ était `link.interrupted`, alors que le changement avait réussi.
+
+**Fichier de réglages abîmé, corrigé le 2026-12-26.** Le texte de la spec était juste. Le moteur prenait un fichier
+refusé en entier pour un simple avertissement. L'essai présent employait seulement un dossier absent : il ne voyait
+pas la faute.
+
+| Promesse | Fichier | Essai |
+|---|---|---|
+| Un projet aux réglages abîmés ne s'ouvre pas ; une IA lit le code, le fichier, la ligne et le remède ; le fichier reste intact | `t3dd_engine/src/boot/mod.rs`, `t3dd_editor/src/app/engine_change.rs` | `a_project_whose_settings_are_damaged_is_not_opened_and_its_fault_is_said` |
+| La personne lit le fichier et la ligne, dans sa langue ; un lancement en échec propose le projet d'avant | `t3dd_editor/src/project_change.rs` | `a_launch_that_failed_names_the_file_to_correct` |
+| Ce que le démarrage laisse de côté arrive à l'éditeur | `t3dd_engine/src/host/mod.rs`, `t3dd_editor/src/engine_host.rs` | `what_the_start_leaves_out_of_the_settings_is_handed_to_the_editor` |
+| Le fichier abîmé de la personne est mis de côté avant toute écriture | `t3dd_settings/src/commands/player.rs` | `a_file_of_the_player_that_is_no_json_is_set_aside` |
+| Une réponse donnée pendant l'arrêt de la liaison arrive | `t3dd_link/src/endpoint.rs` | `an_answer_given_as_the_endpoint_stops_is_read` |
+| Une liaison cassée avant la réponse nomme la lecture | `t3dd_cli/src/relay.rs` | `a_change_of_project_cut_names_what_reads_it` |
+
+@@FAULTS@@
+- **Pas essayé** : la question à l'écran, au lancement comme au changement. Elle demande une vraie fenêtre.
+- **Limite** : au lancement, aucune liaison ne s'ouvre après un échec, comme dit plus haut. Une IA lit alors la raison
+  sur la sortie d'erreur du programme.

@@ -887,6 +887,17 @@ pub struct ProjectChangeState {
     pub engine: bool,
     /// Why the project did not open; empty otherwise.
     pub error: String,
+    /// The code of `error`, when the engine refused the project: `engine.file_refused` for a file of
+    /// its settings that cannot be read, `engine.project_unreadable` for its folder. Empty otherwise.
+    pub error_code: String,
+    /// The file of the project to correct, its whole path; empty when no file is why.
+    pub file: String,
+    /// The line of the fault in `file`, from 1; 0 when there is none to name.
+    pub line: u32,
+    /// The column of the fault, beside `line`.
+    pub column: u32,
+    /// What to do before `editor.project.open` is called again; empty otherwise.
+    pub remedy: String,
 }
 
 /// A row of a list.
@@ -4199,6 +4210,7 @@ pub mod commands {
         ctx: &ObserveCtx<'_>,
     ) -> Result<ProjectChangeState, CommandError> {
         let change = &observed(ctx).ok_or_else(session_missing)?.editor.change;
+        let faulty = change.faulty_file().unwrap_or_default();
         Ok(ProjectChangeState {
             state: change.step().name().to_owned(),
             waits_for: change.waits_for().to_owned(),
@@ -4207,6 +4219,11 @@ pub mod commands {
             served: change.served().to_owned(),
             engine: !change.no_engine(),
             error: change.error().to_owned(),
+            error_code: change.error_code().to_owned(),
+            file: faulty.path,
+            line: faulty.line,
+            column: faulty.column,
+            remedy: change.remedy(),
         })
     }
 
@@ -9412,7 +9429,7 @@ mod tests {
             [Some(codes::CHANGING_PROJECT); 2],
             "one change at a time"
         );
-        session.editor.change.fail("no".to_owned());
+        session.editor.change.fail("no".to_owned().into());
         session.editor.change.engine_stopped();
         let retried = r#"{"folder": "/work/Castle", "discard": true}"#;
         assert_eq!(code_of((&mut host, &mut session), NAME, retried), None);

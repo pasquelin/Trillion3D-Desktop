@@ -245,7 +245,7 @@ of the host (see « From a terminal » below).
 | `editor.collection.create` | the « + » of the collections in the column of folders; refused (`editor.full`) once `editor.collections_most` collections are kept |
 | `editor.field.set` | a list of a panel that carries no setting, a field of a file, the model of the generation, the category of the palette, the kind and the template of a library, a field of a form validated, the lock of an axis of the position |
 | `editor.project.open` | the row « Ouvrir un projet » of the chooser of the project and File › Ouvrir un projet… (⌘O), which show the system's box of folders; a row of File › Projets récents, the projects opened, the most recent first, at most `editor.recent_projects_most` (16 by default), kept from one opening of the editor to the next: the folder of a project, read away from the images; then the scene closes, the engine of the project before stops and another starts on this one, the editor and its windows staying open (see « Open a project » below). Refused while the scene has changes not saved (`editor.unsaved`) unless `discard` forgets them, and while another project opens (`editor.changing_project`); a folder that cannot be read is refused in the log, the project before staying open; once read, the window alone says it with `opened` (any other folder said read is refused, `editor.not_read`): the project comes first among the recent ones, and the folder chosen and the scroll of the browser start again |
-| `editor.project.get_change` | nothing in the window: the view and the status bar say it; where the change of project asked last is (`state`), the number of the call that asked it (`invocation`), the folder asked, the one whose engine served last, whether an engine serves, and why the project did not open |
+| `editor.project.get_change` | nothing in the window: the view and the status bar say it; where the change of project asked last is (`state`), the number of the call that asked it (`invocation`), the folder asked, the one whose engine served last, whether an engine serves, and why the project did not open: the text, its code, the file with its line and column, and what to do |
 | `editor.settings.open` | Cmd+,, the gear of the header, Fichier › Réglages; with `page`, Aide › Raccourcis and `--settings`; a page chosen in its list and a search typed keep themselves by it; with `name`, the line of a setting: its page, scrolled to it, the focus on it; asked again while open, the window comes to the front, unless `in_place` (what the window asks of itself) |
 | `editor.scene_root.set` | the chevron of the root « Scène » of the tree, Right and Left on it |
 | `editor.folder_branch.set` | the chevrons of the collections and of the project in the column of folders of the file browser, Right and Left on them |
@@ -324,11 +324,18 @@ measure and are never saved.
   windows stay; the view says « Closing the previous project… », then « Opening the project… »,
   while one engine stops and the next starts. If the project does not open, the editor stays open
   without an engine, says why, and offers to try again, to go back to the previous project or to go
-  on without an engine. If the folder cannot be read, a notice says why and the project before stays
+  on without an engine. A file of settings of the project that cannot be read at all
+  (`settings/project.toml`, a platform, a profile) is such a failure: the project never opens on the
+  default settings in its place. The question names the file, the line and the column; correct the
+  file, then try again. The editor does not change it. The same holds for the project of `--project`
+  at the launch. One wrong line, or a damaged file of your own settings, stops nothing: the log of the
+  editor says what was left out. If the folder cannot be read, a notice says why and the project before stays
   open. Opening the project already open only reads its folder again.
 - **Open a project from a program**: `editor.project.open` answers `pending` at once, and
   `editor.project.get_change` says where the change is: `reading`, `stopping`, `starting`, then
-  `ready`, or `failed` with its `error`. The link of the program is cut while the engine changes,
+  `ready`, or `failed` with its `error`. When the engine refused the project, `error_code` gives the
+  code (`engine.file_refused`, `engine.project_unreadable`), `file`, `line` and `column` the place to
+  correct, and `remedy` what to do. The link of the program is cut while the engine changes,
   and the next engine opens another, with another token. `t3dd` (terminal, MCP, UTCP) attaches again by
   itself and answers at the end: `done`, or `host.project_not_opened` with the reason. Past
   `cli.call_timeout_ms` it gives the `pending` answer; read `editor.project.get_change` then. When

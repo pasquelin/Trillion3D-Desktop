@@ -423,7 +423,7 @@ also reaches `ridgeline`. End it with a full stop (`ridge.`) to keep to one doma
 `setting.user_save_delay_ms` after the last change of the profile, once, its former version
 kept; a file that already holds what would be written is left as it is. A script replayed
 never writes the player's file, and a `setting.user.remove` it replays removes nothing. A
-player's file that cannot be read (too big, not text) is set aside under the suffix
+player's file that cannot be read (too big, not text, no JSON) is set aside under the suffix
 `setting.unreadable_user_file_suffix` and the date, then written anew; if another program takes
 that name meanwhile, nothing is written over and the answer is `command.conflict`. `setting.user.remove`
 removes the file of the profile first, its last version kept, then the profile: if the file

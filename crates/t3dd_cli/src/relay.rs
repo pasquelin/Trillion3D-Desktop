@@ -266,6 +266,15 @@ static PROJECT_NOT_OPENED: MessageTemplate = MessageTemplate::checked(
     None,
 );
 
+/// The link cut before the editor answered a change of project: its engine, which held the entry
+/// point, may have left for that change.
+static CHANGE_CUT: MessageTemplate = MessageTemplate::checked(
+    "the link to the editor broke before {command} was answered: the project may be opening",
+    &["command"],
+    Some("read where the change is before calling again"),
+    Some(PROJECT_CHANGE),
+);
+
 /// The refusal of a host not reached.
 static LOST: MessageTemplate = MessageTemplate::checked(
     "the host is not reached for {command}: {why}",
@@ -697,6 +706,7 @@ impl ToolHost {
     fn link_failed(&self, command: &str, error: LinkError) -> Vec<u8> {
         let command = command.to_owned();
         let error = match error {
+            LinkError::Interrupted if command == PROJECT_OPEN => change_cut(command),
             LinkError::Interrupted => return self.interrupted(),
             LinkError::TimedOut => {
                 refusal_of(codes::TIMEOUT, &NO_ANSWER, vec![("command", command)])
@@ -754,6 +764,16 @@ impl ToolHost {
         self.answered_here(route, call, &called, &called_args)
             .unwrap_or_else(|| self.local.call(call))
     }
+}
+
+/// The answer of the call of `command`, which changes the project, cut by the link: under the code of
+/// any call cut, what reads whether the change goes on in place of a call again.
+fn change_cut(command: String) -> CommandError {
+    refusal_of(
+        t3dd_command::codes::LINK_INTERRUPTED,
+        &CHANGE_CUT,
+        vec![("command", command)],
+    )
 }
 
 /// How a change of project ended.
@@ -1066,21 +1086,45 @@ mod tests {
         }
     }
 
-    /// The code of the error of a relayed call judged by `grants`, with `HOST` as the catalogue
-    /// of the host.
-    fn judged_code(grants: Grants, name: &str, args: &Value) -> Result<Option<String>, String> {
+    /// A tool whose gate is [`Done`], its surface granted `grants`.
+    fn tool_of(grants: Grants) -> Result<ToolHost, String> {
         let registry = Arc::new(t3dd_command::test_support::surface_modules::registry(
             &[],
             None,
         )?);
-        let host = ToolHost::new(
+        Ok(ToolHost::new(
             Box::new(Done),
             registry,
             None,
             Some(Arc::new(move || grants)),
             &CliSettings::default(),
             None,
-        );
+        ))
+    }
+
+    /// A change of project cut by the link says what reads its state; any other call cut is worth
+    /// calling again. Fault posed: every call cut answered alike → no reader named.
+    #[test]
+    fn a_change_of_project_cut_names_what_reads_it() -> Result<(), String> {
+        let tool = tool_of(Grants::NONE)?;
+        let cut = |command: &str| {
+            let envelope = tool.link_failed(command, LinkError::Interrupted);
+            let read = serde_json::from_slice::<Value>(&envelope).unwrap_or_default();
+            read["error"].clone()
+        };
+        let (change, other) = (cut(PROJECT_OPEN), cut("frame.step"));
+        for error in [&change, &other] {
+            assert_eq!(error["code"], "link.interrupted", "{error}");
+        }
+        assert_eq!(change["hint_command"], PROJECT_CHANGE, "{change}");
+        assert_ne!(other["hint_command"], PROJECT_CHANGE, "{other}");
+        Ok(())
+    }
+
+    /// The code of the error of a relayed call judged by `grants`, with `HOST` as the catalogue
+    /// of the host.
+    fn judged_code(grants: Grants, name: &str, args: &Value) -> Result<Option<String>, String> {
+        let host = tool_of(grants)?;
         *host.merged.locked() = Some(Arc::new(merge(
             LOCAL.as_bytes().to_vec(),
             Some(HOST.as_bytes()),

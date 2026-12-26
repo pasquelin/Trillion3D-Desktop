@@ -222,7 +222,12 @@ Support/<studio>/<jeu>/settings.json` sous macOS ; `%APPDATA%` sous Windows ;
 utilisateur illisible ne fait jamais tomber le jeu : il est signalé, mis de côté sous son
 nom suivi de `setting.unreadable_user_file_suffix` et de la date (rien n'est effacé), et le
 jeu démarre sur les autres sources. Si le nom choisi pour mettre le fichier de côté est pris
-entre-temps, l'opération rend un conflit et n'écrase rien.
+entre-temps, l'opération rend un conflit et n'écrase rien. Un fichier qui est du texte mais pas du
+JSON reste à sa place au démarrage. La première écriture le met de côté de la même façon.
+
+**Dans l'éditeur** (précision du 2026-12-26), un fichier du projet refusé en entier arrête le démarrage :
+`settings/project.toml`, un fichier de plateforme ou un profil. L'erreur est `engine.file_refused`, avec
+le fichier, la ligne et la colonne. La spec 356 de l'éditeur dit la suite.
 
 **Noms inconnus, modules absents, versions** (EX-18, EX-23). À la lecture d'un fichier :
 

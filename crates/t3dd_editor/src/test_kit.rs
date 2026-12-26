@@ -432,7 +432,7 @@ impl HostTestFolder {
             ),
         )
         .join(TEST_WAIT_LIMIT)
-        .map_err(|absent| absent.why)
+        .map_err(|absent| absent.why.text)
     }
 }
 

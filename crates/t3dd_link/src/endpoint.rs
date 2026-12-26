@@ -2236,8 +2236,18 @@ impl Endpoint {
         }
     }
 
-    /// Closes every connection and forgets every source: the end of the loop.
-    fn close_all(&mut self) {
+    /// Closes every connection and forgets every source: the end of the loop. The answers given
+    /// already, and those the calls left in a track got as it closed, are written first, as far as
+    /// each socket takes them now: a client whose call was applied reads its answer, not that the
+    /// link was cut. Nothing is read any more: no call starts here.
+    pub(crate) fn close_all(&mut self) {
+        self.route_outbound();
+        let now = Instant::now();
+        for connection in self.connections.iter_mut().flatten() {
+            if !connection.gone && !connection.outbox.is_empty() {
+                connection.flush(now, self.poll.registry());
+            }
+        }
         for slot in 0..self.connections.len() {
             self.close(slot);
         }

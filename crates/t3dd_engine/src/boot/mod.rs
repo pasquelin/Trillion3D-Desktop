@@ -65,7 +65,7 @@ use self::limits::MemoryWatcher;
 use crate::engine_commands::codes::{CodeTable, FOUNDATION_LISTS};
 use crate::engine_commands::{FOUNDATION_SET, FoundationFacts, STOP_COMMAND, StopAsk};
 use crate::events::HostSorter;
-use crate::host::{HOST_SET, HostState, HostStateHandle, LaunchGrants, SetsOfProgram};
+use crate::host::{FileRefused, HOST_SET, HostState, HostStateHandle, LaunchGrants, SetsOfProgram};
 use crate::run::{self, DeclaredModules};
 use crate::service_only::{
     FacadeTrack, JournalWaker, Lent, LoopWaker, PlayerWaker, RegistryWaker, ServiceOnlyLoop,
@@ -472,15 +472,31 @@ fn all_projects_place(written: &Written<'_>, context: DefaultContext) -> Option<
 }
 
 /// A refusal the start says of a file of settings.
-struct Refused {
+pub(crate) struct Refused {
     /// The source its file feeds, when known.
     layer: Option<FileLayer>,
     /// Whether the whole file is refused, not one line of it.
     whole: bool,
     /// The file.
-    path: String,
-    /// Why.
-    why: String,
+    pub(crate) path: String,
+    /// Where in the file; none when it could not be read at all.
+    pub(crate) at: Option<t3dd_settings::FilePosition>,
+    /// The fault alone, without its code nor its place.
+    pub(crate) fault: String,
+    /// Why, in one line: the code, the place and the fault.
+    pub(crate) why: String,
+}
+
+impl Refused {
+    /// Whether it leaves the project without one of its files of settings: the file of the project,
+    /// of a platform or of a profile, refused whole.
+    fn loses_a_file_of_the_project(&self) -> bool {
+        self.whole
+            && matches!(
+                self.layer,
+                Some(FileLayer::Project | FileLayer::Platform(_) | FileLayer::ProjectProfiles)
+            )
+    }
 }
 
 /// Applies `facts` to the registry, after its freeze: the derived defaults that read them
@@ -718,6 +734,8 @@ struct Frozen {
     world_types: Option<DeclaredTypes>,
     /// What a host that only declares its modules keeps of them for its program.
     declared: crate::host::DeclaredSettings,
+    /// What the files of settings hold that is refused, each with its file.
+    files_refused: Box<[FileRefused]>,
 }
 
 /// The declarations of the types of the world a host with a conductor publishes with the
@@ -930,6 +948,8 @@ fn freeze(
             layer,
             whole: true,
             path,
+            at: None,
+            fault: why.clone(),
             why,
         })
         .collect();
@@ -944,6 +964,8 @@ fn freeze(
                 layer,
                 whole,
                 path: path.to_string(),
+                at: Some(at),
+                fault: message.to_owned(),
                 why: format!(
                     "{}: line {}, column {}: {message}",
                     refused.code, at.line, at.column
@@ -953,6 +975,17 @@ fn freeze(
         said(refused.at, &refused.message);
         refused.write_further(&mut said);
     }
+    // The editor writes the project: on the defaults in place of a file it could not read, the person
+    // would work on another project than theirs, without a word. A game, a tool and a server start
+    // on the other sources, and one line refused stops none of them
+    // (docs/specs/P3-rendu-3d-editeur-et-personnages/356-editeur-fenetre-principale/001-editeur-fenetre-principale.md).
+    if launch.kind == HostKind::Editor
+        && let Some(refused) = refused_files
+            .iter()
+            .find(|refused| refused.loses_a_file_of_the_project())
+    {
+        return Err(error::project_file(refused));
+    }
     // A fault of the file for all the projects never stops a start, strict or not: the CI never
     // reads it, and a file of the person must not keep any of its projects from opening
     // (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md, amendment 26, point 4). Known by its layer, never by its text.
@@ -961,7 +994,7 @@ fn freeze(
             .iter()
             .find(|refused| refused.layer != Some(FileLayer::AllProjects))
     {
-        return Err(error::file(&refused.path, &refused.why));
+        return Err(error::file(refused));
     }
     for refused in &refused_files {
         // The standard output belongs to the server: what the start says goes to the standard
@@ -1077,6 +1110,13 @@ fn freeze(
         modules,
         world_types,
         declared: held,
+        files_refused: refused_files
+            .into_iter()
+            .map(|refused| FileRefused {
+                path: refused.path,
+                why: refused.why,
+            })
+            .collect(),
     })
 }
 
@@ -1230,6 +1270,7 @@ fn common_start(
         modules,
         world_types,
         declared,
+        files_refused,
     } = freeze(launch, with_modules, storage_of, &mut steps)?;
     let memory_facts = rule_facts(registry.facts(), &machine.memory);
     if memory_facts.allowed_bytes < BUDGET_BYTES_LOWEST {
@@ -1281,7 +1322,10 @@ fn common_start(
             SessionSeed::from_drawn_bits(base.id.session_seed.unwrap_or_else(drawn_bits))
         });
     let rate = main_rate.unwrap_or_else(|| lot_rate(base.service_only.lot_budget_us));
-    let state = Arc::new(HostState::new(launch.sets.len() + declared.sets.len()));
+    let state = Arc::new(HostState::new(
+        launch.sets.len() + declared.sets.len(),
+        files_refused,
+    ));
     let mut builder = RegistryBuilder::new(
         &[],
         &commands_values,

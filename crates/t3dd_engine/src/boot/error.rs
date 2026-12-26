@@ -6,7 +6,7 @@
 use std::fmt::Write as _;
 
 pub use t3dd_base::EngineError;
-use t3dd_base::{MessageTemplate, error_codes};
+use t3dd_base::{BuiltDetail, MessageTemplate, error_codes};
 use t3dd_journal::JournalError;
 use t3dd_settings::SettingsError;
 use t3dd_settings::commands::FileSettings;
@@ -80,6 +80,10 @@ refusal!(
         FileSettings::STRICT_FILES_NAME,
         " to false"
     )
+);
+refusal!(
+    PROJECT_FILE,
+    "correct the file at the place said, then open the project again: nothing writes it meanwhile"
 );
 refusal!(FACT, "write a fact `name=value`, as `--fact` takes it");
 refusal!(FREEZE, "correct the setting or the declaration named");
@@ -165,9 +169,38 @@ pub fn project(path: &str, why: &str) -> EngineError {
     )
 }
 
-/// A file of settings refused.
-pub fn file(path: &str, why: &str) -> EngineError {
-    refused(FILE_REFUSED, &FILE, format!("{path}: {why}"))
+/// The name of the detail of a file refused: its path, `root:relative`.
+pub const FILE_DETAIL: &str = "file";
+/// The name of the detail of a file refused: the line of the fault, from 1; absent for a file that
+/// could not be read at all.
+pub const LINE_DETAIL: &str = "line";
+/// The name of the detail of a file refused: the column of the fault, beside its line.
+pub const COLUMN_DETAIL: &str = "column";
+/// The name of the detail of a file refused: the fault alone.
+pub const FAULT_DETAIL: &str = "fault";
+
+/// A file of settings refused by a strict start.
+pub(super) fn file(refused: &super::Refused) -> EngineError {
+    file_refused(&FILE, refused)
+}
+
+/// A file of settings of the project refused whole, which the editor does not open without.
+pub(super) fn project_file(refused: &super::Refused) -> EngineError {
+    file_refused(&PROJECT_FILE, refused)
+}
+
+/// The file `refused`, with the hint of `template`: its path, its place and its fault as details.
+fn file_refused(template: &'static MessageTemplate, refused: &super::Refused) -> EngineError {
+    let mut details = vec![
+        (FILE_DETAIL, BuiltDetail::Text(refused.path.clone())),
+        (FAULT_DETAIL, BuiltDetail::Text(refused.fault.clone())),
+    ];
+    if let Some(at) = refused.at {
+        details.push((LINE_DETAIL, BuiltDetail::Unsigned(at.line.into())));
+        details.push((COLUMN_DETAIL, BuiltDetail::Unsigned(at.column.into())));
+    }
+    let text = format!("{}: {}", refused.path, refused.why);
+    EngineError::built(FILE_REFUSED, template, text, details)
 }
 
 /// A fact given wrong.

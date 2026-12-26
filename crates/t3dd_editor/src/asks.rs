@@ -104,13 +104,13 @@ pub(crate) enum Keep {
 }
 
 /// The question asked before a scene with changes not saved closes: its title and its message
-/// (names in them), the words of its three buttons.
+/// (names in them), the words of its buttons; that of the second only when there is something to do.
 #[derive(Debug)]
 pub(crate) struct SaveQuestion {
     pub(crate) title: String,
     pub(crate) message: String,
     pub(crate) save: &'static str,
-    pub(crate) discard: &'static str,
+    pub(crate) discard: Option<&'static str>,
     pub(crate) stay: &'static str,
 }
 
@@ -200,25 +200,22 @@ fn warning(
 /// and loses nothing; closed by other means, it stays.
 pub(crate) fn save_alert(question: &SaveQuestion, parent: &SystemWindow) -> Pending<Keep> {
     let (save, discard) = (question.save, question.discard);
-    let shown = warning(
-        (&question.title, &question.message),
-        MessageButtons::YesNoCancelCustom(
-            save.to_owned(),
-            discard.to_owned(),
-            question.stay.to_owned(),
-        ),
-        parent,
-    );
+    let (first, last) = (save.to_owned(), question.stay.to_owned());
+    let buttons = match discard {
+        Some(discard) => MessageButtons::YesNoCancelCustom(first, discard.to_owned(), last),
+        None => MessageButtons::OkCancelCustom(first, last),
+    };
+    let shown = warning((&question.title, &question.message), buttons, parent);
     Pending(Box::pin(
         async move { kept_by(&shown.await, (save, discard)) },
     ))
 }
 
 /// What `answer` asks, `save` and `discard` the words of the buttons that save and that forget.
-fn kept_by(answer: &MessageDialogResult, (save, discard): (&str, &str)) -> Keep {
+fn kept_by(answer: &MessageDialogResult, (save, discard): (&str, Option<&str>)) -> Keep {
     match answer {
         MessageDialogResult::Custom(pressed) if pressed == save => Keep::Save,
-        MessageDialogResult::Custom(pressed) if pressed == discard => Keep::Discard,
+        MessageDialogResult::Custom(pressed) if Some(pressed.as_str()) == discard => Keep::Discard,
         _ => Keep::Stay,
     }
 }
@@ -312,10 +309,13 @@ mod tests {
     /// forgets, and anything else (Cancel, the box closed by other means) leaves it open.
     #[test]
     fn only_the_button_that_forgets_forgets() {
-        let words = ("Enregistrer", "Ne pas enregistrer");
+        let (save, forget) = ("Enregistrer", "Ne pas enregistrer");
+        let words = (save, Some(forget));
         let pressed = |text: &str| MessageDialogResult::Custom(text.to_owned());
-        assert_eq!(kept_by(&pressed(words.0), words), Keep::Save);
-        assert_eq!(kept_by(&pressed(words.1), words), Keep::Discard);
+        assert_eq!(kept_by(&pressed(save), words), Keep::Save);
+        assert_eq!(kept_by(&pressed(forget), words), Keep::Discard);
+        // A question without that button.
+        assert_eq!(kept_by(&pressed("Annuler"), (save, None)), Keep::Stay);
         assert_eq!(kept_by(&pressed("Annuler"), words), Keep::Stay);
         assert_eq!(kept_by(&MessageDialogResult::Cancel, words), Keep::Stay);
     }

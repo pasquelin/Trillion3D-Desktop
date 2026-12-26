@@ -885,6 +885,8 @@ pub(crate) mod tests {
             track: served.track.take(),
             engine: served.engine.take(),
             entry: served.entry.take(),
+            absent: None,
+            files_refused: Vec::new(),
         };
         assert!(joined.engine.is_some(), "beside a conductor");
         let asked = Instant::now();
