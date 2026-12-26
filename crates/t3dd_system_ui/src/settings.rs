@@ -319,6 +319,30 @@ pub struct FullScreenSettings {
     pub settle_every_ms: u64,
 }
 
+/// What shows the boxes of files under Linux.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "system_ui.linux_file_box", version = 1, default)]
+pub enum LinuxFileBox {
+    /// The portal of the desktop, else the program `zenity`.
+    #[default]
+    Auto,
+    /// The portal of the desktop alone.
+    Portal,
+    /// The program `zenity` alone.
+    Zenity,
+}
+
+impl LinuxFileBox {
+    /// Fixed (format): its name in a command.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Portal => "portal",
+            Self::Zenity => "zenity",
+        }
+    }
+}
+
 /// The alerts and the boxes of files of the system (`system_ui.os_dialog.*`).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(
@@ -360,6 +384,21 @@ pub struct OsDialogSettings {
               origin = "reasoning: a person does not see a twentieth of a second, and nothing turns otherwise",
               scope = global, sources = "user, session", writer = player)]
     pub look_every_ms: u64,
+
+    /// What shows the boxes of files under Linux; taken by the next box.
+    #[reflect(editor(title = "Boxes of files of Linux", category = "general"))]
+    #[setting(default = LinuxFileBox::Auto, machine = none,
+              origin = "reasoning: the box of the desktop first, which knows the places of the person (011-presentation 14.6)",
+              scope = user, sources = "user, session", writer = player)]
+    pub linux_file_box: LinuxFileBox,
+
+    /// How long the portal of the desktop has to answer each question before it shows a box of files
+    /// under Linux; the person then has all their time. Taken by the next box.
+    #[reflect(range(100..=60000), unit = "ms", editor(title = "Wait for the portal of the files", category = "general"))]
+    #[setting(default = 5000, machine = none,
+              origin = "reasoning: the first question starts the portal, seconds on a slow disk; no window waits for it",
+              scope = global, sources = "user, session", writer = player)]
+    pub portal_answer_ms: u32,
 }
 
 /// The notifications of the system (`system_ui.notification.*`).

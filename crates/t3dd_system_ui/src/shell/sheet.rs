@@ -40,9 +40,9 @@ pub(crate) enum Opening {
     Absent,
 }
 
-/// What receives the end of a box: the choice, none without one, and who ended it. Always called, or the
-/// box would wait for ever.
-pub(crate) type Chosen<R> = Box<dyn Fn(Option<<R as Asked>::Choice>, AnswerOrigin)>;
+/// What receives the end of a box, on any thread: the choice, none without one, and who ended it. Always
+/// called, or the box would wait for ever.
+pub(crate) type Chosen<R> = Box<dyn Fn(Option<<R as Asked>::Choice>, AnswerOrigin) + Send>;
 
 /// The calls to the system for the boxes of one kind, on the main thread.
 pub(crate) trait SheetsBridge<R: Asked> {

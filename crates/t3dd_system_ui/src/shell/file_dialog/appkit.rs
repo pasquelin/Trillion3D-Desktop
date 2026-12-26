@@ -92,7 +92,7 @@ impl AppKitBox for FileDialogRequest {
         // AppKit lets the block go once it is called, and the box it holds with it.
         let read = panel.clone();
         let ended = Box::new(move |code| {
-            let choice = (code == NSModalResponseOK).then(|| chosen_in(&read));
+            let choice = (code == NSModalResponseOK).then(|| Ok(chosen_in(&read)));
             chosen(choice, origin_of(code));
         });
         (SystemBox::Files(panel), ended)

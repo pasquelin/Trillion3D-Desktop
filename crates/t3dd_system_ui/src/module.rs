@@ -151,7 +151,8 @@ struct Prepared {
     notification_refused: TopicEmitter,
     popups: PopupEvents,
     facts: FactOutbox,
-    /// What starts the thread that follows the desktop.
+    /// What starts the thread that follows the desktop, one for each box of files, and the
+    /// one that looks what the desktop has to show them.
     #[cfg(target_os = "linux")]
     opener: t3dd_module::ModuleOpener,
 }
@@ -352,7 +353,7 @@ fn serve(
                 }),
             );
             Box::new(SystemLine {
-                header,
+                header: Box::new(header),
                 parts: vec![
                     Box::new(alerts),
                     Box::new(file_dialogs),
@@ -364,7 +365,8 @@ fn serve(
         .map_err(|error| error.0)
 }
 
-/// Hands the loop the line of the headers whose buttons the interface draws; nothing else is served.
+/// Hands the loop the line of the headers whose buttons the interface draws, and of the boxes of files
+/// of the desktop; nothing else is served.
 #[cfg(target_os = "linux")]
 fn serve(
     client: &WindowClient,
@@ -378,15 +380,27 @@ fn serve(
 
     use crate::desktop::{DesktopChoices, DesktopSource};
     use crate::drawn::{line::DrawnLine, portal};
+    use crate::shell::file_dialog::desktop::{DesktopBoxes, look::WaysLine};
+    use crate::shell::line::SystemLine;
+    use crate::shell::sheet::SheetsLine;
 
     /// Fixed (format): the name of the thread that follows the desktop, in the list of the threads.
     const THREAD_NAME: &str = "system_ui.desktop";
 
     no_scrollbars_said(&facts)?;
     let (shared, windows) = (Arc::clone(&ui.shared), client.clone());
+    let file_dialogs = Arc::clone(&ui.file_dialogs);
     let (buttons_changed, desktop_changed) = (events.buttons_changed, events.desktop_changed);
     client
         .serve_headers(Box::new(move || {
+            let asked = Arc::clone(&file_dialogs);
+            let boxes = DesktopBoxes::new(Arc::clone(&shared), asked, opener.clone());
+            let file_dialogs = SheetsLine::new(file_dialogs, Arc::clone(&shared), Box::new(boxes));
+            let ways = WaysLine {
+                shared: Arc::clone(&shared),
+                opener: opener.clone(),
+                windows: windows.clone(),
+            };
             let followed = Arc::clone(&shared);
             let follow = move || {
                 let within = followed.values.load().header.desktop_answer_ms;
@@ -408,12 +422,16 @@ fn serve(
                 }
             };
             let clock = MonotonicClock::start();
-            Box::new(DrawnLine::new(
+            let header = DrawnLine::new(
                 shared,
                 drawn_buttons_told(buttons_changed),
                 Box::new(follow),
                 Box::new(move || clock.now()),
-            ))
+            );
+            Box::new(SystemLine {
+                header: Box::new(header),
+                parts: vec![Box::new(file_dialogs), Box::new(ways)],
+            })
         }))
         .map_err(|error| error.0)
 }
@@ -524,7 +542,9 @@ impl RunningModule for Running {
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
         self.client.headers_absent();
         self.shared.stopping.store(true, Ordering::SeqCst);
-        self.shared.desktop.wake_follower();
+        self.shared.desktop.follower.wake();
+        #[cfg(target_os = "linux")]
+        self.shared.file_ways.wake();
         self.alerts.end();
         self.file_dialogs.end();
         self.client.wake_loop();

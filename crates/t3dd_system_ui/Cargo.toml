@@ -63,8 +63,14 @@ t3dd_window_buttons_plan = { path = "../t3dd_window_buttons_plan" }
 
 # The choices of the desktop, read on the bus of the session by the portal of the settings
 # (docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md); the
-# thread that waits for their changes, its spec given by the scheduler.
+# thread that waits for their changes, its spec given by the scheduler. The boxes of files of the
+# desktop, and the handles of the window they are attached to
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers/001-fenetre-boites-de-fichiers.md).
 [target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { workspace = true }
+raw-window-handle = { workspace = true }
+# The end of `zenity` with all it started.
+rustix = { workspace = true, features = ["process"] }
 t3dd_tasks = { path = "../t3dd_tasks" }
 zbus = { workspace = true }
 
@@ -102,6 +108,12 @@ harness = false
 [[test]]
 name = "drawn_header"
 path = "tests/drawn_header.rs"
+harness = false
+
+# The boxes of files of the desktop over a real window of X11 or of Wayland; run only when asked.
+[[test]]
+name = "desktop_file_dialog"
+path = "tests/desktop_file_dialog.rs"
 harness = false
 
 # The hand of a person on the server of X11, and the portal of the desktop, played by the test.

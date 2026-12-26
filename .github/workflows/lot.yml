@@ -106,3 +106,26 @@ jobs:
         env:
           T3DD_WINDOW_LOOP_TESTS: "1"
           TRACY_NO_INVARIANT_CHECK: "1"
+      # The boxes of files of the desktop, over a real window of X11, then of Wayland: the test plays the
+      # portal of the desktop and the program zenity. Only for a lot that touches what it proves.
+      - name: Boxes of files of the desktop (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          if git diff --quiet "$(git merge-base origin/develop HEAD)" HEAD -- \
+            crates/t3dd_platform crates/t3dd_system_ui Cargo.toml .github/workflows/lot.yml; then
+            echo "This lot touches no box of files: nothing to prove here."
+            exit 0
+          fi
+          sudo apt-get install --yes --no-install-recommends \
+            xvfb xauth dbus xfwm4 libxkbcommon-x11-0 sway libwayland-client0
+          export T3DD_WINDOW_LOOP_TESTS=1
+          test="cargo test --locked -p t3dd_system_ui --test desktop_file_dialog -- --nocapture"
+          echo "== X11"
+          dbus-run-session -- xvfb-run --auto-servernum sh -c "xfwm4 & $test"
+          echo "== Wayland"
+          XDG_RUNTIME_DIR="$(mktemp -d)"
+          export XDG_RUNTIME_DIR
+          WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
+            sway --config /dev/null &
+          timeout 30 sh -c 'until [ -S "$XDG_RUNTIME_DIR/wayland-1" ]; do sleep 1; done'
+          WAYLAND_DISPLAY=wayland-1 dbus-run-session -- $test

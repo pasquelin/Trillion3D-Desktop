@@ -83,9 +83,16 @@ mod set {
         pub alert: String,
         /// The alerts that wait for an answer.
         pub alerts_waiting: u32,
-        /// The way a box of files takes: `system`, or `blocked` where the engine shows none yet.
+        /// The way a box of files takes: `system`, or `blocked` where there is none to show.
         #[reflect(trusted)]
         pub file_dialog: String,
+        /// Why it is blocked; absent when it is not.
+        #[reflect(trusted)]
+        pub file_dialog_reason: Option<String>,
+        /// Under Linux, what the last box of files was asked of: `portal`, the desktop, or `zenity`,
+        /// the program; absent before the first one, and on the other systems.
+        #[reflect(trusted)]
+        pub file_dialog_way: Option<String>,
         /// The boxes of files that wait for an answer.
         pub file_dialogs_waiting: u32,
         /// The way a surface raised over a window takes: `system`, or `blocked` where the engine raises
@@ -162,6 +169,7 @@ mod set {
             let available = state.ui.available();
             let served = state.ui.header_available();
             let popups = state.ui.popups.state();
+            let no_file_dialog = state.ui.file_dialogs_refusal();
             Status {
                 available: served,
                 reason: (!served).then(|| UNAVAILABLE.as_str().to_owned()),
@@ -174,7 +182,9 @@ mod set {
                     .map(|code| code.as_str().to_owned()),
                 alert: path_name(available).to_owned(),
                 alerts_waiting: state.ui.alerts.waiting(),
-                file_dialog: file_dialog_path(available).to_owned(),
+                file_dialog: file_dialog_path(no_file_dialog.is_none()).to_owned(),
+                file_dialog_reason: no_file_dialog.map(|code| code.as_str().to_owned()),
+                file_dialog_way: state.ui.shared.file_box_way().map(str::to_owned),
                 file_dialogs_waiting: state.ui.file_dialogs.waiting(),
                 popup: file_dialog_path(available).to_owned(),
                 popups_open: t3dd_base::saturated_u32(popups.open.len()),
