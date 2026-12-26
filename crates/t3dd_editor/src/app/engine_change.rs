@@ -4,6 +4,7 @@
 //! is started on the project, by the same start and the same stop as those of the launch and of the
 //! close. The loop of the editor and its windows stay: nothing here waits, each turn looks.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use t3dd_engine::{FileRefused, MainThreadEngine};
@@ -288,6 +289,30 @@ pub(super) fn log_files_refused(log: &mut Log, language: Language, refused: &[Fi
     }
 }
 
+/// The project of the launch, which `session` says open, did not open, for `why`: a change that
+/// failed, said in `log`, the project opened last before it the one to go back to.
+pub(super) fn launch_failed(
+    (session, log): (&mut Session, &mut Log),
+    language: Language,
+    why: NotStarted,
+) {
+    let editor = &mut session.editor;
+    let project = editor.change.project().to_owned();
+    // The folder of the launch keeps the words of the command line, a `..` or a last `/` comprised.
+    let another = |known: &&String| {
+        !command::commands::same_folder(Path::new(known.as_str()), Path::new(&project))
+    };
+    let before = editor.kept().recent_projects.iter().find(another).cloned();
+    editor
+        .change
+        .fail_at_launch(project, before.unwrap_or_default(), why);
+    let said = editor.change.error_said(language);
+    log.noted(
+        [Label::ProjectOpen.text(language), &said, ""],
+        (LogLevel::Error, LogTopic::Project),
+    );
+}
+
 /// Serves `session` and `host` with the host of `link` from now on: its registry, then its settings,
 /// the agents allowed no more than the last entry point, of `before`, allowed them.
 /// The entry point of the editor, closed, with what the next one of its own opens with; why the
@@ -511,7 +536,6 @@ impl Running {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::sync::Weak;
     use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -924,6 +948,56 @@ mod tests {
             let _again = serves(said);
         });
         assert!(kept, "the session as it was");
+    }
+
+    /// A launch on a project whose settings are damaged goes on without an engine: by the start and
+    /// the join of the launch, the file is named with its place, in the question and in the log; the
+    /// project to go back to is another than its own, under whatever words the command line named
+    /// it. Faults posed: the refusal lost at the join → no line; the folders compared as written →
+    /// the editor goes back to the project that did not open.
+    #[test]
+    fn a_launch_on_damaged_settings_names_the_file_and_another_project() {
+        let mut turn = host_turn();
+        let folder = turn.alone_on(Some("format = \"t3dd.settings.v1\"\n[values\n"));
+        let written = folder.project().join("settings").join("..");
+        let named = ["--project".into(), written.into_os_string()];
+        let Ok(crate::args::Parsed::Run(mut options)) = crate::args::parse(named) else {
+            panic!("a launch on a project");
+        };
+        let hands = (HostWake::new(), EDITOR_BESIDE);
+        let start = begin_host(&options, &options.launch_project(), &folder.facts(), hands);
+        let joined = join_host(start, &options);
+        options.adopt(&joined.settings);
+        assert!(!options.host_project_differs(), "no other project instead");
+        let Some(why) = joined.absent else {
+            panic!("opened on the defaults");
+        };
+        let swarm = Swarm::new(BASE_ENTITIES, Some(RATE_HZ))
+            .unwrap_or_else(|error| panic!("a world: {error}"));
+        let rate = StepRate {
+            hz: RATE_HZ,
+            follows_assumed: false,
+        };
+        let (_host, mut session) =
+            Host::open(swarm, (rate, joined.settings), None, &HostWake::new())
+                .unwrap_or_else(|why| panic!("the session: {why}"));
+        let text = |path: &Path| path.display().to_string();
+        let (own, other) = (text(&folder.project()), "/work/Castle".to_owned());
+        session.editor.restore_kept().recent_projects = vec![own, other.clone()];
+        session.editor.change.serves(text(&options.project), true);
+        let mut log = Log::of(session.settings.editor());
+        launch_failed((&mut session, &mut log), Language::French, why);
+        let change = &session.editor.change;
+        assert_eq!(change.step(), ChangeStep::Failed);
+        assert_eq!(change.served(), other, "never the one that did not open");
+        assert_eq!(change.error_code(), "engine.file_refused");
+        let Some(file) = change.faulty_file() else {
+            panic!("the file to correct");
+        };
+        let read = std::fs::read_to_string(&file.path);
+        assert!(read.is_ok_and(|text| text.ends_with("[values\n")), "whole");
+        assert_eq!(file.line, 2, "{file:?}");
+        assert!(change.error_said(Language::French).contains(&file.path));
     }
 
     /// What the person took back from the agents for the session stays taken back in the engine of

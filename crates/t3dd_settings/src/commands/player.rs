@@ -463,6 +463,20 @@ pub(crate) fn user_save_prepare(
     })
 }
 
+/// Sets the file `path` of the player, which gives nothing to write back, aside before a write over
+/// it; the journal says its new name, as at the start: its choices are there, no more in force.
+fn set_aside(ctx: &mut JobCtx<'_>, path: &StoragePath, suffix: &str) -> Result<(), CommandError> {
+    let aside = set_aside_unreadable(&mut ctx.files(), path, suffix, &stamp_of_today())
+        .map_err(|error| settings_file_error(&error))?;
+    t3dd_journal::journal!(
+        warn,
+        crate::CHANNEL,
+        "the file of the player cannot be read: set aside as {}, never read again",
+        aside.to_text()
+    );
+    Ok(())
+}
+
 /// The job of `setting.user.save`: the file written from the copy, keeping what the file read
 /// holds that was not applied (unknown names, absent modules, refused values, the `meta`).
 pub(crate) fn user_save_run(
@@ -492,8 +506,7 @@ pub(crate) fn user_save_run(
         // A file that cannot be read (too big, not UTF-8) is set aside, as at the start
         // (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.13, `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 4), then written anew.
         Err(SettingsFileError::Invalid(_)) if !dry_run => {
-            set_aside_unreadable(&mut ctx.files(), &path, &suffix, &stamp_of_today())
-                .map_err(|error| settings_file_error(&error))?;
+            set_aside(ctx, &path, &suffix)?;
             None
         }
         // A file of a newer engine, even one that is not UTF-8 here, is never written over:
@@ -539,8 +552,7 @@ pub(crate) fn user_save_run(
     // A text that is no JSON gives no entry to copy back: written over, every choice it holds would
     // go with it. It is set aside like a file that cannot be read.
     if whole_refused && !dry_run {
-        set_aside_unreadable(&mut ctx.files(), &path, &suffix, &stamp_of_today())
-            .map_err(|error| settings_file_error(&error))?;
+        set_aside(ctx, &path, &suffix)?;
         read = None;
     }
     // Taken again: the storage was lent meanwhile.

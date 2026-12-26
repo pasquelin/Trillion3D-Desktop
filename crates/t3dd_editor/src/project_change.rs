@@ -80,6 +80,8 @@ pub(crate) struct FaultyFile {
     pub(crate) column: u32,
     /// The fault alone.
     fault: String,
+    /// Whether a newer editor wrote it: nothing to correct.
+    newer: bool,
 }
 
 /// The change of project asked last.
@@ -209,6 +211,7 @@ impl ProjectChange {
                 (t3dd_engine::FAULT_DETAIL, BuiltDetail::Text(fault)) => {
                     rest.fault.clone_from(fault);
                 }
+                (t3dd_engine::NEWER_DETAIL, BuiltDetail::Bool(newer)) => rest.newer = *newer,
                 (t3dd_engine::LINE_DETAIL, BuiltDetail::Unsigned(line)) => {
                     rest.line = u32::try_from(*line).unwrap_or(u32::MAX);
                 }
@@ -235,6 +238,9 @@ impl ProjectChange {
     /// fault, when that is why.
     pub(crate) fn error_said(&self, language: Language) -> String {
         match self.faulty_file() {
+            Some(file) if file.newer => {
+                labels::filled(Label::ProjectFileNewer.text(language), &[&file.path])
+            }
             Some(file) if file.line > 0 => {
                 let (line, column) = (file.line.to_string(), file.column.to_string());
                 let words = [file.path.as_str(), &line, &column, &file.fault];
@@ -353,7 +359,7 @@ mod tests {
     /// the language of the person, and the editor goes back to the one opened before it.
     #[test]
     fn a_launch_that_failed_names_the_file_to_correct() {
-        let details = vec![
+        let mut details = vec![
             (
                 t3dd_engine::FILE_DETAIL,
                 BuiltDetail::Text("project:settings/project.toml".to_owned()),
@@ -371,7 +377,7 @@ mod tests {
             t3dd_engine::FILE_REFUSED,
             &HINT,
             "refused".to_owned(),
-            details,
+            details.clone(),
         );
         let mut change = ProjectChange::default();
         change.fail_at_launch("one".to_owned(), "two".to_owned(), refused.into());
@@ -390,6 +396,16 @@ mod tests {
                 assert!(said.contains(word), "{said}");
             }
         }
+        // Written by a newer editor, it is sound: nobody is told to correct it.
+        details.push((t3dd_engine::NEWER_DETAIL, BuiltDetail::Bool(true)));
+        let (code, text) = (t3dd_engine::FILE_REFUSED, "refused".to_owned());
+        let newer = t3dd_base::EngineError::built(code, &HINT, text, details);
+        change.fail(newer.into());
+        let said = change.error_said(Language::English);
+        assert!(
+            said.contains(&file) && said.contains("not damaged"),
+            "{said}"
+        );
         change.ask("two".to_owned(), History::new(1).point(), 1);
         assert_eq!((change.error_code(), change.faulty_file()), ("", None));
     }

@@ -1868,9 +1868,11 @@ mod tests {
         assert!(absent.why.text.contains("no-such-folder"), "{}", absent.why);
     }
 
-    /// A line refused in the file of the project, and the file of the person that is no JSON, stop no
-    /// start: the host serves on the rest, and what it left out is handed to the editor, which says
-    /// it. Fault posed: only the standard error said it → nothing to say.
+    /// A line refused in the file of the project, the file of the person that is no JSON, and that
+    /// for all her projects that is no TOML, stop no start: the host serves on the rest, each file as
+    /// it was, and what it left out is handed to the editor, which says it. Faults posed: only the
+    /// standard error said it → nothing to say; the file for all the projects taken for one of the
+    /// project → no start.
     #[test]
     fn what_the_start_leaves_out_of_the_settings_is_handed_to_the_editor() {
         const LINE_REFUSED: &str = "[values]\n\"no.such\" = 1\n";
@@ -1879,6 +1881,12 @@ mod tests {
         let person = folder.user().join("t3dd/projects/project");
         let written = std::fs::create_dir_all(&person)
             .and_then(|()| std::fs::write(person.join("settings.json"), "{ no JSON"));
+        assert!(written.is_ok(), "{written:?}");
+        const NO_TOML: &str = "[values\n";
+        let all = folder
+            .user()
+            .join(t3dd_settings::commands::ALL_PROJECTS_FILE_PATH);
+        let written = std::fs::write(&all, NO_TOML);
         assert!(written.is_ok(), "{written:?}");
         let (link, served) = folder
             .start(&[])
@@ -1890,7 +1898,10 @@ mod tests {
         };
         assert!(says("project.toml", "line 2"), "{said:?}");
         assert!(says("settings.json", "line 1"), "{said:?}");
+        assert!(says("all-projects.toml", "line 1"), "{said:?}");
         drop(link);
+        let left = std::fs::read_to_string(&all).ok();
+        assert_eq!(left.as_deref(), Some(NO_TOML), "never written");
     }
 
     /// The thread of a host is always joined: a start dropped before its join (a launch that stops

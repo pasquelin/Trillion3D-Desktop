@@ -50,7 +50,7 @@ mod working;
 
 pub use boot::error::{
     ARGUMENT_INVALID, COLUMN_DETAIL, EngineError, FACT_INVALID, FAULT_DETAIL, FILE_DETAIL,
-    FILE_REFUSED, LINE_DETAIL, said as error_text,
+    FILE_REFUSED, LINE_DETAIL, NEWER_DETAIL, said as error_text,
 };
 pub use boot::{
     BootStep, HostLaunch, MachineReads, MainTrackHolder, ProgramCommands, RunningHost, start,

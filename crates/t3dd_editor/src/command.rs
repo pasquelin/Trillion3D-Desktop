@@ -4195,7 +4195,12 @@ pub mod commands {
     /// it.
     pub(crate) fn changes_project(editor: &crate::session::Editor, folder: &str) -> bool {
         editor.change.no_engine()
-            || resolved(&editor.scene.project) != resolved(std::path::Path::new(folder))
+            || !same_folder(&editor.scene.project, std::path::Path::new(folder))
+    }
+
+    /// Whether `one` and `other` name one folder, by their words alone ([`resolved`]).
+    pub(crate) fn same_folder(one: &std::path::Path, other: &std::path::Path) -> bool {
+        resolved(one) == resolved(other)
     }
 
     /// Where the change of project asked last is.

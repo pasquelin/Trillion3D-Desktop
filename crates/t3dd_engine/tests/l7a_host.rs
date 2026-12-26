@@ -2220,6 +2220,72 @@ fn the_file_of_the_player_is_read_with_the_limits_of_the_launch() {
     assert!(names.len() == 1 && aside.contains(&names[0]), "{names:?}");
 }
 
+/// The editor does not open a project one of whose files of settings cannot be read whole: its own,
+/// that of a platform, a profile, one that is no text, a folder of them that cannot be listed; the
+/// refusal says the file, and the place its bytes give. A tool starts on the rest. Faults posed: the
+/// platforms, or the profiles, left out of the rule → the editor opens; the place of a file that is
+/// no text left out → no line; a file of a newer engine hinted as damaged → « correct the file ».
+#[test]
+fn the_editor_refuses_a_project_with_a_file_of_settings_refused_whole() {
+    let _alone = alone();
+    let no_toml: &[u8] = b"format = \"t3dd.settings.v1\"\n[values\n";
+    let no_text: &[u8] = b"# caf\xe9\n";
+    let newer: &[u8] = b"format = \"t3dd.settings.v9\"\n";
+    let cases = [
+        (t3dd_settings::PROJECT_FILE, no_toml, Some(2)),
+        (t3dd_settings::PROJECT_FILE, newer, Some(1)),
+        (t3dd_settings::PROJECT_FILE, no_text, Some(1)),
+        ("settings/platforms/windows.toml", no_toml, Some(2)),
+        ("settings/profiles/quality.toml", no_toml, Some(2)),
+        // A file where the folder of the profiles is expected.
+        ("settings/profiles", no_toml, None),
+    ];
+    for (name, bytes, line) in cases {
+        let project = Project::new(None);
+        let file = project.folder().join(name);
+        let made = file.parent().map(std::fs::create_dir_all).transpose();
+        let written = made.and_then(|_| std::fs::write(&file, bytes));
+        assert!(written.is_ok(), "{name}: {written:?}");
+        let editor = t3dd_engine::HostLaunch {
+            kind: t3dd_base::HostKind::Editor,
+            ..project.launching(&[], &[])
+        };
+        let Err(refused) = start(editor) else {
+            panic!("{name}: opened without it");
+        };
+        assert_eq!(refused.code, t3dd_engine::FILE_REFUSED, "{name}");
+        let said = t3dd_engine::error_text(&refused);
+        assert!(said.contains(name), "{name}: {said}");
+        let hinted = if bytes == newer {
+            "leave it as it is"
+        } else {
+            "correct the file"
+        };
+        assert!(said.contains(hinted), "{name}: {said}");
+        let strict = ["--set", "setting.strict_files=true"];
+        let Err(refused) = start(project.launching(&strict, &[])) else {
+            panic!("{name}: a strict start goes on");
+        };
+        let said = t3dd_engine::error_text(&refused);
+        assert!(said.contains(hinted), "{name}, strict: {said}");
+        let t3dd_base::ErrorMessage::Built(built) = &refused.message else {
+            panic!("{name}: no details");
+        };
+        let told = built
+            .details
+            .iter()
+            .find_map(|(detail, value)| match value {
+                t3dd_base::BuiltDetail::Unsigned(line) if *detail == t3dd_engine::LINE_DETAIL => {
+                    Some(*line)
+                }
+                _ => None,
+            });
+        assert_eq!(told, line, "{name}: {said}");
+        drop(project.launch(&[], &[]));
+        assert_eq!(std::fs::read(&file).ok().as_deref(), Some(bytes), "{name}");
+    }
+}
+
 /// The thresholds of the pressure on available memory the registry of `host` resolved:
 /// (warning, critical).
 fn thresholds(host: &RunningHost) -> (u64, u64) {

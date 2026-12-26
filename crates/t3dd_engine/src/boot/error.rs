@@ -82,8 +82,22 @@ refusal!(
     )
 );
 refusal!(
+    NEWER_FILE_STRICT,
+    t3dd_base::joined_text!(
+        "start the version that wrote the file, or a later one, or set ",
+        FileSettings::STRICT_FILES_NAME,
+        " to false: the file is sound, leave it as it is"
+    )
+);
+refusal!(
     PROJECT_FILE,
-    "correct the file at the place said, then open the project again: nothing writes it meanwhile"
+    "correct the file at the place said, or let it be read when none is said, then open the project \
+     again: nothing writes it meanwhile"
+);
+refusal!(
+    NEWER_FILE,
+    "open the project with the version of the editor that wrote the file, or a later one: the file \
+     is sound, leave it as it is"
 );
 refusal!(FACT, "write a fact `name=value`, as `--fact` takes it");
 refusal!(FREEZE, "correct the setting or the declaration named");
@@ -179,14 +193,27 @@ pub const COLUMN_DETAIL: &str = "column";
 /// The name of the detail of a file refused: the fault alone.
 pub const FAULT_DETAIL: &str = "fault";
 
+/// The name of the detail of a file refused that a newer engine wrote; absent for any other.
+pub const NEWER_DETAIL: &str = "newer";
+
 /// A file of settings refused by a strict start.
 pub(super) fn file(refused: &super::Refused) -> EngineError {
-    file_refused(&FILE, refused)
+    let template = if refused.newer {
+        &NEWER_FILE_STRICT
+    } else {
+        &FILE
+    };
+    file_refused(template, refused)
 }
 
 /// A file of settings of the project refused whole, which the editor does not open without.
 pub(super) fn project_file(refused: &super::Refused) -> EngineError {
-    file_refused(&PROJECT_FILE, refused)
+    let template = if refused.newer {
+        &NEWER_FILE
+    } else {
+        &PROJECT_FILE
+    };
+    file_refused(template, refused)
 }
 
 /// The file `refused`, with the hint of `template`: its path, its place and its fault as details.
@@ -198,6 +225,9 @@ fn file_refused(template: &'static MessageTemplate, refused: &super::Refused) ->
     if let Some(at) = refused.at {
         details.push((LINE_DETAIL, BuiltDetail::Unsigned(at.line.into())));
         details.push((COLUMN_DETAIL, BuiltDetail::Unsigned(at.column.into())));
+    }
+    if refused.newer {
+        details.push((NEWER_DETAIL, BuiltDetail::Bool(true)));
     }
     let text = format!("{}: {}", refused.path, refused.why);
     EngineError::built(FILE_REFUSED, template, text, details)

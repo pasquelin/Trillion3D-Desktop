@@ -327,7 +327,8 @@ measure and are never saved.
   on without an engine. A file of settings of the project that cannot be read at all
   (`settings/project.toml`, a platform, a profile) is such a failure: the project never opens on the
   default settings in its place. The question names the file, the line and the column; correct the
-  file, then try again. The editor does not change it. The same holds for the project of `--project`
+  file, then try again. The editor does not change it. A file that a newer editor wrote is not damaged:
+  the question says to open the project with that version. The same holds for the project of `--project`
   at the launch. One wrong line, or a damaged file of your own settings, stops nothing: the log of the
   editor says what was left out. If the folder cannot be read, a notice says why and the project before stays
   open. Opening the project already open only reads its folder again.

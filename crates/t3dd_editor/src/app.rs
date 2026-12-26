@@ -10339,16 +10339,7 @@ impl App {
         // change, the project opened last before it the one to go back to.
         let change_ask_due = absent.is_some() && !self.options.unattended();
         if let Some(why) = absent {
-            let project = session.editor.change.project().to_owned();
-            let recent = &session.editor.kept().recent_projects;
-            let before = recent.iter().find(|known| **known != project).cloned();
-            let change = &mut session.editor.change;
-            change.fail_at_launch(project, before.unwrap_or_default(), why);
-            let said = change.error_said(language);
-            log.noted(
-                [Label::ProjectOpen.text(language), &said, ""],
-                (command::LogLevel::Error, command::LogTopic::Project),
-            );
+            engine_change::launch_failed((&mut session, &mut log), language, why);
         }
         let recent_file = self
             .preferences_file(crate::session::RECENT_PROJECTS_FILE)

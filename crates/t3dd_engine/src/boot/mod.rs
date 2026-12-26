@@ -473,10 +473,15 @@ fn all_projects_place(written: &Written<'_>, context: DefaultContext) -> Option<
 
 /// A refusal the start says of a file of settings.
 pub(crate) struct Refused {
-    /// The source its file feeds, when known.
+    /// The source its file feeds, when known: none for a folder that cannot be listed, a name that
+    /// is no file of a source.
     layer: Option<FileLayer>,
     /// Whether the whole file is refused, not one line of it.
     whole: bool,
+    /// Whether it is a folder of files of the project that cannot be listed.
+    hides_files: bool,
+    /// Whether a newer engine wrote it: a sound file, which this one does not read.
+    pub(crate) newer: bool,
     /// The file.
     pub(crate) path: String,
     /// Where in the file; none when it could not be read at all.
@@ -488,14 +493,47 @@ pub(crate) struct Refused {
 }
 
 impl Refused {
+    /// The file or the folder at `path` refused whole, for `why`, no place in it to say.
+    fn whole(layer: Option<FileLayer>, path: String, why: String) -> Self {
+        Self {
+            layer,
+            whole: true,
+            hides_files: false,
+            newer: false,
+            path,
+            at: None,
+            fault: why.clone(),
+            why,
+        }
+    }
+
+    /// The file of `layer` at `path` its reading refused: with its place, when its bytes hold the
+    /// fault (no text, a file too big).
+    fn unread(layer: FileLayer, path: String, refused: &SettingsFileError) -> Self {
+        let whole = Self::whole(Some(layer), path, refused.to_string());
+        match refused {
+            SettingsFileError::Invalid(error) => Self {
+                at: Some(error.at),
+                fault: error.message.to_string(),
+                ..whole
+            },
+            SettingsFileError::VersionTooNew => Self {
+                newer: true,
+                ..whole
+            },
+            _ => whole,
+        }
+    }
+
     /// Whether it leaves the project without one of its files of settings: the file of the project,
-    /// of a platform or of a profile, refused whole.
+    /// of a platform or of a profile, refused whole, or the folder of some that cannot be listed.
     fn loses_a_file_of_the_project(&self) -> bool {
-        self.whole
-            && matches!(
-                self.layer,
-                Some(FileLayer::Project | FileLayer::Platform(_) | FileLayer::ProjectProfiles)
-            )
+        self.hides_files
+            || self.whole
+                && matches!(
+                    self.layer,
+                    Some(FileLayer::Project | FileLayer::Platform(_) | FileLayer::ProjectProfiles)
+                )
     }
 }
 
@@ -941,18 +979,7 @@ fn freeze(
     let file_settings = resolved::<FileSettings>(&registry, FileSettings::DECL);
     // Each refusal with the source of its file, when known, and whether the whole file is
     // refused or one line of it.
-    let mut refused_files: Vec<Refused> = files
-        .unreadable
-        .into_iter()
-        .map(|(layer, path, why)| Refused {
-            layer,
-            whole: true,
-            path,
-            at: None,
-            fault: why.clone(),
-            why,
-        })
-        .collect();
+    let mut refused_files = files.unreadable;
     for (path, layer, refused) in &report.file_errors {
         let whole = whole_refused
             .iter()
@@ -963,6 +990,8 @@ fn freeze(
             refused_files.push(Refused {
                 layer,
                 whole,
+                hides_files: false,
+                newer: refused.code == t3dd_settings::codes::FILE_VERSION_TOO_NEW,
                 path: path.to_string(),
                 at: Some(at),
                 fault: message.to_owned(),

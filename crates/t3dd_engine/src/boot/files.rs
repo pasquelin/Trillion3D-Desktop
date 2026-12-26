@@ -22,6 +22,7 @@ use t3dd_settings::{
     PROJECT_FILE, ParsedSettingsFile, RegistrySettings, SettingKey, codes,
 };
 
+use super::Refused;
 use super::error::{self, EngineError};
 use crate::settings::foundation::EngineSettings;
 
@@ -134,9 +135,8 @@ pub fn set_aside_player_file(storage: &dyn StorageBackend, place: &UserFilePlace
 pub struct FilesRead {
     /// The files parsed, in the order read.
     pub parsed: Vec<ParsedSettingsFile>,
-    /// The files not read: the source each feeds when it is known (none for a folder that
-    /// cannot be listed, a name that is no file of a source), their path and why.
-    pub unreadable: Vec<(Option<FileLayer>, String, String)>,
+    /// The files not read, and the folders of the project not listed.
+    pub unreadable: Vec<Refused>,
     /// Whether the file of the player is no file of settings (too big, not UTF-8): it is set
     /// aside once the registry is frozen, which knows the suffix of its new name.
     pub player_unreadable: bool,
@@ -192,7 +192,7 @@ impl Reader<'_> {
                 out.player_unreadable |=
                     layer == FileLayer::User && matches!(refused, SettingsFileError::Invalid(_));
                 out.unreadable
-                    .push((Some(layer), path.to_text(), refused.to_string()));
+                    .push(Refused::unread(layer, path.to_text(), &refused));
             }
         }
     }
@@ -240,7 +240,10 @@ impl Reader<'_> {
         let mut names = match StorageCalls::immediate(self.storage).list(&path) {
             Ok(names) => names,
             Err(refused) => {
-                out.unreadable.push((None, path.to_text(), refused.cause));
+                let mut folder = Refused::whole(None, path.to_text(), refused.cause);
+                // Every file it holds is missed, a file of the project each.
+                folder.hides_files = true;
+                out.unreadable.push(folder);
                 return;
             }
         };
@@ -250,8 +253,9 @@ impl Reader<'_> {
                 continue;
             };
             let (Some(layer), Some(file)) = (layer_of(stem), path.join(&name)) else {
+                let path = format!("{folder}/{name}");
                 out.unreadable
-                    .push((None, format!("{folder}/{name}"), refused.to_owned()));
+                    .push(Refused::whole(None, path, refused.to_owned()));
                 continue;
             };
             self.read(layer, &file, SettingsFileFormat::Toml, out);
@@ -299,7 +303,7 @@ impl Reader<'_> {
         for file in files {
             match session_path(&file.path, self.working) {
                 Some(path) => self.read(FileLayer::Session, &path, file.format, out),
-                None => out.unreadable.push((
+                None => out.unreadable.push(Refused::whole(
                     Some(FileLayer::Session),
                     file.path.to_string(),
                     out_of_the_session(self.working),

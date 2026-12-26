@@ -119,6 +119,8 @@ Les trois dernières crates s'ajoutent à la liste de départ. Sans les deux pre
 - La scène de départ attend que la scène d'avant ait fini de se fermer. L'éditeur la demande alors.
 - Un dossier illisible ne change rien : l'ancien moteur sert toujours. Un avis dit la raison à la personne. Sans moteur, les trois choix se montrent.
 - Un fichier de réglages du projet abîmé est un échec : `settings/project.toml`, un fichier de plateforme ou un profil que le moteur ne peut pas lire du tout. L'éditeur n'ouvre jamais ce projet avec les réglages par défaut. Il dit le fichier, la ligne et la colonne. Il ne change pas ce fichier.
+- Un dossier de plateformes ou de profils que l'éditeur ne peut pas lister est le même échec : ses fichiers manquent tous.
+- Un fichier écrit par un éditeur plus récent n'est pas abîmé. L'éditeur le dit, et demande d'ouvrir le projet avec cette version.
 - Le lancement (`--project`) suit la même règle. « Revenir au projet précédent » mène alors au dernier autre projet ouvert. Sans projet connu, ce choix ne se montre pas.
 - Une seule ligne refusée n'arrête rien : le reste du fichier vaut (spec 168 des réglages, §3.11). Le fichier de réglages de la personne et le fichier Global n'arrêtent rien non plus. Le journal de l'éditeur dit chaque fichier ou ligne laissés de côté.
 - Un jeu, un outil et un serveur gardent leur règle : ils démarrent sans le fichier abîmé, sauf avec `setting.strict_files`.
@@ -384,3 +386,17 @@ Fautes posées sous macOS, chacune puis retirée. Toutes sont rouges :
 - **Pas essayé** : la question à l'écran, au lancement comme au changement. Elle demande une vraie fenêtre.
 - **Limite** : au lancement, aucune liaison ne s'ouvre après un échec, comme dit plus haut. Une IA lit alors la raison
   sur la sortie d'erreur du programme.
+
+**Relecture de cette correction, 2026-12-26.** Un agent neuf a relu le code. Il a trouvé et corrigé cinq défauts :
+
+| Défaut | Correction | Essai |
+|---|---|---|
+| Un `project.toml` qui n'est pas du texte UTF-8 était refusé sans sa ligne | la place du premier octet faux suit le refus | `the_editor_refuses_a_project_with_a_file_of_settings_refused_whole` |
+| Un dossier de plateformes ou de profils impossible à lister laissait ouvrir le projet | c'est un échec, comme un fichier perdu | le même essai |
+| Un fichier d'un éditeur plus récent était dit abîmé, à corriger | la question et le remède disent d'ouvrir le projet avec cette version | le même essai, `a_launch_that_failed_names_the_file_to_correct` |
+| « Revenir au projet précédent » pouvait ramener au même projet, nommé avec `..` ou une barre finale | les dossiers se comparent une fois leurs mots résolus | `a_launch_on_damaged_settings_names_the_file_and_another_project` |
+| Le nouveau nom du fichier de la personne, mis de côté avant une écriture, n'était dit nulle part | le journal du moteur le dit | aucun : une ligne de journal |
+
+- `a_launch_on_damaged_settings_names_the_file_and_another_project` joue le lancement sans fenêtre : le démarrage,
+  l'attente du moteur, l'échec, le journal et le projet d'avant. Seule la question à l'écran manque.
+- `what_the_start_leaves_out_of_the_settings_is_handed_to_the_editor` couvre aussi le fichier Global abîmé.
