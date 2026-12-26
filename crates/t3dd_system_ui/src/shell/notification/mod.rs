@@ -16,7 +16,7 @@ pub(crate) mod win32;
 use std::sync::Arc;
 
 use t3dd_base::Nanos;
-use t3dd_platform::{HeaderWindows, WindowId};
+use t3dd_platform::HeaderWindows;
 
 use super::SystemPart;
 use crate::notification::{

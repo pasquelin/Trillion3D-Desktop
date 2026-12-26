@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use t3dd_base::Nanos;
 use t3dd_math::PAIR_PARTS;
-use t3dd_platform::{HeaderWindow, HeaderWindows, WindowId};
+use t3dd_platform::{HeaderWindow, HeaderWindows};
 
 use crate::menu::{MenuFrom, MenuOrigin, MenuRow, MenuRows, MenuShared};
 use crate::shell::SystemPart;

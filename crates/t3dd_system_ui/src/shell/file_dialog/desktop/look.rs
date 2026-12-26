@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use t3dd_base::Nanos;
 use t3dd_module::ModuleOpener;
-use t3dd_platform::{HeaderWindows, WindowClient, WindowId};
+use t3dd_platform::{HeaderWindows, WindowClient};
 use t3dd_tasks::{DedicatedContext, DedicatedSpec};
 
 use super::{portal, portal_within, ways, zenity};
