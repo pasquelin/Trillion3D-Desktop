@@ -94,8 +94,8 @@ jobs:
               sh -c "$manager & cargo test --locked -p t3dd_system_ui --test drawn_header -- --nocapture"
           done
       # The header of a window whose buttons the interface draws, then Windows, over a real window
-      # nobody watches: only for a lot that touches what it proves. Before the menus and the alerts: their
-      # keys are played by another program, and Windows may then refuse to put this window in front.
+      # nobody watches: only for a lot that touches what it proves. Before the menus and the alerts: the
+      # pointer needs this window in front, which was refused once they had run.
       - name: Real header under Windows
         if: runner.os == 'Windows' && !cancelled()
         run: |

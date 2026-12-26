@@ -186,8 +186,33 @@ mod real_window {
         until("the window closes", || client.window(window).is_err())
     }
 
+    /// Fixed (format): the message of a key pressed, and the keys, by the numbers of Windows.
+    #[cfg(windows)]
+    const KEY: u32 = 0x0100;
+    #[cfg(windows)]
+    const DOWN: u32 = 0x28;
+    #[cfg(windows)]
+    const ENTER: u32 = 0x0D;
+
+    /// What `script` writes, `$window` the window of the test.
+    #[cfg(windows)]
+    fn on_the_window(script: &str) -> Result<String, String> {
+        powershell(&format!(
+            "Add-Type -Namespace Test -Name User32 -MemberDefinition '\
+             [DllImport(\"user32.dll\", CharSet = CharSet.Unicode)] \
+             public static extern IntPtr FindWindow(string kind, string title); \
+             [DllImport(\"user32.dll\")] public static extern \
+             bool PostMessage(IntPtr window, uint message, IntPtr key, IntPtr from); \
+             [DllImport(\"user32.dll\")] \
+             public static extern bool InvalidateRect(IntPtr window, IntPtr part, bool erase);'; \
+             $window = [Test.User32]::FindWindow([NullString]::Value, 'header'); \
+             if ($window -eq 0) {{ exit 1 }}; {script}"
+        ))
+    }
+
     /// The keys of a person choose the first row, by the system alone: what `muda` names comes back as
-    /// the choice of a person.
+    /// the choice of a person. Handed to the window: the machines of GitHub give the keys of a real
+    /// keyboard to another window at times.
     #[cfg(windows)]
     fn a_person_chooses(
         hosted: &mut Hosted,
@@ -196,7 +221,13 @@ mod real_window {
         request: u64,
     ) -> Result<(), String> {
         open(hosted, ui, window, request)?;
-        powershell("(New-Object -ComObject WScript.Shell).SendKeys('{DOWN}{ENTER}')")?;
+        let pressed = on_the_window(&format!(
+            "[Test.User32]::PostMessage($window, {KEY}, {DOWN}, 0) -and \
+             [Test.User32]::PostMessage($window, {KEY}, {ENTER}, 0)"
+        ))?;
+        if pressed != "True" {
+            return Err(format!("the window takes no key: {pressed}"));
+        }
         until("the keys choose the first row", || {
             ui.context_menu(request) == Some(ContextMenuState::Chosen(1))
         })?;
@@ -227,14 +258,8 @@ mod real_window {
         request: u64,
     ) -> Result<(), String> {
         open(hosted, ui, window, request)?;
-        let said = powershell(&format!(
-            "Add-Type -Namespace Test -Name User32 -MemberDefinition '\
-             [DllImport(\"user32.dll\", CharSet = CharSet.Unicode)] \
-             public static extern IntPtr FindWindow(string kind, string title); \
-             [DllImport(\"user32.dll\")] \
-             public static extern bool InvalidateRect(IntPtr window, IntPtr part, bool erase);'; \
-             $window = [Test.User32]::FindWindow([NullString]::Value, 'header'); \
-             if ($window -eq 0 -or -not [Test.User32]::InvalidateRect($window, 0, $false)) {{ exit 1 }}; \
+        let said = on_the_window(&format!(
+            "if (-not [Test.User32]::InvalidateRect($window, 0, $false)) {{ exit 1 }}; \
              $test = Get-Process -Id {}; $before = $test.TotalProcessorTime; \
              Start-Sleep -Seconds 1; $test.Refresh(); \
              [int]($test.TotalProcessorTime - $before).TotalMilliseconds",
