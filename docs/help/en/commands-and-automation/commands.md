@@ -108,6 +108,15 @@ the tool says how to go on: run the call from a terminal, or launch the tool wit
 `--grant <class>`, which takes the class out of confirmation. A call of a host is confirmed by the
 host itself, as its own terminal rules say.
 
+A call with `discard` that would lose work not saved waits for a person too, by every way in: the
+terminal, MCP, HTTP, UTCP, a direct link, alone or as a step of a batch. No setting nor option agrees
+to it ahead: `*.grants`, `*.confirm_classes` and `--grant destroy` do not take it out of confirmation.
+A connection refused the class `destroy` is refused (`command.permission_denied`). When nothing is
+unsaved, nothing is asked. The answer says what happened: `command.needs_confirmation` (a person
+answers with `confirmation.approve` or `confirmation.reject`), `command.cancelled` (she refused),
+`command.confirmation_expired` (nobody answered in time). In these three cases the work is still
+there: save it, then call without `discard`.
+
 ## Several commands in one call
 
 `command.run_batch` runs several commands at one step, in order. A step can use the result of an

@@ -40,6 +40,7 @@ use crate::{
 };
 
 pub mod surface_modules;
+pub mod unsaved_work;
 
 /// Fixed (test): the number of the person at a terminal whose calls the tests make
 /// ([`local_person`]). The sources of the aids take the numbers just under `AIDS_END`, the middle

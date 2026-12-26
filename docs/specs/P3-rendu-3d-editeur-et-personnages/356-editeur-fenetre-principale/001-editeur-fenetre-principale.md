@@ -1,7 +1,7 @@
 # 356 — `editeur-fenetre`
 
 - **Famille** : P3b
-- **État** : EN PARTIE. Premiers pas fusionnés le 2026-12-23 ; trois points de plus sur les branches des lots (2026-12-24). Restent en partie : les fils dédiés du §5, et la mémoire de la carte graphique après un changement de projet
+- **État** : EN PARTIE. Premiers pas fusionnés le 2026-12-23 ; trois points de plus sur les branches des lots (2026-12-24). L'accord pour un travail non enregistré vaut par toutes les voies (2026-12-26, issue #384). Restent en partie : les fils dédiés du §5, et la mémoire de la carte graphique après un changement de projet
 - **Ce que c'est** : pas 8
 
 ## Ce que la spec 357 laisse à celle-ci
@@ -129,7 +129,7 @@ Les trois dernières crates s'ajoutent à la liste de départ. Sans les deux pre
 ### Travail non enregistré
 
 - La personne reçoit la question déjà présente de la fermeture d'une scène : enregistrer, abandonner, rester.
-- Une commande sans `discard` est refusée avec `editor.unsaved`. Avec `discard`, une IA demande l'accord déjà prévu pour un travail perdu.
+- Une commande sans `discard` est refusée avec `editor.unsaved`. Avec `discard`, tout programme demande l'accord déjà prévu pour un travail perdu, par toutes les voies : MCP, HTTP, UTCP, liaison directe, terminal. L'accord se demande seulement quand la scène a des changements non enregistrés. Il ne se donne jamais à l'avance, même à une connexion qui a la classe `destroy` (spec 006 des commandes, DEC-274). Une connexion à qui cette classe est refusée est refusée. La fenêtre pose sa propre question, une seule fois.
 - L'éditeur refait ce contrôle après la lecture du dossier. Un travail fait entre-temps arrête le changement, qui se redemande.
 - La scène d'avant se ferme seulement après la lecture du nouveau dossier.
 
@@ -252,7 +252,7 @@ Essais à faire dans l'éditeur ouvert :
 | Rien ne reste sur la carte graphique | en partie : les objets partent avec leur moteur ; la mémoire de la carte n'est pas mesurée | `t3dd_editor/src/app/hosted.rs` | essai 13 ci-dessus |
 | L'éditeur répond et dit l'étape pendant le changement | tenue | `t3dd_editor/src/project_change.rs`, `app/engine_change.rs` | `a_change_says_where_it_is_and_what_it_goes_back_to` |
 | Un projet qui ne démarre pas laisse l'éditeur ouvert, avec la raison et trois choix | tenue | `t3dd_editor/src/app/engine_change.rs` | `a_project_that_does_not_start_is_said_and_another_opens` |
-| Un travail non enregistré n'est jamais perdu sans accord | tenue | `t3dd_editor/src/app.rs`, `command.rs` | `another_project_asks_for_the_scene_and_says_where_its_end_is_read`, `changes_made_after_the_call_are_not_admitted` |
+| Un travail non enregistré n'est jamais perdu sans accord | tenue depuis le 2026-12-26 ; avant, par MCP seulement (issue #384) | `t3dd_command/src/consent.rs`, `gate.rs`, `t3dd_editor/src/command.rs`, `app.rs`, `t3dd_cli/src/remote.rs` | `work_not_saved_is_never_lost_without_a_person`, `no_way_in_loses_the_scene_without_a_person`, `no_way_of_http_loses_work_without_a_person`, `changes_made_as_a_call_comes_are_kept`, `another_project_asks_for_the_scene_and_says_where_its_end_is_read`, `changes_made_after_the_call_are_not_admitted` |
 | Une seconde demande pendant un changement est refusée | tenue | `t3dd_editor/src/command.rs` | `another_project_asks_for_the_scene_and_says_where_its_end_is_read` |
 | L'IA reçoit une réponse vraie, à travers le changement de liaison | tenue | `t3dd_cli/src/relay.rs`, `remote.rs`, `t3dd_command/src/gate.rs` | `a_change_of_project_ends_as_the_editor_says`, `a_host_that_opens_its_entry_point_again_is_reached_again`, `an_end_read_later_is_pending_and_names_its_reader` |
 
@@ -278,8 +278,9 @@ Fautes posées sur une branche supprimée depuis, sous Linux et macOS. Toutes so
   empêchait l'arrêt de libérer les graphes remplacés, qui tiennent le registre des commandes, donc tout le moteur.
   Le défaut existait avant ce lot ; un seul moteur par programme le cachait.
 - **GitHub** : le passage de la tête de la branche dit l'état final, sous macOS, Linux et Windows.
-- **Pas essayé** : aucune fenêtre n'a été ouverte. La mémoire de la carte graphique n'a pas été mesurée. Les essais
-  9 à 17 ci-dessus restent à faire dans l'éditeur ouvert.
+- **Pas essayé à la date de ce lot** : aucune fenêtre n'avait été ouverte. L'essai réel du 2026-12-26, plus bas, a
+  ouvert l'éditeur depuis. La mémoire de la carte graphique n'a pas été mesurée. Les essais 9 à 17 ci-dessus que cet
+  essai réel ne nomme pas restent à faire dans l'éditeur ouvert.
 - **Relecture complète** : faite par un agent neuf, en quatre tours. **Conformité** : faite par un agent neuf ; ses écarts sont corrigés plus bas.
 - **Défauts trouvés à la relecture et corrigés** :
   - un dossier relu avant la demande faisait avancer le changement ;
@@ -338,12 +339,15 @@ Fautes posées sous macOS, chacune puis retirée. Toutes sont rouges :
 | Un accord donné sans moteur reste au projet suivant | `an_accord_for_the_session_ends_with_its_project` |
 | Les fichiers s'effacent par leur seul nom | `an_endpoint_that_ends_late_leaves_the_files_of_the_next` |
 
-- **Dû** : `discard` ne demande un accord que par MCP. Par le terminal ou la liaison, `editor.project.open` et
-  `editor.scene.open` perdent le travail non enregistré sans accord. La promesse de « Travail non enregistré »
-  reste due ; une issue est à ouvrir.
+- **Corrigé le 2026-12-26** (issue #384) : `discard` ne demandait un accord que par MCP. Une seule règle, dans la
+  porte unique des commandes, vaut pour toute commande qui a cet argument : `editor.project.open`,
+  `editor.scene.open`, `editor.document.close`, `editor.app.close`, `editor.rescue.restore`. Elle vaut aussi dans un
+  lot. Sans personne devant l'éditeur, la réponse est `command.needs_confirmation`, et la scène reste.
+- Un changement fait entre la demande et son exécution n'est pas perdu : la commande répond `editor.unsaved`.
 
 **Essai réel, 2026-12-26.** Tête `986369d0f`, macOS 27.2, Apple M2 Max. Environ 50 changements de projet par
-`editor.project.open`.
+`editor.project.open`. Ces chiffres valent pour cette tête seulement : les corrections faites après elle n'ont pas été
+mesurées.
 
 | Mesure | Résultat |
 |---|---|
@@ -351,6 +355,9 @@ Fautes posées sous macOS, chacune puis retirée. Toutes sont rouges :
 | Mémoire (`footprint`), 26 derniers changements | de 1150 à 1297 Mo ; la hausse passe de 18 à environ 2 Mo par changement |
 | Objets alloués, six derniers changements | stables : 127 678, puis 127 339 |
 | Fuites (`leaks`) | 0 |
+
+- **Pas expliqué** : la hausse d'environ 2 Mo par changement. Les objets alloués sont stables et `leaks` ne trouve rien.
+  La promesse sur la mémoire reste donc « en partie ».
 
 - Le mainteneur a essayé l'éditeur le 2026-12-25. Il répond « Tout va bien ».
 - **Défaut trouvé** : l'essai 12 ne tenait pas. Un `settings/project.toml` abîmé s'ouvrait avec les réglages par

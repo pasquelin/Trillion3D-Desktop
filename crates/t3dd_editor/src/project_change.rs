@@ -199,55 +199,12 @@ impl ProjectChange {
 
     /// The file whose fault kept the project from opening, when that is why.
     pub(crate) fn faulty_file(&self) -> Option<FaultyFile> {
-        let refused = self.error.refused.as_ref()?;
-        let ErrorMessage::Built(built) = &refused.message else {
-            return None;
-        };
-        let mut file = None;
-        let mut rest = FaultyFile::default();
-        for (name, detail) in &built.details {
-            match (*name, detail) {
-                (t3dd_engine::FILE_DETAIL, BuiltDetail::Text(path)) => file = Some(path),
-                (t3dd_engine::FAULT_DETAIL, BuiltDetail::Text(fault)) => {
-                    rest.fault.clone_from(fault);
-                }
-                (t3dd_engine::NEWER_DETAIL, BuiltDetail::Bool(newer)) => rest.newer = *newer,
-                (t3dd_engine::LINE_DETAIL, BuiltDetail::Unsigned(line)) => {
-                    rest.line = u32::try_from(*line).unwrap_or(u32::MAX);
-                }
-                (t3dd_engine::COLUMN_DETAIL, BuiltDetail::Unsigned(column)) => {
-                    rest.column = u32::try_from(*column).unwrap_or(u32::MAX);
-                }
-                _ => {}
-            }
-        }
-        let file = file?;
-        rest.path = match StoragePath::parse(file) {
-            Some(path) if path.root == StorageRoot::Project => {
-                // Its parts one by one, so that each system writes them its own way.
-                let mut inside = std::path::PathBuf::from(&self.project);
-                inside.extend(path.relative.split('/'));
-                inside.display().to_string()
-            }
-            _ => file.clone(),
-        };
-        Some(rest)
+        faulty_file(&self.error, &self.project)
     }
 
-    /// Why it failed, as the person reads it in `language`: the file to correct and the place of its
-    /// fault, when that is why.
+    /// Why it failed, as the person reads it in `language` ([`said`]).
     pub(crate) fn error_said(&self, language: Language) -> String {
-        match self.faulty_file() {
-            Some(file) if file.newer => {
-                labels::filled(Label::ProjectFileNewer.text(language), &[&file.path])
-            }
-            Some(file) if file.line > 0 => {
-                let (line, column) = (file.line.to_string(), file.column.to_string());
-                let words = [file.path.as_str(), &line, &column, &file.fault];
-                labels::filled(Label::ProjectFileFaulty.text(language), &words)
-            }
-            _ => self.error.text.clone(),
-        }
+        said(&self.error, &self.project, language)
     }
 
     /// Which one it is among those asked since the launch.
@@ -277,6 +234,60 @@ impl ProjectChange {
     /// the call did not admit.
     pub(crate) fn admits(&self, unsaved: bool, point: Point) -> bool {
         !unsaved || self.admitted == Some(point)
+    }
+}
+
+/// The file, or the folder, whose fault kept the project of the folder `project` from opening, when
+/// `why` names one.
+fn faulty_file(why: &NotStarted, project: &str) -> Option<FaultyFile> {
+    let refused = why.refused.as_ref()?;
+    let ErrorMessage::Built(built) = &refused.message else {
+        return None;
+    };
+    let mut file = None;
+    let mut rest = FaultyFile::default();
+    for (name, detail) in &built.details {
+        match (*name, detail) {
+            (t3dd_engine::FILE_DETAIL, BuiltDetail::Text(path)) => file = Some(path),
+            (t3dd_engine::FAULT_DETAIL, BuiltDetail::Text(fault)) => {
+                rest.fault.clone_from(fault);
+            }
+            (t3dd_engine::NEWER_DETAIL, BuiltDetail::Bool(newer)) => rest.newer = *newer,
+            (t3dd_engine::LINE_DETAIL, BuiltDetail::Unsigned(line)) => {
+                rest.line = u32::try_from(*line).unwrap_or(u32::MAX);
+            }
+            (t3dd_engine::COLUMN_DETAIL, BuiltDetail::Unsigned(column)) => {
+                rest.column = u32::try_from(*column).unwrap_or(u32::MAX);
+            }
+            _ => {}
+        }
+    }
+    let file = file?;
+    rest.path = match StoragePath::parse(file) {
+        Some(path) if path.root == StorageRoot::Project => {
+            // Its parts one by one, so that each system writes them its own way.
+            let mut inside = std::path::PathBuf::from(project);
+            inside.extend(path.relative.split('/'));
+            inside.display().to_string()
+        }
+        _ => file.clone(),
+    };
+    Some(rest)
+}
+
+/// `why` the project of the folder `project` did not open, as the person reads it in `language`: the
+/// file to correct and the place of its fault, or what cannot be read, when that is why.
+pub(crate) fn said(why: &NotStarted, project: &str, language: Language) -> String {
+    let filled = |label: Label, words: &[&str]| labels::filled(label.text(language), words);
+    match faulty_file(why, project) {
+        Some(file) if file.newer => filled(Label::ProjectFileNewer, &[&file.path]),
+        Some(file) if file.line > 0 => {
+            let (line, column) = (file.line.to_string(), file.column.to_string());
+            let words = [file.path.as_str(), &line, &column, &file.fault];
+            filled(Label::ProjectFileFaulty, &words)
+        }
+        Some(file) => filled(Label::ProjectFileUnread, &[&file.path, &file.fault]),
+        None => why.text.clone(),
     }
 }
 
@@ -399,13 +410,39 @@ mod tests {
         // Written by a newer editor, it is sound: nobody is told to correct it.
         details.push((t3dd_engine::NEWER_DETAIL, BuiltDetail::Bool(true)));
         let (code, text) = (t3dd_engine::FILE_REFUSED, "refused".to_owned());
-        let newer = t3dd_base::EngineError::built(code, &HINT, text, details);
+        let newer = t3dd_base::EngineError::built(code, &HINT, text, details.clone());
         change.fail(newer.into());
         let said = change.error_said(Language::English);
         assert!(
             said.contains(&file) && said.contains("not damaged"),
             "{said}"
         );
+        // Not read at all: the whole path and why, in the words of the language.
+        details.truncate(1);
+        details.push((
+            t3dd_engine::FAULT_DETAIL,
+            BuiltDetail::Text("permission denied".to_owned()),
+        ));
+        let (code, text) = (t3dd_engine::FILE_REFUSED, "refused".to_owned());
+        let unread = t3dd_base::EngineError::built(code, &HINT, text, details);
+        let folder = t3dd_engine::project_unreadable("two", "permission denied");
+        for (why, path) in [(unread, file.as_str()), (folder, "two")] {
+            change.fail(why.into());
+            assert_eq!(
+                change.faulty_file().map(|file| file.path),
+                Some(path.to_owned())
+            );
+            for (language, words) in [
+                (Language::French, "ne peut pas être lu"),
+                (Language::English, "cannot be read"),
+            ] {
+                let said = change.error_said(language);
+                for word in [path, "permission denied", words] {
+                    assert!(said.contains(word), "{said}");
+                }
+                assert!(!said.contains("project:"), "{said}");
+            }
+        }
         change.ask("two".to_owned(), History::new(1).point(), 1);
         assert_eq!((change.error_code(), change.faulty_file()), ("", None));
     }

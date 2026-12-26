@@ -35,6 +35,7 @@ use crate::desk::{self, LoopTurn, Pace, PixelPoint, PixelSize, SystemWindow, Wak
 use crate::display::MainPresenter;
 use crate::editor::{self, Zones};
 use crate::editor_windows::{self, Asked, EditorWindow};
+use crate::engine_host::NotStarted;
 use crate::events_log::EventsLog;
 use crate::hand::{Hand, Pressed};
 use crate::input::{self, lines_moved, point_of};
@@ -217,7 +218,7 @@ type ProjectReading = (Receiver<ProjectRead>, (String, bool));
 
 /// What the thread that reads the folder of a project answers: the project read or
 /// why not, and whether the folder is no longer there at all.
-type ProjectRead = (Result<panels::Project, String>, bool);
+type ProjectRead = (Result<panels::Project, t3dd_engine::EngineError>, bool);
 
 /// Whether a line of the window of settings named by `editor.settings.open`, not `found` among its
 /// lines, is gone to later: while the schema of the host has not come, or has come and the window
@@ -3986,7 +3987,7 @@ impl Running {
             Err(error) => {
                 self.log_project_refused(&error.to_string());
                 if !launch {
-                    self.change_not_read(&folder, error.to_string());
+                    self.change_not_read(&folder, error.to_string().into());
                 }
             }
         }
@@ -4024,10 +4025,10 @@ impl Running {
 
     /// The folder `folder` could not be read, for `why`: a change to it ends there, the engine still
     /// serving the project before.
-    fn change_not_read(&mut self, folder: &str, why: String) {
+    fn change_not_read(&mut self, folder: &str, why: NotStarted) {
         let change = &mut self.session.editor.change;
         if change.reads(folder) {
-            change.fail(why.into());
+            change.fail(why);
             // Said to the person, who is asked what follows without an engine.
             self.change_ask_due = !self.quiet;
         }
@@ -4058,7 +4059,7 @@ impl Running {
             self.log_project_refused("");
             if !launch {
                 let why = Label::ProjectUnread.text(self.language).to_owned();
-                self.change_not_read(&folder, why);
+                self.change_not_read(&folder, why.into());
             }
             self.woken = true;
             self.follow_project();
@@ -4089,8 +4090,9 @@ impl Running {
                     self.say_project_open(folder);
                 }
             }
-            Err(why) => {
-                self.log_project_refused(&why);
+            Err(refused) => {
+                let why = NotStarted::from(refused);
+                self.log_project_refused(&project_change::said(&why, &folder, self.language));
                 if !launch {
                     self.change_not_read(&folder, why);
                 }

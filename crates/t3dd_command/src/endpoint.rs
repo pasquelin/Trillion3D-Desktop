@@ -26,6 +26,9 @@ const ADMIN_BIT: u16 = 1 << 8;
 const CLIENT_NAME_CHARS: usize = 64;
 /// The bit of the scope `approve`: approving a confirmation.
 const APPROVE_BIT: u16 = 1 << 9;
+/// The bit of a call a person agreed to, work not saved lost by it: set by the gate alone, for that
+/// one call.
+const LOSS_AGREED_BIT: u16 = 1 << 10;
 
 /// The scopes of a session: per class, granted, under confirmation, or neither; plus
 /// `admin` and `approve` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2). One scale of rights for the
@@ -108,6 +111,20 @@ impl Grants {
             granted: self.granted & !APPROVE_BIT,
             ..self
         }
+    }
+
+    /// Those of a call whose loss of work not saved a person agreed to.
+    pub(crate) const fn with_loss_agreed(self) -> Self {
+        Self {
+            granted: self.granted | LOSS_AGREED_BIT,
+            ..self
+        }
+    }
+
+    /// Whether a person agreed that this call loses work not saved: what a command that does reads
+    /// before it forgets any (`ControlCtx::caller_grants`). No setting nor launch gives it.
+    pub const fn loss_agreed(self) -> bool {
+        self.granted & LOSS_AGREED_BIT != 0
     }
 
     /// Whether `effect` is granted.

@@ -567,3 +567,55 @@ fn a_saving_goes_before_the_restoring_asked_with_it() {
         "{asked:?}"
     );
 }
+
+/// Changes made between the gate, which found nothing to lose, and the call applied are kept: the
+/// call that forgets them is refused, for each command that does, and says to call again. Fault
+/// posed: `discard` alone read by the command → the changes lost, nobody asked.
+#[test]
+fn changes_made_as_a_call_comes_are_kept() {
+    use t3dd_command::{CallRequest, CallTicket, Effect, Grants};
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let calls = [
+        ("editor.document.close", r#"{"tab": 0, "discard": true}"#),
+        ("editor.app.close", r#"{"discard": true}"#),
+        (
+            "editor.scene.open",
+            r#"{"path": "Other.scene.toml", "discard": true}"#,
+        ),
+        (
+            "editor.project.open",
+            r#"{"folder": "/work/Forest", "discard": true}"#,
+        ),
+    ];
+    let (mut host, mut session) = opened_in(&folder.project());
+    let grants = Grants::NONE
+        .grant(Effect::Control)
+        .under_confirmation(Effect::Destroy);
+    for (name, json) in calls {
+        let registry = std::sync::Arc::clone(host.shared_registry());
+        let wake = crate::engine_host::HostWake::new();
+        let agent = crate::engine_host::local_source(&registry, grants, &wake);
+        let mut agent = agent.unwrap_or_else(|why| panic!("{why}"));
+        // Nothing to lose yet: the gate lets the call pass, and the changes come first.
+        let ticket = agent.call(&registry, CallRequest::json(name, json));
+        assert!(matches!(ticket, CallTicket::Queued(_)), "{name}");
+        session.editor.history.mark_unsaved();
+        host.boundary(&mut session);
+        let answer = agent.next_answer(&registry);
+        let code = answer.as_ref().and_then(|answer| answer.error_code());
+        assert_eq!(code, Some(codes::UNSAVED), "{name}");
+        // Called again, a person is asked.
+        let ticket = agent.call(&registry, CallRequest::json(name, json));
+        let CallTicket::Ready(asked) = ticket else {
+            panic!("{name} asks");
+        };
+        assert_eq!(
+            asked.error_code(),
+            Some(t3dd_command::codes::NEEDS_CONFIRMATION),
+            "{name}"
+        );
+        assert!(session.editor.close.is_none() && session.editor.scene.open_asked.is_none());
+        session.editor.history.reset();
+        host.say_unsaved_work(&session);
+    }
+}

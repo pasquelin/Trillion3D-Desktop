@@ -4568,11 +4568,15 @@ fn folders_listed(entries: std::io::Result<std::fs::ReadDir>) -> Vec<String> {
 }
 
 /// The project at `path`, read off the images (at the launch, and by `editor.project.open`), its
-/// scenes walked as far as `walk` goes: refused, with what the system says, when `path` is no
-/// folder that can be read.
-pub(crate) fn project_found(path: &std::path::Path, walk: SceneWalk) -> Result<Project, String> {
-    let entries =
-        std::fs::read_dir(path).map_err(|error| format!("{}: {error}", path.display()))?;
+/// scenes walked as far as `walk` goes: refused as the engine refuses it, with what the system says,
+/// when `path` is no folder that can be read.
+pub(crate) fn project_found(
+    path: &std::path::Path,
+    walk: SceneWalk,
+) -> Result<Project, t3dd_engine::EngineError> {
+    let entries = std::fs::read_dir(path).map_err(|error| {
+        t3dd_engine::project_unreadable(&path.display().to_string(), &error.to_string())
+    })?;
     let mut project = Project::named(path);
     project.folders = folders_listed(Ok(entries));
     project.scenes = scenes_under(path, walk)

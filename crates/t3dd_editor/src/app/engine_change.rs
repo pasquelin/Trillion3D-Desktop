@@ -552,7 +552,8 @@ mod tests {
     use crate::engine_host::arguments;
     use crate::engine_settings::EngineSettings;
     use crate::link::tests::{
-        announced_whole, announcement_under, answered_by, answered_on, answered_to_agent, client_of,
+        announced_whole, announcement_under, answered_by, answered_on, answered_to_agent,
+        client_held_to, client_of,
     };
     use crate::session::StepRate;
     use crate::swarm::BASE_ENTITIES;
@@ -1109,6 +1110,89 @@ mod tests {
                     Err(error) => panic!("the loop says it: {error}"),
                 }
             }
+        });
+    }
+
+    /// By every way in, the call of an agent that forgets changes not saved asks a person first, for
+    /// each command that does, and the scene keeps them; nothing to lose, it passes; accepted, it is
+    /// done. Faults posed: the class of the command alone judged → the scene opened by HTTP, UTCP and
+    /// the direct link, its changes lost; the state of the scene not told to the gate → the same.
+    #[test]
+    fn no_way_in_loses_the_scene_without_a_person() {
+        use t3dd_command::{Effect, Grants};
+        let mut turn = host_turn();
+        let folder = turn.alone();
+        let runtime = folder.runtime();
+        let changes = [Effect::Control, Effect::Edit, Effect::Persist];
+        let mcp = t3dd_mcp::McpSettings::default();
+        let trusted = mcp.clone().with_grants(&changes, false, &[Effect::Destroy]);
+        // As `http.grants` and `http.confirm_classes` give them, to HTTP and to UTCP.
+        let http = changes
+            .into_iter()
+            .fold(Grants::NONE.grant(Effect::Observe), Grants::grant)
+            .under_confirmation(Effect::Destroy);
+        let ways = [
+            ("MCP", Some(mcp.grants())),
+            ("MCP, its changes granted", Some(trusted.grants())),
+            ("HTTP and UTCP", Some(http)),
+            ("the direct link", None),
+        ];
+        let other = folder.project().join("other").display().to_string();
+        let calls = [
+            (
+                "editor.scene.open",
+                r#"{"path":"a.scene.toml","discard":true}"#.to_owned(),
+            ),
+            (
+                "editor.project.open",
+                serde_json::json!({ "folder": other, "discard": true }).to_string(),
+            ),
+            (
+                "editor.document.close",
+                r#"{"tab":0,"discard":true}"#.to_owned(),
+            ),
+            ("editor.app.close", r#"{"discard":true}"#.to_owned()),
+        ];
+        let needs = t3dd_command::codes::NEEDS_CONFIRMATION.as_str();
+        in_a_loop(|tell, said| {
+            let _told = tell.send(Told::Open(folder.project(), folder.facts_with_runtime()));
+            let _served = serves(said);
+            assert!(until(|| announced_whole(&runtime).is_some()));
+            let at = announced_whole(&runtime).unwrap_or_default();
+            let unsaved = || {
+                let read = answered_by(&at, "editor.scene.get", "{}");
+                read["result"]["modified"].as_bool()
+            };
+            assert_eq!(unsaved(), Some(true), "the entity made at first");
+            for (way, scopes) in ways {
+                for (name, args) in &calls {
+                    let mut agent = client_held_to(scopes, &at);
+                    let asked = answered_on(&mut agent, name, args);
+                    assert_eq!(asked["error"]["code"], needs, "{way}, {name}: {asked}");
+                    let token = &asked["error"]["details"]["token"];
+                    let args = serde_json::json!({ "token": token }).to_string();
+                    let refused = answered_by(&at, "confirmation.reject", &args);
+                    assert_eq!(refused["status"], "done", "{refused}");
+                }
+                assert_eq!(unsaved(), Some(true), "{way}: the scene as it was");
+            }
+            // A person at a terminal is asked by it too: she typed the command, not the loss.
+            let (open, args) = &calls[0];
+            let typed = answered_by(&at, open, args);
+            assert_eq!(typed["error"]["code"], needs, "{typed}");
+            // Accepted, it is done, once.
+            let mut agent = client_held_to(None, &at);
+            let asked = answered_on(&mut agent, open, args);
+            let token = &asked["error"]["details"]["token"];
+            let args = serde_json::json!({ "token": token }).to_string();
+            let approved = answered_by(&at, "confirmation.approve", &args);
+            assert_eq!(approved["status"], "done", "{approved}");
+            // Nothing reads the scene asked here: what would open another waits for it.
+            let opening = || {
+                let read = answered_by(&at, open, r#"{"path":"a.scene.toml"}"#);
+                read["error"]["code"] == crate::command::codes::MAKING.as_str()
+            };
+            assert!(until(opening), "the scene agreed to opens");
         });
     }
 

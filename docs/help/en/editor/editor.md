@@ -332,19 +332,24 @@ measure and are never saved.
   file, then try again. The editor does not change it. A file that a newer editor wrote is not damaged:
   the question says to open the project with that version. The same holds for the project of `--project`
   at the launch. One wrong line, or a damaged file of your own settings, stops nothing: the log of the
-  editor says what was left out. If the folder cannot be read, a notice says why and the project before stays
-  open. Opening the project already open only reads its folder again.
+  editor says what was left out. If a file or the folder cannot be read (no right to read it, a folder that is gone), the editor
+  gives its whole path and why, in your language, and the project before stays open when only the
+  folder was read. Opening the project already open only reads its folder again.
 - **Open a project from a program**: `editor.project.open` answers `pending` at once, and
   `editor.project.get_change` says where the change is: `reading`, `stopping`, `starting`, then
   `ready`, or `failed` with its `error`. When the engine refused the project, `error_code` gives the
   code (`engine.file_refused`, `engine.project_unreadable`), `file`, `line` and `column` the place to
   correct, and `remedy` what to do. The link of the program is cut while the engine changes,
   and the next engine opens another, with another token. `t3dd` (terminal, MCP, UTCP) attaches again by
-  itself and answers at the end: `done`, or `host.project_not_opened` with the reason. Past
+  itself and answers at the end: `done`, or `host.project_not_opened` with the
+  reason, the remedy and the name of the command that gives the file and the line. Past
   `cli.call_timeout_ms` it gives the `pending` answer; read `editor.project.get_change` then. When
   its `invocation` is not the number your answer gave, another project was asked since. While a box
   of the system about the scene is open, or a world is made, the change waits: `reading`, and
-  `waits_for` says `box` or `world`. An
+  `waits_for` says `box` or `world`. With
+  changes not saved, a call with `discard` waits for your approval, whatever way it comes by; so do
+  `editor.scene.open`, `editor.document.close`, `editor.app.close` and `editor.rescue.restore`. The
+  alert says first that the changes will be lost. An
   approval given to an agent does not pass from one engine to the next. The values in Trial of the
   settings go with their engine too, except one thing: the scopes you took back from the agents while
   an engine served (`link.grants`, `link.confirm_classes`) stay taken back until you give them

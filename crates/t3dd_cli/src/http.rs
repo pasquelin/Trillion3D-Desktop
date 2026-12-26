@@ -1120,14 +1120,16 @@ mod tests {
     ) -> Result<Arc<HttpGate>, Box<dyn std::error::Error>> {
         use t3dd_command::{Effect, Grants};
         let grants = Arc::new(|| Grants::NONE.grant(Effect::Observe));
-        test_gate_granted(sets, stop_wait_ms, grants)
+        test_gate_granted(sets, stop_wait_ms, grants, None)
     }
 
-    /// `test_gate_within`, the scopes of its source given by `grants`, which goes with the gate.
+    /// `test_gate_within`, the scopes of its source given by `grants`, which goes with the gate,
+    /// attached to `remote`.
     fn test_gate_granted(
         sets: &[&'static t3dd_command::CommandSet],
         stop_wait_ms: Option<u32>,
         grants: crate::local_gate::LiveGrants,
+        remote: Option<crate::remote::RemoteHost>,
     ) -> Result<Arc<HttpGate>, Box<dyn std::error::Error>> {
         use t3dd_command::{AuthorKind, CallOrigin, CommandSettingsChanged, CommandSettingsValues};
         let registry = Arc::new(t3dd_command::test_support::test_registry(sets, Vec::new())?);
@@ -1142,15 +1144,15 @@ mod tests {
         let local = Arc::new(crate::local_gate::LocalGate::open(
             Arc::clone(&registry),
             CallOrigin::Link,
-            grants,
+            Arc::clone(&grants),
             (AuthorKind::Agent, 1),
             1,
         )?);
         let host = Arc::new(ToolHost::new(
             Box::new(crate::local_gate::SharedGate(Arc::clone(&local))),
             registry,
-            None,
-            None,
+            remote,
+            Some(grants),
             &crate::settings::CliSettings::default(),
             None,
         ));
@@ -1275,6 +1277,112 @@ mod tests {
             |now| *now < step,
         );
         !waited.timed_out()
+    }
+
+    /// What `running` answers to `body` sent to `path`, read to the end.
+    fn answered(running: &HttpRunning, method: &str, path: &str, body: &str) -> io::Result<String> {
+        let token = std::fs::read_to_string(&running.token_file)?;
+        let (address, length) = (running.address(), body.len());
+        let said = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n{body}"
+        );
+        let mut answer = String::new();
+        let _read = io::Read::read_to_string(&mut client(running, &said)?, &mut answer)?;
+        Ok(answer)
+    }
+
+    /// By HTTP — the route the manual of UTCP gives each command — and by MCP over HTTP, a call that forgets
+    /// work not saved in the host never loses it without a person: nobody in front, it is refused and
+    /// says what asks; shown to a person who refuses, its caller reads her refusal; a class that
+    /// `http.*` withholds is refused, whatever the link grants. Faults posed: the loss not judged by
+    /// the gate → each call taken; the scopes of HTTP not said to the host → the last one asked by
+    /// those of the link; a change of `http.*` not told → the same.
+    #[test]
+    fn no_way_of_http_loses_work_without_a_person() -> t3dd_base::test_support::Outcome {
+        use crate::remote::{RemoteHost, tests::Served};
+        use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, TestFolder, until_within};
+        use t3dd_command::test_support::unsaved_work::scenes;
+        use t3dd_command::{Effect, Grants};
+        use t3dd_link::{ClientCall, ClientIdentity, LinkClient};
+        const OPEN: &str = "session.scene.open";
+        let http = HttpSettings::default().grants();
+        let given = Arc::new(Mutex::new(http));
+        // A server of HTTP attached to a host that holds work not saved, which shows its requests to
+        // a person or to nobody.
+        let opened = |name: &str, shown: bool| {
+            let folder = TestFolder::new(name);
+            let served = Served::open(folder.path(), &[&scenes::SET])?;
+            served.registry.say_unsaved_work(true);
+            if shown {
+                served.registry.show_confirmations(Box::new(|| {}));
+            }
+            let identity = ClientIdentity {
+                scopes: Some(http),
+                ..ClientIdentity::default()
+            };
+            let at = served.announcement.clone();
+            let remote = RemoteHost::attach(at, identity, TEST_WAIT_LIMIT)?;
+            let live = Arc::clone(&given);
+            let live = Arc::new(move || *live.locked());
+            let gate = test_gate_granted(&[&t3dd_command::CORE_SET], None, live, Some(remote))?;
+            let dir = folder.path().join(t3dd_user_folders::ENGINE_USER_FOLDER);
+            let running = start(gate, 0, &dir)?;
+            Ok::<_, Box<dyn std::error::Error>>((folder, served, running))
+        };
+        let forgets = r#"{"discard":true}"#;
+        let mcp = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": OPEN, "arguments": {"discard": true}}})
+        .to_string();
+        let by_http = format!("{COMMANDS_ROUTE}{OPEN}");
+        let ways = [(by_http.as_str(), forgets), (MCP_ROUTE, mcp.as_str())];
+        let needs = t3dd_command::codes::NEEDS_CONFIRMATION.as_str();
+        let (_folder, served, running) = opened("cli-http-nobody", false)?;
+        for (path, body) in ways {
+            let answer = answered(&running, "POST", path, body)?;
+            assert!(answer.contains(needs), "{path}: {answer}");
+        }
+        drop(running);
+        served.stop();
+        // Shown to a person, who refuses.
+        let (_folder, served, running) = opened("cli-http-person", true)?;
+        let person = ClientIdentity {
+            terminal: true,
+            ..ClientIdentity::default()
+        };
+        let token = served.announcement.read_token()?;
+        let mut person = LinkClient::attach_as(&served.announcement, &token, &person)?;
+        for (path, body) in ways {
+            let answer = std::thread::scope(|scope| {
+                let asking = scope.spawn(|| answered(&running, "POST", path, body));
+                let refused = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                    let list = person.call(&ClientCall::new("confirmation.list", "{}"));
+                    let list = list.map(|said| said.bytes().to_vec()).unwrap_or_default();
+                    let list = serde_json::from_slice::<serde_json::Value>(&list);
+                    let token =
+                        list.unwrap_or_default()["result"]["confirmations"][0]["token"].clone();
+                    let args = serde_json::json!({ "token": token }).to_string();
+                    let reject = ClientCall::new("confirmation.reject", &args);
+                    token.is_string() && person.call(&reject).is_ok()
+                });
+                assert!(refused, "{path}: no request came");
+                asking.join().unwrap_or_else(|_| Ok("a panic".to_owned()))
+            })?;
+            let cancelled = t3dd_command::codes::CANCELLED.as_str();
+            assert!(answer.contains(cancelled), "{path}: {answer}");
+        }
+        // `http.*` no longer gives what destroys: refused at the next call.
+        let changes = [Effect::Control, Effect::Edit, Effect::Persist];
+        *given.locked() = changes
+            .into_iter()
+            .fold(Grants::NONE.grant(Effect::Observe), Grants::grant);
+        for (path, body) in ways {
+            let answer = answered(&running, "POST", path, body)?;
+            let denied = t3dd_command::codes::PERMISSION_DENIED.as_str();
+            assert!(answer.contains(denied), "{path}: {answer}");
+        }
+        drop(running);
+        served.stop();
+        Ok(())
     }
 
     /// Commands of the tests of the stop, each holding its caller until its test lets it go.
@@ -1696,7 +1804,7 @@ mod tests {
             let _with_the_gate = &held;
             Grants::NONE.grant(Effect::Observe)
         });
-        let gate = test_gate_granted(&[&t3dd_command::CORE_SET], None, grants)?;
+        let gate = test_gate_granted(&[&t3dd_command::CORE_SET], None, grants, None)?;
         let dir = folder.path().join(t3dd_user_folders::ENGINE_USER_FOLDER);
         start(gate, 0, &dir)?.stop_with_the_tool();
         let _cut = servers_ended(TEST_WAIT_LIMIT);

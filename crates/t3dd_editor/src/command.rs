@@ -1806,7 +1806,8 @@ pub mod commands {
     /// Close the editor.
     ///
     /// Refused while the scene has changes not saved (`editor.unsaved`), unless `discard` asks to
-    /// forget them: the window asks the person first. A saving asked before is waited for: refused
+    /// forget them: a person agrees to it first, asked by the window or, called by a program, by its
+    /// alert. A saving asked before is waited for: refused
     /// by the disk, the editor stays open and its log says why. `unwaited` closes without waiting
     /// for it, for a disk that answers no more: the saving may be lost, and its changes, not saved
     /// yet, ask for `discard` too. `editor.app.cancel_close` gives up a close that waits.
@@ -1817,8 +1818,9 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let by = ctx.site().invocation();
+        let discard = Discard::called(args.discard, ctx);
         let editor = &mut session(ctx)?.editor;
-        kept_or_forgotten(editor, args.discard)?;
+        kept_or_forgotten(editor, discard)?;
         editor.close = Some(crate::closing::CloseCall {
             by,
             forgets: args.discard.then(|| editor.history.point()),
@@ -1829,7 +1831,7 @@ pub mod commands {
     #[plan]
     fn app_close_plan(args: &CloseArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         if let Some(session) = observed(ctx) {
-            kept_or_forgotten(&session.editor, args.discard)?;
+            kept_or_forgotten(&session.editor, Discard::planned(args.discard))?;
         }
         Ok(Plan::default())
     }
@@ -1862,18 +1864,19 @@ pub mod commands {
             == Some(crate::documents::SCENE)
     }
 
-    /// Whether closing the tab `args` names forgets the changes of the scene not saved, its file
+    /// Whether closing the tab `tab` forgets the changes of the scene not saved, its file
     /// then read again: refused when it closes the scene with changes not saved and no `discard`
     /// (`editor.unsaved`), or with `discard` while a world is made (`editor.making`). The one
     /// check of the command and of its plan.
     fn forgets_the_scene(
         editor: &crate::session::Editor,
-        args: &TabCloseArgs,
+        tab: u32,
+        discard: Discard,
     ) -> Result<bool, CommandError> {
-        if !closes_scene(editor, args.tab) {
+        if !closes_scene(editor, tab) {
             return Ok(false);
         }
-        kept_or_forgotten(editor, args.discard)?;
+        kept_or_forgotten(editor, discard)?;
         if !editor.history.unsaved() {
             return Ok(false);
         }
@@ -1881,13 +1884,53 @@ pub mod commands {
         Ok(true)
     }
 
+    /// Whether a call forgets the changes not saved of the scene (its `discard`).
+    #[derive(Clone, Copy)]
+    enum Discard {
+        /// It keeps them.
+        No,
+        /// It forgets them, and may: a person agreed to it, or it is a plan, which loses nothing.
+        Agreed,
+        /// It forgets them, and nobody agreed: they were made after the gate let the call pass.
+        Unasked,
+    }
+
+    impl Discard {
+        /// That of a call made, as the gate let it pass.
+        fn called(discard: bool, ctx: &ControlCtx<'_>) -> Self {
+            let agreed = ctx.caller_grants().loss_agreed();
+            match (discard, agreed) {
+                (false, _) => Self::No,
+                (true, true) => Self::Agreed,
+                (true, false) => Self::Unasked,
+            }
+        }
+
+        /// That of a plan.
+        fn planned(discard: bool) -> Self {
+            if discard { Self::Agreed } else { Self::No }
+        }
+    }
+
     /// The scene has no change not saved, or `discard` forgets them: the one check of what
     /// closes or replaces the scene; refused (`editor.unsaved`) otherwise.
     fn kept_or_forgotten(
         editor: &crate::session::Editor,
-        discard: bool,
+        discard: Discard,
     ) -> Result<(), CommandError> {
-        if editor.history.unsaved() && !discard {
+        let unsaved = editor.history.unsaved();
+        if unsaved && matches!(discard, Discard::Unasked) {
+            return Err(refuse(
+                &codes::UNSAVED,
+                t3dd_base::message!(
+                    "the scene {name} was changed as this call came, and nobody agreed to lose \
+                     that: nothing was done; save it, or call again with `discard` alone, out of a \
+                     batch: a person is asked",
+                    name = editor.scene.name.clone()
+                ),
+            ));
+        }
+        if unsaved && matches!(discard, Discard::No) {
             return Err(refuse(
                 &codes::UNSAVED,
                 t3dd_base::message!(
@@ -1965,7 +2008,8 @@ pub mod commands {
     /// the images; once read, its world takes the place of the one shown, its history empty,
     /// nothing chosen; a file that cannot be read is refused in the log, the scene shown kept.
     /// Refused while the scene shown has changes not saved (`editor.unsaved`), unless `discard`
-    /// asks to forget them; and for a file that does not end as a scene (`editor.not_a_scene`).
+    /// asks to forget them: called by a program, a person agrees to it first, by every way in. Refused too for
+    /// a file that does not end as a scene (`editor.not_a_scene`).
     #[command(name = "editor.scene.open", effect = control,
               errors(codes::NO_NAME, codes::NOT_A_SCENE, codes::UNSAVED, codes::MAKING, codes::OUTSIDE_PROJECT),
               example(args = r#"{"path": "Scenes/Main.scene.toml"}"#))]
@@ -1973,8 +2017,9 @@ pub mod commands {
         args: &SceneOpenArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
+        let discard = Discard::called(args.discard, ctx);
         let session = session(ctx)?;
-        let path = open_target(&session.editor, args)?;
+        let path = open_target(&session.editor, &args.path, discard)?;
         session.editor.scene.open_asked = Some(Some(path));
         session.editor.scene.forgetting = false;
         session
@@ -1987,7 +2032,11 @@ pub mod commands {
     #[plan]
     fn scene_open_plan(args: &SceneOpenArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         let path = match observed(ctx) {
-            Some(session) => open_target(&session.editor, args)?.display().to_string(),
+            Some(session) => {
+                let discard = Discard::planned(args.discard);
+                let path = open_target(&session.editor, &args.path, discard)?;
+                path.display().to_string()
+            }
             None => args.path.clone(),
         };
         Ok(plan_of(format!("the scene {path} is read, then shown")))
@@ -1997,12 +2046,13 @@ pub mod commands {
     /// file that is no scene, and while the scene has changes not saved and not forgotten.
     fn open_target(
         editor: &crate::session::Editor,
-        args: &SceneOpenArgs,
+        path: &str,
+        discard: Discard,
     ) -> Result<std::path::PathBuf, CommandError> {
         not_making(editor)?;
-        let path = a_scene(scene_path(&editor.scene, &args.path)?)?;
+        let path = a_scene(scene_path(&editor.scene, path)?)?;
         let path = in_project(&editor.scene, path)?;
-        kept_or_forgotten(editor, args.discard)?;
+        kept_or_forgotten(editor, discard)?;
         Ok(path)
     }
 
@@ -2210,7 +2260,7 @@ pub mod commands {
     /// The checks of `editor.rescue.restore`, of its call and of its plan.
     fn rescue_restorable(
         editor: &crate::session::Editor,
-        discard: bool,
+        discard: Discard,
     ) -> Result<(), CommandError> {
         rescue_offered(editor)?;
         not_making(editor)?;
@@ -2246,7 +2296,7 @@ pub mod commands {
     /// Its scene is shown in place of the one open, with changes not saved: its file is written
     /// only by a saving, and the copy stays until then. Refused without a copy
     /// (`editor.no_rescue`), and while the scene shown has changes not saved (`editor.unsaved`),
-    /// unless `discard` asks to forget them.
+    /// unless `discard` asks to forget them: called by a program, a person agrees to it first.
     #[command(name = "editor.rescue.restore", effect = control,
               errors(codes::NO_RESCUE, codes::MAKING, codes::UNSAVED),
               example(args = "{}"))]
@@ -2254,8 +2304,9 @@ pub mod commands {
         args: &RescueArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
+        let discard = Discard::called(args.discard, ctx);
         let editor = &mut session(ctx)?.editor;
-        rescue_restorable(editor, args.discard)?;
+        rescue_restorable(editor, discard)?;
         editor.rescue.asked = Some(crate::rescue::Asked::Restore);
         editor
             .kept_mut(writ())
@@ -2266,7 +2317,7 @@ pub mod commands {
     #[plan]
     fn rescue_restore_plan(args: &RescueArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         if let Some(session) = observed(ctx) {
-            rescue_restorable(&session.editor, args.discard)?;
+            rescue_restorable(&session.editor, Discard::planned(args.discard))?;
         }
         Ok(plan_of(
             "the scene of the rescue copy is shown, not saved".to_owned(),
@@ -3254,7 +3305,8 @@ pub mod commands {
     ///
     /// The tab after it comes in front in its place, else the one before; with none left, the
     /// welcome. The tab of the scene with changes not saved is refused (`editor.unsaved`), unless
-    /// `discard` asks to forget them: its file is then read again, so that opening it shows what
+    /// `discard` asks to forget them (called by a program, a person agrees to it first): its file is
+    /// then read again, so that opening it shows what
     /// is saved. The tab of the calibrator closes its views with it.
     #[command(name = "editor.document.close", effect = control,
               errors(codes::UNKNOWN, codes::UNSAVED, codes::MAKING),
@@ -3263,9 +3315,10 @@ pub mod commands {
         args: &TabCloseArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
+        let discard = Discard::called(args.discard, ctx);
         let session = session(ctx)?;
         let tab = usize::try_from(args.tab).unwrap_or(usize::MAX);
-        if forgets_the_scene(&session.editor, args)? {
+        if forgets_the_scene(&session.editor, args.tab, discard)? {
             let scene = &mut session.editor.scene;
             scene.open_asked = Some(scene.file.clone());
             scene.forgetting = true;
@@ -3296,7 +3349,8 @@ pub mod commands {
     ) -> Result<Plan, CommandError> {
         if let Some(session) = observed(ctx) {
             tab_of(&session.editor.kept().documents, args.tab)?;
-            forgets_the_scene(&session.editor, args)?;
+            let discard = Discard::planned(args.discard);
+            forgets_the_scene(&session.editor, args.tab, discard)?;
         }
         Ok(plan_of(format!("the tab {} closes", args.tab)))
     }
@@ -4093,7 +4147,8 @@ pub mod commands {
     /// closes, the engine of the project before stops, and another starts on the project. The answer
     /// is `pending`: `editor.project.get_change` says where the change is, and its end. The link of a
     /// program is cut meanwhile: it attaches to the same process again, as `t3dd` does by itself. A
-    /// scene with changes not saved is refused (`editor.unsaved`), unless `discard` forgets them, and
+    /// scene with changes not saved is refused (`editor.unsaved`), unless `discard` forgets them
+    /// (called by a program, a person agrees to it first, by every way in), and
     /// another change under way too (`editor.changing_project`). The project already open is read
     /// again, its engine kept, and the answer is `done`; without an engine, one starts on it. Once
     /// read, the window says so with `opened` (only it: a folder it did not just read is refused,
@@ -4109,6 +4164,7 @@ pub mod commands {
     ) -> HandlerResult {
         let folder = project_folder(&args.folder)?;
         let invocation = ctx.site().invocation().number();
+        let discard = Discard::called(args.discard, ctx);
         let session = session(ctx)?;
         if args.opened {
             // Only the folder the window just read: taken once.
@@ -4129,7 +4185,7 @@ pub mod commands {
             kept.recent_projects.truncate(most);
             return Ok(Applied::Done);
         }
-        let changes = may_open_project(&session.editor, &folder, args.discard)?;
+        let changes = may_open_project(&session.editor, &folder, discard)?;
         if changes {
             let point = session.editor.history.point();
             let editor = &mut session.editor;
@@ -4156,7 +4212,10 @@ pub mod commands {
             )));
         }
         let changes = match observed(ctx) {
-            Some(session) => may_open_project(&session.editor, &folder, args.discard)?,
+            Some(session) => {
+                let discard = Discard::planned(args.discard);
+                may_open_project(&session.editor, &folder, discard)?
+            }
             None => true,
         };
         Ok(plan_of(if changes {
@@ -4172,7 +4231,7 @@ pub mod commands {
     fn may_open_project(
         editor: &crate::session::Editor,
         folder: &str,
-        discard: bool,
+        discard: Discard,
     ) -> Result<bool, CommandError> {
         if editor.change.step().under_way() {
             return Err(refuse(
@@ -9365,7 +9424,8 @@ mod tests {
         let Err(why) = refused else {
             panic!("a file is no project");
         };
-        assert!(why.starts_with(&file.display().to_string()), "{why}");
+        let why = t3dd_engine::error_text(&why);
+        assert!(why.contains(&file.display().to_string()), "{why}");
         assert!(crate::panels::project_found(&folder.join("no-such-folder"), WHOLE).is_err());
     }
 

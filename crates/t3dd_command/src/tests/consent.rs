@@ -297,3 +297,77 @@ fn a_request_says_the_arguments_of_the_steps_as_objects() -> Outcome {
     );
     Ok(())
 }
+
+/// A connection of an agent out of MCP (the link, HTTP, UTCP): its classes granted but `destroy`
+/// and `external`, which wait for a person.
+fn granted(number: u32) -> CallSource {
+    let grants = [Effect::Control, Effect::Edit, Effect::Persist]
+        .into_iter()
+        .fold(Grants::NONE.grant(Effect::Observe), Grants::grant)
+        .under_confirmation(Effect::Destroy)
+        .under_confirmation(Effect::External);
+    CallSource::new(
+        number,
+        CallOrigin::Link,
+        grants,
+        (AuthorKind::Agent, number),
+        false,
+    )
+}
+
+/// A call that forgets work not saved asks a person when there is some to lose, though its class is
+/// granted, that of what destroys too: alone, by its name or in a batch. Nothing to lose, or nothing
+/// forgotten, it passes as before; the window of the host, whose person answered her own question, is
+/// asked nothing more; a caller refused the class `destroy` is refused. Faults posed: `admit_loss`
+/// that asks nothing → the call runs, the work lost; the class `destroy` granted taken for an accord
+/// → the same for a connection launched with it.
+#[test]
+fn work_not_saved_is_never_lost_without_a_person() -> Outcome {
+    use crate::test_support::unsaved_work::scenes;
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&scenes::SET)?;
+        Ok(())
+    })?;
+    let _track = Track::open(&registry, TrackId::MAIN)?;
+    let (open, keeps, forgets) = (
+        "session.scene.open",
+        r#"{"discard":false}"#,
+        r#"{"discard":true}"#,
+    );
+    let named = format!(r#"{{"name":"{open}","args":{forgets}}}"#);
+    let batch = format!(r#"{{"steps":[{{"name":"{open}","args":{forgets}}}]}}"#);
+    let ways = [
+        (open, forgets),
+        (crate::batch::CALL_BY_NAME, named.as_str()),
+        (crate::batch::RUN_BATCH, batch.as_str()),
+    ];
+    let mut agent = granted(2);
+    for (name, args) in ways {
+        let passed = refusal(&registry, &mut agent, name, args);
+        assert_eq!(passed, None, "nothing to lose: {name}");
+    }
+    registry.say_unsaved_work(true);
+    for (name, args) in ways {
+        let asked = refusal(&registry, &mut agent, name, args);
+        assert_eq!(asked, Some(codes::NEEDS_CONFIRMATION), "{name}");
+    }
+    assert_eq!(refusal(&registry, &mut agent, open, keeps), None);
+    let dry = CallRequest {
+        dry_run: true,
+        ..CallRequest::json(open, forgets)
+    };
+    let planned = registry.call(&mut agent, dry);
+    let asked = matches!(planned, CallTicket::Ready(answer) if answer.error_code().is_some());
+    assert!(!asked, "a dry run loses nothing");
+    let mut trusted = granted(3);
+    trusted.set_grants(trusted.grants().grant(Effect::Destroy));
+    let asked = refusal(&registry, &mut trusted, open, forgets);
+    assert_eq!(asked, Some(codes::NEEDS_CONFIRMATION), "never in advance");
+    let mut window = crate::test_support::local_person(true);
+    assert_eq!(refusal(&registry, &mut window, open, forgets), None);
+    let mut kept = granted(4);
+    kept.set_grants(Grants::NONE.grant(Effect::Control));
+    let refused = refusal(&registry, &mut kept, open, forgets);
+    assert_eq!(refused, Some(codes::PERMISSION_DENIED));
+    Ok(())
+}

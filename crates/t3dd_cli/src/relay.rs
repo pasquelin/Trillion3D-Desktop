@@ -63,8 +63,10 @@ const PROJECT_OPEN: &str = "editor.project.open";
 /// Fixed (format): see [`PROJECT_OPEN`].
 const PROJECT_CHANGE: &str = "editor.project.get_change";
 /// Fixed (format): the fields of the result of [`PROJECT_CHANGE`] the tool reads: where the change
-/// is, and why the project did not open.
-const CHANGE_FIELDS: (&str, &str) = ("state", "error");
+/// is, why the project did not open, and what to do about it.
+const CHANGE_FIELDS: (&str, &str, &str) = ("state", "error", "remedy");
+/// Fixed (text of a refusal): what to do when the editor says why alone.
+const REMEDY_UNSAID: &str = "correct what it says";
 /// Fixed (format): the number of the call that asked a change, in what the answer of that call gives
 /// its reader and in what [`PROJECT_CHANGE`] answers.
 const INVOCATION_FIELD: &str = "invocation";
@@ -258,11 +260,18 @@ static REFUSED: MessageTemplate = MessageTemplate::checked(
     None,
 );
 
-/// The end of a change of project that failed.
+/// The end of a change of project that failed, with the remedy the editor gives. What reads the
+/// change is named in the hint, as in [`CHANGE_CUT`].
 static PROJECT_NOT_OPENED: MessageTemplate = MessageTemplate::checked(
-    "the project did not open: {why}",
-    &["why"],
-    Some("open it again, or another: the editor stays open meanwhile"),
+    "the project did not open: {why}; to do: {remedy}",
+    &["why", "remedy"],
+    Some(t3dd_base::joined_text!(
+        "read ",
+        PROJECT_CHANGE,
+        " for the file and the place of the fault, then call ",
+        PROJECT_OPEN,
+        " again, for this folder or another: the editor stays open meanwhile"
+    )),
     None,
 );
 
@@ -574,6 +583,9 @@ impl ToolHost {
         let Some(grants) = self.surface_grants.as_ref().map(|grants| grants()) else {
             return Ok(Waits::default());
         };
+        if let Some(remote) = &self.remote {
+            remote.hold_to(grants);
+        }
         let asks_person = || {
             let wait = self.remote.as_ref().map(RemoteHost::person_wait_now);
             wait.flatten().is_some()
@@ -694,11 +706,11 @@ impl ToolHost {
                 // Another project was asked since: the end of this one is not known.
                 Some(ChangeEnd::Replaced) => break,
                 Some(ChangeEnd::Open) => return change_done(begun).unwrap_or(envelope),
-                Some(ChangeEnd::Failed(why)) => {
+                Some(ChangeEnd::Failed { why, remedy }) => {
                     return self.refused(refusal_of(
                         HOST_PROJECT_NOT_OPENED,
                         &PROJECT_NOT_OPENED,
-                        vec![("why", why)],
+                        vec![("why", why), ("remedy", remedy)],
                     ));
                 }
                 None => std::thread::sleep(self.change_look),
@@ -786,8 +798,8 @@ fn change_cut(command: String) -> CommandError {
 enum ChangeEnd {
     /// The project is open.
     Open,
-    /// It did not open, for this reason.
-    Failed(String),
+    /// It did not open: why, and what to do about it.
+    Failed { why: String, remedy: String },
     /// Another call asked another change since.
     Replaced,
 }
@@ -804,7 +816,7 @@ fn number_of(value: &Value) -> Option<u64> {
 fn change_end(read: &[u8], asked: Option<u64>) -> Option<ChangeEnd> {
     let read = serde_json::from_slice::<Value>(read).ok()?;
     let result = &read["result"];
-    let (state, error) = CHANGE_FIELDS;
+    let (state, error, remedy) = CHANGE_FIELDS;
     let (ready, failed) = CHANGE_ENDS;
     let state = result[state].as_str()?;
     if number_of(&result[INVOCATION_FIELD]) != asked {
@@ -813,8 +825,10 @@ fn change_end(read: &[u8], asked: Option<u64>) -> Option<ChangeEnd> {
     match state {
         end if end == ready => Some(ChangeEnd::Open),
         end if end == failed => {
-            let why = result[error].as_str().unwrap_or_default();
-            Some(ChangeEnd::Failed(why.to_owned()))
+            let why = result[error].as_str().unwrap_or_default().to_owned();
+            let said = result[remedy].as_str().filter(|remedy| !remedy.is_empty());
+            let remedy = said.unwrap_or(REMEDY_UNSAID).to_owned();
+            Some(ChangeEnd::Failed { why, remedy })
         }
         _ => None,
     }
@@ -1176,7 +1190,8 @@ mod tests {
     /// reason when it does not start; nothing while it goes on; the change another call asked since is
     /// never taken for it. Faults posed: `reading` taken for an end → a program told the project open
     /// before it is; a failure taken for a success; the number of the call not read → the project a
-    /// person went back to said to be the one asked.
+    /// person went back to said to be the one asked; the remedy not read → the advice of the editor
+    /// lost on the way.
     #[test]
     fn a_change_of_project_ends_as_the_editor_says() {
         let answered = |state: &str, error: &str, invocation: &str| {
@@ -1189,10 +1204,29 @@ mod tests {
             assert_eq!(read(going_on, ""), None, "{going_on}");
         }
         assert_eq!(read("ready", ""), Some(ChangeEnd::Open));
+        let failed = |remedy: &str| ChangeEnd::Failed {
+            why: "no disk".to_owned(),
+            remedy: remedy.to_owned(),
+        };
+        assert_eq!(read("failed", "no disk"), Some(failed(REMEDY_UNSAID)));
+        let advised = serde_json::json!({"format": t3dd_command::RESULT_FORMAT, "status": "done",
+            "result": {"state": "failed", "error": "no disk", "remedy": "plug it in",
+                "invocation": "1"}});
         assert_eq!(
-            read("failed", "no disk"),
-            Some(ChangeEnd::Failed("no disk".to_owned()))
+            change_end(advised.to_string().as_bytes(), Some(1)),
+            Some(failed("plug it in"))
         );
+        let (why, remedy) = ("no disk".to_owned(), "plug it in".to_owned());
+        let refused = refusal_of(
+            HOST_PROJECT_NOT_OPENED,
+            &PROJECT_NOT_OPENED,
+            vec![("why", why), ("remedy", remedy)],
+        );
+        let tool = tool_of(Grants::NONE).unwrap_or_else(|why| panic!("{why}"));
+        let refused = String::from_utf8_lossy(&tool.refused(refused)).into_owned();
+        for said in ["no disk", "plug it in", PROJECT_CHANGE, PROJECT_OPEN] {
+            assert!(refused.contains(said), "{said}: {refused}");
+        }
         assert_eq!(answered("ready", "", "2"), Some(ChangeEnd::Replaced));
         assert_eq!(change_end(b"cut", Some(1)), None);
         let begun = serde_json::json!({"format": t3dd_command::RESULT_FORMAT, "status": "pending",

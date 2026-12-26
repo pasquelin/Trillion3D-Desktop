@@ -792,7 +792,13 @@ fn make_http_gate_at_enable(
                 // Where its process opened its entry point last (an editor whose project changed).
                 let now = crate::remote::announced_now(announcement);
                 let now = now.unwrap_or_else(|| announcement.clone());
-                match attach_announced(now, identity_of(&cli, false), &cli) {
+                // Held by the host to the scopes of HTTP, as the tool of MCP is to its own: what
+                // the host alone knows (a scene not saved) is judged by them too.
+                let identity = ClientIdentity {
+                    scopes: Some(grants()),
+                    ..identity_of(&cli, false)
+                };
+                match attach_announced(now, identity, &cli) {
                     Ok(remote) => (Some(remote), None),
                     Err(refused) => {
                         t3dd_journal::journal!(

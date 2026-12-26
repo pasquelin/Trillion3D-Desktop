@@ -901,6 +901,12 @@ impl Registry {
         if let Some(field) = decl.switches_module {
             self.admit_switch(decl, field, args, source.grants)?;
         }
+        // Work not saved it would lose: a person agrees, always. The window of the host, granted
+        // everything, asked her its own question.
+        let window = source.origin == CallOrigin::Local
+            && source.grants.grants(crate::decl::Effect::Destroy);
+        let loses = !window && self.admit_loss(decl, args, source.grants)?;
+        confirm |= loses;
         // Asked of a person: whether her accord for the session covers it, or would.
         let under = confirm
             .then(|| self.grants_under_accord(source, decl, request))
@@ -920,6 +926,10 @@ impl Registry {
             && self.has_accord(source)
         {
             (confirm, grants) = (false, under);
+        }
+        if window || loses {
+            // Parked until a person agrees to the loss: its handler reads that she did.
+            grants = grants.with_loss_agreed();
         }
         self.finish_check(
             source,

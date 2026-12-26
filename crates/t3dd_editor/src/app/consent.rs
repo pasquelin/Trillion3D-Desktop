@@ -278,8 +278,7 @@ fn commands_of_steps(args: &Value) -> Vec<String> {
     let mut held = Vec::new();
     for step in args["steps"].as_array().into_iter().flatten() {
         let mut said = shortened(step["name"].as_str().unwrap_or_default());
-        let forgets = &step["args"][FORGETS_WORK];
-        if !matches!(forgets, Value::Null | Value::Bool(false)) {
+        if forgets_work(&step["args"]) {
             said.push_str(&format!(" ({FORGETS_WORK})"));
         }
         if !held.contains(&said) {
@@ -287,6 +286,19 @@ fn commands_of_steps(args: &Value) -> Vec<String> {
         }
     }
     held
+}
+
+/// Whether the arguments `args` of a call forget work not saved.
+fn forgets_work(args: &Value) -> bool {
+    !matches!(&args[FORGETS_WORK], Value::Null | Value::Bool(false))
+}
+
+/// Whether `entry`, its command or a step of its batch, loses the changes not saved of the scene.
+fn loses_work(session: &Session, entry: &ConfirmationEntry) -> bool {
+    let args = serde_json::from_str(&entry.args).unwrap_or(Value::Null);
+    let mut steps = args["steps"].as_array().into_iter().flatten();
+    session.editor.history.unsaved()
+        && (forgets_work(&args) || steps.any(|step| forgets_work(&step["args"])))
 }
 
 /// The object a call of `command` with `args` acts on: the entity it gives, however it gives it;
@@ -474,6 +486,13 @@ fn question(entry: &ConfirmationEntry, objects: &[String], language: Language) -
     }
 }
 
+/// `question`, what she would lose said before anything else.
+fn that_loses_work(mut question: AnswerQuestion, language: Language) -> AnswerQuestion {
+    let said = Label::AskLosesWork.text(language);
+    question.message = format!("{said}\n\n{}", question.message);
+    question
+}
+
 /// Says that what the person accepted is not done, its request over: in `log`, and in front of her,
 /// who believes it is.
 fn too_late(
@@ -494,6 +513,8 @@ impl Running {
     /// Follows what an AI asks the person: opened with the host, its alert shown once no other
     /// alert is, its answer given to the registry. Never waited for.
     pub(super) fn follow_consent(&mut self) {
+        // A file written, or a scene read, since the last boundary.
+        self.host.say_unsaved_work(&self.session);
         self.follow_left_alert();
         if self.consent.get().is_none() && (self.host_link.is_some() || self.own_link.serves()) {
             let opened = Consent::open(self.host.shared_registry(), &self.wake)
@@ -547,7 +568,10 @@ impl Running {
         {
             let objects = objects_of(&self.session, &entry);
             let named = objects_said(&self.session, &entry, &objects);
-            let question = question(&entry, &named, language);
+            let mut question = question(&entry, &named, language);
+            if loses_work(&self.session, &entry) {
+                question = that_loses_work(question, language);
+            }
             let shown = asks::answer_alert(&question, &self.window);
             consent.shown = Some((shown, Shown { entry, objects }));
         }
@@ -626,6 +650,26 @@ mod tests {
             args: r#"{"kind":"cube"}"#.to_owned(),
             ..ConfirmationEntry::default()
         }
+    }
+
+    /// What she would lose is read before anything else, for a command and for a step of a batch,
+    /// and never said when nothing is lost.
+    #[test]
+    fn what_would_be_lost_is_said_first() {
+        let (mut host, mut session) = crate::test_kit::opened(0);
+        let mut asked = entry("claude-code", "editor.scene.open");
+        asked.args = r#"{"path":"a.scene.toml","discard":true}"#.to_owned();
+        let mut batch = entry("claude-code", RUN_BATCH);
+        batch.args = format!(r#"{{"steps":[{{"name":"a.b","args":{}}}]}}"#, asked.args);
+        assert!(!loses_work(&session, &asked), "nothing to lose");
+        crate::test_kit::box_made(&mut host, &mut session);
+        for asked in [&asked, &batch] {
+            assert!(loses_work(&session, asked));
+            let said = that_loses_work(question(asked, &[], Language::French), Language::French);
+            assert!(said.message.starts_with("Si vous acceptez"), "{said:?}");
+        }
+        asked.args = r#"{"path":"a.scene.toml","discard":false}"#.to_owned();
+        assert!(!loses_work(&session, &asked));
     }
 
     /// The alert says who asks and what in plain words, and offers the accord of the session only

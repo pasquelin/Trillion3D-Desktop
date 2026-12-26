@@ -1516,6 +1516,20 @@ impl Host {
     /// window, of a terminal, of an agent alike), then the reads they ranged are played; how many
     /// calls were applied.
     pub(crate) fn boundary(&mut self, session: &mut Session) -> u32 {
+        let applied = self.apply_boundary(session);
+        self.say_unsaved_work(session);
+        applied
+    }
+
+    /// Tells the gate whether the scene has changes not saved: a call that forgets them then asks a
+    /// person, whatever way it comes by.
+    pub(crate) fn say_unsaved_work(&self, session: &Session) {
+        self.registry
+            .say_unsaved_work(session.editor.history.unsaved());
+    }
+
+    /// The calls of a boundary applied: how many.
+    fn apply_boundary(&mut self, session: &mut Session) -> u32 {
         let tick = TickIndex(self.tick);
         self.tick += 1;
         match &mut self.track {

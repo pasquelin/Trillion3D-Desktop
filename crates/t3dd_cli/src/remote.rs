@@ -16,7 +16,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_command::persist::{
     FileWrite, StorageBackend, StorageCalls, StoragePath, StorageRoot, put_by_temporary,
 };
-use t3dd_command::{NativeFiles, StorageError};
+use t3dd_command::{Grants, NativeFiles, StorageError};
 use t3dd_link::{
     ClientCall, ClientIdentity, HostAnnouncement, LinkClient, LinkCutter, LinkError, SessionToken,
 };
@@ -38,7 +38,6 @@ const CACHED_SUFFIX: &str = t3dd_base::JSON_EXTENSION;
 pub(crate) struct RemoteHost {
     /// Where it is reached today: replaced when its process opened its entry point again.
     reach: Mutex<Arc<Reach>>,
-    identity: ClientIdentity,
     /// How long a call waits for its answer.
     timeout: Duration,
     /// The connections not in use, each with what cuts it, made once with it: a call takes one,
@@ -57,19 +56,20 @@ pub(crate) struct RemoteHost {
     cut: AtomicBool,
 }
 
-/// An entry point of the host: what it announced, and its token.
+/// An entry point of the host: what it announced, its token, and as whom the tool greets it.
 struct Reach {
     announcement: HostAnnouncement,
     token: SessionToken,
+    identity: ClientIdentity,
     /// The generations of the catalogue the entry points before it had reached: one opened after
     /// counts from nothing again, and the generation the tool reads never goes back.
     before: u64,
 }
 
 impl Reach {
-    /// A connection welcomed here as `identity`, and what cuts it.
-    fn connected(&self, identity: &ClientIdentity) -> Result<(LinkClient, LinkCutter), LinkError> {
-        let client = LinkClient::attach_as(&self.announcement, &self.token, identity)?;
+    /// A connection welcomed here, and what cuts it.
+    fn connected(&self) -> Result<(LinkClient, LinkCutter), LinkError> {
+        let client = LinkClient::attach_as(&self.announcement, &self.token, &self.identity)?;
         let cutter = client.cutter()?;
         Ok((client, cutter))
     }
@@ -129,14 +129,14 @@ impl RemoteHost {
         let reach = Reach {
             announcement,
             token,
+            identity,
             before: 0,
         };
-        let (first, first_cutter) = reach.connected(&identity)?;
+        let (first, first_cutter) = reach.connected()?;
         let generation = AtomicU64::new(reach.generation(&first));
         let person_wait = Mutex::new(first.person_wait());
         Ok(Self {
             reach: Mutex::new(Arc::new(reach)),
-            identity,
             timeout,
             idle: Mutex::new(vec![(first, first_cutter)]),
             generation,
@@ -172,6 +172,28 @@ impl RemoteHost {
         }
     }
 
+    /// The host holds the tool to `scopes` from the next call on: those of the surface, which a
+    /// setting may have changed since the connections in hand were made.
+    pub(crate) fn hold_to(&self, scopes: Grants) {
+        // In the order a connection is given back: none made before is in hand after.
+        let mut idle = self.idle.locked();
+        let mut reach = self.reach.locked();
+        if reach.identity.scopes.is_none_or(|held| held == scopes) {
+            return;
+        }
+        let identity = ClientIdentity {
+            scopes: Some(scopes),
+            ..reach.identity.clone()
+        };
+        *reach = Arc::new(Reach {
+            announcement: reach.announcement.clone(),
+            token: reach.token.clone(),
+            identity,
+            before: reach.before,
+        });
+        idle.clear();
+    }
+
     /// Where the host is reached today.
     fn reach(&self) -> Arc<Reach> {
         Arc::clone(&self.reach.locked())
@@ -197,7 +219,7 @@ impl RemoteHost {
     /// refusal.
     fn connected(&self) -> Result<(Arc<Reach>, LinkClient, LinkCutter), LinkError> {
         let known = self.reach();
-        let refused = match known.connected(&self.identity) {
+        let refused = match known.connected() {
             Ok((client, cutter)) => {
                 self.welcomed(&known, &client);
                 return Ok((known, client, cutter));
@@ -222,9 +244,10 @@ impl RemoteHost {
         let reach = Reach {
             announcement,
             token,
+            identity: known.identity.clone(),
             before: self.generation().saturating_add(1),
         };
-        let connected = reach.connected(&self.identity).ok()?;
+        let connected = reach.connected().ok()?;
         Some((reach, connected))
     }
 
@@ -476,7 +499,7 @@ fn catalog_field(envelope: &[u8], field: &'static str) -> Result<String, LinkErr
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use t3dd_base::test_support::TestFolder;
     use t3dd_command::persist::{
         StorageLock, StorageOp, StorageResult, StorageStart, StorageTicket, StorageWake,
@@ -625,17 +648,22 @@ mod tests {
     }
 
     /// An entry point of a registry of its own, served on a thread of its own in `folder`.
-    struct Served {
+    pub(crate) struct Served {
+        pub(crate) registry: Arc<t3dd_command::Registry>,
         handle: t3dd_link::EndpointHandle,
         thread: std::thread::JoinHandle<Result<(), LinkError>>,
-        announcement: HostAnnouncement,
+        pub(crate) announcement: HostAnnouncement,
         _doorbell: t3dd_link::LinkDoorbell,
     }
 
     impl Served {
-        fn open(folder: &Path) -> Result<Self, Box<dyn std::error::Error>> {
-            let registry =
-                t3dd_command::test_support::test_registry(&[&t3dd_command::CORE_SET], Vec::new())?;
+        /// The entry point of a registry of the core and of `sets`.
+        pub(crate) fn open(
+            folder: &Path,
+            sets: &[&'static t3dd_command::CommandSet],
+        ) -> Result<Self, Box<dyn std::error::Error>> {
+            let sets = [&[&t3dd_command::CORE_SET], sets].concat();
+            let registry = t3dd_command::test_support::test_registry(&sets, Vec::new())?;
             let registry = Arc::new(registry);
             // The endpoint makes its private folder itself.
             let private = folder.join("run").to_string_lossy().into_owned();
@@ -648,6 +676,7 @@ mod tests {
             let handle = endpoint.handle();
             let announcement = endpoint.announcement().clone();
             Ok(Self {
+                registry,
                 handle,
                 thread: std::thread::spawn(move || endpoint.serve()),
                 announcement,
@@ -655,7 +684,7 @@ mod tests {
             })
         }
 
-        fn stop(self) {
+        pub(crate) fn stop(self) {
             self.handle.stop();
             assert!(self.thread.join().is_ok_and(|ended| ended.is_ok()));
         }
@@ -668,7 +697,7 @@ mod tests {
     fn a_host_that_opens_its_entry_point_again_is_reached_again() -> t3dd_base::test_support::Outcome
     {
         let folder = TestFolder::new("cr");
-        let first = Served::open(folder.path())?;
+        let first = Served::open(folder.path(), &[])?;
         let timeout = t3dd_base::test_support::TEST_WAIT_LIMIT;
         let identity = ClientIdentity::default();
         let host = RemoteHost::attach(first.announcement.clone(), identity, timeout)?;
@@ -677,7 +706,7 @@ mod tests {
         let generation = host.generation();
         first.stop();
         assert!(host.call(&read).is_err(), "nothing serves");
-        let second = Served::open(folder.path())?;
+        let second = Served::open(folder.path(), &[])?;
         // The connections of before are cut: at most one call each finds it out.
         let answered = host.call(&read).or_else(|_| host.call(&read));
         assert!(answered.is_ok(), "{answered:?}");

@@ -371,6 +371,19 @@ pub(crate) fn holds_a_program_step(
         .any(|step| registry.is_of_program(registry.find(&step.name))))
 }
 
+/// Whether a step of a batch forgets work not saved, or may ([`crate::consent::may_forget`]).
+pub(crate) fn forgets_work(registry: &Registry, args: &dyn Reflect) -> Result<bool, CommandError> {
+    let args = value_as::<BatchArgs>(args).ok_or_else(crate::gate::internal)?;
+    let forgets = |step: &BatchStep| {
+        let decl = registry.find(&step.name).and_then(|id| registry.decl(id))?;
+        decl.args.field_rank(crate::consent::FORGETS_WORK)?;
+        let held = serde_json::from_str::<Value>(step.args.json()).ok()?;
+        held.get(crate::consent::FORGETS_WORK)
+            .map(crate::consent::may_forget)
+    };
+    Ok(args.steps.iter().any(|step| forgets(step) == Some(true)))
+}
+
 /// The check that each step of a batch is available now on `track`, the one it applies on.
 pub(crate) fn check_steps_available(
     registry: &Registry,

@@ -72,7 +72,10 @@ refusal!(
     DECLARATION,
     "the declaration breaks a rule of the registry: correct it"
 );
-refusal!(PROJECT, "give a folder that exists with --project <folder>");
+refusal!(
+    PROJECT,
+    "give a folder that exists and that you may read with --project <folder>"
+);
 refusal!(
     FILE,
     t3dd_base::joined_text!(
@@ -174,16 +177,21 @@ pub fn declared_keys(keys: &str, refusal: &dyn core::fmt::Display) -> EngineErro
     )
 }
 
-/// The folder of the project unreadable.
+/// The folder of the project unreadable, for `why`: its path and why as details, as a file refused.
 pub fn project(path: &str, why: &str) -> EngineError {
-    refused(
+    EngineError::built(
         PROJECT_UNREADABLE,
         &PROJECT,
         format!("the folder of the project `{path}` cannot be read: {why}"),
+        vec![
+            (FILE_DETAIL, BuiltDetail::Text(path.to_owned())),
+            (FAULT_DETAIL, BuiltDetail::Text(why.to_owned())),
+        ],
     )
 }
 
-/// The name of the detail of a file refused: its path, `root:relative`.
+/// The name of the detail of a file refused: its path, `root:relative`; the whole path of a folder
+/// of a project that cannot be read.
 pub const FILE_DETAIL: &str = "file";
 /// The name of the detail of a file refused: the line of the fault, from 1; absent for a file that
 /// could not be read at all.

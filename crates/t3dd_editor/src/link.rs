@@ -397,17 +397,32 @@ pub(crate) mod tests {
     /// The connection of the agent of the secret `key`, as a client says it on each of its own.
     pub(crate) fn client_of(key: &str, announcement: &Path) -> LinkClient {
         let session = t3dd_command::ClientSession { key: key.into() };
-        attached((false, Some(session)), announcement)
+        attached((false, Some(session)), None, announcement)
+    }
+
+    /// The connection of an agent held to `scopes`, as the tool holds that of each of its surfaces;
+    /// to none, as a direct one.
+    pub(crate) fn client_held_to(
+        scopes: Option<t3dd_command::Grants>,
+        announcement: &Path,
+    ) -> LinkClient {
+        attached((false, None), scopes, announcement)
     }
 
     /// What the host of `announcement` answers a call, of a terminal or of an agent.
     fn answered_to(terminal: bool, announcement: &Path, (name, args): (&str, &str)) -> Value {
-        answered_on(&mut attached((terminal, None), announcement), name, args)
+        answered_on(
+            &mut attached((terminal, None), None, announcement),
+            name,
+            args,
+        )
     }
 
-    /// A connection to the host of `announcement`, of a terminal or of an agent, with its session.
+    /// A connection to the host of `announcement`, of a terminal or of an agent, with its session, held to
+    /// `scopes`.
     fn attached(
         (terminal, session): (bool, Option<t3dd_command::ClientSession>),
+        scopes: Option<t3dd_command::Grants>,
         announcement: &Path,
     ) -> LinkClient {
         let attached = HostAnnouncement::read(announcement).and_then(|announcement| {
@@ -416,6 +431,7 @@ pub(crate) mod tests {
                 client: String::from("client of the test"),
                 terminal,
                 session,
+                scopes,
                 ..ClientIdentity::default()
             };
             let client = LinkClient::attach_as(&announcement, &token, &identity)?;

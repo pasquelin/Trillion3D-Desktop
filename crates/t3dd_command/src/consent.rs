@@ -8,16 +8,19 @@
 //! bounds what can be undone, nor one that forgets work not saved. Only a source that holds the scope `approve` gives it or takes it back.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use arc_swap::ArcSwapOption;
 use serde_json::Value;
 use t3dd_base::sync::MutexThroughPoison as _;
+use t3dd_reflect::Reflect;
 
 use crate::batch::{RUN_BATCH, STEP_KEY};
+use crate::codes;
 use crate::commands::AccordEntry;
 use crate::decl::{CommandDecl, Effect};
 use crate::endpoint::{CallSource, Grants};
+use crate::error::{CommandError, built};
 use crate::gate::{CallArgs, CallRequest};
 use crate::persist::{StoragePath, StorageRoot};
 use crate::registry::Registry;
@@ -219,6 +222,8 @@ pub(crate) struct Accords {
     count: AtomicU32,
     next: AtomicU32,
     bell: ArcSwapOption<PersonBell>,
+    /// Whether the host holds work not saved ([`Registry::say_unsaved_work`]).
+    unsaved_work: AtomicBool,
 }
 
 impl Accords {
@@ -299,6 +304,12 @@ fn leaves_project(text: &str) -> bool {
 /// Fixed (format): the name every command that loses work gives it.
 pub const FORGETS_WORK: &str = "discard";
 
+/// Whether the value `held` of [`FORGETS_WORK`] forgets work, or may: the result of another step it
+/// cites is known only once that step is played.
+pub(crate) fn may_forget(held: &Value) -> bool {
+    *held != Value::Bool(false)
+}
+
 /// Fixed (format): how the names start of the settings that bound what can be undone or given back:
 /// one lowered forgets the oldest steps at once, or the copies kept of the files.
 const BOUNDS_WHAT_IS_KEPT: [&str; 4] = [
@@ -344,7 +355,7 @@ fn asks_each_time(value: &Value) -> bool {
         Value::Object(fields) => {
             is_cited(value)
                 || fields.iter().any(|(name, held)| match name.as_str() {
-                    FORGETS_WORK => *held != Value::Bool(false),
+                    FORGETS_WORK => may_forget(held),
                     EVERY_SETTING if *held == Value::Bool(true) => true,
                     SETTINGS_OF if covers_a_bound(held) => true,
                     OBJECT_ARG if is_cited(held) => false,
@@ -411,7 +422,61 @@ fn is_cited(value: &Value) -> bool {
     value.get(STEP_KEY).is_some()
 }
 
+/// Whether `args`, those of a call of `decl`, forget work not saved ([`FORGETS_WORK`]).
+fn forgets_work(decl: &CommandDecl, args: &dyn Reflect) -> bool {
+    decl.args
+        .field_rank(FORGETS_WORK)
+        .and_then(|rank| args.field(rank))
+        .and_then(t3dd_reflect::value_as::<bool>)
+        .is_some_and(|forgets| *forgets)
+}
+
+/// The refusal of a call of `command` that forgets work not saved, for a caller refused the class
+/// `destroy`.
+fn work_kept(command: &str) -> CommandError {
+    built(
+        codes::PERMISSION_DENIED,
+        format!(
+            "{command} with `{FORGETS_WORK}` loses work not saved, and this connection is refused the class destroy: save the work first, then call without `{FORGETS_WORK}`"
+        ),
+    )
+}
+
 impl Registry {
+    /// Says whether the host holds work not saved, which a call with [`FORGETS_WORK`] would lose:
+    /// such a call then waits for a person ([`Self::admit_loss`]). One
+    /// atomic write: a host says it at each turn.
+    pub fn say_unsaved_work(&self, unsaved: bool) {
+        self.accords.unsaved_work.store(unsaved, Ordering::Release);
+    }
+
+    /// Whether the call of `decl` with `args` waits for a person because it loses work not saved. The
+    /// one rule of every command that does, by every way in: she agrees each time, a caller granted
+    /// the class `destroy` too (DEC-270, DEC-274); a caller refused that class is refused. Nothing to
+    /// lose, nothing asked: one atomic read.
+    pub(crate) fn admit_loss(
+        &self,
+        decl: &CommandDecl,
+        args: &dyn Reflect,
+        grants: Grants,
+    ) -> Result<bool, CommandError> {
+        if !self.accords.unsaved_work.load(Ordering::Acquire) {
+            return Ok(false);
+        }
+        let forgets = if decl.name == RUN_BATCH {
+            crate::batch::forgets_work(self, args)?
+        } else {
+            forgets_work(decl, args)
+        };
+        if !forgets {
+            return Ok(false);
+        }
+        match grants.admits(Effect::Destroy) {
+            Some(_) => Ok(true),
+            None => Err(work_kept(decl.name)),
+        }
+    }
+
     /// The scopes the call `request` of `source` would be judged by under an accord; `None` for a
     /// call no accord covers, whatever its class.
     pub(crate) fn grants_under_accord(
