@@ -4,8 +4,14 @@
 //! `t3dd_command_macros`, as any module declares its own (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/010-commandes-api-publique.md, §4 and §3.3); the facade adds `CORE_SET` to the registry at its step
 //! `declare`.
 
+/// The result the tests of the federation read.
+#[cfg(all(test, feature = "federation"))]
+pub(crate) use declared::CatalogResult;
 /// The commands and topics of the foundation this crate owns.
 pub use declared::SET as CORE_SET;
+/// The result the aids of the tests read.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+pub(crate) use declared::SearchResult;
 pub use declared::{
     AccordArgs, AccordEntry, AccordList, ApproveArgs, ConfirmationEntry, ConfirmationList,
     JobReport, NoArgs, NoResult, TokenArgs,
@@ -20,9 +26,6 @@ pub(crate) use declared::{
     CallList, EventPage, GestureList, HistoryPage, JobList, ListResult, PlayerList, ScriptErrors,
     SubscriptionResult,
 };
-/// The results the tests of the federation read.
-#[cfg(all(test, feature = "federation"))]
-pub(crate) use declared::{CatalogResult, SearchResult};
 /// The commands that change the players of a world, and their arguments, as the boundary
 /// reads them.
 pub(crate) use declared::{PLAYER_ADD, PLAYER_REMOVE, PlayArgs as PlayerArgs};
