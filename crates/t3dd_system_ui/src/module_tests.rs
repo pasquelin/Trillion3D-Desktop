@@ -828,7 +828,7 @@ fn a_program_gives_itself_the_identity_its_settings_leave_empty() {
 }
 
 /// A person waits for what the thread of a box draws: under Windows, a class under `Prompt` leaves it
-/// without a core while other programs hold them all.
+/// almost without a core while other programs hold them all.
 #[test]
 fn the_thread_of_a_box_takes_its_turn_among_the_other_programs() {
     let class = crate::settings::SystemUiSettings::default().os_dialog_class;
