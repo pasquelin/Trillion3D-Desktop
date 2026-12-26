@@ -1,42 +1,32 @@
-//! The keys that open the menu of the application, as in every program of Windows: Alt alone, F10,
-//! Alt+Space. `winit` keeps them from the system, which would open nothing of ours by them.
+//! The keys that open the menu of the application, as in every program of Windows: Alt alone, F10.
+//! Alt+Space is left to Windows, which opens the menu of the window by itself.
 //!
 //! The menu opens once they are all up: open, it takes the keyboard, and the game would never hear
 //! their release.
 
 use t3dd_platform::{KeyModifiers, KeyPlace, LogicalKey, NamedKey, PlatformEvent, WindowId};
 
-/// What keys pressed alone ask.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum KeysMenu {
-    /// The menu of the application: Alt, F10.
-    Application,
-    /// The menu of the window: Alt+Space.
-    Window,
-}
-
 /// Fixed (structure): the keys followed, a bit each in [`MenuKeys::held`].
 const LEFT_ALT: u8 = 1;
 const RIGHT_ALT: u8 = 1 << 1;
-const SPACE: u8 = 1 << 2;
-const F10: u8 = 1 << 3;
+const F10: u8 = 1 << 2;
 
-/// The keys of a menu held now, and what they ask once up.
+/// The keys of the menu held now, and whether they ask it once up.
 #[derive(Default)]
 pub(super) struct MenuKeys {
     held: u8,
     modifiers: KeyModifiers,
-    asks: Option<KeysMenu>,
+    asks: bool,
 }
 
 impl MenuKeys {
-    /// Hears `event` of `window`: the menu to open now, the last key that asked it being up. Allocates
-    /// nothing.
+    /// Hears `event` of `window`: that window when the menu opens now, the last key that asked it being
+    /// up. Allocates nothing.
     pub(super) fn hear(
         &mut self,
         window: Option<WindowId>,
         event: &PlatformEvent<'_>,
-    ) -> Option<(WindowId, KeysMenu)> {
+    ) -> Option<WindowId> {
         match *event {
             PlatformEvent::Modifiers { held, .. } => self.modifiers = held,
             PlatformEvent::Key { repeat: true, .. } => {}
@@ -59,19 +49,18 @@ impl MenuKeys {
                     }
                     Some(KeyPlace::AltLeft) => LEFT_ALT,
                     Some(KeyPlace::AltRight) => RIGHT_ALT,
-                    Some(KeyPlace::Space) => SPACE,
                     Some(KeyPlace::F10) => F10,
                     _ => 0,
                 };
                 self.key(key, down);
-                if self.held == 0 {
-                    return Some((window?, self.asks.take()?));
+                if self.held == 0 && core::mem::take(&mut self.asks) {
+                    return window;
                 }
             }
             // A pull with Alt held asks no menu.
             PlatformEvent::MouseButton { .. }
             | PlatformEvent::Wheel { .. }
-            | PlatformEvent::Touch { .. } => self.asks = None,
+            | PlatformEvent::Touch { .. } => self.asks = false,
             _ => {}
         }
         None
@@ -79,23 +68,18 @@ impl MenuKeys {
 
     /// The key `key` went down or came up; 0 for one that asks no menu.
     fn key(&mut self, key: u8, down: bool) {
-        let before = self.held;
+        // A menu Windows opened itself took the release of a key pressed again.
+        let others = self.held & !key;
         if !down {
-            self.held &= !key;
+            self.held = others;
             if key == 0 {
-                self.asks = None;
+                self.asks = false;
             }
             return;
         }
         self.held |= key;
-        let alone = before == 0 && self.modifiers.without(KeyModifiers::ALT) == KeyModifiers::NONE;
-        self.asks = match (key, self.asks) {
-            (LEFT_ALT | RIGHT_ALT | F10, _) if alone => Some(KeysMenu::Application),
-            (SPACE, Some(KeysMenu::Application)) if before & (LEFT_ALT | RIGHT_ALT) != 0 => {
-                Some(KeysMenu::Window)
-            }
-            _ => None,
-        };
+        let alone = others == 0 && self.modifiers.without(KeyModifiers::ALT) == KeyModifiers::NONE;
+        self.asks = key != 0 && alone;
     }
 }
 
@@ -106,8 +90,8 @@ mod tests {
     use super::*;
     use crate::menu::tests::window;
 
-    /// The menu the keys `pressed` ask, by the events of Windows: a key, and whether it goes down.
-    fn asked(modifiers: KeyModifiers, pressed: &[(KeyPlace, bool)]) -> Option<KeysMenu> {
+    /// Whether the keys `pressed` ask the menu, by the events of Windows: a key, and whether it goes down.
+    fn asked(modifiers: KeyModifiers, pressed: &[(KeyPlace, bool)]) -> bool {
         asked_with(modifiers, pressed, None)
     }
 
@@ -116,7 +100,7 @@ mod tests {
         modifiers: KeyModifiers,
         pressed: &[(KeyPlace, bool)],
         between: Option<PlatformEvent<'_>>,
-    ) -> Option<KeysMenu> {
+    ) -> bool {
         let native = NativeWindowId(1);
         let mut keys = MenuKeys::default();
         let held = PlatformEvent::Modifiers {
@@ -144,10 +128,7 @@ mod tests {
                 },
             );
         }
-        came.map(|(of, asks)| {
-            assert_eq!(of, window());
-            asks
-        })
+        came.inspect(|of| assert_eq!(*of, window())).is_some()
     }
 
     /// Faults posed: the other keys not looked at, the buttons of the mouse, the keys held before: red.
@@ -155,40 +136,41 @@ mod tests {
     fn the_keys_of_windows_alone_open_the_menu_once_up() {
         use KeyPlace::{AltLeft, AltRight, F10, KeyW, Space};
         let none = KeyModifiers::NONE;
-        let application = Some(KeysMenu::Application);
         for key in [AltLeft, AltRight, F10] {
-            assert_eq!(asked(none, &[(key, true), (key, false)]), application);
+            assert!(asked(none, &[(key, true), (key, false)]), "{key:?}");
         }
-        let first_up = [Space, AltLeft].map(|key| (key, false));
-        for up in [first_up, [first_up[1], first_up[0]]] {
-            let keys = [(AltLeft, true), (Space, true), up[0], up[1]];
-            assert_eq!(asked(none, &keys), Some(KeysMenu::Window), "{up:?}");
+        for with_alt in [KeyW, Space] {
+            let keys = [
+                (AltLeft, true),
+                (with_alt, true),
+                (with_alt, false),
+                (AltLeft, false),
+            ];
+            assert!(!asked(none, &keys), "{with_alt:?}");
         }
-        let with_another = [
-            (AltLeft, true),
-            (KeyW, true),
-            (KeyW, false),
-            (AltLeft, false),
-        ];
-        assert_eq!(asked(none, &with_another), None);
         let alt = [(AltLeft, true), (AltLeft, false)];
+        let lost = [&[(AltLeft, true), (Space, true)], &alt[..]].concat();
+        assert!(
+            asked(none, &lost),
+            "the releases taken by a menu of Windows"
+        );
         for held in [KeyModifiers::SHIFT, KeyModifiers::CONTROL] {
-            assert_eq!(asked(held, &alt), None, "{held:?}");
-            assert_eq!(asked(held, &[(F10, true), (F10, false)]), None, "{held:?}");
+            assert!(!asked(held, &alt), "{held:?}");
+            assert!(!asked(held, &[(F10, true), (F10, false)]), "{held:?}");
         }
-        assert_eq!(asked(none, &[(Space, true), (Space, false)]), None);
+        assert!(!asked(none, &[(Space, true), (Space, false)]));
         let native = NativeWindowId(1);
         let pull = PlatformEvent::MouseButton {
             window: native,
             button: 0,
             down: true,
         };
-        assert_eq!(asked_with(none, &alt, Some(pull)), None, "a pull");
+        assert!(!asked_with(none, &alt, Some(pull)), "a pull");
         let gone = PlatformEvent::Focus {
             window: native,
             focused: false,
             minimized: None,
         };
-        assert_eq!(asked_with(none, &alt, Some(gone)), None, "another program");
+        assert!(!asked_with(none, &alt, Some(gone)), "another program");
     }
 }

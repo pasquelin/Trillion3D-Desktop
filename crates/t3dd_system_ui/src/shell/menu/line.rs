@@ -12,7 +12,7 @@ use t3dd_base::Nanos;
 use t3dd_math::{PAIR_PARTS, Rect};
 use t3dd_platform::{HeaderWindow, HeaderWindows, PlatformEvent, WindowId};
 
-use super::keys::{KeysMenu, MenuKeys};
+use super::keys::MenuKeys;
 use crate::menu::{
     AppMenuAsk, AppMenuOpening, MenuFrom, MenuOrigin, MenuRow, MenuRows, MenuShared,
 };
@@ -80,8 +80,8 @@ pub(crate) struct MenusLine {
     /// or one whose window is not made yet is tried again.
     again: Option<Nanos>,
     keys: MenuKeys,
-    /// What the keys asked since the last turn.
-    keyed: Option<(WindowId, KeysMenu)>,
+    /// The window whose keys asked the menu since the last turn.
+    keyed: Option<WindowId>,
     /// The pointer as last said, in pixels of its window.
     pointer: Option<(WindowId, [f64; PAIR_PARTS])>,
     ended: bool,
@@ -119,7 +119,7 @@ impl MenusLine {
     /// Asks the menu of the application the keys asked, unless the game holds the pointer or a setting
     /// leaves it the keys.
     fn ask_keyed(&mut self, windows: &dyn HeaderWindows) {
-        let Some((window, asks)) = self.keyed.take() else {
+        let Some(window) = self.keyed.take() else {
             return;
         };
         let by_keys = self.shared.values.load().app_menu.by_keys;
@@ -127,7 +127,7 @@ impl MenusLine {
             self.menus.ask_app(AppMenuAsk {
                 window,
                 at_px: None,
-                of_window: asks == KeysMenu::Window,
+                of_window: false,
             });
         }
     }

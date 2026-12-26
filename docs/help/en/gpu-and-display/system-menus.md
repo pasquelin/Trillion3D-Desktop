@@ -66,13 +66,14 @@ size, minimise, maximise, close). A row of the window acts by itself, greyed whe
 |---------|--------|
 | a click on the icon | the menu opens under it; a second click there closes it |
 | `Alt` alone, or `F10` | the same menu, for a window of any header |
-| `Alt`+`Space`, or the second button on the header | the menu of the window, yours in it |
+| the second button on the header | the same menu, at the pointer |
+| `Alt`+`Space` | the menu of the window alone: Windows opens it by itself |
 
 - The keys open it once they are up. Another key, or the mouse, between the two opens nothing: a pull with
   `Alt` held stays yours. While the game holds the pointer in place, the keys are the game's.
 - It works alike whoever draws the buttons of the window (`system_ui.buttons.drawn_by`).
 - `system_ui.app_menu.layout: menu_button` opens your menus alone from the icon, from `Alt` and from `F10`.
-  `Alt`+`Space` and the second button then open the menu of the window alone.
+  The second button then opens the menu of the window alone.
 - Without a table, the icon opens the menu of the window alone, and the keys are left to your program.
 - A shortcut is shown, and not heard: act on its keys yourself. On macOS the bar hears it.
 - As it opens, `system_ui.os_box_opened` says 2, a menu: close the lists your interface drew.
@@ -160,7 +161,7 @@ none: `ui.context_menu(request)` says `Dismissed`.
 | Setting | Values | Default | Effect |
 |---------|--------|---------|--------|
 | `system_ui.app_menu.layout` | `window_menu`, `menu_button` | `window_menu` | Windows: what the icon opens, the menu of the window with those of the application at its top, or these alone. Read each time it opens |
-| `system_ui.app_menu.by_keys` | on, off | on | Windows: `Alt`, `F10` and `Alt`+`Space` open it |
+| `system_ui.app_menu.by_keys` | on, off | on | Windows: `Alt` and `F10` open it |
 | `system_ui.menu.rows_max` | 16 to 8192 | 1024 | the most rows of a menu |
 | `system_ui.menu.answers_kept` | 1 to 256 | 16 | the menus of the right click whose answer is kept |
 | `system_ui.menu.choices_max` | 8 to 1024 | 64 | the choices that wait for the interface; past it, the oldest goes, and `system_ui.status` counts it (`menu_choices_lost`). Taken at the next start of the module |
@@ -186,7 +187,7 @@ none: `ui.context_menu(request)` says `Dismissed`.
 - The bar of macOS does not close the lists and bubbles when a person opens one of its menus: the module
   does not hear it. The other menus close them.
 - Under Windows no letter is underlined: `Alt`+`F` does not open File. Press `Alt`, then the arrows. The
-  letter of a row held with `Alt` after `Alt`+`Space` is not heard either: let go of the keys first.
+  motions of the mouse made in the menu of `Alt`+`Space` reach the game once it closes.
 - A shortcut is one the system can show. A key it has no sign for shows none; the row is chosen all the
   same.
 

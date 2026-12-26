@@ -255,8 +255,8 @@ pub(crate) struct AppMenuAsk {
     /// Where its top left corner goes, in pixels from the top left corner of the window; none, under
     /// its icon.
     pub(crate) at_px: Option<[f64; t3dd_math::PAIR_PARTS]>,
-    /// Whether a person asked what Windows opens as the menu of the window, by a second click or by
-    /// Alt+Space: the rows of the window are always there.
+    /// Whether a person asked what Windows opens as the menu of the window, by a second click: the
+    /// rows of the window are always there.
     pub(crate) of_window: bool,
 }
 

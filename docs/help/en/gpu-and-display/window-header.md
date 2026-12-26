@@ -141,8 +141,8 @@ buttons of every window, as under [Linux](#under-linux): the same row, zones, ge
   title bar.
 - **The menu.** A press on a `window_menu` zone opens the menu of the window under it, with the menus of
   the application (File, Edit…) at its top: this icon stands for the bar Windows does not give. The second
-  button opens it at the pointer. `Alt`, `F10` and `Alt`+`Space` open it once the program gave its menus
-  ([The menus of the system](system-menus.md)).
+  button opens it at the pointer. `Alt` and `F10` open it once the program gave its menus
+  ([The menus of the system](system-menus.md)). `Alt`+`Space` opens the menu of the window alone.
 
 **Not served.** The double click time and the light or dark choice of Windows are not read: the
 settings below and the interface say them. A finger or a pen on the header is not served.

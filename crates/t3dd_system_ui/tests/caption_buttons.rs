@@ -530,10 +530,11 @@ mod real_window {
                     std::thread::sleep(PAUSE);
                 }
             };
+            // Windows opens this one by itself: the menu of the window alone.
             with_alt(Key::Space);
-            self.menu_whole("by Alt+Space")?;
-            hosted.call("system_ui.app_menu.close", "{}");
-            self.menu_closed("closed")?;
+            waits("by Alt+Space", menu_rows, |rows| rows.len() == OF_WINDOW)?;
+            self.taps(&[Key::Escape])?;
+            self.menu_closed("closed by the keyboard")?;
             with_alt(Key::W);
             std::thread::sleep(REST);
             if menu_open() {

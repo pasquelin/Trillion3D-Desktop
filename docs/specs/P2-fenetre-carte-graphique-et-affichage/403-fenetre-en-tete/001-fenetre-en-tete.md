@@ -298,11 +298,12 @@ L'essai a montré trois défauts, corrigés ici :
 
 Les essais nommés en 14.3 `window_header_drags_and_keeps_system_buttons`, `snap_menu_hit_is_the_maximize_button` et `double_click_follows_the_system_preference` sont des étapes de `caption_buttons`. Du troisième, seul l'agrandissement est essayé.
 
+Alt+Espace (14.3) ouvre le menu de la fenêtre. Un essai en vraie fenêtre le prouve (spec 404, précision 46).
+
 ### Ce qui n'est pas tenu sous Windows
 
 - **Les signes et les tailles que Windows publie** pour nos boutons (14.3, voie B). Les nôtres sont aujourd'hui ceux de Linux, en plein écran aussi. La promesse reste due.
 - **Les bords inactifs pendant qu'une surgissante est ouverte** (14.3). Le module n'ouvre aucune surgissante sous Windows.
-- **Alt+Espace** (14.3) : la spec 404 l'a pris. Il ouvre le menu quand le programme a donné ses menus (précisions 46 et 49), et un essai en vraie fenêtre le prouve. Sans ces menus, il n'ouvre rien : `winit` garde la touche.
 - **Une image transparente.** Aucun afficheur du moteur ne la donne : `t3dd_gpu_d3d12` est vide. Aujourd'hui, l'interface dessine donc les boutons de toute fenêtre qui montre une image.
 - **Le menu d'ancrage vu par une personne.** L'essai prouve la réponse donnée à Windows, pas le menu.
 - **Le temps du double-clic et le choix clair ou sombre de Windows.** Le module ne les lit pas.
