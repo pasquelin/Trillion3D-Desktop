@@ -355,8 +355,8 @@ mod desktop {
     }
 
     /// The loop of the windows ended, a box still asked of the desktop: its thread names the window all
-    /// the same, by the connection its hold keeps, then lets both go.
-    /// Fault seen failing, under Wayland: a hold that keeps the window alone.
+    /// the same, by the connection the window of winit keeps, then lets both go.
+    /// Fault seen failing, under Wayland: the hold let go before the window is named.
     fn named_after_the_loop(hold: WindowKeepAlive) -> Result<(), String> {
         let names = std::thread::spawn(move || {
             let window = hold.window_handle().map(|handle| handle.as_raw());

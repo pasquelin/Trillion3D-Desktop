@@ -7,8 +7,8 @@
 //! window. The native window is destroyed when the last holder lets go, and the order of the
 //! loop makes that last holder the main thread: a surface gives its hold back before the window
 //! closes (`SurfaceLine::release`). The thread of a box lets go as its window closes, maybe the last: the
-//! systems it serves let any thread destroy a window. A hold keeps the connection to the screen too, which
-//! its handles read: it may be let go after the loop ended.
+//! systems it serves let any thread destroy a window. The window of winit keeps
+//! the connection to the screen its handles read: a hold may outlive the loop.
 
 use std::sync::Arc;
 
