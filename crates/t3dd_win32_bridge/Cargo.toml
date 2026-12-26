@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_win32_bridge"
-description = "Boundary crate to the windows of Windows: the three buttons of the system in a header of ours, and its menu of places over a button of ours; a menu, the menu of the window with those of the application or an alert of the system opened over a window, and closed from another thread."
+description = "Boundary crate to the windows of Windows: the three buttons of the system in a header of ours, and its menu of places over a button of ours; a menu or an alert of the system opened over a window, and closed from another thread."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
