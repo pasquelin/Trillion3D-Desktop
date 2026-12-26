@@ -10,8 +10,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetWindowRect, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetCursorPos,
-    SetForegroundWindow, WM_NCHITTEST,
+    FindWindowW, GetMenuItemCount, GetMenuState, GetMenuStringW, GetWindowRect, HMENU,
+    MF_BYPOSITION, MF_GRAYED, MN_GETHMENU, PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    SetCursorPos, SetForegroundWindow, WM_KEYDOWN, WM_KEYUP, WM_NCHITTEST, WM_SYSKEYDOWN,
+    WM_SYSKEYUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -27,6 +29,40 @@ pub enum MouseButton {
     Main,
     /// The second one.
     Second,
+}
+
+/// A key, as a keyboard of Windows says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    /// The left Alt.
+    Alt,
+    /// The space bar.
+    Space,
+    /// `F10`.
+    F10,
+    /// A letter: `W`.
+    W,
+    /// The arrow up.
+    Up,
+    /// The arrow down.
+    Down,
+    /// The key that validates.
+    Enter,
+}
+
+impl Key {
+    /// Fixed (format): its number for Windows, and its place on the keyboard.
+    const fn codes(self) -> (usize, isize) {
+        match self {
+            Self::Alt => (0x12, 0x38),
+            Self::Space => (0x20, 0x39),
+            Self::F10 => (0x79, 0x44),
+            Self::W => (0x57, 0x11),
+            Self::Up => (0x26, 0x148),
+            Self::Down => (0x28, 0x150),
+            Self::Enter => (0x0D, 0x1C),
+        }
+    }
 }
 
 /// The hand over one window, from any thread.
@@ -100,6 +136,33 @@ impl Hand {
         unsafe { SendInput(&[input], size) == 1 }
     }
 
+    /// Hands the window the message of `key` pressed or let go, Alt held or not, whichever window has the
+    /// keyboard: whether the system took it.
+    pub fn key(self, key: Key, down: bool, with_alt: bool) -> bool {
+        /// Fixed (format): the bits of the message of a key: where its place starts, Alt held, the key
+        /// down before, let go.
+        const PLACE: u32 = 16;
+        const WITH_ALT: isize = 1 << 29;
+        const LET_GO: isize = (1 << 30) | (1 << 31);
+        let (number, place) = key.codes();
+        let system = with_alt || matches!(key, Key::Alt | Key::F10);
+        let message = match (system, down) {
+            (true, true) => WM_SYSKEYDOWN,
+            (true, false) => WM_SYSKEYUP,
+            (false, true) => WM_KEYDOWN,
+            (false, false) => WM_KEYUP,
+        };
+        let mut word = 1 | (place << PLACE);
+        if with_alt {
+            word |= WITH_ALT;
+        }
+        if !down {
+            word |= LET_GO;
+        }
+        // SAFETY: the message holds numbers, no address; the system checks the number of the window.
+        unsafe { PostMessageW(Some(self.window()), message, WPARAM(number), LPARAM(word)) }.is_ok()
+    }
+
     /// What the window answers Windows of the point `at_px` of its content: the code of a part of a
     /// window (`HTMAXBUTTON` is 9). None when it does not answer.
     pub fn part_said(self, at_px: [f64; PAIR_PARTS]) -> Option<usize> {
@@ -161,8 +224,51 @@ impl Hand {
     }
 }
 
+/// The window of the menu of the system open now.
+fn menu_window() -> Option<HWND> {
+    // SAFETY: the name of the class of the menus is a constant that ends with a zero.
+    unsafe { FindWindowW(w!("#32768"), PCWSTR::null()) }.ok()
+}
+
 /// Whether a menu of the system is open.
 pub fn menu_open() -> bool {
-    // SAFETY: the name of the class of the menus is a constant that ends with a zero.
-    unsafe { FindWindowW(w!("#32768"), PCWSTR::null()) }.is_ok()
+    menu_window().is_some()
+}
+
+/// The rows of the menu open now, from the top: the words of each, empty for a line, and whether it is
+/// greyed. None when no menu is open, or when it does not answer.
+pub fn menu_rows() -> Vec<(String, bool)> {
+    let mut menu = 0_usize;
+    let asked = menu_window().is_some_and(|window| {
+        // SAFETY: the message holds no address; `menu` lives through the call.
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                window,
+                MN_GETHMENU,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                ANSWER_MS,
+                Some(&raw mut menu),
+            )
+        };
+        sent.0 != 0 && menu != 0
+    });
+    if !asked {
+        return Vec::new();
+    }
+    let menu = HMENU(core::ptr::with_exposed_provenance_mut(menu));
+    // SAFETY: the system checks the number of the menu, closed meanwhile or not.
+    let count = unsafe { GetMenuItemCount(Some(menu)) };
+    let row = |at: u32| {
+        let mut words = [0_u16; 128];
+        // SAFETY: as above; the words are written in the room given.
+        let long = unsafe { GetMenuStringW(menu, at, Some(&mut words), MF_BYPOSITION) };
+        // SAFETY: as above.
+        let state = unsafe { GetMenuState(menu, at, MF_BYPOSITION) };
+        let long = usize::try_from(long).unwrap_or(0);
+        let words = String::from_utf16_lossy(&words[..long]);
+        (words, state & MF_GRAYED.0 != 0)
+    };
+    (0..u32::try_from(count).unwrap_or(0)).map(row).collect()
 }

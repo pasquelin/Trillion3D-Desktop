@@ -430,6 +430,27 @@ impl Shared {
         }
     }
 
+    /// Where the menu of the application of `window` opens, in pixels: under its icon, else under the
+    /// header, else at the top; and its icon.
+    #[cfg(any(target_os = "macos", windows, test))]
+    pub(crate) fn app_menu_place(
+        &self,
+        window: WindowId,
+        scale: f64,
+    ) -> ([f64; PAIR_PARTS], Option<Rect>) {
+        let zones = self.parts(window).map(|parts| parts.zones());
+        let icon = zones.into_iter().flatten().find_map(|zone| {
+            let opens = zone.part == WindowPart::WindowMenu;
+            opens.then_some(zone.rect_px)
+        });
+        let at_px = match (icon, self.row(window)) {
+            (Some(icon), _) => [icon.left, icon.top + icon.height],
+            (None, Some(row)) => [0.0, (row.top_pt + row.height_pt) * scale],
+            (None, None) => [0.0; PAIR_PARTS],
+        };
+        (at_px, icon)
+    }
+
     /// The part of the header of `window` at `at_px`.
     pub(crate) fn part_at(&self, window: WindowId, at_px: [f64; PAIR_PARTS]) -> WindowPart {
         self.parts(window)
@@ -487,8 +508,19 @@ impl SystemUi {
         self.available || cfg!(windows)
     }
 
-    /// Whether the menu of the right click is the system's: under Windows it is, though the headers are
-    /// not served yet.
+    /// Whether the menus of the application are the system's: in its bar under macOS, behind an icon
+    /// under Windows ([`SystemUi::app_menu_behind_icon`]).
+    pub fn app_menu_available(&self) -> bool {
+        self.available || self.app_menu_behind_icon()
+    }
+
+    /// Whether the menus of the application open from an icon the interface draws at the left of its
+    /// header, over a part `WindowPart::WindowMenu`: the system has no bar of its own for them.
+    pub fn app_menu_behind_icon(&self) -> bool {
+        cfg!(windows)
+    }
+
+    /// Whether the menu of the right click is the system's.
     pub fn context_menu_available(&self) -> bool {
         self.available || cfg!(windows)
     }
@@ -624,11 +656,6 @@ impl SystemUi {
             t3dd_base::message!("the module system_ui was switched off since this was given";
                 hint = "switch it on, then ask for its service again"),
         ))
-    }
-
-    /// Whether `what` is served here and now.
-    pub(crate) fn serving(&self, what: &'static str) -> Result<(), EngineError> {
-        self.serving_where(self.available, what)
     }
 
     /// Whether `what`, which this system serves when `here`, is served now.

@@ -1178,6 +1178,8 @@ setting shader_build.tools.slangc
 setting shader_build.tools.spirv_cross
 setting shader_build.tools.spirv_val
 setting system_ui.app_id
+setting system_ui.app_menu.by_keys
+setting system_ui.app_menu.layout
 setting system_ui.app_name
 setting system_ui.buttons.drawn_by
 setting system_ui.buttons.drawn_gap_pt

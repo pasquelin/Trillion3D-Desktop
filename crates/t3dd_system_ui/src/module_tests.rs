@@ -275,12 +275,10 @@ const BAR_ROWS: &str = "{\"rows\":[{\"id\":1,\"kind\":\"menu\",\"words\":\"File\
 fn menus_answer_on_every_system() {
     let mut hosted = Hosted::new();
     let window = hosted.window(WindowHeader::System);
-    let bar_served = cfg!(target_os = "macos");
     let served = cfg!(any(target_os = "macos", windows));
-    let path_of = |served: bool| if served { "system" } else { "absent" };
-    let path = path_of(served);
+    let path = if served { "system" } else { "absent" };
     let status = hosted.call("system_ui.status", "{}");
-    for (menu, path) in [("app_menu", path_of(bar_served)), ("context_menu", path)] {
+    for menu in ["app_menu", "context_menu"] {
         assert!(
             status.contains(&format!("\"{menu}\":\"{path}\"")),
             "{status}"
@@ -299,9 +297,18 @@ fn menus_answer_on_every_system() {
     let bar = hosted.call("system_ui.app_menu.set", BAR_ROWS);
     assert_eq!(
         bar.contains(crate::codes::UNAVAILABLE.as_str()),
-        !bar_served,
+        !served,
         "{bar}"
     );
+    // From an icon, only where the system has no bar of its own; the plan says the same.
+    let opened = hosted.call("system_ui.app_menu.open", &args(window, ""));
+    assert_eq!(
+        opened.contains(crate::codes::UNAVAILABLE.as_str()),
+        !cfg!(windows),
+        "{opened}"
+    );
+    let closed = hosted.call("system_ui.app_menu.close", "{}");
+    assert!(closed.contains("\"status\":\"done\""), "{closed}");
     // Closed by now, or never asked: nothing waits.
     hosted.call("system_ui.context_menu.destroy", "{\"request\":\"1\"}");
     let list = hosted.call("system_ui.context_menu.list", "{}");
@@ -364,7 +371,7 @@ fn the_menu_that_waits_is_listed_with_its_rows() {
     assert!(list.contains("\"menus\":[]"), "answered: {list}");
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[test]
 fn a_bar_is_asked_read_back_driven_and_undone_by_commands() {
     let mut hosted = Hosted::new();

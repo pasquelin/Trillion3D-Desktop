@@ -86,15 +86,19 @@ mod set {
         /// The code of the last one: `window.menu_unavailable` where the system has no such menu.
         #[reflect(trusted)]
         pub header_press_refusal: Option<String>,
-        /// The way the bar of menus takes: `system`, or `absent` where it is not served.
+        /// The way the menus of the application take: `system`, or `absent` where they are not served.
         #[reflect(trusted)]
         pub app_menu: String,
-        /// Whether the bar of the system shows our rows.
+        /// Whether the system shows our rows: in its bar, or behind the icon.
         pub app_menu_shown: bool,
+        /// Whether they open from an icon the interface draws at the left of its header (Windows);
+        /// else from the bar of the system.
+        pub app_menu_behind_icon: bool,
         /// The way a menu of the right click takes: `system`, or `absent` where it is not served.
         #[reflect(trusted)]
         pub context_menu: String,
-        /// How long menus of the right click held the main thread, in milliseconds.
+        /// How long the menus opened over a window held the main thread, in milliseconds: those of the
+        /// right click, and that of the application behind its icon.
         pub context_menu_held_ms: u64,
         /// The rows chosen that nobody read in time, gone past `system_ui.menu.choices_max`.
         pub menu_choices_lost: u64,
@@ -194,7 +198,6 @@ mod set {
             let count = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
             let available = state.ui.available();
             let served = state.ui.header_available();
-            let path = path_name(available);
             let popups = state.ui.popups.state();
             let no_file_dialog = state.ui.file_dialogs_refusal();
             Status {
@@ -207,8 +210,9 @@ mod set {
                     .shared
                     .press_refused()
                     .map(|code| code.as_str().to_owned()),
-                app_menu: path.to_owned(),
+                app_menu: path_name(state.ui.app_menu_available()).to_owned(),
                 app_menu_shown: state.ui.app_menu_shown(),
+                app_menu_behind_icon: state.ui.app_menu_behind_icon(),
                 context_menu: path_name(state.ui.context_menu_available()).to_owned(),
                 context_menu_held_ms: state.ui.menus.held_ms(),
                 menu_choices_lost: state.ui.menus.choices_lost(),

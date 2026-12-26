@@ -221,6 +221,8 @@ pub(crate) enum MenuTold {
     Chosen(MenuChoice),
     /// The menu of this request closed without a choice.
     Dismissed(u64),
+    /// The menu of the application is about to open over a window.
+    AppAsked,
 }
 
 /// What tells the other threads.
@@ -246,6 +248,28 @@ pub(crate) struct ContextAsked {
     pub(crate) after_surfaces: bool,
 }
 
+/// The menu of the application to open over a window.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct AppMenuAsk {
+    pub(crate) window: WindowId,
+    /// Where its top left corner goes, in pixels from the top left corner of the window; none, under
+    /// its icon.
+    pub(crate) at_px: Option<[f64; t3dd_math::PAIR_PARTS]>,
+    /// Whether a person asked what Windows opens as the menu of the window, by a second click or by
+    /// Alt+Space: the rows of the window are always there.
+    pub(crate) of_window: bool,
+}
+
+/// The menu of the application asked, or open.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct AppMenuOpening {
+    /// Its number, among those of the menus of the right click.
+    pub(crate) request: u64,
+    pub(crate) ask: AppMenuAsk,
+    /// Whether the main thread opened it.
+    pub(crate) open: bool,
+}
+
 /// A request kept: its window, its state, and the rows it showed.
 struct Kept {
     request: u64,
@@ -259,6 +283,8 @@ struct Kept {
 struct Requests {
     last: u64,
     kept: VecDeque<Kept>,
+    /// The menu of the application, until it closes.
+    app: Option<AppMenuOpening>,
     /// Whether a call sleeps in [`MenuShared::waited`]: a test closes its menu only then.
     #[cfg(test)]
     awaited: bool,
@@ -288,13 +314,15 @@ pub(crate) struct MenuShared {
     /// The rows the bar of the system shows.
     shown: ArcSwapOption<Vec<MenuRow>>,
     asked: ArcSwapOption<ContextAsked>,
+    /// Whether the menu of the application is asked, and not opened yet.
+    app_asked: AtomicBool,
     requests: Mutex<Requests>,
     /// Told at each change of a request.
     changed: Condvar,
     choices: BoundedQueue<MenuChoice>,
     /// The choices gone before anybody read them.
     choices_lost: AtomicU64,
-    /// How long menus of the right click held the main thread, in nanoseconds.
+    /// How long the menus opened over a window held the main thread, in nanoseconds.
     held_ns: AtomicU64,
     ended: AtomicBool,
     tell: MenuTell,
@@ -313,6 +341,7 @@ impl MenuShared {
             bar: ArcSwapOption::empty(),
             shown: ArcSwapOption::empty(),
             asked: ArcSwapOption::empty(),
+            app_asked: AtomicBool::new(false),
             requests: Mutex::default(),
             changed: Condvar::new(),
             choices: BoundedQueue::new(sized(choices_max)),
@@ -350,7 +379,7 @@ impl MenuShared {
         self.choices_lost.load(Ordering::Relaxed)
     }
 
-    /// How long menus of the right click held the main thread, in milliseconds.
+    /// How long the menus opened over a window held the main thread, in milliseconds.
     pub(crate) fn held_ms(&self) -> u64 {
         let held = Duration::from_nanos(self.held_ns.load(Ordering::Relaxed));
         u64::try_from(held.as_millis()).unwrap_or(u64::MAX)
@@ -365,6 +394,7 @@ impl MenuShared {
         answers_kept: u32,
         after_surfaces: bool,
     ) -> u64 {
+        self.close_app();
         let mut requests = self.requests.locked();
         let before = requests.waiting().map(|kept| kept.request);
         let was = before.and_then(|before| requests.ends(before, ContextMenuState::Dismissed));
@@ -416,8 +446,41 @@ impl MenuShared {
         self.dismissal_said(request, was);
     }
 
-    /// The menu that waits for its answer, if any, ends without a choice.
+    /// Asks the menu of the application by `ask`, the menu asked or open before closed.
+    pub(crate) fn ask_app(&self, ask: AppMenuAsk) {
+        self.dismiss_waiting();
+        let mut requests = self.requests.locked();
+        requests.last += 1;
+        requests.app = Some(AppMenuOpening {
+            request: requests.last,
+            ask,
+            open: false,
+        });
+        self.app_asked.store(true, Ordering::Release);
+        drop(requests);
+        (self.tell)(MenuTold::AppAsked);
+    }
+
+    /// The menu of the application asked or open now.
+    pub(crate) fn app(&self) -> Option<AppMenuOpening> {
+        self.requests.locked().app
+    }
+
+    /// The menu of the application, asked or open, closes without a choice.
+    pub(crate) fn close_app(&self) {
+        let mut requests = self.requests.locked();
+        let app = requests.app.take();
+        self.app_asked.store(false, Ordering::Release);
+        drop(requests);
+        if let Some(app) = app.filter(|app| app.open) {
+            (self.close)(app.request);
+        }
+    }
+
+    /// The menu that waits for its answer, if any, ends without a choice, and so does that of the
+    /// application.
     pub(crate) fn dismiss_waiting(&self) {
+        self.close_app();
         let waiting = self.requests.locked().waiting().map(|kept| kept.request);
         if let Some(request) = waiting {
             self.dismiss(request);
@@ -446,6 +509,9 @@ impl MenuShared {
                     }
                 }
             }
+        }
+        if from == MenuFrom::Bar && origin == MenuOrigin::Command {
+            self.close_app();
         }
         let choice = MenuChoice { from, row, origin };
         // Nobody reads them when the menus are driven by commands alone: the oldest goes.
@@ -534,6 +600,33 @@ impl MenuShared {
         }
         self.asked.store(None);
         None
+    }
+
+    /// The menu of the application to open, once, open from now on; none when nothing is asked. One
+    /// that `waits` stays asked.
+    pub(crate) fn take_app(
+        &self,
+        waits: impl FnOnce(&AppMenuAsk) -> bool,
+    ) -> Option<AppMenuOpening> {
+        if !self.app_asked.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut requests = self.requests.locked();
+        let app = requests.app.as_mut().filter(|app| !app.open)?;
+        if waits(&app.ask) {
+            return None;
+        }
+        app.open = true;
+        self.app_asked.store(false, Ordering::Release);
+        Some(*app)
+    }
+
+    /// The menu of the application `request` closed.
+    pub(crate) fn app_closed(&self, request: u64) {
+        let mut requests = self.requests.locked();
+        if requests.app.is_some_and(|app| app.request == request) {
+            requests.app = None;
+        }
     }
 
     /// Whether the menu `request` still waits for its answer.
@@ -670,7 +763,8 @@ fn may_choose(rows: &[MenuRow], row: u32) -> bool {
 
 impl SystemUi {
     /// Shows `rows` in the bar of menus of the application, at the next turn of the main thread; or,
-    /// with none, gives back the bar that was there before. The rows before.
+    /// with none, gives back the bar that was there before. The rows before. Where the system has no
+    /// bar of its own, they open from an icon ([`SystemUi::app_menu_behind_icon`]).
     ///
     /// The menus are the rows at the top, the first one under the name of the application. A new
     /// table of the same shape (the same numbers, in the same order, of the same kinds, under the same
@@ -690,9 +784,52 @@ impl SystemUi {
         Ok(before)
     }
 
+    /// Opens the menu of the application over `window`, under its icon, at the next turn of the main
+    /// thread, as a person does by a click there; the menu asked or open before is closed. For a system
+    /// whose menus open from an icon ([`SystemUi::app_menu_behind_icon`]).
+    ///
+    /// The main thread is held while the menu is open; the images and the simulation go on.
+    ///
+    /// # Errors
+    ///
+    /// `system_ui.unavailable`; `system_ui.menu.unknown` when no rows are asked
+    /// ([`SystemUi::set_app_menu`]); the refusals of `WindowClient::window`.
+    pub fn open_app_menu(&self, window: WindowId) -> Result<(), EngineError> {
+        self.checked_app_menu_opening(window)?;
+        self.menus.ask_app(AppMenuAsk {
+            window,
+            at_px: None,
+            of_window: false,
+        });
+        self.windows.wake_loop();
+        Ok(())
+    }
+
+    /// The checks of [`SystemUi::open_app_menu`], nothing asked.
+    pub(crate) fn checked_app_menu_opening(&self, window: WindowId) -> Result<(), EngineError> {
+        self.serving_where(
+            self.app_menu_behind_icon(),
+            "a menu of the application that opens from a window",
+        )?;
+        if self.menus.bar().is_none() {
+            return Err(unknown_request());
+        }
+        self.known(window)
+    }
+
+    /// Closes the menu of the application open over a window, without a choice; nothing when none is.
+    pub fn close_app_menu(&self) {
+        self.menus.close_app();
+    }
+
+    /// The window the menu of the application is asked or open over; none when it is closed.
+    pub fn app_menu_window(&self) -> Option<WindowId> {
+        self.menus.app().map(|app| app.ask.window)
+    }
+
     /// The checks of [`SystemUi::set_app_menu`], nothing asked.
     pub(crate) fn checked_app_menu(&self, rows: Option<&[MenuRow]>) -> Result<(), EngineError> {
-        self.serving("the bar of menus")?;
+        self.serving_where(self.app_menu_available(), "the bar of menus")?;
         rows.map_or(Ok(()), |rows| checked(rows, self.menu_values().0, true))
     }
 
@@ -811,7 +948,7 @@ impl SystemUi {
         if request.is_some() {
             self.serving_where(self.context_menu_available(), "the menu of the right click")?;
         } else {
-            self.serving("the bar of menus")?;
+            self.serving_where(self.app_menu_available(), "the bar of menus")?;
         }
         let rows = match request {
             None => self.menus.bar(),

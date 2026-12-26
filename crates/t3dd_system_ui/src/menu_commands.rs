@@ -120,8 +120,12 @@ mod set {
     #[reflect(name = "system_ui.app_menu_result", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct AppMenu {
-        /// Whether the bar of the system shows them now.
+        /// Whether the system shows them now: in its bar, or behind the icon of a window.
         pub shown: bool,
+        /// The window they are open over, as `window.list` writes it; absent when they are not open. The
+        /// bar of macOS does not say it.
+        #[reflect(trusted)]
+        pub open_in: Option<String>,
         /// The rows asked; none, and the bar is the system's.
         pub rows: Vec<Row>,
     }
@@ -134,6 +138,7 @@ mod set {
     ) -> Result<AppMenu, CommandError> {
         ctx.with_module_state::<SystemUiState, _>(|state| AppMenu {
             shown: state.ui.app_menu_shown(),
+            open_in: state.ui.app_menu_window().map(|window| window.to_string()),
             rows: state
                 .ui
                 .app_menu()
@@ -171,6 +176,8 @@ mod set {
     }
 
     /// Show rows in the bar of menus of the application, or give back the bar of before.
+    ///
+    /// Under Windows they open from the icon at the left of a header, or by `system_ui.app_menu.open`.
     ///
     /// The whole table each time: the same rows in the same order, with the same shortcuts, write only
     /// what changed; another shortcut makes the bar again. Applied by the main thread at its next turn;
@@ -212,6 +219,83 @@ mod set {
             "the bar of menus of before would come back"
         };
         Ok(planned(summary))
+    }
+
+    /// The arguments of `system_ui.app_menu.open`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "system_ui.app_menu_open_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct AppMenuOpenArgs {
+        /// The window, as `window.list` writes it.
+        #[reflect(length(1..=WINDOW_MAX_BYTES))]
+        pub window: String,
+    }
+
+    /// Open the menu of the application over a window, as a click on its icon does (Windows).
+    ///
+    /// The menu before, if any, closes. Applied by the main thread at its next turn:
+    /// `system_ui.app_menu.get` says the window it is open over and its rows, `system_ui.menu.simulate`
+    /// chooses one, `system_ui.app_menu.close` closes it. Refused under macOS, whose bar is always shown.
+    #[command(
+        name = "system_ui.app_menu.open",
+        effect = control,
+        scope = global,
+        errors(UNAVAILABLE, MENU_UNKNOWN),
+        example(args = "{\"window\":\"0v1\"}"),
+    )]
+    fn system_ui_app_menu_open(
+        args: &AppMenuOpenArgs,
+        _result: &mut NoResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let window = window_of(&args.window)?;
+        ctx.with_module_state::<SystemUiState, _>(|state| state.ui.open_app_menu(window))?
+            .map_err(CommandError)?;
+        Ok(Applied::Done)
+    }
+
+    /// What `system_ui.app_menu.open` would open: the rows and the window checked.
+    #[plan]
+    fn system_ui_app_menu_open_plan(
+        args: &AppMenuOpenArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let window = window_of(&args.window)?;
+        ctx.with_module_state::<SystemUiState, _>(|state| {
+            state.ui.checked_app_menu_opening(window)
+        })?
+        .map_err(CommandError)?;
+        Ok(planned(
+            "the menu of the application would open over the window",
+        ))
+    }
+
+    /// Close the menu of the application open over a window, without a choice; nothing when none is.
+    #[command(
+        name = "system_ui.app_menu.close",
+        effect = control,
+        scope = global,
+        idempotent,
+        example(args = "{}"),
+    )]
+    fn system_ui_app_menu_close(
+        _args: &NoArgs,
+        _result: &mut NoResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        ctx.with_module_state::<SystemUiState, _>(|state| state.ui.close_app_menu())?;
+        Ok(Applied::Done)
+    }
+
+    /// What `system_ui.app_menu.close` would close.
+    #[plan]
+    fn system_ui_app_menu_close_plan(
+        _args: &NoArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        Ok(planned(
+            "the menu of the application would close without a choice",
+        ))
     }
 
     /// The arguments of `system_ui.context_menu.create`.

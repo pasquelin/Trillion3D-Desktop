@@ -363,6 +363,45 @@ pub struct MenuSettings {
     pub wait_max_ms: u32,
 }
 
+/// What the icon of the application opens at the left of a header, under Windows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "system_ui.app_menu_layout", version = 1, default)]
+pub enum AppMenuLayout {
+    /// The menu of the window, the menus of the application at its top.
+    #[default]
+    WindowMenu,
+    /// The menus of the application alone.
+    MenuButton,
+}
+
+/// The menu of the application in its window (`system_ui.app_menu.*`).
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(
+    name = "system_ui.app_menu_settings",
+    version = 1,
+    default,
+    editor(title = "Menu of the application", category = "general")
+)]
+#[settings(domain = "system_ui.app_menu", group = none)]
+pub struct AppMenuSettings {
+    /// What the icon at the left of a header opens, under Windows: the menu of the window with the
+    /// menus of the application at its top, or these alone. A second click on the header and Alt+Space
+    /// open the menu of the window in both cases. No effect elsewhere: macOS has its bar.
+    #[reflect(editor(title = "Menu behind the icon of a window", category = "general"))]
+    #[setting(default = AppMenuLayout::WindowMenu, machine = none,
+              origin = "reasoning: one icon at the left for both, as the maintainer chose (404-fenetre-menu-natif, precision 36)",
+              scope = user, sources = "user, session", writer = player)]
+    pub layout: AppMenuLayout,
+
+    /// Whether the keyboard opens that menu, under Windows, in a window that has one: Alt alone, F10 and
+    /// Alt+Space, as they come up. Never while the pointer is held in the window.
+    #[reflect(editor(title = "Menu of a window by the keyboard", category = "general"))]
+    #[setting(default = true, machine = none,
+              origin = "reasoning: the keys every program of Windows opens its menus by",
+              scope = user, sources = "user, session", writer = player)]
+    pub by_keys: bool,
+}
+
 /// What shows the boxes of files under Linux.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
 #[reflect(name = "system_ui.linux_file_box", version = 1, default)]
@@ -647,6 +686,7 @@ pub(crate) struct Values {
     pub(crate) header: HeaderSettings,
     pub(crate) full_screen: FullScreenSettings,
     pub(crate) menu: MenuSettings,
+    pub(crate) app_menu: AppMenuSettings,
     pub(crate) os_dialog: OsDialogSettings,
     pub(crate) notification: NotificationSettings,
     pub(crate) popup: PopupSettings,

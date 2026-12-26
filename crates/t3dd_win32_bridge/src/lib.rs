@@ -14,6 +14,8 @@ mod system_alert;
 mod system_menu;
 #[cfg(all(windows, any(test, all(feature = "test-support", debug_assertions))))]
 pub mod test_support;
+#[cfg(windows)]
+mod window_menu;
 
 #[cfg(windows)]
 pub use box_owner::BoxOwner;
@@ -23,3 +25,5 @@ pub use caption::{Caption, CaptionForm, CaptionRefused};
 pub use system_alert::{AlertButtons, AlertPicture, AlertThread, show_alert};
 #[cfg(windows)]
 pub use system_menu::pop_up_menu;
+#[cfg(windows)]
+pub use window_menu::{WindowMenuState, drop_press_in, pop_up_window_menu};

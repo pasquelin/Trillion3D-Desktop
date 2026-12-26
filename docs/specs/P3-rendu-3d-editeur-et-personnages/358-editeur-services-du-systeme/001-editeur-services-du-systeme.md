@@ -16,7 +16,7 @@
 ## Reçu de la spec 404 (menu natif)
 
 1. **Un seul menu.** L'éditeur emploie les menus de `system_ui`. `crates/t3dd_editor/src/sysmenu.rs` est retiré (DEC-265).
-2. **La barre de menus.** L'éditeur la donne par `system_ui.app_menu.set`.
+2. **La barre de menus.** L'éditeur la donne par `system_ui.app_menu.set`. Sous Windows, il dessine l'icône des trois traits à gauche de l'en-tête, en zone `window_menu` (spec 404, précision 43).
 3. **Le choix d'une personne.** L'éditeur lit les clics par le service. Aujourd'hui, un menu ouvert par commande dans l'éditeur se dit fermé sans choix, même quand la personne a choisi une ligne.
 4. **Des images pendant un menu.** Un menu ouvert tient le fil principal, et l'éditeur dessine sur ce fil. Ses images attendent donc la fermeture du menu.
    - Dessine l'éditeur hors du fil principal.

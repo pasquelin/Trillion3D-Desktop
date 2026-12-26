@@ -20,6 +20,23 @@ pub(crate) struct SystemLine {
     pub(crate) parts: Vec<Box<dyn SystemPart>>,
 }
 
+impl SystemLine {
+    /// What the loop does of `press`: nothing more once a part opens the menu it asks.
+    fn left_to_loop(
+        &mut self,
+        id: WindowId,
+        press: HeaderPress,
+        second_click: bool,
+    ) -> HeaderPress {
+        let opens = press == HeaderPress::WindowMenu
+            && self
+                .parts
+                .iter_mut()
+                .any(|part| part.window_menu(id, second_click));
+        if opens { HeaderPress::Taken } else { press }
+    }
+}
+
 impl HeaderLine for SystemLine {
     fn opened(&mut self, id: WindowId) {
         for part in &mut self.parts {
@@ -78,7 +95,7 @@ impl HeaderLine for SystemLine {
                 part.pressed(id);
             }
         }
-        press
+        self.left_to_loop(id, press, false)
     }
 
     fn released(&mut self, id: WindowId, window: &dyn HeaderWindow) -> HeaderPress {
@@ -86,7 +103,8 @@ impl HeaderLine for SystemLine {
     }
 
     fn second_pressed(&mut self, id: WindowId, window: &dyn HeaderWindow) -> HeaderPress {
-        self.header.second_pressed(id, window)
+        let press = self.header.second_pressed(id, window);
+        self.left_to_loop(id, press, true)
     }
 
     fn cursor(&self, id: WindowId) -> Option<CursorIcon> {

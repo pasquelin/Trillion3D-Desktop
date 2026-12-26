@@ -40,7 +40,8 @@ let buttons = ui.buttons(window);                      // keep buttons.rect_px()
   right side in a language written from right to left. Without a row, the buttons stay where the
   system puts them.
 - **The parts.** Each zone is `drag`, `content` or `window_menu`, in pixels. A press on a
-  `window_menu` zone opens the menu of the window under Linux; under macOS that press is yours. Where
+  `window_menu` zone opens the menu of the window under Linux and Windows; under macOS that press is
+  yours. Where
   two zones cover each other, the last one wins; outside every zone is content. Publish a small
   `content` zone over each of your buttons that lies in a `drag` zone.
 - **Deferred.** `publish` never waits. When it answers `Deferred`, publish again at the next image.
@@ -137,7 +138,11 @@ buttons of every window, as under [Linux](#under-linux): the same row, zones, ge
 - **The size.** Windows chooses the size of its buttons. The row says only how high the header is.
   In a window of a fixed size, its maximise button is inactive.
 - **Around the header.** The window keeps the shadow and the round corners of the system, and has no
-  title bar. `Alt`+`Space` and the second button open the menu of the window.
+  title bar.
+- **The menu.** A press on a `window_menu` zone opens the menu of the window under it, with the menus of
+  the application (File, Edit…) at its top: this icon stands for the bar Windows does not give. The second
+  button opens it at the pointer. `Alt`, `F10` and `Alt`+`Space` open it once the program gave its menus
+  ([The menus of the system](system-menus.md)).
 
 **Not served.** The double click time and the light or dark choice of Windows are not read: the
 settings below and the interface say them. A finger or a pen on the header is not served.

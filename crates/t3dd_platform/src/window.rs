@@ -785,6 +785,12 @@ impl WindowTable {
         self.slots.get(slot).map(|slot| &slot.described)
     }
 
+    /// Whether the window of `slot` holds the pointer in place.
+    pub(crate) fn holds_pointer(&self, slot: usize) -> bool {
+        self.described(slot)
+            .is_some_and(|window| window.cursor == CursorMode::Locked)
+    }
+
     /// The description of the window of `slot`, to change and write back.
     pub(crate) fn described_mut(&mut self, slot: usize) -> Option<&mut Described> {
         self.slots.get_mut(slot).map(|slot| &mut slot.described)

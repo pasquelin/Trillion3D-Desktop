@@ -22,8 +22,8 @@ use crate::menu::{MenuCloser, MenuFrom, MenuShared, MenuTold};
 use crate::notification::{NotificationEnd, NotificationShared};
 use crate::popup::{PopupShared, PopupTold};
 use crate::settings::{
-    ButtonsSettings, FullScreenSettings, HeaderSettings, MenuSettings, NotificationSettings,
-    OsDialogSettings, PopupSettings, SystemUiSettings, Values,
+    AppMenuSettings, ButtonsSettings, FullScreenSettings, HeaderSettings, MenuSettings,
+    NotificationSettings, OsDialogSettings, PopupSettings, SystemUiSettings, Values,
 };
 use crate::state::{Shared, SystemUi};
 
@@ -122,6 +122,7 @@ impl ModuleDefinition for SystemUiModule {
             HeaderSettings::DECL,
             FullScreenSettings::DECL,
             MenuSettings::DECL,
+            AppMenuSettings::DECL,
             OsDialogSettings::DECL,
             NotificationSettings::DECL,
             PopupSettings::DECL,
@@ -154,6 +155,7 @@ impl ModuleDefinition for SystemUiModule {
                 header: context.settings_or_default(HeaderSettings::DECL),
                 full_screen: context.settings_or_default(FullScreenSettings::DECL),
                 menu: context.settings_or_default(MenuSettings::DECL),
+                app_menu: context.settings_or_default(AppMenuSettings::DECL),
                 os_dialog: context.settings_or_default(OsDialogSettings::DECL),
                 notification: context.settings_or_default(NotificationSettings::DECL),
                 popup: context.settings_or_default(PopupSettings::DECL),
@@ -168,6 +170,7 @@ impl ModuleDefinition for SystemUiModule {
                 bar_chosen: context.emitter(crate::menu_commands::BAR_CHOSEN.name)?,
                 context_chosen: context.emitter(crate::menu_commands::CONTEXT_CHOSEN.name)?,
                 context_dismissed: context.emitter(crate::menu_commands::CONTEXT_DISMISSED.name)?,
+                box_opened: context.emitter(crate::popup_commands::BOX_OPENED.name)?,
             },
             alert_answered: context.emitter(crate::alert_commands::ANSWERED.name)?,
             file_dialog_answered: context.emitter(crate::file_dialog_commands::ANSWERED.name)?,
@@ -302,6 +305,7 @@ struct MenuEvents {
     bar_chosen: TopicEmitter,
     context_chosen: TopicEmitter,
     context_dismissed: TopicEmitter,
+    box_opened: TopicEmitter,
 }
 
 impl MenuEvents {
@@ -320,6 +324,10 @@ impl MenuEvents {
             }
             MenuTold::Dismissed(request) => {
                 self.context_dismissed.emit([request, 0, 0, 0, 0, 0]);
+            }
+            MenuTold::AppAsked => {
+                let kind = crate::popup::SystemBoxKind::Menu;
+                self.box_opened.emit([kind.word(), 0, 0, 0, 0, 0]);
             }
         }
     }
@@ -539,7 +547,7 @@ fn serve(
 }
 
 /// Hands the loop the line of the headers, whose buttons Windows draws or the interface, of the alerts,
-/// of the notifications and of the menu of the right click; nothing else is served.
+/// of the notifications and of the menus; nothing else is served.
 #[cfg(windows)]
 fn serve(
     client: &WindowClient,
@@ -741,6 +749,8 @@ impl RunningModule for Running {
             next.full_screen = full_screen.clone();
         } else if let Some(menu) = value_as::<MenuSettings>(values) {
             next.menu = menu.clone();
+        } else if let Some(app_menu) = value_as::<AppMenuSettings>(values) {
+            next.app_menu = app_menu.clone();
         } else if let Some(os_dialog) = value_as::<OsDialogSettings>(values) {
             next.os_dialog = os_dialog.clone();
         } else if let Some(notification) = value_as::<NotificationSettings>(values) {

@@ -1,13 +1,13 @@
 # The menus of the system
 
-The module `system_ui` shows two menus of the system: the bar of menus of the application, and the
-menu of the right click. One table of rows makes both. The system draws them, so they look right, they
+The module `system_ui` shows two menus of the system: the menus of the application (File, Edit…), and
+the menu of the right click. One table of rows makes both. The system draws them, so they look right, they
 follow the keyboard, and a screen reader reads them.
 
 | System | State |
 |--------|-------|
 | macOS | served |
-| Windows | the menu of the right click is served: `system_ui.status` says `context_menu: system`. The bar is not available yet (`app_menu: absent`): the interface shows its own |
+| Windows | served. The menus of the application open from an icon at the left of the header: `system_ui.status` says `app_menu_behind_icon: true` |
 | Linux and the others | not available yet: the interface shows its own menus. `system_ui.status` says `app_menu: absent` and `context_menu: absent`. Linux has no menu of the right click of its own: the interface of the engine will draw it |
 
 A new project does not take the module: add it with `t3dd project.module.add`
@@ -31,7 +31,7 @@ A table lists a menu before the rows that hang from it, and the rows in the orde
 From Rust, an action also takes a picture (`MenuPicture`): a square of pixels, four bytes each. A picture that is
 not full is refused. A command cannot give one: `system_ui.app_menu.get` does not say it.
 
-## The bar of the application
+## The menus of the application
 
 ```text
 t3dd call system_ui.app_menu.set --args '{"rows":[
@@ -51,6 +51,43 @@ t3dd call system_ui.app_menu.set --args '{"rows":[
 - The tick shown is always the one of your table: the system changes none by itself.
 - No row (`{}`) gives back the bar that was there before. If another owner put its bar since, that one
   stays.
+
+### Under Windows: the icon at the left of the header
+
+Windows has no bar of menus in a header drawn by the interface. The same table opens from an icon at the
+left of the header. The menu is that of Windows: yours first, then the rows of the window (restore, move,
+size, minimise, maximise, close). A row of the window acts by itself, greyed when the window cannot.
+
+1. Give the table by `system_ui.app_menu.set`.
+2. Draw an icon at the left of your header: three lines are known by everybody. Give its rectangle as a
+   zone `window_menu` ([The header of a window](window-header.md)). The click is served from there.
+
+| Gesture | Effect |
+|---------|--------|
+| a click on the icon | the menu opens under it; a second click there closes it |
+| `Alt` alone, or `F10` | the same menu, for a window of any header |
+| `Alt`+`Space`, or the second button on the header | the menu of the window, yours in it |
+
+- The keys open it once they are up. Another key, or the mouse, between the two opens nothing: a pull with
+  `Alt` held stays yours. While the game holds the pointer in place, the keys are the game's.
+- It works alike whoever draws the buttons of the window (`system_ui.buttons.drawn_by`).
+- `system_ui.app_menu.layout: menu_button` opens your menus alone from the icon, from `Alt` and from `F10`.
+  `Alt`+`Space` and the second button then open the menu of the window alone.
+- Without a table, the icon opens the menu of the window alone, and the keys are left to your program.
+- A shortcut is shown, and not heard: act on its keys yourself. On macOS the bar hears it.
+- As it opens, `system_ui.os_box_opened` says 2, a menu: close the lists your interface drew.
+- From Rust, `ui.app_menu_behind_icon()` says whether to draw the icon.
+
+A program opens it and answers it by commands:
+
+```text
+t3dd call system_ui.app_menu.open --args '{"window":"0v1"}'
+t3dd call system_ui.app_menu.get --args '{}'
+t3dd call system_ui.menu.simulate --args '{"row":4}'
+```
+
+`get` says the rows and `open_in`, the window the menu is open over. `simulate` chooses a row and closes the
+menu; it works with the menu shut too. `system_ui.app_menu.close` closes it without a choice.
 
 ## The menu of the right click
 
@@ -99,7 +136,8 @@ none: `ui.context_menu(request)` says `Dismissed`.
 
 | Command | Effect |
 |---------|--------|
-| `system_ui.app_menu.set`, `.get` | show rows in the bar; read them, and whether the system shows them. `set` answers the rows before |
+| `system_ui.app_menu.set`, `.get` | show the menus of the application; read them, whether the system shows them, and the window they are open over. `set` answers the rows before |
+| `system_ui.app_menu.open`, `.close` | open them over a window, as a click on the icon does; close them without a choice. Windows only: the bar of macOS is always shown |
 | `system_ui.context_menu.create`, `.wait`, `.destroy` | open a menu, await its answer, close it without a choice |
 | `system_ui.menu.simulate` | choose a row as a person does: `row`, and `request` for a menu of the right click. A greyed row is refused |
 | `system_ui.context_menu.list` | the menu of the right click that waits, if any: its request, its window, whether it is open, its rows |
@@ -121,6 +159,8 @@ none: `ui.context_menu(request)` says `Dismissed`.
 
 | Setting | Values | Default | Effect |
 |---------|--------|---------|--------|
+| `system_ui.app_menu.layout` | `window_menu`, `menu_button` | `window_menu` | Windows: what the icon opens, the menu of the window with those of the application at its top, or these alone. Read each time it opens |
+| `system_ui.app_menu.by_keys` | on, off | on | Windows: `Alt`, `F10` and `Alt`+`Space` open it |
 | `system_ui.menu.rows_max` | 16 to 8192 | 1024 | the most rows of a menu |
 | `system_ui.menu.answers_kept` | 1 to 256 | 16 | the menus of the right click whose answer is kept |
 | `system_ui.menu.choices_max` | 8 to 1024 | 64 | the choices that wait for the interface; past it, the oldest goes, and `system_ui.status` counts it (`menu_choices_lost`). Taken at the next start of the module |
@@ -135,7 +175,7 @@ none: `ui.context_menu(request)` says `Dismissed`.
   `system_ui.context_menu.destroy` then says it `dismissed`, though a row was chosen.
   In the bar, the system changes the tick of the row chosen, and nothing puts back the one of your
   table. `system_ui.menu.simulate` works all the same.
-- Under Windows a shortcut is only shown in the menu of the right click: it chooses nothing by itself. A
+- Under Windows a shortcut is only shown: it chooses nothing by itself. A
   heading is a greyed row. The left button of the mouse chooses a row, the right one does not. The menu
   always opens to the right of its point, even if the person set the other side in Windows.
 - A program that draws on the main thread shows no image while the menu is open. Under Windows, an image it
@@ -143,8 +183,10 @@ none: `ui.context_menu(request)` says `Dismissed`.
 - On macOS `Meta+KeyA` is the shortcut of the letter `a`, wherever the keyboard has it: the system knows
   no place of a key.
 - `app_menu_shown` does not see a bar that another owner puts over yours. Give a table again to show it.
-- The bar of menus does not close the lists and bubbles when a person opens one of its menus: the module
-  does not hear it. The menu of the right click closes them.
+- The bar of macOS does not close the lists and bubbles when a person opens one of its menus: the module
+  does not hear it. The other menus close them.
+- Under Windows no letter is underlined: `Alt`+`F` does not open File. Press `Alt`, then the arrows. The
+  letter of a row held with `Alt` after `Alt`+`Space` is not heard either: let go of the keys first.
 - A shortcut is one the system can show. A key it has no sign for shows none; the row is chosen all the
   same.
 
@@ -171,4 +213,6 @@ T3DD_WINDOW_LOOP_TESTS=1 cargo test -p p2-fenetre --test menu_keeps_presenting
 `crates/t3dd_system_ui/src/menu.rs` (the table and its checks), `src/shell/menu/` (the main thread, the
 menus made of the table, AppKit and Windows). The menu at a point of a window:
 `crates/t3dd_metal_bridge/src/system_menu.rs` (macOS), `crates/t3dd_win32_bridge/src/system_menu.rs`
-(Windows).
+(Windows). The menu of a window of Windows with those of the application:
+`crates/t3dd_win32_bridge/src/window_menu.rs`; its test over a real window is `caption_buttons`
+([The header of a window](window-header.md)).

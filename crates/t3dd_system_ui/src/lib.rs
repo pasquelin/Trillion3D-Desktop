@@ -120,9 +120,9 @@ pub use notification::{
 };
 pub use popup::{CloseCause, RaisedWindowPlaced, RaisedWindowRequest};
 pub use settings::{
-    BandFill, ButtonsDrawnBy, ButtonsSettings, FullScreenSettings, HeaderDoubleClick,
-    HeaderSecondClick, HeaderSettings, LinuxFileBox, MenuSettings, NotificationSettings,
-    OsDialogSettings, PopupSettings, SystemUiSettings,
+    AppMenuLayout, AppMenuSettings, BandFill, ButtonsDrawnBy, ButtonsSettings, FullScreenSettings,
+    HeaderDoubleClick, HeaderSecondClick, HeaderSettings, LinuxFileBox, MenuSettings,
+    NotificationSettings, OsDialogSettings, PopupSettings, SystemUiSettings,
 };
 pub use state::{
     ButtonsPlace, DrawnButtons, FullScreenBar, InterfaceBecause, SystemButtonsState, SystemUi,

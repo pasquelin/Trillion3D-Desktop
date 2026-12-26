@@ -38,6 +38,11 @@ pub(crate) trait SystemPart {
     fn event(&mut self, _window: Option<WindowId>, _event: &PlatformEvent<'_>) {}
     /// The header of `window` took a press, which no event tells.
     fn pressed(&mut self, _window: WindowId) {}
+    /// The header of the window `id` asks its menu, by a second click or by its icon: whether this part
+    /// opens it.
+    fn window_menu(&mut self, _id: WindowId, _second_click: bool) -> bool {
+        false
+    }
     /// The window `window` is gone.
     fn closed(&mut self, _window: WindowId) {}
     /// Shows `window`, a child raised again, without the focus: whether it did.

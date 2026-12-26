@@ -31,7 +31,7 @@ use crate::client::{
     LINES_AT_ONCE, PumpShared, Request, Sizes, WindowChange, WindowClient, WindowId, WindowMode,
     WindowPlace, WindowSpec, header_conflict, unknown_display,
 };
-use crate::cursor::{CursorIcon, CursorMode};
+use crate::cursor::CursorIcon;
 use crate::display::{DisplayChanges, DisplayKeeper, DisplayKey};
 use crate::event_line::{EventLine, EventWindows, WindowFrame};
 use crate::facts;
@@ -663,10 +663,7 @@ impl PumpCore {
         }
         let found = event.window().and_then(|native| self.table.find(native));
         if let (PlatformEvent::PointerMoved { .. }, Some((slot, _))) = (event, found)
-            && self
-                .table
-                .described(slot)
-                .is_some_and(|window| window.cursor == CursorMode::Locked)
+            && self.table.holds_pointer(slot)
         {
             return;
         }
@@ -782,11 +779,8 @@ impl PumpCore {
         ask: impl FnOnce(&mut dyn HeaderLine, WindowId, &dyn HeaderWindow) -> HeaderPress,
     ) -> HeaderPress {
         // A pointer held in place is nowhere over the header: its presses are the game's.
-        if self.table.find(native).is_some_and(|(slot, _)| {
-            self.table
-                .described(slot)
-                .is_some_and(|window| window.cursor == CursorMode::Locked)
-        }) {
+        let found = self.table.find(native);
+        if found.is_some_and(|(slot, _)| self.table.holds_pointer(slot)) {
             return HeaderPress::Passed;
         }
         self.find_pointer(out, native);
@@ -2014,6 +2008,11 @@ impl HeaderWindows for HeaderView<'_, '_> {
 
     fn asked(&self, id: WindowId) -> bool {
         self.board.state_of(id) == Some(SlotState::Asked)
+    }
+
+    fn holds_pointer(&self, id: WindowId) -> bool {
+        let native = self.table.native_of(id);
+        native.is_some_and(|(slot, _)| self.table.holds_pointer(slot))
     }
 
     fn hear_motions(&mut self, on: bool) {

@@ -1,6 +1,8 @@
 //! The header of a real window under Windows, without the harness: the buttons of the interface, then
-//! those Windows draws itself, moved over and pressed by the pointer of the system
-//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md`).
+//! those Windows draws itself, moved over and pressed by the pointer of the system; the menu of the
+//! application behind its icon, with each
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md`,
+//! `docs/specs/P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif/001-fenetre-menu-natif.md`).
 //!
 //! **Run only when asked**: it takes the pointer. Leave the mouse alone meanwhile:
 //!
@@ -37,8 +39,8 @@ mod real_window {
         SystemButtonsRow, WindowButton, WindowChange, WindowClient, WindowHeader, WindowId,
         WindowMode, WindowPart, WindowPartZone,
     };
-    use t3dd_system_ui::{InterfaceBecause, SystemUi, system_ui};
-    use t3dd_win32_bridge::test_support::{Hand, MouseButton, menu_open};
+    use t3dd_system_ui::{InterfaceBecause, MenuChoice, MenuFrom, MenuOrigin, SystemUi, system_ui};
+    use t3dd_win32_bridge::test_support::{Hand, Key, MouseButton, menu_open, menu_rows};
 
     use crate::hosted::{CLOSES_ASKED, Hosted, args, client, run_loop};
 
@@ -72,6 +74,18 @@ mod real_window {
     const MINIMIZES: usize = 8;
     const MAXIMIZES: usize = 9;
     const CLOSES: usize = 20;
+
+    /// The icon of the header, in points of the window.
+    const ICON_PT: [f64; 4] = [48.0, 6.0, 28.0, 28.0];
+
+    /// The menus of the application of the test.
+    const MENUS: &str = "{\"rows\":[{\"id\":1,\"kind\":\"menu\",\"words\":\"File\"},\
+        {\"id\":2,\"under\":1,\"words\":\"Save\"},{\"id\":3,\"kind\":\"menu\",\"words\":\"Edit\"},\
+        {\"id\":4,\"under\":3,\"words\":\"Copy\"}]}";
+    /// Fixed (format): the rows Windows gives the menu of a window, the line comprised: restore, move,
+    /// resize, minimise, maximise, a line, close; and the place of the one that moves.
+    const OF_WINDOW: usize = 7;
+    const MOVES: usize = 1;
 
     /// Waits until `held`, or says `what` with what was read last.
     fn waits<T: core::fmt::Debug>(
@@ -402,6 +416,146 @@ mod real_window {
             Ok(())
         }
 
+        fn taps(&self, keys: &[Key]) -> Done<()> {
+            for key in keys {
+                for down in [true, false] {
+                    if !self.hand.key(*key, down, false) {
+                        return Err(format!("the window takes no key: {key:?}").into());
+                    }
+                }
+                std::thread::sleep(PAUSE);
+            }
+            Ok(())
+        }
+
+        fn chooses(&self, row: u32, origin: MenuOrigin) -> Done<()> {
+            let mut came = None;
+            until_within(STEP, TEST_PAUSE, &mut || {
+                came = self.ui.next_menu_choice();
+                came.is_some()
+            });
+            let from = MenuFrom::Bar;
+            let wanted = MenuChoice { from, row, origin };
+            (came == Some(wanted))
+                .then_some(())
+                .ok_or_else(|| format!("{came:?} instead of {wanted:?}").into())
+        }
+
+        /// The menu open, whole: the menus of the application, a line, the rows of the window.
+        fn menu_whole(&self, what: &str) -> Done<Vec<(String, bool)>> {
+            waits(what, menu_rows, |rows| {
+                let words: Vec<&str> = rows.iter().map(|(words, _)| words.as_str()).collect();
+                words.starts_with(&["File", "Edit", ""]) && rows.len() == 3 + OF_WINDOW
+            })
+        }
+
+        /// The menu closed, and still so after a rest: nothing opens it again.
+        fn menu_closed(&self, what: &str) -> Done<()> {
+            waits(what, menu_open, |open| !*open)?;
+            std::thread::sleep(REST);
+            if menu_open() {
+                return Err(format!("{what}: open again").into());
+            }
+            Ok(())
+        }
+
+        /// The menu of the application: by its icon, by the keys, by commands; its rows and those of the
+        /// window chosen by a person.
+        fn the_menu_of_the_application(&self, hosted: &mut Hosted) -> Done<()> {
+            hosted.call("system_ui.app_menu.set", MENUS);
+            waits(
+                "the menus shown",
+                || self.ui.app_menu_shown(),
+                |shown| *shown,
+            )?;
+            let icon = Rect::of(ICON_PT.map(|part| part * self.scale)).centre();
+            let clicks = || -> Done<()> {
+                self.goes(icon)?;
+                self.presses(MouseButton::Main, true)?;
+                self.presses(MouseButton::Main, false)
+            };
+            clicks()?;
+            self.menu_whole("by its icon")?;
+            let said = hosted.call("system_ui.app_menu.get", "{}");
+            if !said.contains("\"open_in\":\"") {
+                return Err(said.into());
+            }
+            // File, its first row, then that row.
+            self.taps(&[Key::Down, Key::Enter, Key::Enter])?;
+            self.chooses(2, MenuOrigin::Person)?;
+            self.menu_closed("chosen")?;
+
+            clicks()?;
+            self.menu_whole("by its icon again")?;
+            clicks()?;
+            self.menu_closed("by a second click on the icon")?;
+
+            let over = args(self.window, "");
+            hosted.call("system_ui.app_menu.open", &over);
+            self.menu_whole("by a command")?;
+            hosted.call("system_ui.app_menu.close", "{}");
+            self.menu_closed("closed by a command")?;
+            hosted.call("system_ui.app_menu.open", &over);
+            self.menu_whole("by a command again")?;
+            hosted.call("system_ui.menu.simulate", "{\"row\":4}");
+            self.chooses(4, MenuOrigin::Command)?;
+            self.menu_closed("closed by the choice of a command")?;
+
+            for key in [Key::Alt, Key::F10] {
+                self.taps(&[key])?;
+                self.menu_whole(&format!("by {key:?}"))?;
+                hosted.call("system_ui.app_menu.close", "{}");
+                self.menu_closed("closed")?;
+            }
+            let with_alt = |key: Key| {
+                self.hand.key(Key::Alt, true, true)
+                    && self.hand.key(key, true, true)
+                    && self.hand.key(key, false, true)
+                    && self.hand.key(Key::Alt, false, false)
+            };
+            let _taken = with_alt(Key::Space);
+            self.menu_whole("by Alt+Space")?;
+            hosted.call("system_ui.app_menu.close", "{}");
+            self.menu_closed("closed")?;
+            let _taken = with_alt(Key::W);
+            std::thread::sleep(REST);
+            if menu_open() {
+                return Err("Alt with a letter opened the menu".into());
+            }
+
+            // The rows of Windows act: from the end, the one that closes, then the one that maximises.
+            hosted.call("system_ui.app_menu.open", &over);
+            let rows = self.menu_whole("to maximise")?;
+            if rows[3 + MOVES].1 {
+                return Err(format!("a window that does not move: {rows:?}").into());
+            }
+            self.taps(&[Key::Up, Key::Up, Key::Enter])?;
+            waits("maximised by its menu", || self.maximized(), |now| *now)?;
+            hosted.call("system_ui.app_menu.open", &over);
+            let rows = self.menu_whole("to give back")?;
+            if !rows[3 + MOVES].1 {
+                return Err(format!("a window maximised that moves: {rows:?}").into());
+            }
+            self.taps(&[Key::Down, Key::Down, Key::Down, Key::Enter])?;
+            waits("given back by its menu", || self.maximized(), |now| !*now)?;
+
+            // Taken away: the menu of the window has nothing of ours left.
+            hosted.call("system_ui.app_menu.set", "{}");
+            waits(
+                "the menus gone",
+                || self.ui.app_menu_shown(),
+                |shown| !*shown,
+            )?;
+            clicks()?;
+            waits("the menu of the window alone", menu_rows, |rows| {
+                rows.len() == OF_WINDOW
+            })?;
+            clicks()?;
+            waits("closed", menu_open, |open| !*open)?;
+            std::thread::sleep(REST);
+            Ok(())
+        }
+
         /// In full screen, the interface draws them; Windows draws its own again after it.
         fn full_screen_and_back(&self) -> Done<()> {
             let because = || self.ui.buttons(self.window).interface_because;
@@ -423,15 +577,21 @@ mod real_window {
         let _before = once_free(|| ui.set_row(window, Some(ROW)))?;
         let scale = once_free(|| client.window(window))?.scale;
         let mut parts = once_free(|| ui.part_writer(window))?;
-        let _published = parts.publish(&[WindowPartZone {
-            part: WindowPart::Drag,
-            rect_px: Rect {
-                left: 0.0,
-                top: 0.0,
-                width: 4096.0,
-                height: 40.0 * scale,
+        let _published = parts.publish(&[
+            WindowPartZone {
+                part: WindowPart::Drag,
+                rect_px: Rect {
+                    left: 0.0,
+                    top: 0.0,
+                    width: 4096.0,
+                    height: 40.0 * scale,
+                },
             },
-        }]);
+            WindowPartZone {
+                part: WindowPart::WindowMenu,
+                rect_px: Rect::of(ICON_PT.map(|part| part * scale)),
+            },
+        ]);
         let hand = Hand::over_title("header").ok_or("the window of the test")?;
         let mut tried = Tried {
             client,
@@ -448,8 +608,10 @@ mod real_window {
         tried.the_interface_draws()?;
         tried.the_pointer_is_followed_through_a_change()?;
         tried.the_header_answers(head)?;
+        tried.the_menu_of_the_application(&mut hosted)?;
         tried.windows_draws()?;
         tried.the_header_answers(head)?;
+        tried.the_menu_of_the_application(&mut hosted)?;
         tried.full_screen_and_back()?;
         let said = hosted.call("system_ui.buttons.get", &args(window, ""));
         eprintln!("{said}");

@@ -75,9 +75,9 @@ pub enum WindowPart {
     Content,
     /// The window is dragged by it.
     Drag,
-    /// It opens the menu of the window (the icon of the program, in a header that shows one). Served
-    /// where the system has such a menu and leaves its buttons to the interface; the interface's own
-    /// elsewhere.
+    /// It opens the menu of the window (the icon of the program, in a header that shows one), with the
+    /// menus of the application under Windows. Served where the system has such a menu and leaves its
+    /// buttons to the interface; the interface's own elsewhere.
     WindowMenu,
 }
 
@@ -249,6 +249,10 @@ pub trait HeaderWindows {
     }
     /// Whether the window `id` was asked, and is not made yet: it is not lent, and is not gone.
     fn asked(&self, id: WindowId) -> bool;
+    /// Whether the window `id` holds the pointer in place: its keys are the game's.
+    fn holds_pointer(&self, _id: WindowId) -> bool {
+        false
+    }
     /// Hears the raw motions of the mouse, or no more. Not heard while a menu of the system holds the
     /// main thread: they would wait for its end without a bound, then reach the game all at once.
     fn hear_motions(&mut self, _on: bool) {}
