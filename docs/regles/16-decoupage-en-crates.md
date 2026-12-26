@@ -85,6 +85,7 @@ Ils répondent à D14 (temps de compilation) et à la spec `P1-coeur-du-moteur/0
 | `t3dd_gpu_vulkan` | P2 | `001-gpu-sommaire-et-validation.md` | Vulkan backend of t3dd_gpu. |
 | `t3dd_gpu_d3d12` | P2 | `001-gpu-sommaire-et-validation.md` | Direct3D 12 backend of t3dd_gpu. |
 | `t3dd_metal_bridge` | P2 | `001-gpu-sommaire-et-validation.md` | Boundary crate to Metal and its presentation layer: safe calls over the native API, sole owner of the native objects. |
+| `t3dd_win32_bridge` | P2 | `011-presentation-sommaire-et-validation.md` | Boundary crate to the windows of Windows: the three buttons of the system in a header of ours, and its menu of places over a button of ours. |
 | `t3dd_gpu_module` | P2 | `001-gpu-sommaire-et-validation.md` | The module gpu: the GPU layer with the realizations of its platform. |
 | `t3dd_shader_package` | P2 | `001-shaders-et-pipelines-sommaire-et-validation.md` | The one format of a package of shaders: its archived types, the order of its writing, its version and its checked reading. |
 | `t3dd_shader` | P2 | `001-shaders-et-pipelines-sommaire-et-validation.md` | The module shader: recipes, inventory, load gate, fallback chain and table of variants; pipelines prepared at load, never waited for. |
@@ -158,12 +159,12 @@ Les rôles sont les descriptions des manifestes, en anglais comme le code.
 
 ## Par chantier
 
-85 crates.
+86 crates.
 
 | Chantier | Crates |
 |:---:|--------|
 | P1 | `t3dd_profiling`, `t3dd_base`, `t3dd_math`, `t3dd_alloc`, `t3dd_apple_pressure_signal`, `t3dd_unix_signal_disposition`, `t3dd_collections`, `t3dd_journal`, `t3dd_topology`, `t3dd_user_folders`, `t3dd_tasks`, `t3dd_ecs`, `t3dd_ecs_macros`, `t3dd_reflect`, `t3dd_reflect_macros`, `t3dd_frame`, `t3dd_command`, `t3dd_command_macros`, `t3dd_settings`, `t3dd_settings_macros`, `t3dd_macro_support`, `t3dd_scene`, `t3dd_module`, `t3dd_cli`, `t3dd_mcp`, `t3dd_utcp`, `t3dd_link`, `t3dd_engine`, `t3dd_project`, `t3dd_project_settings`, `t3dd_process_transport` |
-| P2 | `t3dd_platform`, `t3dd_window_buttons_plan`, `t3dd_input`, `t3dd_gpu_words`, `t3dd_gpu`, `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12`, `t3dd_metal_bridge`, `t3dd_gpu_module`, `t3dd_shader_package`, `t3dd_shader`, `t3dd_render_graph`, `t3dd_present`, `t3dd_system_ui`, `t3dd_debug_panel`, `t3dd_shader_build` |
+| P2 | `t3dd_platform`, `t3dd_window_buttons_plan`, `t3dd_input`, `t3dd_gpu_words`, `t3dd_gpu`, `t3dd_gpu_metal`, `t3dd_gpu_vulkan`, `t3dd_gpu_d3d12`, `t3dd_metal_bridge`, `t3dd_win32_bridge`, `t3dd_gpu_module`, `t3dd_shader_package`, `t3dd_shader`, `t3dd_render_graph`, `t3dd_present`, `t3dd_system_ui`, `t3dd_debug_panel`, `t3dd_shader_build` |
 | P3 | `t3dd_gpu_kernels`, `t3dd_screen_pass`, `t3dd_geometry`, `t3dd_renderer`, `t3dd_material`, `t3dd_lighting`, `t3dd_upscale`, `t3dd_render_levels`, `t3dd_shadows`, `t3dd_sky`, `t3dd_final_image`, `t3dd_ui`, `t3dd_controls`, `t3dd_editor` |
 | P4 | `t3dd_io`, `t3dd_asset`, `t3dd_streaming`, `t3dd_import`, `t3dd_cook` |
 | P5 | `t3dd_physics` |

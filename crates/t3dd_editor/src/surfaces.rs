@@ -336,6 +336,18 @@ impl SurfaceHost {
         self.shown.map(|shown| shown.placed)
     }
 
+    /// `rect`, in the pixels of the window that opened the surface, in those of its own window; none
+    /// while none is shown.
+    pub(crate) fn within(&self, rect: Rect) -> Option<Rect> {
+        let placed = self.placed()?;
+        let (left, top, ..) = self.margins;
+        Some(Rect {
+            x: rect.x - placed.x + left,
+            y: rect.y - placed.y + top,
+            ..rect
+        })
+    }
+
     /// The window of the surface shown, if one is.
     pub(crate) fn id(&self) -> Option<NativeWindowId> {
         self.shown
@@ -740,6 +752,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The line of a menu a bubble of the system hangs from, in the pixels of the window of the menu.
+    /// Fault seen failing: the margin of its shadow forgotten.
+    #[test]
+    fn a_line_of_a_menu_is_found_in_its_own_window() {
+        let line = Rect::new(210, 330, 180, 20);
+        let mut host = super::SurfaceHost::default();
+        assert_eq!(host.within(line), None, "none shown");
+        host.shown = Some(super::Shown {
+            owner: Owner::SceneMenu,
+            opener: NativeWindowId(1),
+            placed: Rect::new(200, 300, 200, 100),
+            within: Rect::new(0, 0, 1000, 800),
+            anchor: line,
+        });
+        host.margins = (16, 8, 16, 24);
+        assert_eq!(host.within(line), Some(Rect::new(26, 38, 180, 20)));
     }
 
     #[test]

@@ -1,24 +1,29 @@
 //! What the module does with the windows of the system, on the main thread.
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) mod alert;
 #[cfg(target_os = "macos")]
 pub(crate) mod appkit;
 #[cfg(target_os = "macos")]
 pub(crate) mod bundle;
 pub(crate) mod file_dialog;
+#[cfg(any(target_os = "macos", test))]
 pub(crate) mod header;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) mod line;
+#[cfg(any(target_os = "macos", test))]
 pub(crate) mod popup;
 pub(crate) mod sheet;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod tips;
 
 use t3dd_base::Nanos;
 use t3dd_platform::{HeaderWindow, HeaderWindows, PlatformEvent, WindowId};
 
 /// What the line of the module serves beside the headers, on the main thread.
 pub(crate) trait SystemPart {
-    /// The window `window` is about to close: what is attached to it goes before it.
-    fn closing(&mut self, window: WindowId);
+    /// The window `id` is about to close: what is attached to it, or kept on it, goes before it.
+    fn closing(&mut self, _id: WindowId, _window: &dyn HeaderWindow) {}
     /// The window `window` opened, or was open already.
     fn opened(&mut self, _window: WindowId) {}
     /// An event of the system, of the window `window` when it is one of ours. Allocates nothing

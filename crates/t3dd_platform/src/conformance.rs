@@ -587,6 +587,7 @@ impl ReferenceBackend {
                         window,
                         size_px,
                         minimized: None,
+                        maximized: None,
                     },
                     now,
                 ),
@@ -1315,6 +1316,7 @@ mod tests {
                 window,
                 size_px: [900, 700],
                 minimized: None,
+                maximized: None,
             },
         ] {
             host.header_pointer(&mut driven.natives, window, Some([630.0, 9.0]));
@@ -1729,6 +1731,7 @@ mod tests {
             window,
             size_px: [800, 600],
             minimized: None,
+            maximized: None,
         });
         assert_eq!(
             said(&received),
@@ -2087,6 +2090,7 @@ mod tests {
                     window,
                     size_px: [800, 600],
                     minimized: None,
+                    maximized: None,
                 });
                 driven.focus(0, false);
                 driven.focus(0, true);
@@ -2549,6 +2553,7 @@ mod tests {
                     window,
                     size_px,
                     minimized: None,
+                    maximized: None,
                 });
             }
             assert_eq!(
@@ -2638,6 +2643,7 @@ mod tests {
             window,
             size_px: [0, 0],
             minimized: None,
+            maximized: None,
         });
         assert!(
             driven
@@ -2649,6 +2655,7 @@ mod tests {
             window,
             size_px: [640, 480],
             minimized: None,
+            maximized: None,
         });
         assert!(
             driven
@@ -2656,6 +2663,25 @@ mod tests {
                 .window(driven.ids[0])
                 .is_ok_and(|view| !view.minimized)
         );
+    }
+
+    /// A window the system maximises itself, by a button of its own or by an edge of the screen, is said
+    /// maximised; where the system says nothing, the last state asked stays. Fault posed: what the
+    /// system says dropped → the first look is red.
+    #[test]
+    fn a_window_the_system_maximises_is_said_maximised() {
+        let mut driven = Driven::new(1);
+        let window = Driven::native(0);
+        for (maximized, held) in [(Some(true), true), (None, true), (Some(false), false)] {
+            driven.event(&PlatformEvent::Resized {
+                window,
+                size_px: [800, 600],
+                minimized: Some(false),
+                maximized,
+            });
+            let view = driven.client.window(driven.ids[0]);
+            assert!(view.is_ok_and(|view| view.maximized == held));
+        }
     }
 
     #[test]
@@ -2672,6 +2698,7 @@ mod tests {
             window,
             size_px: [800, 600],
             minimized: None,
+            maximized: None,
         });
         driven.turn();
         assert_eq!(driven.display_reads(), before);
@@ -2779,6 +2806,7 @@ mod tests {
             window,
             size_px: [640, 480],
             minimized: Some(true),
+            maximized: None,
         });
         assert!(minimized(&driven));
         // The system says it given back, the size nothing.
@@ -2786,6 +2814,7 @@ mod tests {
             window,
             size_px: [0, 0],
             minimized: Some(false),
+            maximized: None,
         });
         assert!(!minimized(&driven));
         // Told with the occlusion too.

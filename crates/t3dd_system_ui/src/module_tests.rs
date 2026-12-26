@@ -3,11 +3,11 @@
 
 use std::thread::JoinHandle;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 use t3dd_base::{ErrorCode, HostKind, HostSet};
 use t3dd_module::PresentModule;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use t3dd_module::Switch;
 use t3dd_platform::conformance::{NativeLog, ReferenceBackend, one_display};
 use t3dd_platform::{WindowHeader, WindowMode, WindowSpec};
@@ -93,7 +93,7 @@ fn assert_own_refused(hosted: &Hosted, code: ErrorCode) {
 fn system_buttons_answer_on_every_system() {
     let mut hosted = Hosted::new();
     let framed = hosted.window(WindowHeader::System);
-    let served = cfg!(any(target_os = "macos", target_os = "linux"));
+    let served = cfg!(any(target_os = "macos", target_os = "linux", windows));
     let status = hosted.call("system_ui.status", "{}");
     assert!(
         status.contains(&format!("\"available\":{served}")),
@@ -114,17 +114,17 @@ fn system_buttons_answer_on_every_system() {
 }
 
 /// Where nothing serves it: a window whose header is ours is refused by its name.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 #[test]
 fn a_header_of_ours_is_said_unavailable() {
     let hosted = Hosted::new();
     assert_own_refused(&hosted, t3dd_platform::codes::HEADER_UNAVAILABLE);
 }
 
-/// Under Linux the buttons to draw are said with the row, by the layout of the setting; what the
-/// desktop chose is said on every system. Fault posed: the line of the headers not handed to the loop
-/// → the window is refused.
-#[cfg(target_os = "linux")]
+/// Under Linux and Windows the buttons to draw are said with the row, by the layout of the setting, and
+/// why they are ours; what the desktop chose is said on every system. Fault posed: the line of the
+/// headers not handed to the loop → the window is refused.
+#[cfg(any(target_os = "linux", windows))]
 #[test]
 fn the_buttons_to_draw_are_read_by_a_command() {
     let mut hosted = Hosted::new();
@@ -138,7 +138,19 @@ fn the_buttons_to_draw_are_read_by_a_command() {
     assert!(said.contains("\"button\":\"close\""), "{said}");
     assert!(said.contains("\"placement\":\"placed\""), "{said}");
     let status = hosted.call("system_ui.status", "{}");
-    assert!(status.contains("\"buttons\":\"interface\""), "{status}");
+    let (by, because) = if cfg!(windows) {
+        ("per_window", "image_opaque")
+    } else {
+        ("interface", "system_has_none")
+    };
+    assert!(
+        said.contains(&format!("\"interface_because\":\"{because}\"")),
+        "{said}"
+    );
+    assert!(
+        status.contains(&format!("\"buttons\":\"{by}\"")),
+        "{status}"
+    );
     assert!(status.contains("\"alert\":\"absent\""), "{status}");
 }
 
@@ -157,7 +169,7 @@ fn what_the_desktop_chose_is_said_on_every_system() {
     );
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[test]
 fn a_row_is_asked_read_back_and_undone_by_the_same_command() {
     let mut hosted = Hosted::new();
@@ -192,7 +204,7 @@ fn a_row_is_asked_read_back_and_undone_by_the_same_command() {
 
 /// The module off: no line left in the loop, no thread that follows the desktop, and a window whose
 /// header is ours refused.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[test]
 fn system_ui_off_costs_nothing() {
     let mut hosted = Hosted::new();
@@ -204,6 +216,7 @@ fn system_ui_off_costs_nothing() {
             && std::sync::Arc::strong_count(&kept.alerts) == 1
             && std::sync::Arc::strong_count(&kept.file_dialogs) == 1
             && std::sync::Arc::strong_count(&kept.popups) == 1
+            && std::sync::Arc::strong_count(&kept.tips) == 1
     };
     assert!(!line_gone());
     let _ = hosted
@@ -233,6 +246,9 @@ fn system_ui_off_costs_nothing() {
     let anchor = t3dd_math::Rect::of([0.0; 4]);
     let list = crate::RaisedWindowRequest::new(own, anchor, [10, 10]);
     let refused = kept.open_popup(list).map_err(|error| error.code);
+    assert_eq!(refused, Err(crate::codes::UNAVAILABLE));
+    let refused = kept.set_tip(own, t3dd_math::Rect::of([0.0, 0.0, 9.0, 9.0]), "Save");
+    let refused = refused.map_err(|error| error.code);
     assert_eq!(refused, Err(crate::codes::UNAVAILABLE));
     assert_own_refused(&hosted, t3dd_platform::codes::HEADER_NEEDS_SYSTEM_UI);
 }
@@ -437,6 +453,40 @@ fn the_list_says_where_a_box_of_files_starts() {
     }
 }
 
+/// A desktop known to have neither a portal nor `zenity` shows no box: it is blocked, by its name, and
+/// nothing is asked. The choice of one way alone counts that way alone.
+#[cfg(target_os = "linux")]
+fn no_desktop_box_is_blocked(hosted: &mut Hosted) {
+    use crate::settings::LinuxFileBox::{Auto, Portal, Zenity};
+
+    let ui = crate::system_ui(&hosted.world).unwrap_or_else(|| panic!("the module runs"));
+    let ways = &ui.shared.file_ways;
+    hosted.serves_until("the desktop is looked at", |_| ways.looked());
+    ways.say(false, true);
+    assert_eq!(
+        [Auto, Portal, Zenity].map(|way| ways.lack(way)),
+        [false, true, false]
+    );
+    ways.say(true, false);
+    assert_eq!(
+        [Auto, Portal, Zenity].map(|way| ways.lack(way)),
+        [false, false, true]
+    );
+    ways.say(false, false);
+    let reason = crate::codes::FILE_DIALOG_NO_DESKTOP_BOX;
+    for command in ["system_ui.status", "system_ui.file_dialog.create"] {
+        let said = hosted.call(command, "{}");
+        assert!(said.contains("\"blocked\""), "{said}");
+        assert!(said.contains(reason.as_str()), "{said}");
+    }
+    assert!(ui.file_dialogs().is_empty(), "nothing asked");
+    let refused = ui.open_file_dialog(crate::FileDialogRequest::default());
+    assert_eq!(refused.map_err(|error| error.code), Err(reason));
+    // Each of the two asked another look, which must not write over what follows.
+    hosted.serves_until("the desktop is looked at again", |_| ways.at_rest());
+    ways.say(true, false);
+}
+
 /// Where the system is served, a box of files is asked, and one that cannot show (the windows of the
 /// reference loop are none of the system) is cancelled by the system. Elsewhere it is blocked, by its
 /// name, and nothing is asked.
@@ -444,7 +494,9 @@ fn the_list_says_where_a_box_of_files_starts() {
 fn a_box_of_files_answers_on_every_system() {
     let mut hosted = Hosted::new();
     let _window = hosted.window(WindowHeader::System);
-    let served = cfg!(target_os = "macos");
+    #[cfg(target_os = "linux")]
+    no_desktop_box_is_blocked(&mut hosted);
+    let served = cfg!(any(target_os = "macos", target_os = "linux"));
     let path = if served { "system" } else { "blocked" };
     let status = hosted.call("system_ui.status", "{}");
     assert!(
@@ -564,4 +616,60 @@ fn a_surface_answers_on_every_system() {
     hosted.serves_until("the pool is whole", |_| {
         ui.popups.state().pool.len() == kept
     });
+}
+
+/// Where the system is served, a bubble of help is asked, listed and taken back by commands. Elsewhere it is
+/// refused with its reason, and the status says who draws them.
+#[test]
+fn a_bubble_of_help_answers_on_every_system() {
+    let mut hosted = Hosted::new();
+    let raw = hosted.window(WindowHeader::System).raw();
+    let window = format!("{}v{}", raw.index(), raw.generation());
+    let asked = |parts: &str, text: &str| {
+        format!("{{\"window\":\"{window}\",\"rect_px\":[{parts}],\"text\":\"{text}\"}}")
+    };
+    let (path, served, why) = if cfg!(target_os = "macos") {
+        ("system", true, "")
+    } else if cfg!(target_os = "windows") {
+        ("blocked", false, "to be written")
+    } else {
+        ("interface", false, "this system has no bubble of help")
+    };
+    let said = format!("\"tooltip\":\"{path}\"");
+    let status = hosted.call("system_ui.status", "{}");
+    assert!(status.contains(&said), "{status}");
+    let part = "40.0,80.0,120.0,24.0";
+    for (code, wrong) in [
+        (
+            crate::codes::TOOLTIP_INVALID,
+            asked("40.0,80.0,0.0,24.0", "Save"),
+        ),
+        (
+            t3dd_command::codes::INVALID_ARGUMENTS,
+            asked("40.0,80.0", "Save"),
+        ),
+        (t3dd_command::codes::INVALID_ARGUMENTS, asked(part, "")),
+    ] {
+        let refused = hosted.call("system_ui.tooltip.set", &wrong);
+        assert!(refused.contains(code.as_str()), "{refused}");
+    }
+    let save = asked(part, "Save the level");
+    let answer = hosted.call("system_ui.tooltip.set", &save);
+    if served {
+        assert!(answer.contains("\"had\":false"), "{answer}");
+        let again = hosted.call("system_ui.tooltip.set", &save);
+        assert!(again.contains("\"had\":true"), "{again}");
+        let list = hosted.call("system_ui.tooltip.list", "{}");
+        assert_eq!(list.matches("Save the level").count(), 1, "{list}");
+        let status = hosted.call("system_ui.status", "{}");
+        assert!(status.contains("\"tooltips\":1"), "{status}");
+    } else {
+        let code = crate::codes::UNAVAILABLE.as_str();
+        assert!(answer.contains(code) && answer.contains(why), "{answer}");
+    }
+    let of = format!("{{\"window\":\"{window}\"}}");
+    let cleared = hosted.call("system_ui.tooltip.clear", &of);
+    assert!(cleared.contains(&format!("\"had\":{served}")), "{cleared}");
+    let list = hosted.call("system_ui.tooltip.list", "{}");
+    assert!(!list.contains("Save the level"), "{list}");
 }

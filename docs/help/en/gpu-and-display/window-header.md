@@ -3,13 +3,14 @@
 The module `system_ui` lets the interface draw the header of a window, with its three buttons
 (close, minimize, maximize) on it. Under macOS the system draws them and answers their clicks. Under
 Linux the interface draws them, in the order and at the end the desktop chose, and the module answers
-their clicks.
+their clicks. Under Windows a setting chooses between the two.
 
 | System | State |
 |--------|-------|
 | macOS | served, with the buttons of the system |
 | Linux (X11, Wayland) | served, with buttons the interface draws; tried under X11 only, with a portal the test plays itself, on no real KDE or GNOME desktop: see [Under Linux](#under-linux) |
-| Windows and the others | not available yet: the module runs, `system_ui.status` says `available: false`, and `window.create` refuses `header: own` (`window.header_unavailable`) |
+| Windows | served, with the buttons of Windows where the image lets them be seen, else with buttons the interface draws: see [Under Windows](#under-windows) |
+| the others | not available yet: the module runs, `system_ui.status` says `available: false`, and `window.create` refuses `header: own` (`window.header_unavailable`) |
 
 A new project does not take the module: a window keeps the title bar of the system. The module
 requires `window`. The editor takes it for its own window: its settings are on the page General of
@@ -107,21 +108,56 @@ window (`window.set`). A Wayland compositor without a menu says nothing: the pre
 interface written from right to left (the ends are not swapped). A window without a frame has no
 shadow of its own.
 
+## Under Windows
+
+`system_ui.status` says `buttons: per_window`: each window says who draws its buttons. The setting
+`system_ui.buttons.drawn_by` chooses, and applies at once to the windows open.
+
+| `interface_because` of `system_ui.buttons.get` | Who draws, and why |
+|------------------------------------------------|--------------------|
+| `null`, with `rect_px` | Windows draws them, at the top right of the window |
+| `chosen` | the interface: the setting says `interface` |
+| `image_opaque` | the interface: the image of the window hides what is under it |
+| `full_screen` | the interface: Windows draws no button in full screen |
+| `system_refused` | the interface: Windows was asked and gives no place yet |
+
+Windows draws its buttons **under** the image. What presents the image must be transparent there, and
+say so:
+
+```rust,ignore
+ui.say_image_lets_through(window, true)?;   // the image has an alpha, premultiplied
+// then leave buttons.rect_px() at alpha 0, at each image
+```
+
+No presenter of the engine does it yet: Vulkan shows opaque images. Until then the interface draws the
+buttons of every window, as under [Linux](#under-linux): the same row, zones, gestures and settings.
+
+- **The places of the screen.** Windows 11 offers its menu of places over the maximise button, its own
+  or that of the interface.
+- **The size.** Windows chooses the size of its buttons. The row says only how high the header is.
+  In a window of a fixed size, its maximise button is inactive.
+- **Around the header.** The window keeps the shadow and the round corners of the system, and has no
+  title bar. `Alt`+`Space` and the second button open the menu of the window.
+
+**Not served.** The double click time and the light or dark choice of Windows are not read: the
+settings below and the interface say them. A finger or a pen on the header is not served.
+
 ## Settings
 
 | Setting | Values | Default | Effect |
 |---------|--------|---------|--------|
 | `system_ui.buttons.follow_header` | yes, no | yes | off, the buttons stay where the system puts them |
 | `system_ui.buttons.tolerance_pt` | 0.01 to 4 | 0.5 | how far from its place a button counts as placed |
-| `system_ui.buttons.layout` | text | empty | Linux: the buttons, `left:right`, by the names `close`, `minimize`, `maximize`; empty follows the desktop, `:` shows none |
-| `system_ui.buttons.fallback_layout` | text | `:minimize,maximize,close` | Linux: the same, where the desktop does not say |
-| `system_ui.buttons.drawn_size_pt` | 12 to 64 | 24 | Linux: the side of a button; never above the height of the row |
-| `system_ui.buttons.drawn_gap_pt` | 0 to 32 | 6 | Linux: the gap between two buttons |
-| `system_ui.header.second_click` | `system`, `window_menu`, `none` | `system` | Linux: the second button on the header |
-| `system_ui.header.double_click_ms` | 100 to 2000 | 400 | Linux: the longest time between the two presses |
-| `system_ui.header.double_click_distance_pt` | 0 to 32 | 5 | Linux: the farthest the pointer goes between them |
-| `system_ui.header.resize_border_pt` | 1 to 32 | 6 | Linux: how far inside the window its edges resize it |
-| `system_ui.header.resize_corner_pt` | 1 to 64 | 16 | Linux: how far from a corner the corner is taken |
+| `system_ui.buttons.drawn_by` | `system`, `interface` | `system` | Windows: who draws the buttons of a window with your header |
+| `system_ui.buttons.layout` | text | empty | Linux, Windows: the buttons, `left:right`, by the names `close`, `minimize`, `maximize`; empty follows the desktop, `:` shows none |
+| `system_ui.buttons.fallback_layout` | text | `:minimize,maximize,close` | Linux, Windows: the same, where the desktop does not say |
+| `system_ui.buttons.drawn_size_pt` | 12 to 64 | 24 | Linux, Windows: the side of a button; never above the height of the row |
+| `system_ui.buttons.drawn_gap_pt` | 0 to 32 | 6 | Linux, Windows: the gap between two buttons |
+| `system_ui.header.second_click` | `system`, `window_menu`, `none` | `system` | Linux, Windows: the second button on the header |
+| `system_ui.header.double_click_ms` | 100 to 2000 | 400 | Linux, Windows: the longest time between the two presses |
+| `system_ui.header.double_click_distance_pt` | 0 to 32 | 5 | Linux, Windows: the farthest the pointer goes between them |
+| `system_ui.header.resize_border_pt` | 1 to 32 | 6 | Linux, Windows: how far inside the window its edges resize it |
+| `system_ui.header.resize_corner_pt` | 1 to 64 | 16 | Linux, Windows: how far from a corner the corner is taken |
 | `system_ui.header.desktop_answer_ms` | 100 to 60000 | 5000 | Linux: how long the desktop has to answer; taken by the next start of the module |
 | `system_ui.header.double_click` | `system`, `maximize`, `minimize`, `none` | `system` | the double click on a `drag` zone |
 | `system_ui.header.zones_max` | 4 to 256 | 32 | the most zones of a header; taken by the next writer |
@@ -135,7 +171,7 @@ shadow of its own.
 | `system_ui.full_screen.pointer_recalls` | 0 to 16 | 2 | the calls the pointer may make while the title bar of the system is not hidden |
 | `system_ui.full_screen.settle_looks`, `system_ui.full_screen.settle_every_ms` | 1 to 255, 10 to 1000 | 15, 100 | how many times at most, and how often in milliseconds, the full screen is looked at while it settles; after an exclusive full screen, the buttons come back once all of them passed |
 
-Under Linux, `follow_header`, `tolerance_pt` and `system_ui.full_screen.*` have no effect: the system
+Under Linux and Windows, `follow_header`, `tolerance_pt` and `system_ui.full_screen.*` have no effect: the system
 places no button there. Each applies at once, but for those that say when they are taken.
 
 ## Commands
@@ -150,7 +186,7 @@ system_ui.desktop.get                                # Linux: what the desktop c
 
 `system_ui.buttons.set` answers the row before, which the same command gives back. No command writes
 the zones: who draws the header is their one writer. The event `system_ui.buttons.changed` says that
-the buttons of a window moved; under Linux, also that one came under the pointer, was pressed, or that
+the buttons of a window moved; under Linux and Windows, also that one came under the pointer, was pressed, or that
 the focus changed. The event `system_ui.desktop.changed` says that the desktop chose otherwise.
 
 An exit from the full screen asked by a command (`window.set` with `mode: windowed`) may come while
@@ -196,9 +232,17 @@ T3DD_WINDOW_LOOP_TESTS=1 dbus-run-session -- xvfb-run --auto-servernum \
     sh -c 'xfwm4 & cargo test -p t3dd_system_ui --test drawn_header'
 ```
 
+Under Windows, the same over the buttons of the interface, then over those of Windows. GitHub runs it
+too:
+
+```
+$env:T3DD_WINDOW_LOOP_TESTS = "1"; cargo test -p t3dd_system_ui --test caption_buttons
+```
+
 ## For the developers of the engine
 
 `crates/t3dd_system_ui` (the module; `src/drawn/`, the header whose buttons are drawn;
 `src/desktop.rs`, the choices of the desktop), `crates/t3dd_platform/src/header.rs` (the contracts),
 `src/drawn_buttons.rs` (the place of drawn buttons and the edges),
-`crates/t3dd_metal_bridge/src/window_buttons.rs` and `full_screen_head.rs` (the calls of AppKit).
+`crates/t3dd_metal_bridge/src/window_buttons.rs` and `full_screen_head.rs` (the calls of AppKit),
+`crates/t3dd_win32_bridge/src/caption.rs` (the calls of Windows).

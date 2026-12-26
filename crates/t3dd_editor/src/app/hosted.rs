@@ -310,6 +310,9 @@ impl Hosted<'_> {
         let main = running.engine_window.as_ref().and_then(EngineWindow::id);
         let refused = self.windows.follow(&self.desk, &client, main);
         running.note_not_lent(refused);
+        if running.serve_system_tip(|window| self.windows.identity(window, main?).ok()) {
+            client.wake_loop();
+        }
     }
 }
 
@@ -885,6 +888,7 @@ pub(crate) mod tests {
                 window,
                 size_px: [640, 480],
                 minimized: Some(false),
+                maximized: None,
             },
             PlatformEvent::Moved {
                 window,

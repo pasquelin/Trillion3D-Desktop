@@ -311,7 +311,8 @@ pub struct LookValues {
     pub axis_mark_dot_opacity: u8,
 
     /// The milliseconds the pointer rests on a control before its bubble of help shows: a second,
-    /// as the chart says (§4.14) and the maintainer chose (DEC-287).
+    /// as the chart says (§4.14) and the maintainer chose (DEC-287). Without effect on the bubbles the
+    /// system draws, which keep its delay.
     #[reflect(range(0..=10_000), unit = "ms", editor(title = "Delay of a bubble of help", category = "appearance"))]
     #[setting(default = theme::TOOLTIP_DELAY, machine = none, origin = "trillion3d: the chart of the web editor, kept to the value (docs/specs/P6-monde-animation-audio-terrain-foules-film/016-interface-en-jeu/028-etudes-trillion3d-interface.md)",
               scope = user, sources = "user, session", writer = player)]

@@ -1,5 +1,5 @@
 //! The module `system_ui`: a module a project chooses, which requires `window`. Its installation
-//! hands the loop of the windows the line of the headers, of the boxes and of the surfaces, or says the system is not
+//! hands the loop of the windows the line of the headers, of the boxes, of the surfaces and of the bubbles, or says the system is not
 //! served; its stop asks that line to give everything back to the system. It has no point of service.
 
 use core::sync::atomic::Ordering;
@@ -99,6 +99,7 @@ impl ModuleDefinition for SystemUiModule {
         declared.commands(&crate::file_dialog_commands::SET);
         declared.commands(&crate::notification_commands::SET);
         declared.commands(&crate::popup_commands::SET);
+        declared.commands(&crate::tip_commands::SET);
         Ok(declared)
     }
 
@@ -150,7 +151,8 @@ struct Prepared {
     notification_refused: TopicEmitter,
     popups: PopupEvents,
     facts: FactOutbox,
-    /// What starts the thread that follows the desktop.
+    /// What starts the thread that follows the desktop, one for each box of files, and the
+    /// one that looks what the desktop has to show them.
     #[cfg(target_os = "linux")]
     opener: t3dd_module::ModuleOpener,
 }
@@ -185,7 +187,7 @@ impl PopupEvents {
 /// What emits the events of the module.
 struct Events {
     #[cfg_attr(
-        not(any(target_os = "macos", target_os = "linux")),
+        not(any(target_os = "macos", target_os = "linux", windows)),
         expect(dead_code, reason = "no line emits it there yet")
     )]
     buttons_changed: TopicEmitter,
@@ -265,6 +267,7 @@ impl PreparedModule for Prepared {
             file_dialogs,
             notifications,
             popups,
+            tips: Arc::default(),
             windows: client.clone(),
             available: cfg!(target_os = "macos"),
         };
@@ -299,7 +302,7 @@ fn bundle_identifier() -> Option<String> {
     }
 }
 
-/// Hands the loop the line of the headers, of the alerts, of the boxes of files and of the surfaces.
+/// Hands the loop the line of the headers, of the alerts, of the boxes of files, of the surfaces and of the bubbles.
 #[cfg(target_os = "macos")]
 fn serve(
     client: &WindowClient,
@@ -315,10 +318,12 @@ fn serve(
     use crate::shell::line::SystemLine;
     use crate::shell::popup::{PopupsLine, appkit::AppKitDesk};
     use crate::shell::sheet::SheetsLine;
+    use crate::shell::tips::{TipsLine, appkit::AppKitTips};
 
     let (shared, alerts) = (Arc::clone(&ui.shared), Arc::clone(&ui.alerts));
     let file_dialogs = Arc::clone(&ui.file_dialogs);
     let (popups, windows) = (Arc::clone(&ui.popups), client.clone());
+    let tips = Arc::clone(&ui.tips);
     client
         .serve_headers(Box::new(move || {
             let alerts = SheetsLine::new(
@@ -333,6 +338,7 @@ fn serve(
             );
             let desk = AppKitDesk::new(windows.clone(), facts);
             let popups = PopupsLine::new(popups, Arc::clone(&shared), windows, Box::new(desk));
+            let tips = TipsLine::new(tips, Arc::clone(&shared), Box::new(AppKitTips));
             let header = ButtonsLine::new(
                 shared,
                 Box::new(appkit::boxed),
@@ -347,14 +353,20 @@ fn serve(
                 }),
             );
             Box::new(SystemLine {
-                header,
-                parts: vec![Box::new(alerts), Box::new(file_dialogs), Box::new(popups)],
+                header: Box::new(header),
+                parts: vec![
+                    Box::new(alerts),
+                    Box::new(file_dialogs),
+                    Box::new(popups),
+                    Box::new(tips),
+                ],
             })
         }))
         .map_err(|error| error.0)
 }
 
-/// Hands the loop the line of the headers whose buttons the interface draws; nothing else is served.
+/// Hands the loop the line of the headers whose buttons the interface draws, and of the boxes of files
+/// of the desktop; nothing else is served.
 #[cfg(target_os = "linux")]
 fn serve(
     client: &WindowClient,
@@ -368,15 +380,27 @@ fn serve(
 
     use crate::desktop::{DesktopChoices, DesktopSource};
     use crate::drawn::{line::DrawnLine, portal};
+    use crate::shell::file_dialog::desktop::{DesktopBoxes, look::WaysLine};
+    use crate::shell::line::SystemLine;
+    use crate::shell::sheet::SheetsLine;
 
     /// Fixed (format): the name of the thread that follows the desktop, in the list of the threads.
     const THREAD_NAME: &str = "system_ui.desktop";
 
     no_scrollbars_said(&facts)?;
     let (shared, windows) = (Arc::clone(&ui.shared), client.clone());
+    let file_dialogs = Arc::clone(&ui.file_dialogs);
     let (buttons_changed, desktop_changed) = (events.buttons_changed, events.desktop_changed);
     client
         .serve_headers(Box::new(move || {
+            let asked = Arc::clone(&file_dialogs);
+            let boxes = DesktopBoxes::new(Arc::clone(&shared), asked, opener.clone());
+            let file_dialogs = SheetsLine::new(file_dialogs, Arc::clone(&shared), Box::new(boxes));
+            let ways = WaysLine {
+                shared: Arc::clone(&shared),
+                opener: opener.clone(),
+                windows: windows.clone(),
+            };
             let followed = Arc::clone(&shared);
             let follow = move || {
                 let within = followed.values.load().header.desktop_answer_ms;
@@ -398,16 +422,16 @@ fn serve(
                 }
             };
             let clock = MonotonicClock::start();
-            Box::new(DrawnLine::new(
+            let header = DrawnLine::new(
                 shared,
-                Box::new(move |window| {
-                    let raw = window.raw();
-                    let (slot, generation) = (u64::from(raw.index()), raw.generation().get());
-                    buttons_changed.emit([slot, u64::from(generation), 0, 0, 0, 0]);
-                }),
+                drawn_buttons_told(buttons_changed),
                 Box::new(follow),
                 Box::new(move || clock.now()),
-            ))
+            );
+            Box::new(SystemLine {
+                header: Box::new(header),
+                parts: vec![Box::new(file_dialogs), Box::new(ways)],
+            })
         }))
         .map_err(|error| error.0)
 }
@@ -423,8 +447,48 @@ fn no_scrollbars_said(facts: &FactOutbox) -> Result<(), EngineError> {
     Ok(())
 }
 
+/// Hands the loop the line of the headers, whose buttons Windows draws or the interface; nothing else is
+/// served.
+#[cfg(windows)]
+fn serve(
+    client: &WindowClient,
+    ui: &SystemUi,
+    events: Events,
+    facts: FactOutbox,
+) -> Result<(), EngineError> {
+    use t3dd_base::MonotonicClock;
+
+    use crate::drawn::{line::DrawnLine, win32::Win32Caption};
+
+    no_scrollbars_said(&facts)?;
+    let shared = Arc::clone(&ui.shared);
+    client
+        .serve_headers(Box::new(move || {
+            let clock = MonotonicClock::start();
+            let line = DrawnLine::new(
+                shared,
+                drawn_buttons_told(events.buttons_changed),
+                // Windows has no choice of the buttons to follow: the settings alone say it.
+                Box::new(|| {}),
+                Box::new(move || clock.now()),
+            );
+            Box::new(line.over(Box::new(Win32Caption::default())))
+        }))
+        .map_err(|error| error.0)
+}
+
+/// What says that the buttons of a window changed, by `event`.
+#[cfg(any(target_os = "linux", windows))]
+fn drawn_buttons_told(event: TopicEmitter) -> crate::drawn::line::Tell {
+    Box::new(move |window| {
+        let raw = window.raw();
+        let (slot, generation) = (u64::from(raw.index()), raw.generation().get());
+        event.emit([slot, u64::from(generation), 0, 0, 0, 0]);
+    })
+}
+
 /// Says that this system is not served.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn serve(
     client: &WindowClient,
     _ui: &SystemUi,
@@ -469,7 +533,7 @@ impl RunningModule for Running {
             next.popup = popup.clone();
         }
         self.shared.values.store(Arc::new(next));
-        self.popups.note_changed();
+        self.popups.note_short();
         self.client.wake_loop();
     }
 
@@ -478,7 +542,9 @@ impl RunningModule for Running {
     fn stop(self: Box<Self>, context: &mut StopContext<'_>) {
         self.client.headers_absent();
         self.shared.stopping.store(true, Ordering::SeqCst);
-        self.shared.desktop.wake_follower();
+        self.shared.desktop.follower.wake();
+        #[cfg(target_os = "linux")]
+        self.shared.file_ways.wake();
         self.alerts.end();
         self.file_dialogs.end();
         self.client.wake_loop();

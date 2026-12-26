@@ -3,10 +3,12 @@
 //! The counting allocator of t3dd_alloc sees every allocation of the process; one test in
 //! this program, so that no other test allocates while its window is open.
 
+mod born;
 #[path = "l2_common/machine.rs"]
 mod machine;
 
 use core::sync::atomic::{AtomicU64, Ordering};
+use std::process::ExitCode;
 use std::time::Instant;
 use t3dd_base::test_support::TEST_RUN_LIMIT;
 
@@ -17,7 +19,20 @@ use t3dd_tasks::{
     AttachedRole, Band, CoreOccupancy, Scheduler, TaskContext, TaskError, TaskKind, TaskPayload,
 };
 
+/// The `main` of the programs whose windows count every allocation, shared by them, included by
+/// path: the standard harness allocates on its own thread while a test runs.
+#[path = "../../t3dd_base/tests/common/window_tests.rs"]
+mod window_tests;
+
 t3dd_alloc::install_counting_allocator!();
+
+/// Runs the test of the program on the main thread, as the arguments choose it.
+fn main() -> ExitCode {
+    window_tests::run_window_tests(&[(
+        "a_warm_scheduler_allocates_nothing",
+        a_warm_scheduler_allocates_nothing,
+    )])
+}
 
 /// The tasks run.
 static RAN: AtomicU64 = AtomicU64::new(0);
@@ -43,7 +58,6 @@ const SERVICE_TASKS: u64 = 16;
 const WARM_ROUNDS: u64 = 200;
 const COUNTED_ROUNDS: u64 = 1_000;
 
-#[test]
 fn a_warm_scheduler_allocates_nothing() {
     match t3dd_base::test_support::within_limit(run) {
         Ok(allocated) => assert_eq!(allocated, 0, "bytes allocated in steady state"),
@@ -56,6 +70,7 @@ fn run() -> Result<usize, TaskError> {
     let mut config = quiet_config();
     config.arena_initial_bytes = Some(64 << 10);
     let scheduler = Scheduler::start(&config, &one_level(4))?;
+    born::wait_until_born(&scheduler);
     let mut me = scheduler
         .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
     let started = Instant::now();

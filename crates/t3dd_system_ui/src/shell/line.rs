@@ -4,15 +4,16 @@
 use t3dd_base::Nanos;
 use t3dd_math::PAIR_PARTS;
 use t3dd_platform::{
-    HeaderLine, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows, PlatformEvent, WindowId,
+    CursorIcon, HeaderLine, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows, PlatformEvent,
+    WindowError, WindowId,
 };
 
 use super::SystemPart;
-use super::header::line::ButtonsLine;
 
 /// The line of the module `system_ui`.
 pub(crate) struct SystemLine {
-    pub(crate) header: ButtonsLine,
+    /// The headers: their buttons are the system's, or the interface draws them.
+    pub(crate) header: Box<dyn HeaderLine>,
     /// The others, in the order they are served.
     pub(crate) parts: Vec<Box<dyn SystemPart>>,
 }
@@ -45,10 +46,18 @@ impl HeaderLine for SystemLine {
     ) {
         if moment == HeaderMoment::Closing {
             for part in &mut self.parts {
-                part.closing(id);
+                part.closing(id, window);
             }
         }
         self.header.moment(id, moment, window, now);
+    }
+
+    fn placed(&mut self, id: WindowId, position_px: [i32; PAIR_PARTS]) {
+        self.header.placed(id, position_px);
+    }
+
+    fn draws_buttons(&self) -> bool {
+        self.header.draws_buttons()
     }
 
     fn pointer(
@@ -68,6 +77,22 @@ impl HeaderLine for SystemLine {
             }
         }
         press
+    }
+
+    fn released(&mut self, id: WindowId, window: &dyn HeaderWindow) -> HeaderPress {
+        self.header.released(id, window)
+    }
+
+    fn second_pressed(&mut self, id: WindowId, window: &dyn HeaderWindow) -> HeaderPress {
+        self.header.second_pressed(id, window)
+    }
+
+    fn cursor(&self, id: WindowId) -> Option<CursorIcon> {
+        self.header.cursor(id)
+    }
+
+    fn refused(&mut self, id: WindowId, asked: HeaderPress, refusal: &WindowError) {
+        self.header.refused(id, asked, refusal);
     }
 
     fn leave_full_screen(&mut self, id: WindowId, window: &dyn HeaderWindow, now: Nanos) -> bool {

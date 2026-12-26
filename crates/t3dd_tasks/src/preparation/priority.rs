@@ -107,7 +107,7 @@ impl CgroupState {
 
 /// Poses the priority of a helper of `set` on the calling thread, its record at `thread_place`
 /// written: the class asked, the class read back, whether it was refused.
-pub(super) fn pose(shared: &Shared, set: HelperSet, thread_place: usize) {
+pub(super) fn pose(shared: &Shared, set: HelperSet, thread_place: usize, group: Option<Group>) {
     let state = &shared.preparation;
     match set {
         HelperSet::LoadingScreen => {
@@ -126,14 +126,28 @@ pub(super) fn pose(shared: &Shared, set: HelperSet, thread_place: usize) {
             state
                 .in_play_priority
                 .store(taken.byte(), Ordering::Release);
-            // The group of `cpu.idle` goes with the lowest priority — the rule of the set, not what
-            // the system gave (amendment 76 point 13).
-            if state.class_of(set).is_none() && state.tunables.cgroup_idle.load(Ordering::Relaxed) {
-                let joined = cgroup::join();
+            if let Some(group) = group {
+                let joined = group.map_or_else(|refused| refused, cgroup::Entry::join);
                 state.cgroup.store(joined.byte(), Ordering::Release);
             }
         }
     }
+}
+
+/// The entry of a helper in the group of `cpu.idle`, made ready, or what refused it.
+pub(super) type Group = Result<cgroup::Entry, CgroupState>;
+
+/// Makes ready the entry of the calling helper of `set` in the group of `cpu.idle`, `None` when it
+/// joins none: the group goes with the lowest priority — the rule of the set, not what the system
+/// gave (amendment 76 point 13). Called before `pose`: it reads files, makes the group and
+/// allocates, and a thread that took the lowest class may do so much later, in the middle of the
+/// images. The entry itself is one write.
+pub(super) fn ready_group(shared: &Shared, set: HelperSet) -> Option<Group> {
+    let state = &shared.preparation;
+    let asked = set == HelperSet::InPlay
+        && state.class_of(set).is_none()
+        && state.tunables.cgroup_idle.load(Ordering::Relaxed);
+    asked.then(cgroup::ready)
 }
 
 /// Takes `class` by the way of the classes: `taken` when posed, `Refused` when refused.
@@ -222,6 +236,8 @@ mod cgroup {
     //! refusal is said, `SCHED_IDLE` kept. Android is read as Linux: a group it does not open to
     //! the application is found not delegated.
 
+    use std::fs::File;
+    use std::io::Write;
     use std::sync::OnceLock;
     use std::sync::atomic::AtomicBool;
 
@@ -267,12 +283,30 @@ mod cgroup {
         }
     }
 
-    /// Joins the sub-group, made the first time.
-    pub(super) fn join() -> CgroupState {
-        let kept = match THREADS_FILE.get_or_init(made) {
-            Ok(threads) => threads,
-            Err(refused) => return *refused,
-        };
+    /// What the entry of a thread in the sub-group needs, made ready by that thread.
+    pub(in crate::preparation) struct Entry {
+        /// The file of the sub-group its threads are written to, open.
+        threads: File,
+        /// The number of the thread, as the file takes it.
+        tid: String,
+    }
+
+    impl Entry {
+        /// The thread that made the entry ready joins the sub-group: one write, no allocation.
+        pub(super) fn join(mut self) -> CgroupState {
+            if self.threads.write_all(self.tid.as_bytes()).is_err() {
+                return CgroupState::Failed;
+            }
+            CgroupState::Joined
+        }
+    }
+
+    /// Makes ready the entry of the calling thread in the sub-group, made the first time.
+    pub(super) fn ready() -> Result<Entry, CgroupState> {
+        let kept = THREADS_FILE
+            .get_or_init(made)
+            .as_ref()
+            .map_err(|refused| *refused)?;
         // Removed by the stop of a scheduler before, in this process: made again, and the path
         // it gives taken — the group of the process may have moved since (amendment 76, round 3
         // point 6).
@@ -281,19 +315,20 @@ mod cgroup {
             .is_some_and(|sub| !sub.is_dir());
         let remade;
         let threads = if missing {
-            remade = match made() {
-                Ok(threads) => threads,
-                Err(refused) => return refused,
-            };
+            remade = made()?;
             &remade
         } else {
             kept
         };
         let tid = rustix::thread::gettid().as_raw_nonzero().get();
-        if std::fs::write(threads, tid.to_string()).is_err() {
-            return CgroupState::Failed;
-        }
-        CgroupState::Joined
+        let threads = File::options()
+            .write(true)
+            .open(threads)
+            .map_err(|_| CgroupState::Failed)?;
+        Ok(Entry {
+            threads,
+            tid: tid.to_string(),
+        })
     }
 }
 
@@ -303,8 +338,17 @@ mod cgroup {
 
     use super::CgroupState;
 
-    pub(super) fn join() -> CgroupState {
-        CgroupState::NotAsked
+    /// No entry on this system.
+    pub(in crate::preparation) enum Entry {}
+
+    impl Entry {
+        pub(super) fn join(self) -> CgroupState {
+            match self {}
+        }
+    }
+
+    pub(super) fn ready() -> Result<Entry, CgroupState> {
+        Err(CgroupState::NotAsked)
     }
 
     pub(super) fn remove() {}
