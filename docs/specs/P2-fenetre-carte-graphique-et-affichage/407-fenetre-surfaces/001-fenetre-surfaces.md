@@ -124,7 +124,7 @@ Une « surface » est une petite fenêtre sans cadre, au-dessus d'une fenêtre d
    | `MonitorFromPoint`, `GetMonitorInfoW` | Windows contrôle le numéro de l'écran. La structure dit sa taille et vit pendant l'appel. |
    | `GetForegroundWindow`, `GetWindowThreadProcessId`, `GetCurrentProcessId` | Windows contrôle le numéro. Le nombre rendu vit pendant l'appel. |
 
-   Pour les essais seuls (`test_support.rs`) : aucune fonction neuve. `SendInput` tourne aussi la molette.
+   Pour les essais seuls (`test_support.rs`) : `GetWindow` (`GW_HWNDPREV`, `GW_OWNER`), `IsWindowVisible` et `GetLayeredWindowAttributes` lisent la surface montrée. `SendInput` tourne aussi la molette. Windows contrôle chaque numéro de fenêtre.
 
 ## Sources (macOS, API publiques seulement)
 
@@ -175,4 +175,5 @@ La part Windows est écrite le 2026-12-26. Relecture complète et conformité à
 - **Fautes vues rouges sur de vraies fenêtres** (mêmes passages, branche effacée) : propriétaire non changé ; surface laissée derrière sa fenêtre ; clic qui active ; opacité non dite ; zone de travail prise pour l'écran entier ; programme en usage mal lu ; pointeur arrêté par la bulle.
 - **Fautes vues rouges sans fenêtre**, sur la machine de travail : taille lue en points ; place du propriétaire lue en points ; molette donnée au propriétaire ; surface non adoptée ; zone de travail non lue ; changement de propriétaire non demandé ; nombre de fils faux ; taille absente de la réserve.
 - **Défaut de l'essai corrigé** : l'essai du propriétaire lisait la table du moteur. Il restait vert avec sa faute. Il lit maintenant la fenêtre de Windows.
+- **Ordre des essais sur GitHub** : `window_popup` passe avec l'en-tête, avant les menus et les alertes. Après eux, Windows refuse de mettre la fenêtre de l'essai devant (passage 51927965860, rouge).
 - **Non fait** : deux écrans d'échelles différentes sur du vrai matériel ; le dessin dans une bulle, qui reste à la spec 358 ; le banc B11 ; la molette que Windows donne à la fenêtre du clavier, essayée sur un double seulement.
