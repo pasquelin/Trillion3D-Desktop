@@ -171,4 +171,8 @@ La part macOS est faite. Relecture complète et conformité faites le 2026-12-24
 
 La part Windows est écrite le 2026-12-26. Relecture complète et conformité à faire.
 
-- **Contrôles** : en cours.
+- **Vraies fenêtres sous Windows** : `window_popup`, sur la machine de GitHub, vert à chaque passage sans faute (51925899409, 51927175507). La main du système clique, tourne la molette et change de programme.
+- **Fautes vues rouges sur de vraies fenêtres** (mêmes passages, branche effacée) : propriétaire non changé ; surface laissée derrière sa fenêtre ; clic qui active ; opacité non dite ; zone de travail prise pour l'écran entier ; programme en usage mal lu ; pointeur arrêté par la bulle.
+- **Fautes vues rouges sans fenêtre**, sur la machine de travail : taille lue en points ; place du propriétaire lue en points ; molette donnée au propriétaire ; surface non adoptée ; zone de travail non lue ; changement de propriétaire non demandé ; nombre de fils faux ; taille absente de la réserve.
+- **Défaut de l'essai corrigé** : l'essai du propriétaire lisait la table du moteur. Il restait vert avec sa faute. Il lit maintenant la fenêtre de Windows.
+- **Non fait** : deux écrans d'échelles différentes sur du vrai matériel ; le dessin dans une bulle, qui reste à la spec 358 ; le banc B11 ; la molette que Windows donne à la fenêtre du clavier, essayée sur un double seulement.
