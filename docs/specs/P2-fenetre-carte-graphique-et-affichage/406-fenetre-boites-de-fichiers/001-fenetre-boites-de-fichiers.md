@@ -163,7 +163,8 @@ La ligne du plan reste ouverte pour Linux : sa boîte native est à écrire.
 - **Quatorze fautes vues rouges sur dix-sept** : 51854574032, 51857188073 et 51858462016.
   - En vraie fenêtre : la fenêtre n'est pas rendue ; aucun message ne ferme la boîte ; le dossier garde l'écriture de `canonicalize` ; le filtre ne donne pas son extension ; l'abandon dit « système » ; un seul fichier est rendu sur deux ; aucune question avant de remplacer un fichier ; la boîte s'ouvre sur le fil des fenêtres ; le module éteint la laisse ouverte ; `status` dit `blocked` ; la boîte n'attend pas l'alerte.
   - Sans fenêtre : un filtre sans nom, les séparateurs, un dossier partagé.
-- **Fautes de la relecture vues rouges** (51865228220) : un lieu sans chemin accepté ; une pile de 64 Kio (« has overflowed its stack »).
+- **Fautes de la relecture vues rouges** : un lieu sans chemin accepté, et une pile de 64 Kio, qui déborde (51865228220) ; une fenêtre dont la fermeture attend l'ordinateur muet (51869271972). Sans cette faute, la fenêtre se ferme en 20 ms et le module s'arrête en 23 ms.
+- **Essai commun rejoué sous macOS**, en vraie fenêtre : vert (51865228548).
 - **Deux fautes restées vertes, code retiré** :
   - `FOS_OVERWRITEPROMPT` ne changeait rien : Windows la met par défaut. Le code ne l'écrit plus.
   - `FOS_NOCHANGEDIR` ne changeait rien : Windows la met aussi par défaut (options lues : 6152 et 34826). Le code ne l'écrit plus ; l'essai des options la contrôle.

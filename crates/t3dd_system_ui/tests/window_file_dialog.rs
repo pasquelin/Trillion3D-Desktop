@@ -240,9 +240,10 @@ mod windows {
     /// Fixed (test): how many times a place without a path is asked: the first only opens it.
     const NO_PATH_ASKED: usize = 4;
 
-    /// Fixed (format): the addresses kept for documents (RFC 5737), and how many: no computer answers
+    /// Fixed (format): the start of the addresses kept for documents (RFC 5737): no computer answers
     /// there.
     const FAR_ADDRESSES: &str = r"\\192.0.2.";
+    /// Fixed (format): how many computers these addresses name.
     const FAR_COUNT: u32 = 254;
 
     /// Fixed (test): how long the thread of a box has to ask that computer.
