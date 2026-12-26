@@ -416,7 +416,7 @@ pub struct OsDialogSettings {
     /// The stack of the thread of an alert or of a box of files, under Windows; taken when the box
     /// opens. What other programs add to the boxes of Windows runs on it: a cloud, an archive, a
     /// preview.
-    #[reflect(range(262_144..=67_108_864), unit = "bytes", editor(title = "Stack of the thread of a box (Windows)", category = "general"))]
+    #[reflect(range(1_048_576..=67_108_864), unit = "bytes", editor(title = "Stack of the thread of a box (Windows)", category = "general"))]
     #[setting(default = BOX_STACK_DECLARED, machine = none,
               origin = "reasoning: the stack Windows gives to a program that asks none, which these additions are written for",
               scope = global, sources = "user, session", writer = player)]

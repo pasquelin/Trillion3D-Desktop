@@ -75,7 +75,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 ### La part Windows
 
 - **W1. La boîte est celle du système (`IFileDialog`), sans `rfd`** (14.6 nommait `rfd`). `rfd` 0.18 rend la même réponse vide pour un abandon et pour un échec du système : l'origine de la réponse serait fausse (14.16). Le dossier est plus bas.
-- **W2. Un fil `t3dd-os-dialog` par boîte montrée**, comme une alerte, par le même code (`src/shell/win32.rs`). Le fil principal lance la boîte et la ferme. Il ne l'attend jamais. Le fil dort jusqu'à la réponse, puis finit. Sa classe est `system_ui.os_dialog_class`. Sa pile est `system_ui.os_dialog.stack_bytes` : 1 Mio, celle que Windows donne à un programme qui n'en demande pas. Les ajouts des autres programmes (nuage, archives, aperçus) tournent sur ce fil. Une pile de 64 Kio y déborde et arrête le programme : la borne basse est 256 Kio. Les alertes suivent le même réglage.
+- **W2. Un fil `t3dd-os-dialog` par boîte montrée**, comme une alerte, par le même code (`src/shell/win32.rs`). Le fil principal lance la boîte et la ferme. Il ne l'attend jamais. Le fil dort jusqu'à la réponse, puis finit. Sa classe est `system_ui.os_dialog_class`. Sa pile est `system_ui.os_dialog.stack_bytes` : 1 Mio, celle que Windows donne à un programme qui n'en demande pas. Les ajouts des autres programmes (nuage, archives, aperçus) tournent sur ce fil. Une pile qui déborde arrête le programme : le réglage ne descend pas sous 1 Mio. Les alertes suivent le même réglage.
 - **W3. Une boîte à la fois par fenêtre, alertes comprises.** La suivante attend que la précédente ait rendu la fenêtre. Elle s'essaie de nouveau toutes les `look_every_ms` (précision 14).
 - **W4. Windows ferme une boîte sur une commande.** 14.8 le croyait impossible, et prévoyait le refus `system_ui.os_box_not_closable`. Le message des alertes, `WM_QUIT`, ferme aussi une boîte de fichiers. Il ferme même la question « remplacer le fichier ? » ouverte au-dessus. Mesuré sur la machine Windows de GitHub. `system_ui.file_dialog.destroy` fait donc la même chose sur chaque système servi. Le refus n'a aucun cas : le code ne l'écrit pas. Il reviendra si un système servi ne sait pas fermer une boîte.
 - **W5. La fenêtre qui se ferme et le module qui s'éteint ferment la boîte** par la même voie. La réponse porte l'origine « système ».
@@ -86,7 +86,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 - **W10. Le premier dossier passe avant le dernier de la personne.** Un dossier qui n'existe pas est laissé de côté. Un chemin écrit avec `/`, ou commencé par `\\?\` (`canonicalize`), est récrit : la boîte le refuserait.
 - **W11. Le titre va dans la barre de titre.** Les mots des boutons sont ceux du système, dans la langue de la personne.
 - **W12. La commande `list` rend toujours la demande entière** (précision 8), et `status` dit `system` sous Windows.
-- **W13. Un premier dossier sur un ordinateur muet retarde la boîte.** Windows cherche ce dossier avant de montrer la boîte, et rien n'arrête cette recherche. La demande se lit déjà `open`. Une commande, la fenêtre ou le module la ferment sans attendre. La fin du programme n'attend pas non plus. Mais une autre boîte ou une alerte de la même fenêtre attend la fin de cette recherche.
+- **W13. Un premier dossier sur un ordinateur muet retarde la boîte.** Windows cherche ce dossier avant de montrer la boîte, et rien n'arrête cette recherche. Mesuré sur la machine Windows de GitHub : 21 s, puis 10 s (51867752705). La demande se lit déjà `open`. Une commande, la fenêtre ou le module la ferment sans attendre. La fin du programme n'attend pas non plus. Mais une autre boîte ou une alerte de la même fenêtre attend la fin de cette recherche.
 
 ## Dossier de l'`unsafe` des boîtes de Windows
 
@@ -157,7 +157,7 @@ La ligne du plan reste ouverte pour Linux : sa boîte native est à écrire.
 
 ### Windows
 
-- **Relecture complète** : faite par des agents neufs. La pile du fil était de 256 Kio, trop peu pour les ajouts des autres programmes : elle est corrigée. Trois essais sont ajoutés : un lieu sans chemin, un ordinateur muet, les options de la boîte.
+- **Relecture complète** : faite par des agents neufs. La pile du fil était de 256 Kio. L'essai y passe, mais les ajouts des autres programmes ne sont pas prouvés : elle passe à 1 Mio. Trois essais sont ajoutés : un lieu sans chemin, un ordinateur muet, les options de la boîte.
 - **Conformité** : pas encore faite.
 - **Essai en vraie fenêtre** : 51853764480 et 51858462016, sur la machine Windows de GitHub. L'essai ouvre, enregistre et choisit un dossier. Il prend un ou deux fichiers, abandonne, et ferme la boîte par la commande, par la fenêtre et par le module.
 - **Quatorze fautes vues rouges sur dix-sept** : 51854574032, 51857188073 et 51858462016.

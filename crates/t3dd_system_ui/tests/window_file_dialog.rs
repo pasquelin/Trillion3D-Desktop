@@ -240,9 +240,10 @@ mod windows {
     /// Fixed (test): how many times a place without a path is asked: the first only opens it.
     const NO_PATH_ASKED: usize = 4;
 
-    /// Fixed (format): a folder of a computer that never answers, at an address kept for documents
-    /// (RFC 5737).
-    const FAR_FOLDER: &str = r"\\192.0.2.1\t3dd";
+    /// Fixed (format): the addresses kept for documents (RFC 5737), and how many: no computer answers
+    /// there.
+    const FAR_ADDRESSES: &str = r"\\192.0.2.";
+    const FAR_COUNT: u32 = 254;
 
     /// Fixed (test): how long the thread of a box has to ask that computer.
     const FAR_ASKED: Duration = Duration::from_millis(500);
@@ -451,13 +452,15 @@ mod windows {
         );
     }
 
-    /// A window whose box waits for a computer that does not answer.
-    fn far_box(hosted: &mut Hosted, ui: &SystemUi) -> Result<(WindowId, u64), String> {
+    /// A window whose box waits for a computer that does not answer, the one at `place`: Windows
+    /// remembers for a while the one it looked for, and another run asks another.
+    fn far_box(hosted: &mut Hosted, ui: &SystemUi, place: u32) -> Result<(WindowId, u64), String> {
+        let address = (std::process::id() + place) % FAR_COUNT + 1;
         let window = hosted.window(WindowHeader::System);
         let far = FileDialogRequest {
             parent: Some(window),
             title: TITLE.to_owned(),
-            start_dir: Some(PathBuf::from(FAR_FOLDER)),
+            start_dir: Some(PathBuf::from(format!(r"{FAR_ADDRESSES}{address}\t3dd"))),
             ..FileDialogRequest::default()
         };
         let request = ask(ui, far)?;
@@ -473,9 +476,15 @@ mod windows {
         Ok((window, request))
     }
 
-    /// Checks that what was asked at `asked` did not wait for that computer.
-    fn soon(what: &str, asked: Instant) -> Result<(), String> {
+    /// Checks that what was asked at `asked` did not wait for that computer, nor the main thread: it
+    /// opens another window after.
+    fn soon(hosted: &mut Hosted, what: &str, asked: Instant) -> Result<(), String> {
+        let after = hosted.window(WindowHeader::System);
         let took = asked.elapsed();
+        hosted
+            .client
+            .request_destroy(after)
+            .map_err(|error| format!("{error:?}"))?;
         eprintln!("{what} under a box on a far folder: {took:?}");
         (took < ENDS_WITHIN)
             .then_some(())
@@ -485,7 +494,7 @@ mod windows {
     /// The module switched off takes away the box it shows. Neither it nor a window waits for a box
     /// whose folder does not answer.
     pub(crate) fn module_off(hosted: &mut Hosted, ui: &SystemUi) -> Result<(), String> {
-        let (window, far) = far_box(hosted, ui)?;
+        let (window, far) = far_box(hosted, ui, 0)?;
         let asked = Instant::now();
         hosted
             .client
@@ -494,10 +503,10 @@ mod windows {
         until("the window closes", || {
             hosted.client.window(window).is_err()
         })?;
-        soon("the window closed", asked)?;
+        soon(hosted, "the window closed", asked)?;
         cancelled(ui, far, AnswerOrigin::System)?;
 
-        let (_, far) = far_box(hosted, ui)?;
+        let (_, far) = far_box(hosted, ui, 1)?;
         let window = hosted.window(WindowHeader::System);
         let request = shown(ui, window, FileDialogKind::Open)?;
         seen()?;
@@ -515,7 +524,7 @@ mod windows {
         hosted.serves_until("the module stops", |hosted| {
             system_ui(&hosted.world).is_none()
         });
-        soon("the module stopped", asked)?;
+        soon(hosted, "the module stopped", asked)?;
         cancelled(ui, far, AnswerOrigin::System)?;
         cancelled(ui, request, AnswerOrigin::System)?;
         eprintln!("the module off: the box is gone");
