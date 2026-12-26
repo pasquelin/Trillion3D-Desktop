@@ -131,6 +131,9 @@ mod set {
         pub popup_pool_windows: u32,
         /// What the images of those hidden windows take, estimated.
         pub popup_pool_bytes: u64,
+        /// Those of the hidden windows that still hold a surface: each keeps one thread of presentation
+        /// asleep until `system_ui.popup.keep_ms`.
+        pub popup_pool_threads: u32,
         /// The windows made while the whole pool was in use (`system_ui.popup.pool`).
         pub popups_created_beyond_pool: u64,
         /// Who draws the bubbles of help: `system`; `interface` where the system has none; `blocked`
@@ -220,10 +223,11 @@ mod set {
                 file_dialogs_waiting: state.ui.file_dialogs.waiting(),
                 notification: notification_path(state.ui.notification_blocked()).to_owned(),
                 notifications_waiting: state.ui.notifications.asked.waiting(),
-                popup: file_dialog_path(available).to_owned(),
+                popup: file_dialog_path(state.ui.popup_available()).to_owned(),
                 popups_open: t3dd_base::saturated_u32(popups.open.len()),
                 popup_pool_windows: t3dd_base::saturated_u32(popups.pool.len()),
                 popup_pool_bytes: popups.pool_bytes(),
+                popup_pool_threads: state.ui.surfaces_held(&popups),
                 popups_created_beyond_pool: popups.beyond_pool,
                 tooltip: crate::TipPath::HERE.name().to_owned(),
                 tooltips: t3dd_base::saturated_u32(state.ui.tips.count()),

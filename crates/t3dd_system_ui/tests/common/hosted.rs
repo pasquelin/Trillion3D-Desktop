@@ -34,9 +34,12 @@ fn sized(count: usize) -> NonZeroUsize {
     NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN)
 }
 
+/// Fixed (test): the windows a test may have, the hidden ones of the surfaces comprised.
+const WINDOWS: usize = 8;
+
 /// The windows of a test, which no loop serves yet.
 pub(crate) fn client() -> WindowClient {
-    test_client(sized(4), sized(16), sized(2), sized(64))
+    test_client(sized(WINDOWS), sized(16), sized(2), sized(64))
 }
 
 /// The times a person asked to close a window.
@@ -56,7 +59,7 @@ impl EngineEnd for NoEnd {
 pub(crate) fn run_loop(client: &WindowClient, backend: Box<dyn WindowBackend>) {
     let settings = WindowSettings {
         pump_class: t3dd_tasks::DedicatedClass::Critical,
-        max: sized(4),
+        max: sized(WINDOWS),
         request_capacity: sized(16),
         display_max: sized(2),
         title_max_bytes: sized(64),

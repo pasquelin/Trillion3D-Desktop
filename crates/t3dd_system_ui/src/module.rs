@@ -480,7 +480,7 @@ fn serve(
     use crate::shell::line::SystemLine;
     use crate::shell::menu::{appkit::AppKitMenus, line::MenusLine};
     use crate::shell::notification::{NotificationsLine, center::SystemCenter};
-    use crate::shell::popup::{PopupsLine, appkit::AppKitDesk};
+    use crate::shell::popup::{PopupsLine, appkit::AppKitDesktop, desk::SystemDesk};
     use crate::shell::sheet::SheetsLine;
     use crate::shell::tips::{TipsLine, appkit::AppKitTips};
 
@@ -504,7 +504,7 @@ fn serve(
             let center = SystemCenter::new(Arc::clone(&notifications), Arc::clone(&shared));
             let notifications =
                 NotificationsLine::new(notifications, Arc::clone(&shared), Box::new(center));
-            let desk = AppKitDesk::new(windows.clone(), facts);
+            let desk = SystemDesk::new(AppKitDesktop, windows.clone(), facts);
             let popups = PopupsLine::new(popups, Arc::clone(&shared), windows, Box::new(desk));
             let menus =
                 MenusLine::new(menus, Arc::clone(&shared), Box::new(AppKitMenus::default()));
@@ -539,8 +539,8 @@ fn serve(
 }
 
 /// Hands the loop the line of the headers, whose buttons Windows draws or the interface, of the alerts,
-/// of the boxes of files, of the notifications and of the menu of the right click; nothing else is
-/// served.
+/// of the boxes of files, of the notifications, of the surfaces and of the menu of the right click;
+/// nothing else is served.
 #[cfg(windows)]
 fn serve(
     client: &WindowClient,
@@ -556,13 +556,14 @@ fn serve(
     use crate::shell::line::SystemLine;
     use crate::shell::menu::{line::MenusLine, win32::Win32Menus};
     use crate::shell::notification::{NotificationsLine, win32::Win32Center};
+    use crate::shell::popup::{PopupsLine, desk::SystemDesk, win32::Win32Desktop};
     use crate::shell::sheet::SheetsLine;
     use crate::shell::win32::{BoxThreads, Win32Sheets};
 
-    no_scrollbars_said(&facts)?;
     let (shared, menus) = (Arc::clone(&ui.shared), Arc::clone(&ui.menus));
     let file_dialogs = Arc::clone(&ui.file_dialogs);
     let (alerts, notifications) = (Arc::clone(&ui.alerts), Arc::clone(&ui.notifications));
+    let popups = Arc::clone(&ui.popups);
     let windows = client.clone();
     let system = shared.values.load().system.clone();
     let name = if system.app_name.is_empty() {
@@ -584,6 +585,9 @@ fn serve(
                 Arc::clone(&shared),
                 Box::new(Win32Sheets::new(&threads)),
             );
+            let desk = SystemDesk::new(Win32Desktop, windows.clone(), facts);
+            let popups =
+                PopupsLine::new(popups, Arc::clone(&shared), windows.clone(), Box::new(desk));
             let in_front = move || {
                 let mut views = Vec::new();
                 // One the loop is writing is not counted: the notification then shows.
@@ -616,6 +620,7 @@ fn serve(
                     Box::new(alerts),
                     Box::new(file_dialogs),
                     Box::new(notifications),
+                    Box::new(popups),
                     Box::new(menus),
                 ],
             })
@@ -696,7 +701,7 @@ fn serve(
 
 /// Says that the bars of scrolling the person chose are not read on this system: absent rather than
 /// guessed.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn no_scrollbars_said(facts: &FactOutbox) -> Result<(), EngineError> {
     facts.publish(
         fact_names::PLATFORM_APPEARANCE_SCROLLBARS,

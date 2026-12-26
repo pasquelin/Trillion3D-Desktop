@@ -492,6 +492,11 @@ impl SystemUi {
         self.available || cfg!(windows)
     }
 
+    /// Whether surfaces are raised over the windows.
+    pub fn popup_available(&self) -> bool {
+        self.available || cfg!(windows)
+    }
+
     /// Whether this service serves: no more once the module is switched off, whose next start gives
     /// another.
     pub fn serves(&self) -> bool {

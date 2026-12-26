@@ -636,7 +636,7 @@ impl PopupSettings {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 impl PopupSettings {
     /// [`Self::keep_ms`], as a duration.
     pub(crate) const fn keep(&self) -> t3dd_base::NanoDuration {

@@ -3,8 +3,9 @@
 //! hidden, so that raising the next one makes no window.
 //!
 //! A surface is asked from any thread and placed at once, from what the main thread last read of the
-//! windows and of the screens. Lengths of the desktop are in points here: under macOS, the one system
-//! served, screens of different scales share no pixel.
+//! windows and of the screens. A length of the desktop is in the unit the system counts it in: the
+//! point under macOS, where screens of different scales share no pixel, and the pixel under Windows.
+//! Each window and each screen says how many of its pixels one unit is.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
@@ -13,9 +14,9 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EngineError, Nanos};
 use t3dd_math::{PAIR_PARTS, Rect};
 use t3dd_platform::{
-    ChildRole, ChildWindow, DisplayKey, RaisedAlign, RaisedRules, RaisedSide, WindowChange,
-    WindowClient, WindowHeader, WindowId, WindowMode, WindowPlace, WindowPlacement, WindowRaise,
-    WindowSpec, place_raised,
+    ChildRole, ChildWindow, DisplayKey, RaisedAlign, RaisedRules, RaisedSide, SurfaceState,
+    WindowChange, WindowClient, WindowHeader, WindowId, WindowMode, WindowPlace, WindowPlacement,
+    WindowRaise, WindowSpec, place_raised,
 };
 
 use crate::codes;
@@ -165,7 +166,7 @@ pub(crate) enum PopupTold {
     Closed(u64, WindowId, CloseCause),
     /// The program took the focus, or lost it.
     #[cfg_attr(
-        not(any(target_os = "macos", test)),
+        not(any(target_os = "macos", windows, test)),
         expect(dead_code, reason = "no line of the main thread serves there yet")
     )]
     Active(bool),
@@ -177,12 +178,14 @@ pub(crate) enum PopupTold {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Owner {
     pub(crate) window: WindowId,
-    /// From the corner of its inner area on the desktop, the size of its frame, in points.
+    /// From the corner of its inner area on the desktop, the size of its frame, in units of the desktop.
     pub(crate) area: Rect,
     pub(crate) scale: f64,
+    /// How many of its pixels one unit of the desktop is.
+    pub(crate) unit_px: f64,
 }
 
-/// A screen, in points of the desktop.
+/// A screen, in units of the desktop.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct Screen {
     pub(crate) key: DisplayKey,
@@ -190,6 +193,8 @@ pub(crate) struct Screen {
     /// What the bars of the system leave.
     pub(crate) work: Rect,
     pub(crate) scale: f64,
+    /// How many of its pixels one unit of the desktop is.
+    pub(crate) unit_px: f64,
 }
 
 impl Screen {
@@ -208,8 +213,10 @@ pub(crate) struct Popup {
     pub(crate) id: u64,
     pub(crate) request: RaisedWindowRequest,
     pub(crate) placed: RaisedWindowPlaced,
-    /// Its rectangle, in points.
+    /// Its rectangle, in units of the desktop.
     area: Rect,
+    /// How many of its pixels one unit of the desktop is.
+    unit_px: f64,
     /// Its window went away.
     lost: bool,
 }
@@ -220,7 +227,7 @@ pub(crate) struct Pooled {
     pub(crate) window: WindowId,
     /// The last surface it was; none before the first.
     popup: Option<u64>,
-    size_px: [u32; PAIR_PARTS],
+    pub(crate) size_px: [u32; PAIR_PARTS],
     /// Whether the interface may still hold what draws it.
     pub(crate) drawn: bool,
     /// When the main thread first saw it hidden.
@@ -255,15 +262,13 @@ pub(crate) struct Popups {
 }
 
 impl Popups {
-    /// The inner area of `window` in points, and its scale: one of the interface, or a raised one.
-    fn owner(&self, window: WindowId) -> Option<(Rect, f64)> {
+    /// Where `window` is: one of the interface, or a raised one.
+    fn owner(&self, window: WindowId) -> Option<Owner> {
         let raised = self.open.iter().find(|open| open.is(window));
-        raised
-            .map(|open| (open.area, open.placed.scale))
-            .or_else(|| {
-                let owner = self.owners.iter().find(|owner| owner.window == window)?;
-                Some((owner.area, owner.scale))
-            })
+        raised.map(Popup::as_owner).or_else(|| {
+            let mut owners = self.owners.iter();
+            owners.find(|owner| owner.window == window).copied()
+        })
     }
 
     /// The window of the interface under every surface `window` is raised over; itself for any other.
@@ -288,16 +293,15 @@ impl Popups {
         if root == window {
             return (window, at_px);
         }
-        let (Some((area, scale)), Some((below, below_scale))) =
-            (self.owner(window), self.owner(root))
-        else {
+        let (Some(over), Some(below)) = (self.owner(window), self.owner(root)) else {
             return (root, at_px);
         };
-        let [x, y] = at_px;
+        let [x, y] = at_px.map(|at| at / over.unit_px);
         let at_px = [
-            (area.left + x / scale - below.left) * below_scale,
-            (area.top + y / scale - below.top) * below_scale,
-        ];
+            over.area.left + x - below.area.left,
+            over.area.top + y - below.area.top,
+        ]
+        .map(|at| at * below.unit_px);
         (root, at_px)
     }
 
@@ -306,21 +310,24 @@ impl Popups {
         self.pool.iter().any(|kept| kept.window == window)
     }
 
-    /// Where `request` goes: its rectangle in points, its side, its screen. None before the main
+    /// Where `request` goes: its rectangle in units of the desktop, its side, its screen. None before the main
     /// thread read its owner and the screens.
     fn place(&self, request: &RaisedWindowRequest) -> Option<(Rect, RaisedSide, Screen)> {
-        let (owner, scale) = self.owner(request.owner)?;
-        let [left, top, width, height] = request.anchor_px.parts().map(|part| part / scale);
-        let anchor = Rect::of([owner.left + left, owner.top + top, width, height]);
+        let owner = self.owner(request.owner)?;
+        let anchor = request.anchor_px.parts().map(|part| part / owner.unit_px);
+        let [left, top, width, height] = anchor;
+        let (left, top) = (owner.area.left + left, owner.area.top + top);
+        let anchor = Rect::of([left, top, width, height]);
         let centre = anchor.centre();
         // The one the anchor is on; the nearest for an anchor whose window goes past the screens.
         let far = |screen: &Screen| screen.far_from(centre);
         let nearest = |one: &&Screen, other: &&Screen| far(one).total_cmp(&far(other));
         let screen = *self.screens.iter().min_by(nearest)?;
-        // Whole pixels of its screen: the window has no others.
-        let size = request
-            .size_px
-            .map(|side| (f64::from(side) / scale * screen.scale).round().max(1.0) / screen.scale);
+        // Whole pixels of its screen: the window has no others. The same size to the eye.
+        let size = request.size_px.map(|side| {
+            let side_px = f64::from(side) / owner.scale * screen.scale;
+            side_px.round().max(1.0) / screen.unit_px
+        });
         let rules = RaisedRules {
             side: request.side,
             align: request.align,
@@ -339,8 +346,18 @@ impl Popups {
 }
 
 impl Popup {
+    /// Its window, as another surface is raised over it.
+    fn as_owner(&self) -> Owner {
+        Owner {
+            window: self.placed.window,
+            area: self.area,
+            scale: self.placed.scale,
+            unit_px: self.unit_px,
+        }
+    }
+
     /// Whether its window went away.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", windows, test))]
     pub(crate) const fn lost(&self) -> bool {
         self.lost
     }
@@ -352,7 +369,7 @@ impl Popup {
 
 /// Where a window goes: from the corner of its screen, in its pixels.
 fn place_on(area: &Rect, screen: &Screen) -> WindowPlace {
-    let from = |at: f64, start: f64| ((at - start) * screen.scale).round() as i32;
+    let from = |at: f64, start: f64| ((at - start) * screen.unit_px).round() as i32;
     WindowPlace::OnDisplay {
         display: screen.key,
         at_px: [
@@ -362,9 +379,25 @@ fn place_on(area: &Rect, screen: &Screen) -> WindowPlace {
     }
 }
 
-/// The size of `area` on its screen, in whole pixels.
-fn size_on(area: &Rect, scale: f64) -> [u32; PAIR_PARTS] {
-    [area.width, area.height].map(|side| (side * scale).round() as u32)
+/// The size of `area` in whole pixels, one unit of the desktop being `unit_px` of them.
+fn size_on(area: &Rect, unit_px: f64) -> [u32; PAIR_PARTS] {
+    [area.width, area.height].map(|side| (side * unit_px).round() as u32)
+}
+
+/// What is told of a surface at `area` of `screen`, on `side` of its anchor, in `window`.
+fn placed_on(
+    window: WindowId,
+    area: &Rect,
+    side: RaisedSide,
+    screen: &Screen,
+) -> RaisedWindowPlaced {
+    RaisedWindowPlaced {
+        window,
+        rect_px: Rect::of(area.parts().map(|part| part * screen.unit_px)),
+        side,
+        display: screen.key,
+        scale: screen.scale,
+    }
 }
 
 /// What the interface, the commands and the main thread share of the surfaces.
@@ -424,14 +457,14 @@ impl PopupShared {
     }
 
     /// Whether something changed since the last look: one load while nothing did.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", windows, test))]
     pub(crate) fn take_changed(&self) -> bool {
         self.changed.load(Ordering::Acquire) && self.changed.swap(false, Ordering::AcqRel)
     }
 
     /// Whether the pool may lack windows, asked once: read before the settings it is filled by, or a
     /// setting changed meanwhile is missed.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", windows, test))]
     pub(crate) fn take_short(&self) -> bool {
         self.short.swap(false, Ordering::AcqRel)
     }
@@ -458,7 +491,7 @@ impl PopupShared {
         let raise = WindowRaise {
             over: request.owner,
             passes_pointer: request.passes_pointer,
-            size_px: size_on(&area, screen.scale),
+            size_px: size_on(&area, screen.unit_px),
             place: place_on(&area, &screen),
         };
         let window = loop {
@@ -484,13 +517,7 @@ impl PopupShared {
                 }
             }
         };
-        let placed = RaisedWindowPlaced {
-            window,
-            rect_px: Rect::of(area.parts().map(|part| part * screen.scale)),
-            side,
-            display: screen.key,
-            scale: screen.scale,
-        };
+        let placed = placed_on(window, &area, side, &screen);
         state.last += 1;
         let id = state.last;
         state.open.push(Popup {
@@ -498,6 +525,7 @@ impl PopupShared {
             request,
             placed,
             area,
+            unit_px: screen.unit_px,
             lost: false,
         });
         self.noted(&state);
@@ -526,13 +554,7 @@ impl PopupShared {
         request.size_px = size_px.unwrap_or(request.size_px);
         request.checked()?;
         let (area, side, screen) = state.place(&request).ok_or_else(owner_not_ready)?;
-        let placed = RaisedWindowPlaced {
-            window: kept.placed.window,
-            rect_px: Rect::of(area.parts().map(|part| part * screen.scale)),
-            side,
-            display: screen.key,
-            scale: screen.scale,
-        };
+        let placed = placed_on(kept.placed.window, &area, side, &screen);
         if placed != kept.placed {
             windows
                 .request_changes(placed.window, &placement(&area, &screen))
@@ -543,6 +565,7 @@ impl PopupShared {
                 request,
                 placed,
                 area,
+                unit_px: screen.unit_px,
                 ..kept
             };
         }
@@ -585,7 +608,7 @@ impl PopupShared {
                 state.pool.push(Pooled {
                     window: popup.placed.window,
                     popup: Some(popup.id),
-                    size_px: size_on(&popup.area, popup.placed.scale),
+                    size_px: size_on(&popup.area, popup.unit_px),
                     drawn: true,
                     hidden_at: None,
                     to_hide: true,
@@ -606,7 +629,7 @@ impl PopupShared {
 }
 
 /// The part of the main thread.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 impl PopupShared {
     /// Places every surface again after the screens changed.
     pub(crate) fn place_again(&self, windows: &WindowClient, settings: &PopupSettings) {
@@ -726,7 +749,7 @@ impl Popups {
 }
 
 /// What the main thread asks of the pool and of the surfaces.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 impl Popups {
     /// Whether `window` is a raised surface.
     pub(crate) fn raised(&self, window: WindowId) -> bool {
@@ -740,7 +763,7 @@ impl Popups {
             return settings.pool_bytes;
         }
         let bytes = |screen: &Screen| {
-            let side = |length: f64| (length * screen.scale).round() as u32;
+            let side = |length: f64| (length * screen.unit_px).round() as u32;
             image_bytes([side(screen.whole.width), side(screen.whole.height)]) >> 1
         };
         let largest = self.screens.iter().map(bytes).max().unwrap_or(0);
@@ -792,7 +815,7 @@ impl Popups {
 /// The changes that put a surface at `area` of `screen`.
 fn placement(area: &Rect, screen: &Screen) -> [WindowChange; PAIR_PARTS] {
     [
-        WindowChange::Size(size_on(area, screen.scale)),
+        WindowChange::Size(size_on(area, screen.unit_px)),
         WindowChange::Place(place_on(area, screen)),
     ]
 }
@@ -886,7 +909,7 @@ impl SystemUi {
 
     /// Whether this system raises surfaces, and the module runs.
     fn popups_served(&self) -> Result<(), EngineError> {
-        if !self.available {
+        if !self.popup_available() {
             return Err(EngineError::new(
                 codes::UNAVAILABLE,
                 t3dd_base::message!("the engine raises no window over another on this system yet";
@@ -930,6 +953,21 @@ impl SystemUi {
         let state = self.popups.state();
         let open = state.open.iter().find(|open| open.id == id)?;
         Some(open.placed)
+    }
+
+    /// Whether something holds what draws `window`: its image, and the thread that presents it.
+    pub(crate) fn surface_held(&self, window: WindowId) -> bool {
+        let view = self.windows.window(window);
+        view.is_ok_and(|view| !matches!(view.surface, SurfaceState::None | SurfaceState::Revoked))
+    }
+
+    /// How many hidden windows of `popups` still hold a surface.
+    pub(crate) fn surfaces_held(&self, popups: &Popups) -> u32 {
+        let held = popups
+            .pool
+            .iter()
+            .filter(|kept| self.surface_held(kept.window));
+        t3dd_base::saturated_u32(held.count())
     }
 
     /// Closes the surfaces before `kind` comes over them: whether there was one. A box closes the menu
@@ -993,12 +1031,36 @@ pub(crate) mod tests {
                 whole: Rect::of([0.0, 0.0, 1000.0, 800.0]),
                 work: Rect::of([0.0, 30.0, 1000.0, 770.0]),
                 scale: 2.0,
+                unit_px: 2.0,
             },
             Screen {
                 key: DisplayKey(2),
                 whole: second,
                 work: second,
                 scale: 1.0,
+                unit_px: 1.0,
+            },
+        ]
+    }
+
+    /// The same two screens where the desktop counts in pixels, as Windows does: 2000 by 1600 pixels at
+    /// the scale of two, a bar of 60 at its top; then 1000 by 800 at the scale of one, at its right.
+    pub(crate) fn screens_in_pixels() -> Vec<Screen> {
+        let second = Rect::of([2000.0, 0.0, 1000.0, 800.0]);
+        vec![
+            Screen {
+                key: DisplayKey(1),
+                whole: Rect::of([0.0, 0.0, 2000.0, 1600.0]),
+                work: Rect::of([0.0, 60.0, 2000.0, 1540.0]),
+                scale: 2.0,
+                unit_px: 1.0,
+            },
+            Screen {
+                key: DisplayKey(2),
+                whole: second,
+                work: second,
+                scale: 1.0,
+                unit_px: 1.0,
             },
         ]
     }
@@ -1014,7 +1076,24 @@ pub(crate) mod tests {
                 window: owner,
                 area: Rect::of([900.0, 100.0, 600.0, 400.0]),
                 scale: 2.0,
+                unit_px: 2.0,
             });
+        }
+        shared
+    }
+
+    /// The same over a desktop counted in pixels: the inner area of `owner` is at 1800, 200.
+    fn over_in_pixels(owner: WindowId) -> PopupShared {
+        let shared = over(owner);
+        {
+            let mut state = shared.state();
+            state.screens = screens_in_pixels();
+            state.owners = vec![Owner {
+                window: owner,
+                area: Rect::of([1800.0, 200.0, 1200.0, 800.0]),
+                scale: 2.0,
+                unit_px: 1.0,
+            }];
         }
         shared
     }
@@ -1081,6 +1160,40 @@ pub(crate) mod tests {
         );
         assert_eq!((placed.display, placed.scale), (DisplayKey(2), 1.0));
         assert_eq!(placed.rect_px, Rect::of([1100.0, 130.0, 50.0, 100.0]));
+    }
+
+    /// The same where the desktop counts in pixels: the list keeps its size to the eye, one opened by a
+    /// list too, and its place is asked from the corner of its screen. Fault seen failing: the pixels of
+    /// the desktop taken for points.
+    #[test]
+    fn popup_takes_the_scale_of_its_display_on_a_desktop_in_pixels() {
+        let (client, ids) = windows(1);
+        let shared = over_in_pixels(ids[0]);
+        let near = Rect::of([20.0, 40.0, 100.0, 20.0]);
+        let list = RaisedWindowRequest::new(ids[0], near, [100, 200]);
+        let (_, placed) = opened(&shared, &client, list);
+        assert_eq!((placed.display, placed.scale), (DisplayKey(1), 2.0));
+        assert_eq!(placed.rect_px, Rect::of([1820.0, 260.0, 100.0, 200.0]));
+        let far = Rect::of([400.0, 40.0, 100.0, 20.0]);
+        let list = RaisedWindowRequest::new(ids[0], far, [100, 200]);
+        let (_, placed) = opened(&shared, &client, list);
+        assert_eq!((placed.display, placed.scale), (DisplayKey(2), 1.0));
+        assert_eq!(placed.rect_px, Rect::of([2200.0, 260.0, 50.0, 100.0]));
+        let inner = Rect::of([0.0, 10.0, 50.0, 10.0]);
+        let list = RaisedWindowRequest::new(placed.window, inner, [30, 40]);
+        let (_, inner) = opened(&shared, &client, list);
+        assert_eq!(inner.rect_px, Rect::of([2200.0, 280.0, 30.0, 40.0]));
+        let state = shared.state();
+        let (root, at_px) = state.under(inner.window, [5.0, 6.0]);
+        assert_eq!((root, at_px), (ids[0], [405.0, 86.0]));
+        let second = state.screens[1];
+        assert_eq!(
+            place_on(&inner.rect_px, &second),
+            WindowPlace::OnDisplay {
+                display: DisplayKey(2),
+                at_px: [200, 280],
+            }
+        );
     }
 
     /// Fault seen failing: a window made at each opening.

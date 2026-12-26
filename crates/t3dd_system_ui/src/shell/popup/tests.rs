@@ -9,12 +9,14 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::allocations_of;
 use t3dd_math::Rect;
 use t3dd_platform::{
-    HeaderWindow, HeaderWindows, LogicalKey, NamedKey, NativeWindowId, PlatformEvent, WheelUnit,
-    WindowClient, WindowFrame, WindowId,
+    DisplayInfo, DisplayKey, HdrCaps, HeaderWindow, HeaderWindows, LogicalKey, NamedKey,
+    NativeWindowId, PlatformEvent, WheelUnit, WindowClient, WindowFrame, WindowId,
 };
+use t3dd_settings::FactValue;
 
-use super::{Desk, PopupsLine};
-use crate::popup::tests::{screens, windows};
+use super::desk::{bars_said, screens_of};
+use super::{Desk, DesktopSystem, PopupsLine};
+use crate::popup::tests::{screens, screens_in_pixels, windows};
 use crate::popup::{
     CloseCause, PopupShared, PopupTold, RaisedWindowRequest, Screen, SystemBoxKind,
 };
@@ -29,6 +31,11 @@ struct Double {
     inner_px: Rc<Cell<[i32; 2]>>,
     active: Rc<Cell<bool>>,
     minimised: Rc<Cell<Option<WindowId>>>,
+    /// Whether the desktop counts in pixels, as Windows does, and leaves the library of windows show
+    /// the surfaces.
+    in_pixels: Rc<Cell<bool>>,
+    /// The windows adopted.
+    adopted: Rc<Cell<usize>>,
 }
 
 impl HeaderWindows for Double {
@@ -47,24 +54,53 @@ impl HeaderWindows for Double {
     }
 }
 
+impl DesktopSystem for Double {
+    fn unit_px(&self, scale: f64) -> f64 {
+        if self.in_pixels.get() { 1.0 } else { scale }
+    }
+    /// A bar of 60 units at the top of the first screen; nothing said of the others.
+    fn work_areas(&self, wholes: &[Rect]) -> Vec<Option<Rect>> {
+        let work = |(at, whole): (usize, &Rect)| {
+            (at == 0).then(|| {
+                let [left, top, width, height] = whole.parts();
+                Rect::of([left, top + 60.0, width, height - 60.0])
+            })
+        };
+        wholes.iter().enumerate().map(work).collect()
+    }
+    fn active(&self) -> bool {
+        self.active.get()
+    }
+    fn bars_hide(&self) -> Option<bool> {
+        self.in_pixels.get().then_some(true)
+    }
+    fn adopt(&self, _: &dyn HeaderWindow) {
+        self.adopted.set(self.adopted.get() + 1);
+    }
+    fn show(&self, _: &dyn HeaderWindow) -> bool {
+        !self.in_pixels.get()
+    }
+}
+
 impl Desk for Double {
+    fn system(&self) -> &dyn DesktopSystem {
+        self
+    }
     fn screens_moved(&self) -> bool {
         false
     }
     fn screens(&mut self) -> Vec<Screen> {
-        screens()
+        if self.in_pixels.get() {
+            screens_in_pixels()
+        } else {
+            screens()
+        }
     }
     fn shown(&self, window: WindowId) -> bool {
         self.minimised.get() != Some(window)
     }
     fn focused(&self, _: WindowId) -> bool {
         false
-    }
-    fn active(&self) -> bool {
-        self.active.get()
-    }
-    fn show(&self, _: &dyn HeaderWindow) -> bool {
-        true
     }
     fn publish_appearance(&mut self) {}
 }
@@ -96,6 +132,13 @@ const MOVED: PlatformEvent<'static> = PlatformEvent::Moved {
     position_px: [0, 0],
 };
 
+const POINTED: PlatformEvent<'static> = PlatformEvent::PointerMoved {
+    window: NATIVE,
+    position_px: [5.0, 5.0],
+};
+
+const LEFT: PlatformEvent<'static> = PlatformEvent::PointerLeft { window: NATIVE };
+
 const PRESS: PlatformEvent<'static> = PlatformEvent::MouseButton {
     window: NATIVE,
     button: 0,
@@ -126,6 +169,10 @@ const ESCAPE: PlatformEvent<'static> = PlatformEvent::Key {
 
 impl Bench {
     fn new(settings: PopupSettings) -> Self {
+        Self::on(settings, Double::default())
+    }
+
+    fn on(settings: PopupSettings, desk: Double) -> Self {
         let (client, windows) = windows(2);
         let told = Arc::<Mutex<Vec<PopupTold>>>::default();
         let heard = Arc::clone(&told);
@@ -137,7 +184,6 @@ impl Bench {
             ..Values::default()
         };
         let shared = Arc::new(Shared::new(client.slots(), values));
-        let desk = Double::default();
         let ui = crate::popup::tests::served(&client, &shared, &popups);
         let mut line = PopupsLine::new(
             Arc::clone(&popups),
@@ -258,6 +304,83 @@ fn the_wheel_closes_a_surface_from_elsewhere_only() {
             expected.get(..usize::from(closes)).unwrap_or(&[])
         );
     }
+}
+
+/// Windows may give the wheel to the window that has the focus while the pointer is over its list: the
+/// list stays; it closes once the pointer left it. Fault seen failing: the wheel told to the owner
+/// closes the list under the pointer.
+#[test]
+fn the_wheel_over_a_surface_told_to_its_owner_leaves_it() {
+    let mut bench = Bench::new(PopupSettings::default());
+    let (list, window) = bench.open(bench.windows[0], |_| {});
+    bench.line.event(Some(window), &POINTED);
+    bench.event(0, &WHEEL);
+    assert!(bench.closed().is_empty(), "the pointer is over the list");
+    bench.line.event(Some(window), &LEFT);
+    bench.event(0, &WHEEL);
+    assert_eq!(bench.closed(), [(list, CloseCause::Wheel)]);
+}
+
+/// Where the desktop counts in pixels, the place of an owner is read in pixels, whatever its scale.
+/// Fault seen failing: its pixels divided by its scale, as points are.
+#[test]
+fn an_owner_is_read_in_the_unit_of_the_desktop() {
+    for in_pixels in [false, true] {
+        let desk = Double::default();
+        desk.in_pixels.set(in_pixels);
+        desk.inner_px.set([300, 400]);
+        let bench = Bench::on(PopupSettings::default(), desk);
+        let state = bench.popups.state();
+        let unit = if in_pixels { 1.0 } else { 2.0 };
+        let area = Rect::of([300.0, 400.0, 1200.0, 800.0].map(|part| part / unit));
+        assert_eq!(state.owners[0].area, area);
+        drop(state);
+        let (list, _) = bench.open(bench.windows[0], |_| {});
+        let placed = bench.ui.popup(list).map(|placed| placed.rect_px);
+        assert_eq!(placed, Some(Rect::of([310.0, 420.0, 100.0, 100.0])));
+    }
+}
+
+/// The screens are read in the unit of the desktop, with what the system says of their work areas; what
+/// it does not say is absent, never guessed. Fault seen failing: the work areas not read.
+#[test]
+fn the_screens_and_the_bars_are_what_the_system_says() {
+    let display = |key, left, side, scale| DisplayInfo {
+        key: DisplayKey(key),
+        name: None,
+        position_px: [left, 0],
+        size_px: side,
+        scale,
+        nominal: None,
+        variable_range: None,
+        hdr: HdrCaps::default(),
+    };
+    let displays = [
+        display(1, 0, [2000, 1600], 2.0),
+        display(2, 2000, [1000, 800], 1.0),
+    ];
+    let desk = Double::default();
+    assert_eq!(bars_said(desk.bars_hide()), FactValue::Absent);
+    let points = screens_of(&desk, &displays);
+    assert_eq!(points[0].whole, Rect::of([0.0, 0.0, 1000.0, 800.0]));
+    assert_eq!(points[0].work, Rect::of([0.0, 60.0, 1000.0, 740.0]));
+    desk.in_pixels.set(true);
+    assert_eq!(screens_of(&desk, &displays), screens_in_pixels());
+    let said = [desk.bars_hide(), Some(false)].map(bars_said);
+    let names = ["while_scrolling", "always"].map(|name| FactValue::Text(name.into()));
+    assert_eq!(said, names);
+}
+
+/// Each window of the surfaces is adopted as it opens, and no window of the program. Fault seen failing:
+/// the windows of the surfaces left as the library makes them, which a press activates.
+#[test]
+fn the_windows_of_the_surfaces_alone_are_adopted() {
+    let mut bench = Bench::new(PopupSettings::default());
+    assert_eq!(bench.desk.adopted.get(), 0);
+    let (_, window) = bench.open(bench.windows[0], |_| {});
+    bench.line.opened(window);
+    bench.serve(0);
+    assert_eq!(bench.desk.adopted.get(), 1);
 }
 
 /// The focus that goes from a window to its list is no loss; to another window or program, it is.
@@ -407,6 +530,9 @@ fn a_box_of_the_system_closes_the_menu_of_the_right_click() {
 fn a_surface_raised_again_is_shown_by_the_desktop() {
     let mut bench = Bench::new(PopupSettings::default());
     assert!(bench.line.show_raised(&StillWindow));
+    // A system on which that library gives no focus leaves it to it.
+    bench.desk.in_pixels.set(true);
+    assert!(!bench.line.show_raised(&StillWindow));
 }
 
 /// The settings of a pool of one window.

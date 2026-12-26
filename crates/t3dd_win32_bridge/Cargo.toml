@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_win32_bridge"
-description = "Boundary crate to the windows of Windows: the three buttons of the system in a header of ours, and its menu of places over a button of ours; a menu, an alert or a box of files of the system opened over a window, and closed from another thread."
+description = "Boundary crate to the windows of Windows: the three buttons of the system in a header of ours, and its menu of places over a button of ours; a menu, an alert or a box of files of the system opened over a window, and closed from another thread; the window of a surface put over another window, never activated, and the work area of a screen."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -28,7 +28,9 @@ test-support = []
 # docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md,
 # « Dossier de l'`unsafe` des alertes de Windows »;
 # docs/specs/P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers/001-fenetre-boites-de-fichiers.md,
-# « Dossier de l'`unsafe` des boîtes de Windows »). Every other system builds an empty crate.
+# « Dossier de l'`unsafe` des boîtes de Windows »); the windows of the surfaces
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/407-fenetre-surfaces/001-fenetre-surfaces.md,
+# « Dossier de l'`unsafe` des surfaces de Windows »). Every other system builds an empty crate.
 [target.'cfg(windows)'.dependencies]
 muda = { workspace = true }
 raw-window-handle = { workspace = true }

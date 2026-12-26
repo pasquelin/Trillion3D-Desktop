@@ -1395,10 +1395,10 @@ impl NativeWindows for Natives<'_> {
         Ok(())
     }
 
-    /// Where the level of a child alone keeps it over its parent; elsewhere the system ties the two as
-    /// the child is made.
-    fn put_over(&mut self, id: NativeWindowId, parent: NativeWindowId) -> bool {
-        if !system::LEVEL_KEEPS_CHILDREN {
+    /// By the level of the child where it alone keeps it over its parent; elsewhere the system ties the
+    /// two as the child is made, then through the line of the headers.
+    fn put_over(&mut self, id: NativeWindowId, parent: NativeWindowId, tied: bool) -> bool {
+        if !(tied || system::LEVEL_KEEPS_CHILDREN) {
             return false;
         }
         let front = self.is_front();
@@ -1406,8 +1406,10 @@ impl NativeWindows for Natives<'_> {
             return false;
         };
         entry.parent = Some(winit_id(parent));
-        // The line of the headers may show it in place of `change`, which writes the level.
-        write_level(&entry.window, opening_level(front, entry.floats));
+        if system::LEVEL_KEEPS_CHILDREN {
+            // The line of the headers may show it in place of `change`, which writes the level.
+            write_level(&entry.window, opening_level(front, entry.floats));
+        }
         true
     }
 

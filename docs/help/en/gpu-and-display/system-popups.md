@@ -5,8 +5,8 @@ bubble. It may go past the edges of its window, and it stays whole on the screen
 
 | System | Surfaces over a window |
 |--------|------------------------|
-| macOS | served |
-| Windows, Linux and the others | not available yet: `system_ui.unavailable`; the list stays closed, set the value by its field or its command |
+| macOS, Windows | served |
+| Linux and the others | not available yet: `system_ui.unavailable`; the list stays closed, set the value by its field or its command |
 
 A new project does not take the module; it requires `window`. The editor does not use these surfaces yet:
 it opens its own, and refuses those of a program: one raised over a window of the editor closes at once, with
@@ -40,8 +40,9 @@ and its `placement`.
 | `side` | the side it is on |
 | `display`, `scale` | its screen, and the scale to draw at: not always the one of the owner |
 
-The surface keeps clear of the menu bar and of the Dock. It opens without the keyboard: the keys go to
-its owner. A press in it takes the keyboard, and the module gives it back at once.
+The surface keeps clear of the menu bar and of the Dock, or of the taskbar. It opens without the keyboard:
+the keys go to its owner. Under macOS a press in it takes the keyboard, and the module gives it back at once;
+under Windows it never takes it.
 
 ## What closes it
 
@@ -57,6 +58,8 @@ its owner. A press in it takes the keyboard, and the module gives it back at onc
 | `system_ui.popup.destroy`, `close_popup`, or the module switched off | 6 | closes |
 | it had closed already, and its window gave back its images | 7 | |
 | its window went away | 8 | closes |
+
+A press on a title bar the system draws closes nothing by itself: the surface closes once the window moves.
 
 A surface closes with the one it is raised over. The key Escape and the press still reach the interface:
 a press on the button of an open list closes the list first.
@@ -81,8 +84,8 @@ closed: read it at each turn, or follow the event.
 | Command | Effect |
 |---------|--------|
 | `system_ui.popup.create`, `.set`, `.destroy` | raise a surface, place it again, close it |
-| `system_ui.popup.list` | the surfaces raised, and the hidden windows kept |
-| `system_ui.status` | `popup`: `system` or `blocked`; the surfaces, the windows and the bytes of the pool, and `popups_created_beyond_pool` |
+| `system_ui.popup.list` | the surfaces raised, and the hidden windows kept: their size, and whether they hold their images |
+| `system_ui.status` | `popup`: `system` or `blocked`; the surfaces; the windows, the bytes and the threads of the pool (`popup_pool_threads`, zero after `keep_ms`); and `popups_created_beyond_pool` |
 
 | Event | Its words |
 |-------|-----------|
@@ -101,7 +104,7 @@ closed: read it at each turn, or follow the event.
 
 The fact `platform.appearance.scrollbars` says when the system shows its bars of scrolling: `always` or
 `while_scrolling`. It is read as the module starts, and each time the person comes back to the program. It is
-absent on the systems not served.
+absent on the systems not served, and before Windows 10 version 1903.
 
 ## Settings
 
@@ -127,7 +130,8 @@ to take back the images of a hidden window.
 ## The test that raises surfaces
 
 One test raises surfaces over a real window and closes them. It never runs in the daily check. Leave the
-mouse and the keyboard alone meanwhile. On a Mac with a screen:
+mouse and the keyboard alone meanwhile: under Windows it moves the pointer. On a Mac or a Windows machine with
+a screen:
 
 ```
 T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test window_popup
@@ -137,4 +141,5 @@ T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test window_popup
 
 `crates/t3dd_platform/src/raised.rs` (`place_raised`, the one function that places a surface),
 `crates/t3dd_system_ui/src/popup.rs` (the surfaces and the pool), `src/shell/popup/` (what closes them, and
-what AppKit says of the screens).
+what AppKit and Windows say of the screens), `crates/t3dd_win32_bridge/src/raised_window.rs` (the window of a
+surface under Windows).

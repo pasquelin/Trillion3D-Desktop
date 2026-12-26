@@ -7,7 +7,7 @@ use t3dd_math::PAIR_PARTS;
 use t3dd_metal_bridge::{closes_release_no_window, main_thread};
 use t3dd_platform::{
     CursorIcon, HeaderLine, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows, PlatformEvent,
-    WindowError, WindowId,
+    WindowError, WindowId, WindowKeepAlive,
 };
 
 use super::SystemPart;
@@ -99,6 +99,16 @@ impl HeaderLine for SystemLine {
 
     fn leave_full_screen(&mut self, id: WindowId, window: &dyn HeaderWindow, now: Nanos) -> bool {
         self.header.leave_full_screen(id, window, now)
+    }
+
+    fn put_over(
+        &mut self,
+        _id: WindowId,
+        window: &dyn HeaderWindow,
+        over: &WindowKeepAlive,
+    ) -> bool {
+        let mut parts = self.parts.iter_mut();
+        parts.any(|part| part.put_over(window, over))
     }
 
     fn show_raised(&mut self, _id: WindowId, window: &dyn HeaderWindow) -> bool {

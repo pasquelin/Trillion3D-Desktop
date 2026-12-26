@@ -6,8 +6,11 @@
 
 #[cfg(target_os = "macos")]
 pub(crate) mod appkit;
+pub(crate) mod desk;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+pub(crate) mod win32;
 
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -16,14 +19,40 @@ use t3dd_base::Nanos;
 use t3dd_math::Rect;
 use t3dd_platform::{
     HeaderWindow, HeaderWindows, LogicalKey, NamedKey, PlatformEvent, WindowClient, WindowId,
+    WindowKeepAlive,
 };
 
 use super::SystemPart;
 use crate::popup::{CloseCause, Owner, Popup, PopupShared, PopupTold, Screen};
 use crate::state::Shared;
 
+/// What one system says of the desktop, and does to the window of a surface, on the main thread.
+pub(crate) trait DesktopSystem {
+    /// How many pixels of a window or of a screen one unit of the desktop is, at its `scale`.
+    fn unit_px(&self, scale: f64) -> f64;
+    /// What the bars of the system leave of each screen of `wholes`, in units of the desktop; none for
+    /// one it does not say.
+    fn work_areas(&self, wholes: &[Rect]) -> Vec<Option<Rect>>;
+    /// Whether the program is the one in use, whichever of its windows has the focus.
+    fn active(&self) -> bool;
+    /// Whether the bars of scrolling hide while nothing scrolls, as the person chose; none when the
+    /// system does not say it.
+    fn bars_hide(&self) -> Option<bool>;
+    /// Makes `window`, one of the surfaces, a window that a press in it leaves without the focus, where
+    /// the library of windows does not.
+    fn adopt(&self, _window: &dyn HeaderWindow) {}
+    /// Puts `window` over `over`, where the system ties the two: whether it did.
+    fn put_over(&self, _window: &dyn HeaderWindow, _over: &WindowKeepAlive) -> bool {
+        false
+    }
+    /// Shows `window` without the focus: whether it did; else the library of windows shows it.
+    fn show(&self, window: &dyn HeaderWindow) -> bool;
+}
+
 /// What the surfaces ask of the desktop, on the main thread.
 pub(crate) trait Desk {
+    /// What the system itself says and does.
+    fn system(&self) -> &dyn DesktopSystem;
     /// Whether the list of the screens moved since the last [`Self::screens`]: one load.
     fn screens_moved(&self) -> bool;
     /// The screens and their work areas, now.
@@ -32,10 +61,6 @@ pub(crate) trait Desk {
     fn shown(&self, window: WindowId) -> bool;
     /// Whether `window` has the focus.
     fn focused(&self, window: WindowId) -> bool;
-    /// Whether the program is the one in use, whichever of its windows has the focus.
-    fn active(&self) -> bool;
-    /// Shows `window` without the focus: whether it did.
-    fn show(&self, window: &dyn HeaderWindow) -> bool;
     /// Publishes what the person chose in the settings of the system, when it changed.
     fn publish_appearance(&mut self);
 }
@@ -66,6 +91,9 @@ pub(crate) struct PopupsLine {
     /// The raised surfaces whose screen changed under them.
     rescaled: Vec<WindowId>,
     focus: Focus,
+    /// The window the pointer was last told over. Windows may give the wheel to the window that has the
+    /// focus, wherever the pointer is: the person chooses it.
+    pointed: Option<WindowId>,
     due: Option<Nanos>,
     started: bool,
     ended: bool,
@@ -95,6 +123,7 @@ impl PopupsLine {
                 left: true,
                 ..Focus::default()
             },
+            pointed: None,
             due: None,
             started: false,
             ended: false,
@@ -154,16 +183,23 @@ impl PopupsLine {
     fn read_owners(&mut self, windows: &mut dyn HeaderWindows) {
         let mut moved = core::mem::take(&mut self.moved);
         for window in moved.drain(..) {
+            let ours = {
+                let state = self.popups.state();
+                state.raised(window) || state.pooled(window)
+            };
+            // Where a surface is comes from what was asked for it.
+            if ours {
+                if let Some(window) = windows.window(window) {
+                    self.desk.system().adopt(window);
+                }
+                continue;
+            }
             let read = if self.desk.shown(window) {
-                owner_read(windows, window)
+                owner_read(windows, window, self.desk.system())
             } else {
                 None
             };
             let mut state = self.popups.state();
-            // Where a surface is comes from what was asked for it.
-            if state.raised(window) || state.pooled(window) {
-                continue;
-            }
             let at = state.owners.iter().position(|owner| owner.window == window);
             let before = at.map(|at| state.owners.swap_remove(at));
             state.owners.extend(read);
@@ -258,7 +294,7 @@ impl PopupsLine {
         self.focus.gone_at = None;
         self.focus.left = true;
         // A box of the system took the focus, and the program is still the one in use.
-        if self.desk.active() {
+        if self.desk.system().active() {
             return false;
         }
         self.focus.active = false;
@@ -282,15 +318,21 @@ impl PopupsLine {
 }
 
 /// Where `window` is.
-fn owner_read(windows: &mut dyn HeaderWindows, window: WindowId) -> Option<Owner> {
+fn owner_read(
+    windows: &mut dyn HeaderWindows,
+    window: WindowId,
+    system: &dyn DesktopSystem,
+) -> Option<Owner> {
     let scale = windows.window(window)?.scale();
+    let unit_px = system.unit_px(scale);
     let frame = windows.frame_of(window)?;
-    let [left, top] = frame.inner_px.map(|at| f64::from(at) / scale);
-    let [width, height] = frame.outer_size_px.map(|side| f64::from(side) / scale);
+    let [left, top] = frame.inner_px.map(|at| f64::from(at) / unit_px);
+    let [width, height] = frame.outer_size_px.map(|side| f64::from(side) / unit_px);
     Some(Owner {
         window,
         area: Rect::of([left, top, width, height]),
         scale,
+        unit_px,
     })
 }
 
@@ -320,11 +362,17 @@ impl SystemPart for PopupsLine {
             PlatformEvent::Wheel { delta, .. }
                 if delta.iter().any(|&turned| turned != 0.0) && self.popups.any_open() =>
             {
-                let inside = window.is_some_and(|window| self.popups.state().raised(window));
+                let inside = {
+                    let state = self.popups.state();
+                    let mut over = [window, self.pointed].into_iter().flatten();
+                    over.any(|window| state.raised(window))
+                };
                 if !inside && self.shared.values.load().popup.close_on_outside_wheel {
                     self.close(|open| unless_stays(open, CloseCause::Wheel));
                 }
             }
+            PlatformEvent::PointerMoved { .. } => self.pointed = window,
+            PlatformEvent::PointerLeft { .. } if self.pointed == window => self.pointed = None,
             PlatformEvent::Focus { focused, .. } => {
                 if focused {
                     self.focus.window = window;
@@ -366,8 +414,12 @@ impl SystemPart for PopupsLine {
         self.popups.lost(window);
     }
 
+    fn put_over(&mut self, window: &dyn HeaderWindow, over: &WindowKeepAlive) -> bool {
+        self.desk.system().put_over(window, over)
+    }
+
     fn show_raised(&mut self, window: &dyn HeaderWindow) -> bool {
-        self.desk.show(window)
+        self.desk.system().show(window)
     }
 
     /// Allocates nothing while nothing changed.

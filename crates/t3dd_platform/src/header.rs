@@ -346,6 +346,16 @@ pub trait HeaderLine {
     /// The exit from the full screen is asked by a request: whether the line sees to it itself;
     /// `false` leaves it to the system layer, which keeps the last mode asked during an exit.
     fn leave_full_screen(&mut self, id: WindowId, window: &dyn HeaderWindow, now: Nanos) -> bool;
+    /// Puts the child `id`, about to be raised again, over `over`, where the system ties the two and the
+    /// library of windows says it only as a window is made: whether the line did.
+    fn put_over(
+        &mut self,
+        _id: WindowId,
+        _window: &dyn HeaderWindow,
+        _over: &WindowKeepAlive,
+    ) -> bool {
+        false
+    }
     /// Shows the child `id`, raised again, without giving it the focus, which the library of windows
     /// may not do: whether the line did; else that library shows it.
     fn show_raised(&mut self, _id: WindowId, _window: &dyn HeaderWindow) -> bool {

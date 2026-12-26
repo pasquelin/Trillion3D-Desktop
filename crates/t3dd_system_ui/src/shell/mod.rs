@@ -17,7 +17,7 @@ pub(crate) mod line;
 pub(crate) mod menu;
 #[cfg(any(target_os = "macos", windows, test))]
 pub(crate) mod notification;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) mod popup;
 pub(crate) mod sheet;
 #[cfg(any(target_os = "macos", test))]
@@ -26,7 +26,7 @@ pub(crate) mod tips;
 pub(crate) mod win32;
 
 use t3dd_base::Nanos;
-use t3dd_platform::{HeaderWindow, HeaderWindows, PlatformEvent, WindowId};
+use t3dd_platform::{HeaderWindow, HeaderWindows, PlatformEvent, WindowId, WindowKeepAlive};
 
 /// What the line of the module serves beside the headers, on the main thread.
 pub(crate) trait SystemPart {
@@ -41,6 +41,11 @@ pub(crate) trait SystemPart {
     fn pressed(&mut self, _window: WindowId) {}
     /// The window `window` is gone.
     fn closed(&mut self, _window: WindowId) {}
+    /// Puts `window`, a child about to be raised again, over `over`, which the system ties it to: whether
+    /// it did.
+    fn put_over(&mut self, _window: &dyn HeaderWindow, _over: &WindowKeepAlive) -> bool {
+        false
+    }
     /// Shows `window`, a child raised again, without the focus: whether it did.
     fn show_raised(&mut self, _window: &dyn HeaderWindow) -> bool {
         false

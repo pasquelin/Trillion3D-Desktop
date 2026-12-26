@@ -1,5 +1,6 @@
 //! The hand of a person over a real window, and what Windows answers of it: for the tests of the
-//! header (`t3dd_system_ui`, `caption_buttons`), which hold no `unsafe`.
+//! header and of the surfaces (`t3dd_system_ui`, `caption_buttons` and `window_popup`), which hold no
+//! `unsafe`.
 
 use raw_window_handle::WindowHandle;
 use t3dd_math::{PAIR_PARTS, Rect};
@@ -7,11 +8,11 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CLR_INVALID, ClientToScreen, GetDC, GetPixel, ReleaseDC};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, SendInput,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetWindowRect, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetCursorPos,
-    SetForegroundWindow, WM_NCHITTEST,
+    SetForegroundWindow, WHEEL_DELTA, WM_NCHITTEST,
 };
 use windows::core::{PCWSTR, w};
 
@@ -74,8 +75,7 @@ impl Hand {
     /// Moves the pointer to `at_px`, in pixels of the content: whether the system did.
     pub fn moves(self, at_px: [f64; PAIR_PARTS]) -> bool {
         self.on_screen(at_px)
-            // SAFETY: the call takes two numbers.
-            .is_some_and(|at| unsafe { SetCursorPos(at.x, at.y) }.is_ok())
+            .is_some_and(|at| points_at([f64::from(at.x), f64::from(at.y)]))
     }
 
     /// Presses `button` where the pointer is, or lets it go: whether the system took it.
@@ -86,18 +86,10 @@ impl Hand {
             (MouseButton::Second, true) => MOUSEEVENTF_RIGHTDOWN,
             (MouseButton::Second, false) => MOUSEEVENTF_RIGHTUP,
         };
-        let input = INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    dwFlags: flags,
-                    ..MOUSEINPUT::default()
-                },
-            },
-        };
-        let size = i32::try_from(size_of::<INPUT>()).unwrap_or(0);
-        // SAFETY: the one input is filled, of the kind it says, and its size is the one given.
-        unsafe { SendInput(&[input], size) == 1 }
+        sends(MOUSEINPUT {
+            dwFlags: flags,
+            ..MOUSEINPUT::default()
+        })
     }
 
     /// What the window answers Windows of the point `at_px` of its content: the code of a part of a
@@ -159,6 +151,33 @@ impl Hand {
         let _given_back = unsafe { ReleaseDC(None, screen) };
         seen
     }
+}
+
+/// Sends what the mouse did: whether the system took it.
+fn sends(mouse: MOUSEINPUT) -> bool {
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 { mi: mouse },
+    };
+    let size = i32::try_from(size_of::<INPUT>()).unwrap_or(0);
+    // SAFETY: the one input is filled, of the kind it says, and its size is the one given.
+    unsafe { SendInput(&[input], size) == 1 }
+}
+
+/// Moves the pointer to `at_px` of the desktop: whether the system did.
+pub fn points_at(at_px: [f64; PAIR_PARTS]) -> bool {
+    let [x, y] = at_px.map(|at| at.round() as i32);
+    // SAFETY: the call takes two numbers.
+    unsafe { SetCursorPos(x, y) }.is_ok()
+}
+
+/// Turns the wheel one notch, where the pointer is: whether the system took it.
+pub fn turns_wheel() -> bool {
+    sends(MOUSEINPUT {
+        dwFlags: MOUSEEVENTF_WHEEL,
+        mouseData: WHEEL_DELTA,
+        ..MOUSEINPUT::default()
+    })
 }
 
 /// Whether a menu of the system is open.

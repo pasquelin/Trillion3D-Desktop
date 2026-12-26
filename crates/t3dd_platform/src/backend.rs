@@ -405,9 +405,10 @@ pub trait NativeWindows {
     /// `window.system_refused`.
     fn change(&mut self, id: NativeWindowId, change: &WindowChange) -> Result<(), WindowError>;
 
-    /// Puts the child `id` over `parent` from now on (`WindowChange::Over`); whether the system does it.
-    fn put_over(&mut self, _id: NativeWindowId, _parent: NativeWindowId) -> bool {
-        false
+    /// Puts the child `id` over `parent` from now on (`WindowChange::Over`); `tied` when the line of the
+    /// headers tied the two already. Whether the child is over it.
+    fn put_over(&mut self, _id: NativeWindowId, _parent: NativeWindowId, tied: bool) -> bool {
+        tied
     }
 
     /// Destroys a window: the realisation drops its hold, on the main thread.

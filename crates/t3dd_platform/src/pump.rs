@@ -1238,8 +1238,15 @@ impl PumpCore {
             under = self.parents.get(index_of(window)).copied().flatten();
         }
         let native = self.table.native_of(id).map(|(_, native)| native);
-        if let (Some(native), Some(over)) = (native, self.open_native(parent))
-            && out.put_over(native, over)
+        let (Some(native), Some(over)) = (native, self.open_native(parent)) else {
+            return;
+        };
+        let tied = self.header.as_mut().is_some_and(|line| {
+            let held = out.keep_alive(over);
+            held.zip(out.header_window(native))
+                .is_some_and(|(over, window)| line.put_over(id, window, &over))
+        });
+        if out.put_over(native, over, tied)
             && let Some(kept) = self.parents.get_mut(index_of(id))
         {
             *kept = Some(parent);

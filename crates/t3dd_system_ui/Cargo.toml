@@ -84,14 +84,16 @@ zbus = { workspace = true }
 # The buttons Windows draws in a header of ours, and its menu of places, by the boundary crate; the
 # menu of the right click of the system, made by `muda`, opened and closed by it, as the alerts and the
 # boxes of files. The notifications, by the safe projections of the system, under an identity written in
-# the registry of the person
+# the registry of the person; whether the bars of scrolling hide, by the same projections
 # (docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md).
 [target.'cfg(windows)'.dependencies]
 muda = { workspace = true }
+# The handle of the window a surface is put over.
+raw-window-handle = { workspace = true }
 t3dd_win32_bridge = { path = "../t3dd_win32_bridge" }
 # Where the words of an alert and of a notification are cut.
 unicode-segmentation = { workspace = true }
-windows = { workspace = true, features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
+windows = { workspace = true, features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "UI_ViewManagement"] }
 windows-registry = { workspace = true }
 
 [dev-dependencies]

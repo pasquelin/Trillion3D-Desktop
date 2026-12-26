@@ -8,7 +8,7 @@ mod set {
         Applied, CommandError, ControlCtx, HandlerResult, NoResult, ObserveCtx, Plan,
     };
     use t3dd_math::{PAIR_PARTS, RECT_PARTS, Rect};
-    use t3dd_platform::{RaisedAlign, RaisedSide, SurfaceState};
+    use t3dd_platform::{RaisedAlign, RaisedSide};
 
     use crate::codes::{POPUP_INVALID, POPUP_OWNER_NOT_SHOWN, POPUP_UNKNOWN, UNAVAILABLE};
     use crate::commands::{WINDOW_MAX_BYTES, window_of};
@@ -350,6 +350,8 @@ mod set {
         /// The window.
         #[reflect(trusted)]
         pub window: String,
+        /// Its width and height, in pixels: those of the last surface it was, one by one before the first.
+        pub size_px: Vec<u32>,
         /// Whether the interface holds what draws it.
         pub surface_held: bool,
     }
@@ -375,12 +377,7 @@ mod set {
     ) -> Result<PopupList, CommandError> {
         let owner = args.owner.as_deref().map(window_of).transpose()?;
         ctx.with_module_state::<SystemUiState, _>(|state| {
-            let held = |window| {
-                let view = state.ui.windows().window(window);
-                view.is_ok_and(|view| {
-                    !matches!(view.surface, SurfaceState::None | SurfaceState::Revoked)
-                })
-            };
+            let held = |window| state.ui.surface_held(window);
             let popups = state.ui.popups.state();
             PopupList {
                 popups: popups
@@ -401,6 +398,7 @@ mod set {
                     .iter()
                     .map(|kept| PooledEntry {
                         window: kept.window.to_string(),
+                        size_px: kept.size_px.to_vec(),
                         surface_held: held(kept.window),
                     })
                     .collect(),

@@ -167,6 +167,8 @@ pub struct ReferenceNatives {
     pub created_minimized: Option<bool>,
     /// Whether the next window created takes the identity of the last one destroyed.
     reuses_ids: bool,
+    /// Whether only the line of the headers changes the window a child is over, as under Windows.
+    leaves_owners: bool,
     /// That identity, not taken again yet.
     freed: Option<NativeWindowId>,
     /// Where each window is, which gives the display it is on.
@@ -235,6 +237,7 @@ impl ReferenceNatives {
             refuses_changes: false,
             created_minimized: None,
             reuses_ids: false,
+            leaves_owners: false,
             freed: None,
             places: Vec::new(),
             gives_display: None,
@@ -314,9 +317,13 @@ impl NativeWindows for ReferenceNatives {
         Ok(())
     }
 
-    fn put_over(&mut self, id: NativeWindowId, parent: NativeWindowId) -> bool {
-        self.log.write(NativeOp::PutOver(id, parent));
-        true
+    /// By itself, or by the line of the headers alone (`leaves_owners`).
+    fn put_over(&mut self, id: NativeWindowId, parent: NativeWindowId, tied: bool) -> bool {
+        let over = tied || !self.leaves_owners;
+        if over {
+            self.log.write(NativeOp::PutOver(id, parent));
+        }
+        over
     }
 
     fn destroy(&mut self, id: NativeWindowId) {
@@ -727,6 +734,7 @@ mod tests {
     use crate::header::{
         HeaderLine, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows, WindowHeader,
     };
+    use crate::keepalive::WindowKeepAlive;
     use crate::keys::{KeyModifiers, LogicalKey, NamedKey};
     use crate::line::{LineWindows, SurfaceLine, SurfaceState, WindowNotice};
     use crate::pump::{
@@ -1004,6 +1012,8 @@ mod tests {
         leaves: bool,
         shows: bool,
         shown: Vec<WindowId>,
+        ties: bool,
+        tied: Vec<WindowId>,
         due: Option<Nanos>,
         ends: bool,
         last_calls: u32,
@@ -1045,6 +1055,15 @@ mod tests {
         }
         fn leave_full_screen(&mut self, _: WindowId, _: &dyn HeaderWindow, _: Nanos) -> bool {
             self.0.locked().leaves
+        }
+        fn put_over(&mut self, id: WindowId, _: &dyn HeaderWindow, over: &WindowKeepAlive) -> bool {
+            assert!(
+                over.holders() > 1,
+                "the window under it is held by the loop"
+            );
+            let mut told = self.0.locked();
+            told.tied.push(id);
+            told.ties
         }
         fn show_raised(&mut self, id: WindowId, _: &dyn HeaderWindow) -> bool {
             let mut told = self.0.locked();
@@ -2410,6 +2429,34 @@ mod tests {
             assert_eq!(told.locked().shown, [list]);
             assert_eq!(shown(&driven), if shows { 1 } else { 2 });
             assert!(driven.client.window(list).is_ok_and(|view| view.visible));
+        }
+    }
+
+    /// Where the system ties a child to its parent, the line changes the parent: the child then goes with
+    /// the new one. Refused, it goes with the first, as the system does. Fault seen failing: the line
+    /// not asked.
+    #[test]
+    fn a_child_raised_again_is_tied_to_its_new_parent_by_the_line() {
+        for ties in [true, false] {
+            let (mut driven, first, told) = with_headers();
+            driven.natives.leaves_owners = true;
+            told.locked().ties = ties;
+            let second = asked(&driven.client, "a second window");
+            driven.turn();
+            let list = child_of(&mut driven, first, ChildRole::Menu);
+            assert!(told.locked().tied.is_empty(), "made over it already");
+            let raise = WindowRaise {
+                over: second,
+                passes_pointer: false,
+                size_px: [120, 80],
+                place: WindowPlace::Desktop([10, 20]),
+            };
+            assert!(driven.client.request_raise(list, raise).is_ok());
+            driven.turn();
+            assert_eq!(told.locked().tied, [list]);
+            assert!(driven.client.request_destroy(first).is_ok());
+            driven.turn();
+            assert_eq!(driven.client.window(list).is_ok(), ties);
         }
     }
 
