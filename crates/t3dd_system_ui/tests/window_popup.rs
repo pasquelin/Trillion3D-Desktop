@@ -180,8 +180,8 @@ mod real_window {
         /// Fixed (test): how long a surface that is to stay is looked at.
         const REST: Duration = Duration::from_millis(500);
 
-        /// Presses in the only window of the test, as a person does to work in it: Windows refuses to
-        /// put a new window in front by itself once a menu of another test had the keyboard.
+        /// Presses in the only window of the test, as a person does to work in it: Windows may
+        /// open a window behind the program in use, and then refuses to put it in front.
         pub(super) fn takes_the_keyboard(
             client: &WindowClient,
             owner: WindowId,
@@ -191,6 +191,7 @@ mod real_window {
                 if client.window(owner).is_ok_and(|view| view.focused) {
                     return true;
                 }
+                hand.uncovers();
                 // The middle of the content, far from the buttons of the header.
                 let _taken = hand.moves([320.0, 300.0])
                     && hand.button(MouseButton::Main, true)

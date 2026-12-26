@@ -12,8 +12,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GW_HWNDPREV, GW_OWNER, GetLayeredWindowAttributes, GetWindow, GetWindowRect,
-    IsWindowVisible, SMTO_ABORTIFHUNG, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow,
-    WHEEL_DELTA, WM_NCHITTEST,
+    HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, SetWindowPos, WHEEL_DELTA,
+    WM_NCHITTEST,
 };
 use windows::core::{PCWSTR, w};
 
@@ -59,6 +60,17 @@ impl Hand {
     pub fn brings_forward(self) {
         // SAFETY: the system checks the number of the window.
         let _in_front = unsafe { SetForegroundWindow(self.window()) };
+    }
+
+    /// Uncovers the window, which stays without the keyboard: unlike [`Self::brings_forward`], Windows
+    /// never refuses it to a program that is not in use.
+    pub fn uncovers(self) {
+        let kept = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        // Above every window, then the first of the ordinary ones.
+        for place in [HWND_TOPMOST, HWND_NOTOPMOST] {
+            // SAFETY: the system checks the number of the window; the call takes no address.
+            let _uncovered = unsafe { SetWindowPos(self.window(), Some(place), 0, 0, 0, 0, kept) };
+        }
     }
 
     /// The point `at_px` of the content, on the screen.

@@ -124,7 +124,7 @@ Une « surface » est une petite fenêtre sans cadre, au-dessus d'une fenêtre d
    | `MonitorFromPoint`, `GetMonitorInfoW` | Windows contrôle le numéro de l'écran. La structure dit sa taille et vit pendant l'appel. |
    | `GetForegroundWindow`, `GetWindowThreadProcessId`, `GetCurrentProcessId` | Windows contrôle le numéro. Le nombre rendu vit pendant l'appel. |
 
-   Pour les essais seuls (`test_support.rs`) : `GetWindow` (`GW_HWNDPREV`, `GW_OWNER`), `IsWindowVisible` et `GetLayeredWindowAttributes` lisent la surface montrée. `SendInput` tourne aussi la molette. Windows contrôle chaque numéro de fenêtre.
+   Pour les essais seuls (`test_support.rs`) : `GetWindow` (`GW_HWNDPREV`, `GW_OWNER`), `IsWindowVisible` et `GetLayeredWindowAttributes` lisent la surface montrée. `SendInput` tourne aussi la molette. `SetWindowPos` (`HWND_TOPMOST`, puis `HWND_NOTOPMOST`) découvre la fenêtre de l'essai. Windows contrôle chaque numéro de fenêtre.
 
 ## Sources (macOS, API publiques seulement)
 
@@ -174,9 +174,9 @@ La part macOS est faite. Relecture complète et conformité faites le 2026-12-24
 
 La part Windows est écrite le 2026-12-26. Relecture complète et conformité à faire.
 
-- **Vraies fenêtres sous Windows** : `window_popup`, sur la machine de GitHub, vert quand il est lancé seul (51925899409, 51927175507), puis après les autres essais (51933805015). La main du système clique, tourne la molette et change de programme.
+- **Vraies fenêtres sous Windows** : `window_popup`, sur la machine de GitHub, vert quand il est lancé seul (51925899409, 51927175507), puis quatre fois sur quatre après les autres essais, dans la commande du contrôle (51941839450). La main du système clique, tourne la molette et change de programme.
 - **Fautes vues rouges sur de vraies fenêtres** (mêmes passages, branche effacée) : propriétaire non changé ; surface laissée derrière sa fenêtre ; clic qui active ; opacité non dite ; zone de travail prise pour l'écran entier ; programme en usage mal lu ; pointeur arrêté par la bulle.
 - **Fautes vues rouges sans fenêtre**, sur la machine de travail : taille lue en points ; place du propriétaire lue en points ; molette donnée au propriétaire ; surface non adoptée ; zone de travail non lue ; changement de propriétaire non demandé ; nombre de fils faux ; taille absente de la réserve.
 - **Défaut de l'essai corrigé** : l'essai du propriétaire lisait la table du moteur. Il restait vert avec sa faute. Il lit maintenant la fenêtre de Windows.
-- **Clavier de l'essai** : après l'essai de l'en-tête ou celui des notifications, Windows refuse de mettre la fenêtre de `window_popup` devant (passages 51927965860 et 51932041906, rouges). L'essai clique donc d'abord dans sa fenêtre, comme une personne. Il est vert six fois sur six, après chacun des autres essais (passage 51933805015).
+- **Clavier de l'essai** : le terminal de la machine de GitHub couvre presque tout l'écran. Quand les essais se suivent dans une seule commande, Windows ouvre la fenêtre de `window_popup` derrière lui et refuse de la mettre devant (passages 51927965860 et 51935182208, rouges). L'essai découvre donc sa fenêtre, puis y clique, comme une personne. Un clic seul ne suffit pas : il tombe sur le terminal.
 - **Non fait** : deux écrans d'échelles différentes sur du vrai matériel ; le dessin dans une bulle, qui reste à la spec 358 ; le banc B11 ; la molette que Windows donne à la fenêtre du clavier, essayée sur un double seulement.
