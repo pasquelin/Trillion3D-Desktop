@@ -123,6 +123,10 @@ static ONE_SHOT_KIND: TaskKind = TaskKind {
     run: one_shot,
 };
 
+/// The time between the two dues: far above the lateness of a wake, so that a wide timer that left
+/// at its own due is seen before the narrow one's.
+const BETWEEN_DUES: u64 = 500 * MS;
+
 /// The due of the narrow window, and the handle of the wide one, once armed.
 static TWO_WINDOWS: Mutex<Option<(u64, Result<TimerHandle, TaskError>)>> = Mutex::new(None);
 
@@ -131,7 +135,7 @@ static TWO_WINDOWS: Mutex<Option<(u64, Result<TimerHandle, TaskError>)>> = Mutex
 /// machine keeps it off the cores.
 fn arm_two_windows(ctx: &TaskContext<'_>, _payload: TaskPayload) {
     let wide_due = now_of(0) + 30 * MS;
-    let narrow_due = wide_due + 10 * MS;
+    let narrow_due = wide_due + BETWEEN_DUES;
     let one_shot = |name, due, tolerance| {
         ctx.arm_timer(timer_spec(
             name,
@@ -141,7 +145,7 @@ fn arm_two_windows(ctx: &TaskContext<'_>, _payload: TaskPayload) {
             Some(tolerance),
         ))
     };
-    let wide = one_shot("test.wide", wide_due, 200 * MS);
+    let wide = one_shot("test.wide", wide_due, 4 * BETWEEN_DUES);
     let narrow = one_shot("test.narrow", narrow_due, 5 * MS);
     *TWO_WINDOWS.locked() = Some((narrow_due, narrow.and(wide)));
 }

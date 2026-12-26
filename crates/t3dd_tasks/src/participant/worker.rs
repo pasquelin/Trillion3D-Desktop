@@ -2285,9 +2285,10 @@ pub(super) mod tests {
         Ok(())
     }
 
-    /// The wakes of workers of service for one task posted, a deadline set or not.
+    /// The wakes of workers of service for one task posted, a deadline set or not: three
+    /// workers, so that a wake more than that of the post and that of the chain finds a sleeper.
     fn wakes_for_one_task(deadline: bool) -> Result<u64, TaskError> {
-        let scheduler = keepers_scheduler(TEST_CORES, 2)?;
+        let scheduler = keepers_scheduler(6, 3)?;
         if deadline {
             keeper_of_a_far_deadline(&scheduler)?;
         }
@@ -2299,7 +2300,7 @@ pub(super) mod tests {
             Box::new(|_| {}),
         )?;
         assert!(until(|| scheduler.is_finished(posted)));
-        assert!(until(|| service.count() == 2));
+        assert!(until(|| service.count() == 3));
         Ok(wakes_and_hand_overs(&scheduler).0 - before)
     }
 
