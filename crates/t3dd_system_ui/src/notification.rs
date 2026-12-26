@@ -217,6 +217,9 @@ pub(crate) struct NotificationShared {
     /// The questions to the person without an answer yet, those of a notification closed since included:
     /// the system still shows them.
     questions: AtomicU32,
+    /// A yes of the person was read: macOS asks them once, so a refusal read later is theirs, even when
+    /// it never answers the question itself.
+    allowed_once: AtomicBool,
     /// What the person said is to be read again.
     read: AtomicBool,
     refused: RefusalTell,
@@ -244,26 +247,27 @@ impl NotificationShared {
             asked: Arc::new(AskedShared::new(ended)),
             authorization: AtomicU8::new(0),
             questions: AtomicU32::new(0),
+            allowed_once: AtomicBool::new(false),
             read: AtomicBool::new(false),
             refused,
             wake,
         }
     }
 
-    /// What the person said, as last read; while a question to them is open, only a yes is believed, for
-    /// macOS says a refusal they never gave.
+    /// What the person said, as last read; while a first question to them is open, only a yes is
+    /// believed, for macOS says a refusal they never gave.
     pub(crate) fn authorization(&self) -> NotificationAuthorization {
-        // Before the word: the answer writes the word first, then closes its question.
-        let open = self.questions.load(Ordering::Acquire) > 0;
+        // Before the word: a yes and an answer write the word first.
+        let open = self.questions.load(Ordering::Acquire) > 0
+            && !self.allowed_once.load(Ordering::Acquire);
         let word = usize::from(self.authorization.load(Ordering::Acquire));
-        let said = NotificationAuthorization::EVERY
-            .get(word)
-            .copied()
-            .unwrap_or_default();
-        if open && said != NotificationAuthorization::Granted {
+        if open {
             NotificationAuthorization::Asking
         } else {
-            said
+            NotificationAuthorization::EVERY
+                .get(word)
+                .copied()
+                .unwrap_or_default()
         }
     }
 
@@ -349,6 +353,9 @@ impl NotificationShared {
     /// Writes what the person said.
     pub(crate) fn say_authorization(&self, said: NotificationAuthorization) {
         self.authorization.store(said as u8, Ordering::Release);
+        if said == NotificationAuthorization::Granted {
+            self.allowed_once.store(true, Ordering::Release);
+        }
     }
 
     /// The system took `request`: the one it replaces goes away.
@@ -665,6 +672,21 @@ pub(crate) mod tests {
         assert_eq!(shared.authorization(), Granted);
         shared.say_authorization(Denied);
         assert_eq!(shared.authorization(), Denied, "no question is open");
+    }
+
+    /// The person may allow the program in the settings of the system, its question left without an answer:
+    /// what they change there afterwards is theirs, and is said.
+    #[test]
+    fn a_refusal_after_a_yes_is_said_with_the_question_open() {
+        use NotificationAuthorization::{Asking, Denied, Granted};
+        let (shared, _) = shared();
+        let _unanswered = shared.question(ask(&shared, None, 4));
+        shared.say_authorization(Denied);
+        assert_eq!(shared.authorization(), Asking);
+        shared.say_authorization(Granted);
+        assert_eq!(shared.authorization(), Granted);
+        shared.say_authorization(Denied);
+        assert_eq!(shared.authorization(), Denied, "they were asked already");
     }
 
     /// A no of the person closes the question: the refusal read is then theirs.

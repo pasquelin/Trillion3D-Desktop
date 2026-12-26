@@ -123,7 +123,7 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 42. **macOS : tant que sa question est ouverte, l'accord se dit `asking`.** `system_ui.notification.status` rend ce mot dans `authorization`.
     - **Le défaut, vu sur un vrai Mac** le 2026-12-25 (macOS 27.2) : macOS répondait « refusé » pendant que sa question attendait la personne. Elle n'avait rien refusé, et elle a autorisé ensuite. La mesure de la précision 26 montrait déjà ce « refusé » sans personne pour répondre.
     - **Ce que dit Apple** (source 14) : `notDetermined` vaut tant que la personne n'a pas choisi. Aucune des pages lues ne dit que `denied` se lit pendant la question.
-    - **La règle** : une question part avec la demande d'accord, et finit avec la réponse de macOS. Entre les deux, seul un « accordé » lu est cru. Une notification fermée entre-temps ne ferme pas la question : macOS la montre encore.
+    - **La règle** : une question part avec la demande d'accord, et finit avec la réponse de macOS. Entre les deux, seul un « accordé » lu est cru. Après un « accordé », tout est cru : macOS ne pose sa question qu'une fois. La personne peut donc accorder, puis refuser dans les Réglages, sans répondre à la question. Une notification fermée entre-temps ne ferme pas la question : macOS la montre encore.
     - **Le mot** : `not_asked` serait faux, car la personne est interrogée. `pending` est déjà la réponse de `wait` quand le délai passe.
     - **L'effet** : `path` reste `system`, sans raison de refus, tant que la personne n'a pas répondu. Windows ne pose pas de question : il ne dit jamais `asking`.
 
@@ -223,6 +223,7 @@ Source ajoutée après l'essai sur un vrai Mac :
   - le son ;
   - le refus de la personne ;
   - `authorization: asking` pendant que la question de macOS est ouverte (précision 42) ;
+  - la question ignorée, puis l'accord changé dans les Réglages : macOS rend-il sa réponse à la demande ? Sinon, un refus fait là se lit `asking`, et une notification demandée avant l'accord reste `asked` ;
   - la notification montrée quand l'éditeur est derrière. Elle donnera `notification_delivered_while_editor_is_behind`.
 - **Le paquet fait par l'éditeur seul** à la première notification (choix 1), avec `system_ui.notification.clear` et `system_ui.notification.dev_bundle`. Un programme déjà lancé hors du paquet ne peut pas y entrer : il faut le rouvrir depuis le paquet. L'outil de la précision 25 sert d'ici là.
 - **Trois promesses de la spec 011 sur ce paquet** (14.9, défaut D10) restent dues :
@@ -298,4 +299,4 @@ Source ajoutée après l'essai sur un vrai Mac :
 | la personne refuse | non essayé |
 
 - **Le défaut trouvé par cet essai** : à 22 h 49, l'accord se lit `not_asked`, puis la notification est demandée. À 22 h 50, la question de macOS attend encore, et l'accord se lit `denied`. À 23 h 07, la personne autorise, et l'accord se lit `granted`. La précision 42 donne la correction.
-- **Les essais de la correction** : `an_open_question_is_no_refusal` et `a_no_of_the_person_is_a_refusal`. Deux fautes ont été vues rouges, sur le Mac : le « refusé » de macOS cru pendant la question, et la question jamais fermée. Ils jouent les réponses de macOS sans l'appeler. L'appel vrai (`SystemCenter::ask`) n'a pas d'essai : seul un vrai Mac le prouvera.
+- **Les essais de la correction** : `an_open_question_is_no_refusal`, `a_no_of_the_person_is_a_refusal` et `a_refusal_after_a_yes_is_said_with_the_question_open`. Trois fautes ont été vues rouges, sur le Mac : le « refusé » de macOS cru pendant la question, la question jamais fermée, et un refus fait dans les Réglages après un accord, lu `asking`. Ils jouent les réponses de macOS sans l'appeler. L'appel vrai (`SystemCenter::ask`) n'a pas d'essai : seul un vrai Mac le prouvera.
