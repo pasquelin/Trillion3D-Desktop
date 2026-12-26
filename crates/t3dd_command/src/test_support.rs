@@ -555,6 +555,45 @@ pub fn test_registry_builder(
     RegistryBuilder::new(directory, &test_command_settings(), host)
 }
 
+/// The pairs of [`crate::SHIPPED_SYNONYMS`] whose right word the catalogue of the tooling lacks and
+/// that of the editor holds, in the order of that table. The tests of the tooling refuse any other
+/// pair without a command; those of the editor find a command for each of these.
+pub const SYNONYMS_OF_THE_EDITOR: &str = include_str!("../data/synonyms_of_the_editor.tsv");
+
+/// The pairs of the table of synonyms `table` whose right word no command holds, in its order:
+/// each is searched by `command.search` in the registry of `host`, the commands of the engine and
+/// those of `sets`, of the modules `directory`. The registry has no synonym, so that a right word
+/// is never met through another pair.
+pub fn synonyms_without_command(
+    directory: &'static [KnownModule],
+    host: HostFacts,
+    sets: &[&'static CommandSet],
+    table: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let mut settings = test_command_settings();
+    settings.search.synonyms = Vec::new();
+    let mut builder = RegistryBuilder::new(directory, &settings, host);
+    for set in core::iter::once(&&crate::CORE_SET).chain(sets) {
+        builder
+            .add_set(set)
+            .map_err(|error| format!("a set is added: {error}"))?;
+    }
+    let registry = builder
+        .freeze()
+        .map_err(|error| format!("the registry freezes: {error}"))?;
+    let pairs = crate::parse_synonyms(table)
+        .map_err(|error| format!("the table does not read: {error:?}"))?;
+    let mut silent = Vec::new();
+    for (from, to) in pairs {
+        let args = serde_json::json!({ "query": to }).to_string();
+        let found: crate::commands::SearchResult = result_now(&registry, "command.search", &args)?;
+        if found.hits.is_empty() {
+            silent.push((from, to));
+        }
+    }
+    Ok(silent)
+}
+
 /// A registry of the tests, on the host of the tests ([`HostFacts::for_tests`]), no directory:
 /// the sets `sets` added, the states `published` published, then frozen; the refusal said when a
 /// step refuses.

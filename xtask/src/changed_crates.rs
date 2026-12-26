@@ -864,6 +864,17 @@ mod tests {
             ),
             // The tests of the tooling read the script of the checks.
             ("tools/check.sh", "xtask"),
+            // The synonyms of the command search, searched in the catalogue of the tooling and in
+            // that of the editor.
+            ("crates/t3dd_command/data/search_synonyms.tsv", "xtask"),
+            (
+                "crates/t3dd_command/data/synonyms_of_the_editor.tsv",
+                "xtask",
+            ),
+            (
+                "crates/t3dd_command/data/synonyms_of_the_editor.tsv",
+                "t3dd_editor",
+            ),
             // Borrowed by a file that `t3dd_metal_bridge` borrows itself.
             (
                 "crates/t3dd_base/tests/common/outcome.rs",
