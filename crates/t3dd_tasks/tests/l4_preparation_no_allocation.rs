@@ -4,7 +4,7 @@
 //! of service, its run, the end of the creation and the wake of the next taker allocate nothing on
 //! any thread of the process once warm. The boxes of the jobs are made before the window, as their
 //! owners make them off the frame. A helper asks nothing of the heap either from its class on
-//! (`a_helper_makes_all_it_keeps_before_its_class`). The tests of this program run one after the
+//! (`a_helper_makes_all_it_keeps_before_its_class`), the priming tasks it runs after it aside. The tests of this program run one after the
 //! other, so that no other test allocates while a window is open.
 
 mod born;

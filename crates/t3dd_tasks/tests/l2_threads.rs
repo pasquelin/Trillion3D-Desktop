@@ -1232,8 +1232,9 @@ static HELPED_TASK: TaskKind = TaskKind {
 
 /// Two tasks of a frame posted while the frame worker is busy, from outside (`own_queue`
 /// false) or by an attached participant in its own queue: the slow helper takes one of two
-/// under the tail rule, so the post wakes it, and a task runs before the frame worker is let
-/// go (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 3).
+/// under the tail rule, so the post wakes it if it sleeps, and a task runs before the frame
+/// worker is let go. A helper still in its last look takes the task with no wake: the fault of a
+/// post that wakes nobody does not show then (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 3).
 fn two_frame_tasks_wake_the_helper(own_queue: bool) -> Result<(), TaskError> {
     let at = usize::from(own_queue);
     let scheduler = tail_scheduler()?;

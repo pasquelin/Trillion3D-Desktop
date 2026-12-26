@@ -174,7 +174,8 @@ mesuré (partie B, machine de mesure seulement, commit mesuré `51bdf39`, versé
 dépôt et la lecture des chercheurs par celui qui pose. Celui qui pose ne lit alors aucun chercheur : il réveille un
 dormeur, en plus de celui que la chaîne réveille. Ce dormeur ne trouve rien et se rendort. Se taire dans ce cas pourrait
 perdre un réveil. Essais : `a_keeper_counted_when_it_finds_work_hands_nothing_over` (la lecture avant la prise : un seul
-réveil), `a_post_that_looks_after_the_find_wakes_one_more` (la lecture après : deux).
+réveil), `a_post_that_looks_after_the_find_wakes_one_more` (la lecture après : deux). La partie 004 compte « un seul
+réveil » pour un lot de pas vides : ce compte vaut hors de ce cas rare.
 
 **Réveiller tout le monde, chacun une fois** (issue #140). Un changement de classe ou de placement, une mesure de
 tous les cœurs et l'arrêt réveillent chaque dormeur des deux familles une seule fois. Celui qui réveille écrit le
