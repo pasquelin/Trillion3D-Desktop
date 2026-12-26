@@ -339,3 +339,14 @@ Sources de la part Linux (lues le 2026-12-26) :
 
 - **Le défaut trouvé par cet essai** : à 22 h 49, l'accord se lit `not_asked`, puis la notification est demandée. À 22 h 50, la question de macOS attend encore, et l'accord se lit `denied`. À 23 h 07, la personne autorise, et l'accord se lit `granted`. La précision 42 donne la correction.
 - **Les essais de la correction** : `an_open_question_is_no_refusal`, `a_no_of_the_person_is_a_refusal`, `a_refusal_after_a_yes_is_said_with_the_question_open` et `a_program_reset_is_asked_about_as_the_first_time`. Quatre fautes ont été vues rouges, sur le Mac : le « refusé » de macOS cru pendant la question, la question jamais fermée, un refus fait dans les Réglages après un accord, lu `asking`, et la question d'un programme réinitialisé, lue `denied`. Ils jouent les réponses de macOS sans l'appeler. L'appel vrai (`SystemCenter::ask`) n'a pas d'essai : seul un vrai Mac le prouvera.
+- **Part Linux des notifications**, le 2026-12-26 : `tests/desktop_notification.rs` joue le service de notifications du bureau, puis son portail, sur un vrai bus de session, avec de vraies fenêtres de X11. L'étape des boîtes de fichiers de `lot.yml` le lance.
+
+| Cas | Ce que l'essai prouve |
+|-----|-----------------------|
+| `service` | sans service : refus `no_service` ; les mots envoyés ; le bouton, le corps, la fermeture par la personne, la fin du temps ; le remplacement à la même place ; un service muet : refus `silent` ; un service qui part, puis un autre ; la fin de la boucle avec un bureau muet |
+| `quiet` | le son ; l'urgence basse et le silence quand le programme est devant ; l'arrêt du module retire tout |
+| `portal` | le portail absent alors que le service est là ; les mots envoyés, le bouton ; le refus `NotAllowed` ; le portail qui part |
+| `end` | la fin du programme retire la notification du bureau |
+
+- **Part Linux, Wayland** : une notification ne connaît aucune fenêtre, et la voie est la même. Le Wayland de GitHub ne met aucune fenêtre devant : l'essai y serait sans objet.
+- **Part Linux, fautes vues rouges** (51912086654) : le balisage non échappé, le remplacement sans le numéro, la fermeture d'une personne dite du système, le départ du service ignoré, le délai trop long, l'absence de service tue, le programme devant ignoré, le refus du portail mal lu, la dernière notification laissée au bureau, la fin qui n'attend pas le retrait. Deux autres (51914633766) : une question gardée après la fin, la boucle qui attend trop un bureau muet. Sans faute, cette boucle finit en 0,5 s, le réglage `stop_wait_ms`.
