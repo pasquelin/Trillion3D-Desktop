@@ -48,6 +48,8 @@ pub enum Key {
     Down,
     /// The key that validates.
     Enter,
+    /// The key that closes a menu.
+    Escape,
 }
 
 impl Key {
@@ -61,6 +63,7 @@ impl Key {
             Self::Up => (0x26, 0x148),
             Self::Down => (0x28, 0x150),
             Self::Enter => (0x0D, 0x1C),
+            Self::Escape => (0x1B, 0x01),
         }
     }
 }

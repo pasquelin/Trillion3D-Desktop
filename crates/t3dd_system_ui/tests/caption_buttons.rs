@@ -459,9 +459,18 @@ mod real_window {
             Ok(())
         }
 
-        /// The menu of the application: by its icon, by the keys, by commands; its rows and those of the
-        /// window chosen by a person.
+        /// The menu of the application, closed when the test fails: open, it would hold the main thread,
+        /// and the test would never end.
         fn the_menu_of_the_application(&self, hosted: &mut Hosted) -> Done<()> {
+            let done = self.the_menu_answers(hosted);
+            if done.is_err() && menu_open() {
+                let _closed = self.taps(&[Key::Escape; 3]);
+            }
+            done
+        }
+
+        /// By its icon, by the keys, by commands; its rows and those of the window chosen by a person.
+        fn the_menu_answers(&self, hosted: &mut Hosted) -> Done<()> {
             hosted.call("system_ui.app_menu.set", MENUS);
             waits(
                 "the menus shown",
@@ -487,6 +496,7 @@ mod real_window {
 
             clicks()?;
             self.menu_whole("by its icon again")?;
+            std::thread::sleep(REST);
             clicks()?;
             self.menu_closed("by a second click on the icon")?;
 
@@ -508,16 +518,23 @@ mod real_window {
                 self.menu_closed("closed")?;
             }
             let with_alt = |key: Key| {
-                self.hand.key(Key::Alt, true, true)
-                    && self.hand.key(key, true, true)
-                    && self.hand.key(key, false, true)
-                    && self.hand.key(Key::Alt, false, false)
+                for (key, down, with_alt) in [
+                    (Key::Alt, true, true),
+                    (key, true, true),
+                    (key, false, true),
+                    (Key::Alt, false, false),
+                ] {
+                    let _taken = self.hand.key(key, down, with_alt);
+                    // Windows posts the sign of a key once the key is read: before the next one, as
+                    // under a hand.
+                    std::thread::sleep(PAUSE);
+                }
             };
-            let _taken = with_alt(Key::Space);
+            with_alt(Key::Space);
             self.menu_whole("by Alt+Space")?;
             hosted.call("system_ui.app_menu.close", "{}");
             self.menu_closed("closed")?;
-            let _taken = with_alt(Key::W);
+            with_alt(Key::W);
             std::thread::sleep(REST);
             if menu_open() {
                 return Err("Alt with a letter opened the menu".into());

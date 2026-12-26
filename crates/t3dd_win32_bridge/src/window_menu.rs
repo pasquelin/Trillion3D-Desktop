@@ -36,7 +36,7 @@ pub struct WindowMenuState {
 
 impl WindowMenuState {
     /// The rows of the system that depend on it, and whether each is to choose.
-    fn rows(self) -> [(u32, bool); 4] {
+    fn rows(self) -> impl IntoIterator<Item = (u32, bool)> {
         let free = !self.maximized && !self.full_screen;
         [
             (SC_RESTORE, self.maximized && !self.full_screen),
