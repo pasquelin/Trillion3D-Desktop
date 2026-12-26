@@ -161,7 +161,8 @@ impl FileDialogAnswer {
 pub enum FileDialogState {
     /// It waits for its turn: another box is on its window, or the main thread has not come yet.
     Asked,
-    /// The system shows it.
+    /// The system has the box; a first folder on a computer that does not answer can keep it off the
+    /// screen for a while.
     Open,
     /// Answered, and closed.
     Answered(FileDialogAnswer),

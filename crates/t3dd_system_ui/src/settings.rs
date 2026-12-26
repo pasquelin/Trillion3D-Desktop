@@ -454,8 +454,8 @@ pub struct SystemUiSettings {
     /// The class of the thread that holds an alert or a box of files of the system, and of the one that
     /// hands it the notifications, where the call of the system waits: under Windows.
     #[reflect(editor(title = "Class of the threads of the boxes", category = "general"))]
-    #[setting(default = DedicatedClass::Economy, machine = none,
-              origin = "reasoning: the thread only waits for the person (011-presentation 14.8)",
+    #[setting(default = DedicatedClass::Prompt, machine = none,
+              origin = "reasoning: a person waits for the box this thread draws and for the folders it lists (003-ordonnanceur-architecture)",
               scope = global, sources = "user, session", writer = player,
               takes_effect = reload(module, reason = "the threads take their class from the start of the module"))]
     pub os_dialog_class: DedicatedClass,

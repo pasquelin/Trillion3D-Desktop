@@ -826,3 +826,11 @@ fn a_program_gives_itself_the_identity_its_settings_leave_empty() {
     let known = module.known(chosen);
     assert_eq!((&*known.app_id, &*known.app_name), ("a.b", "Chosen"));
 }
+
+/// A person waits for what the thread of a box draws: under Windows, a class under `Prompt` leaves it
+/// without a core while other programs hold them all.
+#[test]
+fn the_thread_of_a_box_takes_its_turn_among_the_other_programs() {
+    let class = crate::settings::SystemUiSettings::default().os_dialog_class;
+    assert_eq!(class.class(), t3dd_topology::ThreadClass::Prompt);
+}

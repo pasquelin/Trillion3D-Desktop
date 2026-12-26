@@ -1,7 +1,7 @@
 # 406 — `fenetre-boites-fichiers`
 
 - **Famille** : P2
-- **État** : PAS FAIT ; la part macOS est faite (fusionnée le 2026-12-24) ; la part Windows est écrite et relue, sa conformité reste à faire
+- **État** : PAS FAIT ; la part macOS est faite (fusionnée le 2026-12-24) ; la part Windows est écrite et relue, et les écarts de sa conformité sont corrigés
 - **Ce que c'est** : le temps de la fenêtre pour le service « boîtes de fichiers » de `system_ui` (contenu écrit ci-dessous)
 
 ## La ligne du plan, telle qu'écrite
@@ -39,7 +39,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 | 14.8 | Commandes `system_ui.file_dialog.create`, `.wait` et `.destroy` ; leurs deux événements ; `system_ui.status` dit le chemin pris. |
 | 14.16 | Chaque réponse porte son origine. |
 
-**Fichiers** : `crates/t3dd_system_ui/` (`src/file_dialog.rs`, `src/file_dialog_commands.rs`, `src/test_support.rs`, `src/asked.rs`, `src/shell/sheet.rs`, `src/shell/appkit.rs`, `src/shell/file_dialog/`, `tests/system_file_dialogs.rs`, `tests/window_file_dialog.rs`) ; `crates/t3dd_metal_bridge/src/system_sheet.rs` ; `docs/help/en/gpu-and-display/system-file-dialogs.md` ; `tools/crates.tsv` et la carte des crates ; `crates/t3dd_editor/src/engine_settings.rs` (l'éditeur suit les réglages communs aux boîtes, page « Général ») ; dans `crates/t3dd_platform/src/`, `header.rs` et `pump.rs` (la ligne du module apprend la fin de chaque fenêtre, même à en-tête du système, et sait si une fenêtre demandée n'est pas encore faite : une feuille part ainsi avant sa fenêtre), et `conformance.rs` (l'essai de cette fin) ; pour Windows, `crates/t3dd_win32_bridge/src/system_file_box.rs` et `box_thread.rs`, `crates/t3dd_system_ui/src/shell/win32.rs`, `tests/common/user32.rs`, et `.github/workflows/lot.yml` (l'essai en vraie fenêtre).
+**Fichiers** : `crates/t3dd_system_ui/` (`src/file_dialog.rs`, `src/file_dialog_commands.rs`, `src/test_support.rs`, `src/asked.rs`, `src/settings.rs`, `src/shell/sheet.rs`, `src/shell/door.rs`, `src/shell/appkit.rs`, `src/shell/file_dialog/`, `tests/system_file_dialogs.rs`, `tests/window_file_dialog.rs`) ; `crates/t3dd_metal_bridge/src/system_sheet.rs` ; `docs/help/en/gpu-and-display/system-file-dialogs.md` et `system-alerts.md` (les réglages communs) ; `tools/crates.tsv` et la carte des crates ; `crates/t3dd_editor/src/engine_settings.rs` (l'éditeur suit les réglages communs aux boîtes, page « Général ») et `crates/t3dd_editor/tests/fixtures/declared-names.txt` ; dans `crates/t3dd_platform/src/`, `header.rs` et `pump.rs` (la ligne du module apprend la fin de chaque fenêtre, même à en-tête du système, et sait si une fenêtre demandée n'est pas encore faite : une feuille part ainsi avant sa fenêtre), et `conformance.rs` (l'essai de cette fin) ; pour Windows, `crates/t3dd_win32_bridge/src/system_file_box.rs`, `box_thread.rs`, `box_owner.rs` et `system_alert.rs`, `crates/t3dd_system_ui/src/shell/win32.rs`, `tests/common/user32.rs`, `tests/window_alert.rs`, et `.github/workflows/lot.yml` (l'essai en vraie fenêtre).
 
 **Dépend de** : `fenetre-alertes-notifications` (spec 405) : les réglages communs, la ligne du fil principal, la file des demandes.
 
@@ -75,7 +75,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 ### La part Windows
 
 - **W1. La boîte est celle du système (`IFileDialog`), sans `rfd`** (14.6 nommait `rfd`). `rfd` 0.18 rend la même réponse vide pour un abandon et pour un échec du système : l'origine de la réponse serait fausse (14.16). Le dossier est plus bas.
-- **W2. Un fil `t3dd-os-dialog` par boîte montrée**, comme une alerte, par le même code (`src/shell/win32.rs`). Le fil principal lance la boîte et la ferme. Il ne l'attend jamais. Le fil dort jusqu'à la réponse, puis finit. Sa classe est `system_ui.os_dialog_class`. Sa pile est `system_ui.os_dialog.stack_bytes` : 1 Mio, celle que Windows donne à un programme qui n'en demande pas. Les ajouts des autres programmes (nuage, archives, aperçus) tournent sur ce fil. Une pile qui déborde arrête le programme : le réglage ne descend pas sous 1 Mio. Les alertes suivent le même réglage.
+- **W2. Un fil `t3dd-os-dialog` par boîte montrée**, comme une alerte, par le même code (`src/shell/win32.rs`). Le fil principal lance la boîte et la ferme. Il ne l'attend jamais. Le fil dessine la boîte et liste les dossiers. Il dort entre deux gestes de la personne, et finit à la réponse. Sa classe est `system_ui.os_dialog_class` : `prompt`, la priorité normale de Windows, car une personne attend ce travail (spec 405, précision 34 : la partie validée écrivait `background`). Sa pile est `system_ui.os_dialog.stack_bytes` : 1 Mio, celle que Windows donne à un programme qui n'en demande pas. Les ajouts des autres programmes (nuage, archives, aperçus) tournent sur ce fil. Une pile qui déborde arrête le programme : le réglage ne descend pas sous 1 Mio. Les alertes suivent le même réglage.
 - **W3. Une boîte à la fois par fenêtre, alertes comprises.** La suivante attend que la précédente ait rendu la fenêtre. Elle s'essaie de nouveau toutes les `look_every_ms` (précision 14).
 - **W4. Windows ferme une boîte sur une commande.** 14.8 le croyait impossible, et prévoyait le refus `system_ui.os_box_not_closable`. Le message des alertes, `WM_QUIT`, ferme aussi une boîte de fichiers. Il ferme même la question « remplacer le fichier ? » ouverte au-dessus. Mesuré sur la machine Windows de GitHub. `system_ui.file_dialog.destroy` fait donc la même chose sur chaque système servi. Le refus n'a aucun cas : le code ne l'écrit pas. Il reviendra si un système servi ne sait pas fermer une boîte.
 - **W5. La fenêtre qui se ferme et le module qui s'éteint ferment la boîte** par la même voie. La réponse porte l'origine « système ».
@@ -134,8 +134,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 
 La ligne du plan reste ouverte pour Linux : sa boîte native est à écrire.
 
-- **Windows** : la part est écrite. Restent dus :
-  - sa conformité ;
+- **Windows** : la part est écrite et relue. Reste dû :
   - l'essai devant une personne : la langue des boutons, un lecteur réseau lent, une boîte au-dessus d'un jeu en plein écran.
 - **`rfd` dans l'éditeur** (`crates/t3dd_editor/src/asks.rs`). La spec 244 le remplace par `system_ui`. Ce qui l'empêche encore :
   - Windows : les alertes de l'éditeur ont des boutons à leurs mots, jusqu'à trois. Celles du système y attendent le manifeste (14.13), et l'accord donné à une IA est une question pour une personne seule.
@@ -158,7 +157,8 @@ La ligne du plan reste ouverte pour Linux : sa boîte native est à écrire.
 ### Windows
 
 - **Relecture complète** : faite par des agents neufs. La pile du fil était de 256 Kio. L'essai y passe, mais les ajouts des autres programmes ne sont pas prouvés : elle passe à 1 Mio. Trois essais sont ajoutés : un lieu sans chemin, un ordinateur muet, les options de la boîte.
-- **Conformité** : pas encore faite.
+- **Conformité** : faite le 2026-12-26. Ses écarts sont corrigés : la classe du fil d'une boîte ; le sens de l'état `open` ; la liste des fichiers ; la pile, absente de la spec 405 ; les passages ci-dessous.
+- **Contrôles sur GitHub, après la relecture** : 51876373598 (Windows, avec l'essai en vraie fenêtre) et 51876373645 (macOS et Linux).
 - **Essai en vraie fenêtre** : 51853764480 et 51858462016, sur la machine Windows de GitHub. L'essai ouvre, enregistre et choisit un dossier. Il prend un ou deux fichiers, abandonne, et ferme la boîte par la commande, par la fenêtre et par le module.
 - **Quatorze fautes vues rouges sur dix-sept** : 51854574032, 51857188073 et 51858462016.
   - En vraie fenêtre : la fenêtre n'est pas rendue ; aucun message ne ferme la boîte ; le dossier garde l'écriture de `canonicalize` ; le filtre ne donne pas son extension ; l'abandon dit « système » ; un seul fichier est rendu sur deux ; aucune question avant de remplacer un fichier ; la boîte s'ouvre sur le fil des fenêtres ; le module éteint la laisse ouverte ; `status` dit `blocked` ; la boîte n'attend pas l'alerte.

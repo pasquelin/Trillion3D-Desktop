@@ -237,7 +237,7 @@ A click is told while the program runs. A notification whose time passed waits i
 | `system_ui.notification.stop_wait_ms` | 0 to 5000 | 500 | the longest the end of the module, or of the program, waits for Windows to take the last notifications away; past it, they may stay in the centre |
 | `system_ui.app_id` | 0 to 128 letters, digits, `.`, `-`, `_` | empty | the identity of the program for Windows |
 | `system_ui.app_name` | 0 to 128 bytes | empty | the name of the program on its notifications and in the bar of its alerts, under Windows |
-| `system_ui.os_dialog_class` | `critical`, `prompt`, `standard`, `economy`, `idle` | `economy` | the class of the threads that wait for the system, under Windows |
+| `system_ui.os_dialog_class` | `critical`, `prompt`, `standard`, `economy`, `idle` | `prompt` | the class of the threads that show a box of the system or hand it a notification, under Windows: a person waits for them |
 
 The last three are read when the module starts.
 

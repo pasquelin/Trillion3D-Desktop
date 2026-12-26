@@ -194,7 +194,8 @@ mod set {
     pub(crate) struct FileDialog {
         /// The number of its request.
         pub request: u64,
-        /// `asked`: it waits for its turn; `open`: the system shows it.
+        /// `asked`: it waits for its turn; `open`: the system has the box; a first folder on a
+        /// computer that does not answer can keep it off the screen for a while.
         #[reflect(trusted)]
         pub state: String,
         /// Its window.
