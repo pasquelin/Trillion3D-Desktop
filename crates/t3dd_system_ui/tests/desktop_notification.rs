@@ -72,9 +72,9 @@ mod desktop {
     const PORTAL_PART: &str = "org.freedesktop.portal.Notification";
 
     /// How long the desktop has to answer in the test.
-    const ANSWERS_WITHIN_MS: u32 = 1000;
-    /// How long the module takes at most to stop while the desktop is silent: above the wait it is given,
-    /// below the time of one question.
+    const ANSWERS_WITHIN_MS: u32 = 3000;
+    /// How long the module, then its threads, take at most to end while the desktop is silent: above the
+    /// wait they are given, below the time of one question.
     const STOPS_WITHIN: Duration = Duration::from_millis(ANSWERS_WITHIN_MS as u64 * 9 / 10);
 
     /// A notification the desktop was asked.
@@ -401,7 +401,7 @@ mod desktop {
 
     /// A service that does not answer, one that leaves, and the stop of the module.
     fn a_service_in_trouble(
-        program: &mut Program,
+        mut program: Program,
         desktop: &Desktop,
         bus: zbus::Connection,
     ) -> Done<()> {
@@ -437,13 +437,15 @@ mod desktop {
         desktop.silent.store(true, Ordering::Relaxed);
         let began = Instant::now();
         switched_off(&mut program.hosted)?;
+        // The threads of the program end here.
+        drop(program);
         let stopped = began.elapsed();
         eprintln!(
             "the notification {held}, {} for the desktop; stopped in {stopped:?}",
             last.id
         );
         if stopped > STOPS_WITHIN {
-            return Err(format!("the module waits for a silent desktop: {stopped:?}").into());
+            return Err(format!("the program waits for a silent desktop: {stopped:?}").into());
         }
         zbus::block_on(bus.close())?;
         Ok(())
@@ -456,7 +458,7 @@ mod desktop {
         let desktop = Desktop::default();
         let bus = served(&desktop)?;
         by_the_service(&mut program, &desktop, &bus)?;
-        a_service_in_trouble(&mut program, &desktop, bus)
+        a_service_in_trouble(program, &desktop, bus)
     }
 
     /// The sound asked, and silence while a window of the program is in front; the module takes away what it
@@ -548,6 +550,24 @@ mod desktop {
         program.ends(request, &["\"dismissed\"", "\"origin\":\"system\""])
     }
 
+    /// The program ends with a notification on the screen. The desktop is played by the program that runs
+    /// the cases, which outlives this one and looks that nothing stays there.
+    fn end_case(client: WindowClient) -> Done<()> {
+        let hosted = Hosted::new(&SYSTEM_UI, client, &[answers_within()]);
+        let mut program = Program { hosted };
+        program.asks("")?;
+        program.shown("service")
+    }
+
+    /// Runs `end_case`, and looks that the notification left with its program.
+    fn ends_clean(name: &str) -> Done<()> {
+        let desktop = Desktop::default();
+        let _bus = served(&desktop)?;
+        again(name)?;
+        let id = desktop.next()?.id;
+        desktop.loses(&id.to_string())
+    }
+
     fn answers_within() -> Box<dyn SettingSetValue> {
         Box::new(OsDialogSettings {
             portal_answer_ms: ANSWERS_WITHIN_MS,
@@ -555,14 +575,18 @@ mod desktop {
         })
     }
 
+    /// The case whose desktop is played by the program that runs the cases.
+    const END: &str = "end";
+
     /// A case: its name, and what it does over the windows.
     type Case = (&'static str, fn(WindowClient) -> Done<()>);
 
     /// The cases, each in a program of its own.
-    const CASES: [Case; 3] = [
+    const CASES: [Case; 4] = [
         ("service", service_case),
         ("quiet", quiet_case),
         ("portal", portal_case),
+        (END, end_case),
     ];
 
     /// Runs this program again for the case `name`.
@@ -584,7 +608,11 @@ mod desktop {
         }
         let Ok(name) = std::env::var(CASE) else {
             for (name, _) in CASES {
-                again(name)?;
+                if name == END {
+                    ends_clean(name).map_err(|error| error.to_string())?;
+                } else {
+                    again(name)?;
+                }
             }
             return Ok(None);
         };
