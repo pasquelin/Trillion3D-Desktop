@@ -343,9 +343,6 @@ pub struct MenuSettings {
     pub wait_max_ms: u32,
 }
 
-/// Setting default (system_ui.os_dialog.stack_bytes): 1 MiB.
-const BOX_STACK_DECLARED: u64 = t3dd_base::MIB;
-
 /// The alerts and the boxes of files of the system (`system_ui.os_dialog.*`).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(
@@ -417,7 +414,7 @@ pub struct OsDialogSettings {
     /// opens. What other programs add to the boxes of Windows runs on it: a cloud, an archive, a
     /// preview.
     #[reflect(range(1_048_576..=67_108_864), unit = "bytes", editor(title = "Stack of the thread of a box (Windows)", category = "general"))]
-    #[setting(default = BOX_STACK_DECLARED, machine = none,
+    #[setting(default = t3dd_base::MIB, machine = none,
               origin = "reasoning: the stack Windows gives to a program that asks none, which these additions are written for",
               scope = global, sources = "user, session", writer = player)]
     pub stack_bytes: u64,

@@ -32,7 +32,7 @@ pub enum FileDialogKind {
 }
 
 impl FileDialogKind {
-    /// Every kind.
+    /// Fixed (structure): every kind.
     pub const ALL: [Self; 3] = [Self::Open, Self::Save, Self::Folder];
 
     /// Fixed (format): its name in a command.
