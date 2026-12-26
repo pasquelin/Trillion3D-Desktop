@@ -368,7 +368,19 @@ pas la faute.
 | Une réponse donnée pendant l'arrêt de la liaison arrive | `t3dd_link/src/endpoint.rs` | `an_answer_given_as_the_endpoint_stops_is_read` |
 | Une liaison cassée avant la réponse nomme la lecture | `t3dd_cli/src/relay.rs` | `a_change_of_project_cut_names_what_reads_it` |
 
-@@FAULTS@@
+Fautes posées sous macOS, chacune puis retirée. Toutes sont rouges :
+
+| Faute | Ce que l'essai dit |
+|---|---|
+| Un fichier refusé en entier n'est qu'un avertissement | « opened on the defaults » |
+| Le refus du moteur est gardé comme simple texte | `error_code` est vide |
+| Le projet d'avant est perdu au lancement | « one » au lieu de « two » |
+| Ce que le démarrage laisse de côté n'est pas transmis | la liste est vide |
+| Le fichier abîmé de la personne est réécrit | aucun fichier mis de côté |
+| La réponse reste dans la file du registre à l'arrêt | la liaison finit sans la réponse |
+| La réponse reste dans le tampon de la connexion | la liaison finit sans la réponse |
+| Le relais répond comme pour tout autre appel coupé | `editor.project.get_change` n'est pas nommée |
+
 - **Pas essayé** : la question à l'écran, au lancement comme au changement. Elle demande une vraie fenêtre.
 - **Limite** : au lancement, aucune liaison ne s'ouvre après un échec, comme dit plus haut. Une IA lit alors la raison
   sur la sortie d'erreur du programme.

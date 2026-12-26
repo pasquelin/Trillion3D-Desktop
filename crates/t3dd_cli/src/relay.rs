@@ -267,12 +267,17 @@ static PROJECT_NOT_OPENED: MessageTemplate = MessageTemplate::checked(
 );
 
 /// The link cut before the editor answered a change of project: its engine, which held the entry
-/// point, may have left for that change.
+/// point, may have left for that change. What reads the change is named in the hint: the registry of
+/// the tool, which writes this refusal, does not know that command and would leave its name out.
 static CHANGE_CUT: MessageTemplate = MessageTemplate::checked(
     "the link to the editor broke before {command} was answered: the project may be opening",
     &["command"],
-    Some("read where the change is before calling again"),
-    Some(PROJECT_CHANGE),
+    Some(t3dd_base::joined_text!(
+        "call ",
+        PROJECT_CHANGE,
+        " to read where the change is before calling again"
+    )),
+    None,
 );
 
 /// The refusal of a host not reached.
@@ -1116,8 +1121,11 @@ mod tests {
         for error in [&change, &other] {
             assert_eq!(error["code"], "link.interrupted", "{error}");
         }
-        assert_eq!(change["hint_command"], PROJECT_CHANGE, "{change}");
-        assert_ne!(other["hint_command"], PROJECT_CHANGE, "{other}");
+        let names = |error: &Value| {
+            let hint = error["hint"].as_str();
+            hint.is_some_and(|hint| hint.contains(PROJECT_CHANGE))
+        };
+        assert!(names(&change) && !names(&other), "{change} {other}");
         Ok(())
     }
 
