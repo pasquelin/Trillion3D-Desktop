@@ -238,7 +238,8 @@ fn registry_gone_drops_its_jobs() {
         drop(released);
         assert!(until(|| scheduler.is_finished(busy)));
         assert!(until(|| scheduler.status().jobs.registry_gone == 1));
-        assert_eq!(scheduler.status().jobs.in_use, 0);
+        // Counted first, then its place given back.
+        assert!(until(|| scheduler.status().jobs.in_use == 0));
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
     })
     .unwrap_or_else(|error| panic!("{error}"));

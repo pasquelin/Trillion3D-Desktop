@@ -5,12 +5,14 @@
 //! allocator of t3dd_alloc sees every allocation of the process; one test in this program, so
 //! that no other test allocates while its window is open.
 
+mod born;
 #[path = "l2_common/frame_runners.rs"]
 mod frame_runners;
 #[path = "l2_common/machine.rs"]
 mod machine;
 
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::process::ExitCode;
 use std::time::Instant;
 use t3dd_base::test_support::{TEST_RUN_LIMIT, until_within};
 
@@ -23,7 +25,20 @@ use t3dd_tasks::{
     TaskPayload, calling_thread,
 };
 
+/// The `main` of the programs whose windows count every allocation, shared by them, included by
+/// path: the standard harness allocates on its own thread while a test runs.
+#[path = "../../t3dd_base/tests/common/window_tests.rs"]
+mod window_tests;
+
 t3dd_alloc::install_counting_allocator!();
+
+/// Runs the test of the program on the main thread, as the arguments choose it.
+fn main() -> ExitCode {
+    window_tests::run_window_tests(&[(
+        "calling_thread_allocates_nothing",
+        calling_thread_allocates_nothing,
+    )])
+}
 
 /// The readings counted, per thread.
 const READINGS: u64 = 10_000;
@@ -109,7 +124,6 @@ fn last_run(at: usize) -> Readings {
     }
 }
 
-#[test]
 fn calling_thread_allocates_nothing() {
     match t3dd_base::test_support::within_limit(run) {
         Ok(readings) => {
@@ -128,10 +142,12 @@ fn run() -> Result<[(&'static str, Readings); 4], TaskError> {
     let started = Instant::now();
     // A frame worker; the service never helps it.
     let scheduler = Scheduler::start(&one_frame_worker_alone(), &one_level(4))?;
+    born::wait_until_born(&scheduler);
     read_on_a_worker(&scheduler, ON_FRAME_WORKER, started)?;
     drop(scheduler);
     // No frame worker: the worker of service runs the frame bands.
     let scheduler = Scheduler::start(&service_runs_the_frame(), &one_level(4))?;
+    born::wait_until_born(&scheduler);
     read_on_a_worker(&scheduler, ON_HELPING_SERVICE, started)?;
     // A task of the frame bound to this thread, attached as a participant, run at its pump.
     let mut me = scheduler

@@ -1288,6 +1288,8 @@ fn run_turns(
                 turns.marks.set_searching(true);
                 shared.sleep.begin_search(family);
             }
+            #[cfg(test)]
+            tests::hold_at_point(&slot.state.hold_in_search, &slot.state.held_in_search);
             let occupant = slot.occupant();
             let (found, spent) = spin(shared, spin_for, || has_work(shared, occupant, place));
             if shared.counting() {
@@ -1931,7 +1933,7 @@ fn os_thread_id(place: usize) -> u64 {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use core::time::Duration;
     use std::time::Instant;
     use t3dd_topology::CpuTopology;
@@ -1947,7 +1949,7 @@ pub(super) mod tests {
     };
     use crate::queue::{Band, Shelf, TaskRef};
 
-    use crate::participant::test_waits::until;
+    use crate::participant::test_waits::{service_asleep, until};
 
     static RELEASE: AtomicBool = AtomicBool::new(false);
     static HOLDING: AtomicU64 = AtomicU64::new(0);
@@ -2120,14 +2122,10 @@ pub(super) mod tests {
         Ok(())
     }
 
-    /// Whether the timer of the busy keeper fired, and whether it fired while the long task
-    /// still ran.
+    /// Whether the timer of the busy keeper fired.
     static KEEPER_FIRED: AtomicBool = AtomicBool::new(false);
-    static KEEPER_TASK_DONE: AtomicBool = AtomicBool::new(false);
-    static KEEPER_FIRED_DURING: AtomicBool = AtomicBool::new(false);
 
     fn fire_keeper(_: &TaskContext<'_>, _: TaskPayload) {
-        KEEPER_FIRED_DURING.store(!KEEPER_TASK_DONE.load(Ordering::Acquire), Ordering::Release);
         KEEPER_FIRED.store(true, Ordering::Release);
     }
 
@@ -2136,12 +2134,10 @@ pub(super) mod tests {
         run: fire_keeper,
     };
 
-    /// The longest the long task holds its worker.
-    const LONG_TASK: Duration = Duration::from_secs(5);
-
     /// A scheduler on `cores` cores of one level, one worker of frame and `service` workers of
     /// service, whose provider refuses the thread of the timekeeper: the workers of service keep
-    /// time themselves. Started, its workers of service all asleep.
+    /// time themselves. Started, its workers of service all parked, not only their bits posed: a
+    /// worker before the last look of its sleep would see the task of the test and take it itself.
     fn keepers_scheduler(cores: u16, service: u32) -> Result<Scheduler, TaskError> {
         let topology = CpuTopology::given_one_level(cores)?;
         let config = SchedulerConfig::for_tests(1, service);
@@ -2150,56 +2146,82 @@ pub(super) mod tests {
             &topology,
             Box::new(crate::test_support::WithoutTimekeeper),
         )?;
-        let sleepers = &scheduler.shared.sleep.sleepers[Family::Service.rank()];
-        assert!(until(|| sleepers.count() == service));
+        assert!(until(|| service_asleep(&scheduler)));
         Ok(scheduler)
     }
 
+    /// Sets a deadline no test reaches: the place of the worker of service that keeps the time,
+    /// every worker of service parked again.
+    fn keeper_of_a_far_deadline(scheduler: &Scheduler) -> Result<usize, TaskError> {
+        let shared = &scheduler.shared;
+        let far = shared
+            .clock
+            .now()
+            .saturating_add(NanoDuration::from_duration(FAR_DUE));
+        crate::sleep::Sleep::set_deadline(
+            shared,
+            Some((far, &NOTHING_DUE, TaskPayload::default())),
+        );
+        assert!(until(
+            || shared.sleep.keeper_place().is_some() && service_asleep(scheduler)
+        ));
+        shared.sleep.keeper_place().ok_or(TaskError::Stopping)
+    }
+
     /// The keeper of time, not counted as searching, takes a long task while a deadline is
-    /// set: it hands the role over, and the timer fires while the task still runs. The play
-    /// is made by hand: a phantom searcher, there while the task is posted only, keeps the
-    /// post from waking anyone, and the keeper is woken directly, as a deadline set again wakes
-    /// it; nobody searches when it hands the role over.
+    /// set: it hands the role over, and a timer fires while the task still runs. The play is made
+    /// by hand: a phantom searcher, there while the task is posted only, keeps the post from
+    /// waking anyone, and the keeper is woken directly, as a deadline set again wakes it; nobody
+    /// searches when it hands the role over. No clock is read: the task lasts until the test saw
+    /// the role taken and the timer fired.
     #[test]
     fn a_keeper_that_takes_work_hands_its_timer_over() -> Result<(), TaskError> {
         let scheduler = keepers_scheduler(TEST_CORES, 2)?;
+        let keeper = keeper_of_a_far_deadline(&scheduler)?;
         let shared = &scheduler.shared;
-        let service = &shared.sleep.sleepers[Family::Service.rank()];
-        let at = shared.clock.now().saturating_add(NanoDuration(200_000_000));
-        crate::sleep::Sleep::set_deadline(shared, Some((at, &FIRE_KEEPER, TaskPayload::default())));
-        assert!(until(
-            || shared.sleep.keeper_place().is_some() && service.count() == 2
-        ));
-        let keeper = shared.sleep.keeper_place().ok_or(TaskError::Stopping)?;
+        let release = std::sync::Arc::new(AtomicBool::new(false));
+        let released = Lift::releasing(&release);
+        let held = std::sync::Arc::clone(&release);
         // A phantom searcher: the post wakes nobody, no chain follows.
         shared.sleep.begin_search(Family::Service);
-        scheduler.spawn_boxed(
+        let busy = scheduler.spawn_boxed(
             Band::Service,
             crate::fixed::TaskTraits::default(),
-            Box::new(|_| {
-                let since = Instant::now();
-                while !KEEPER_FIRED.load(Ordering::Acquire) && since.elapsed() < LONG_TASK {
-                    std::thread::yield_now();
-                }
-                KEEPER_TASK_DONE.store(true, Ordering::Release);
-            }),
+            Box::new(move |_| held_until(&held)),
         )?;
         shared.sleep.end_search(Family::Service);
         // The keeper woken directly: it takes the task, the other sleeps on.
         super::unpark_participant(shared, keeper);
-        assert!(until(|| KEEPER_FIRED.load(Ordering::Acquire)));
         assert!(
-            KEEPER_FIRED_DURING.load(Ordering::Acquire),
-            "the timer waited for its busy keeper: the role was not handed over"
+            until(|| shared
+                .sleep
+                .keeper_place()
+                .is_some_and(|place| place != keeper)),
+            "the busy keeper did not hand its role over"
         );
+        crate::sleep::Sleep::set_deadline(
+            shared,
+            Some((shared.clock.now(), &FIRE_KEEPER, TaskPayload::default())),
+        );
+        assert!(
+            until(|| KEEPER_FIRED.load(Ordering::Acquire)),
+            "the timer waited for its busy keeper"
+        );
+        assert!(!scheduler.is_finished(busy), "the keeper was not busy");
+        drop(released);
         Ok(())
     }
 
-    /// A task of the keeper's test that ran.
-    static KEEPER_COUNTED_RAN: AtomicBool = AtomicBool::new(false);
+    /// The place of the participant that ran the task a counted keeper finds, plus one, by test.
+    static KEEPER_COUNTED_RAN: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 
-    fn keeper_counted_ran(_: &TaskContext<'_>, _: TaskPayload) {
-        KEEPER_COUNTED_RAN.store(true, Ordering::Release);
+    fn keeper_counted_ran(ctx: &TaskContext<'_>, payload: TaskPayload) {
+        if let Some(ran) = usize::try_from(payload.0[0])
+            .ok()
+            .and_then(|at| KEEPER_COUNTED_RAN.get(at))
+        {
+            ran.store(ctx.participant + 1, Ordering::Release);
+        }
     }
 
     static KEEPER_COUNTED_TASK: TaskKind = TaskKind {
@@ -2207,59 +2229,130 @@ pub(super) mod tests {
         run: keeper_counted_ran,
     };
 
+    /// The keeper of time `keeper` woken without being counted (as a deadline set again wakes
+    /// it), then held in its search, counted there and alone, while the returned guard stands.
+    fn counted_keeper(scheduler: &Scheduler, keeper: usize) -> Lift<'_> {
+        let shared = &scheduler.shared;
+        let state = &shared.slots[keeper].state;
+        let search = Lift::holding(&state.hold_in_search);
+        // Any spinning at all: its first look comes before it reads the clock.
+        shared.tunables.spin_ns[Family::Service.rank()].store(1, Ordering::Relaxed);
+        super::unpark_participant(shared, keeper);
+        assert!(until(|| state.held_in_search.load(Ordering::Acquire)));
+        assert_eq!(shared.sleep.searching(Family::Service), 1);
+        search
+    }
+
+    /// The wakes the workers of `scheduler` received, and the calls that hand the role over. A
+    /// role handed over by a counted keeper wakes nobody more when the chain woke one already:
+    /// only the calls tell it.
+    fn wakes_and_hand_overs(scheduler: &Scheduler) -> (u64, u64) {
+        let shared = &scheduler.shared;
+        let wakes = shared
+            .slots
+            .iter()
+            .map(|slot| slot.counters.get(crate::counters::Counter::WakesReceived))
+            .sum();
+        (wakes, shared.sleep.hand_overs.load(Ordering::Relaxed))
+    }
+
     /// The keeper of time woken without being counted (as a deadline set again wakes it)
     /// spins — counted as searching — and finds a task posted meanwhile: counted when it finds
     /// it, it hands no role over; the chain alone wakes one worker (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 3).
+    /// The keeper is held in its search until the post returned: the post made its look at the
+    /// searchers while the keeper was counted, so it wakes nobody itself.
     #[test]
     fn a_keeper_counted_when_it_finds_work_hands_nothing_over() -> Result<(), TaskError> {
         let scheduler = keepers_scheduler(6, 3)?;
-        let shared = &scheduler.shared;
-        let service = &shared.sleep.sleepers[Family::Service.rank()];
-        let far = shared
-            .clock
-            .now()
-            .saturating_add(NanoDuration(60_000_000_000));
-        crate::sleep::Sleep::set_deadline(
-            shared,
-            Some((far, &KEEPER_COUNTED_TASK, TaskPayload::default())),
-        );
-        assert!(until(
-            || shared.sleep.keeper_place().is_some() && service.count() == 3
-        ));
-        let keeper = shared.sleep.keeper_place().ok_or(TaskError::Stopping)?;
-        // A long spin: woken, the keeper searches long enough for the post to find it so.
-        shared.tunables.spin_ns[Family::Service.rank()].store(1_000_000_000, Ordering::Relaxed);
-        let woken = |shared: &crate::participant::Shared| {
-            shared
-                .slots
-                .iter()
-                .map(|slot| slot.counters.get(crate::counters::Counter::WakesReceived))
-                .sum::<u64>()
-        };
-        let before = woken(shared);
-        // A role handed over by a counted keeper wakes nobody more when the chain woke one
-        // already: only the calls tell it.
-        let hand_overs_before = shared.sleep.hand_overs.load(Ordering::Relaxed);
-        super::unpark_participant(shared, keeper);
-        assert!(until(|| shared.sleep.searching(Family::Service) == 1));
+        let keeper = keeper_of_a_far_deadline(&scheduler)?;
+        let service = &scheduler.shared.sleep.sleepers[Family::Service.rank()];
+        let before = wakes_and_hand_overs(&scheduler);
+        let search = counted_keeper(&scheduler, keeper);
         scheduler.spawn_fixed(
             &KEEPER_COUNTED_TASK,
-            TaskPayload([1, 0, 0, 0]),
+            TaskPayload([0, 0, 0, 0]),
             Band::Service,
         )?;
-        assert!(until(|| KEEPER_COUNTED_RAN.load(Ordering::Acquire)));
-        shared.tunables.spin_ns[Family::Service.rank()].store(0, Ordering::Relaxed);
+        drop(search);
+        assert!(until(|| KEEPER_COUNTED_RAN[0].load(Ordering::Acquire) != 0));
+        assert_eq!(KEEPER_COUNTED_RAN[0].load(Ordering::Acquire), keeper + 1);
         assert!(until(|| service.count() == 3));
         assert_eq!(
-            woken(shared) - before,
-            1,
+            wakes_and_hand_overs(&scheduler),
+            (before.0 + 1, before.1),
             "a counted keeper handed its role over"
         );
+        Ok(())
+    }
+
+    /// The wakes of workers of service for one task posted, a deadline set or not: three
+    /// workers, so that a wake more than that of the post and that of the chain finds a sleeper.
+    fn wakes_for_one_task(deadline: bool) -> Result<u64, TaskError> {
+        let scheduler = keepers_scheduler(6, 3)?;
+        if deadline {
+            keeper_of_a_far_deadline(&scheduler)?;
+        }
+        let service = &scheduler.shared.sleep.sleepers[Family::Service.rank()];
+        let (before, _) = wakes_and_hand_overs(&scheduler);
+        let posted = scheduler.spawn_boxed(
+            Band::Service,
+            crate::fixed::TaskTraits::default(),
+            Box::new(|_| {}),
+        )?;
+        assert!(until(|| scheduler.is_finished(posted)));
+        assert!(until(|| service.count() == 3));
+        Ok(wakes_and_hand_overs(&scheduler).0 - before)
+    }
+
+    /// The same task, a worker of service keeper of time or not: the keeper adds no wake of its
+    /// own to that of the post and that of the chain.
+    #[test]
+    fn a_keeper_costs_no_wake_for_a_task() -> Result<(), TaskError> {
+        assert_eq!(wakes_for_one_task(false)?, 2);
         assert_eq!(
-            shared.sleep.hand_overs.load(Ordering::Relaxed),
-            hand_overs_before,
-            "a counted keeper that found work handed its role over as well"
+            wakes_for_one_task(true)?,
+            2,
+            "the keeper added wakes for one task"
         );
+        Ok(())
+    }
+
+    /// The other order of the same play: the counted keeper finds the task and gives its count
+    /// back between the push of the post and its look at the searchers. The post then sees nobody
+    /// searching and wakes a worker too: one wake more than the chain, for nothing, and still no
+    /// role handed over. Allowed (§3.9): a poster that reads no searcher must wake, or a wake
+    /// could be lost.
+    #[test]
+    fn a_post_that_looks_after_the_find_wakes_one_more() -> Result<(), TaskError> {
+        let scheduler = keepers_scheduler(6, 3)?;
+        let keeper = keeper_of_a_far_deadline(&scheduler)?;
+        let shared = &scheduler.shared;
+        let service = &shared.sleep.sleepers[Family::Service.rank()];
+        let before = wakes_and_hand_overs(&scheduler);
+        let search = counted_keeper(&scheduler, keeper);
+        // The push of the post alone, its look at the searchers still to come.
+        let posted = shared
+            .pool
+            .put(PooledTask::Fixed {
+                kind: &KEEPER_COUNTED_TASK,
+                payload: TaskPayload([1, 0, 0, 0]),
+            })
+            .map_err(|_| TaskError::PoolFull)?;
+        assert!(
+            shared
+                .globals
+                .push(Shelf::Band(Band::Service), TaskRef::pooled(posted.slot))
+                .is_ok()
+        );
+        drop(search);
+        assert!(until(|| KEEPER_COUNTED_RAN[1].load(Ordering::Acquire) != 0));
+        assert_eq!(KEEPER_COUNTED_RAN[1].load(Ordering::Acquire), keeper + 1);
+        assert!(until(|| service.count() == 3));
+        assert_eq!(wakes_and_hand_overs(&scheduler), (before.0 + 1, before.1));
+        // Its look, now.
+        crate::sleep::notify(shared, Family::Service, 0);
+        assert!(until(|| service.count() == 3));
+        assert_eq!(wakes_and_hand_overs(&scheduler), (before.0 + 2, before.1));
         Ok(())
     }
 
@@ -2794,7 +2887,7 @@ pub(super) mod tests {
         let played = service()?;
         // The timekeeper in its place too: it took its own hold of the state, counted below.
         assert!(until(|| scheduler.is_finished(played)
-            && crate::participant::service_asleep(&scheduler)
+            && service_asleep(&scheduler)
             && scheduler.shared.sleep.timekeeper_place().is_some()));
         // The thread of a worker at work holds the state of the scheduler twice, until its last
         // acts; one born and not begun, once. Births without end thus never go two holds under

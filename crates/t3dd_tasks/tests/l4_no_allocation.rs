@@ -14,6 +14,7 @@
 //! count of their time against their budget and their return to the workers of service past it
 //! allocate nothing either.
 
+mod born;
 mod bound;
 mod l4_common;
 mod poll;
@@ -21,6 +22,7 @@ mod poll;
 use core::num::NonZeroU32;
 use core::sync::atomic::{AtomicU64, Ordering};
 use core::time::Duration;
+use std::process::ExitCode;
 
 use l4_common::{one_level, until, within};
 use t3dd_alloc::counting::AllocationWindow;
@@ -34,7 +36,17 @@ use t3dd_tasks::{
 use t3dd_topology::test_support::energy_state;
 use t3dd_topology::{ThermalLevel, ThreadClass};
 
+/// The `main` of the programs whose windows count every allocation, shared by them, included by
+/// path: the standard harness allocates on its own thread while a test runs.
+#[path = "../../t3dd_base/tests/common/window_tests.rs"]
+mod window_tests;
+
 t3dd_alloc::install_counting_allocator!();
+
+/// Runs the test of the program on the main thread, as the arguments choose it.
+fn main() -> ExitCode {
+    window_tests::run_window_tests(&[("job_steps_allocate_nothing", job_steps_allocate_nothing)])
+}
 
 /// The steps run, the elements of the lane run, the timers fired, the departures of the timer
 /// of the first phase.
@@ -159,17 +171,10 @@ const WAITED_BUDGET_MS: u32 = 1;
 const WAITED_WARM_ROUNDS_MOST: u64 = 1_000;
 
 /// Starts a scheduler of `config` and waits until each worker of the two families was born
-/// and sleeps. The start waits for the workers of frame only: a worker of service that a loaded
-/// machine keeps off the cores is born later, and makes its ring of the journal and its arena
-/// then — off the frame, never inside a window. A waited worker sleeps apart: each phase that
-/// has one warms until it played (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 13 (f)).
+/// (`born`). A waited worker sleeps apart: each phase that has one warms until it played (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md` point 13 (f)).
 fn started(config: &SchedulerConfig) -> Result<Scheduler, TaskError> {
     let scheduler = Scheduler::start(config, &one_level(4))?;
-    let born = until(|| {
-        let status = scheduler.status();
-        status.asleep.iter().sum::<u32>() + status.counts.waited >= status.live_workers
-    });
-    assert!(born, "a worker of the scheduler was never born");
+    born::wait_until_born(&scheduler);
     Ok(scheduler)
 }
 
@@ -184,7 +189,6 @@ fn stopped(scheduler: Scheduler) {
     );
 }
 
-#[test]
 fn job_steps_allocate_nothing() {
     let (ticks, timers_only, steps, waited) =
         within(|| Ok::<_, TaskError>((timers_only()?, steps_and_lanes()?, waited_steps()?)))
