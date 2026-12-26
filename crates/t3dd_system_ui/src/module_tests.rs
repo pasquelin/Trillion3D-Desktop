@@ -142,10 +142,10 @@ fn the_buttons_to_draw_are_read_by_a_command() {
     assert!(said.contains("\"button\":\"close\""), "{said}");
     assert!(said.contains("\"placement\":\"placed\""), "{said}");
     let status = hosted.call("system_ui.status", "{}");
-    let (by, because) = if cfg!(windows) {
-        ("per_window", "image_opaque")
+    let (by, because, alert) = if cfg!(windows) {
+        ("per_window", "image_opaque", "system")
     } else {
-        ("interface", "system_has_none")
+        ("interface", "system_has_none", "absent")
     };
     assert!(
         said.contains(&format!("\"interface_because\":\"{because}\"")),
@@ -155,7 +155,10 @@ fn the_buttons_to_draw_are_read_by_a_command() {
         status.contains(&format!("\"buttons\":\"{by}\"")),
         "{status}"
     );
-    assert!(status.contains("\"alert\":\"absent\""), "{status}");
+    assert!(
+        status.contains(&format!("\"alert\":\"{alert}\"")),
+        "{status}"
+    );
 }
 
 #[test]

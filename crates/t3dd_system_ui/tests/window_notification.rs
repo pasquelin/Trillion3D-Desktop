@@ -172,12 +172,12 @@ mod real_centre {
 
     fn lead(hosted: &mut Hosted, ui: &SystemUi) -> Result<(), String> {
         let program = &program()?;
-        // The program is in front, where a notification shows all the same; the headers are not served
-        // yet, which refuses nothing here.
+        // The program is in front, where a notification shows all the same. Its header is the system's,
+        // which has no buttons to place: that refuses nothing here.
         let window = hosted.window(WindowHeader::System);
         let row = ",\"top_pt\":8.0,\"height_pt\":24.0,\"left_pt\":12.0";
         let placed = hosted.call("system_ui.buttons.set", &args(window, row));
-        if !placed.contains("system_ui.unavailable") {
+        if !placed.contains("system_ui.buttons.header_not_own") {
             return Err(format!("the buttons of a window: {placed}"));
         }
         // To read what the person chose writes nothing.
