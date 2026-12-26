@@ -289,14 +289,13 @@ pub(super) fn log_files_refused(log: &mut Log, language: Language, refused: &[Fi
     }
 }
 
-/// The project of the launch, which `session` says open, did not open, for `why`: a change that
+/// The project of the launch, which `editor` says open, did not open, for `why`: a change that
 /// failed, said in `log`, the project opened last before it the one to go back to.
 pub(super) fn launch_failed(
-    (session, log): (&mut Session, &mut Log),
+    (editor, log): (&mut crate::session::Editor, &mut Log),
     language: Language,
     why: NotStarted,
 ) {
-    let editor = &mut session.editor;
     let project = editor.change.project().to_owned();
     // The folder of the launch keeps the words of the command line, a `..` or a last `/` comprised.
     let another = |known: &&String| {
@@ -986,7 +985,7 @@ mod tests {
         session.editor.restore_kept().recent_projects = vec![own, other.clone()];
         session.editor.change.serves(text(&options.project), true);
         let mut log = Log::of(session.settings.editor());
-        launch_failed((&mut session, &mut log), Language::French, why);
+        launch_failed((&mut session.editor, &mut log), Language::French, why);
         let change = &session.editor.change;
         assert_eq!(change.step(), ChangeStep::Failed);
         assert_eq!(change.served(), other, "never the one that did not open");

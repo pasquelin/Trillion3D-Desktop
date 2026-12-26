@@ -10339,7 +10339,7 @@ impl App {
         // change, the project opened last before it the one to go back to.
         let change_ask_due = absent.is_some() && !self.options.unattended();
         if let Some(why) = absent {
-            engine_change::launch_failed((&mut session, &mut log), language, why);
+            engine_change::launch_failed((&mut session.editor, &mut log), language, why);
         }
         let recent_file = self
             .preferences_file(crate::session::RECENT_PROJECTS_FILE)
