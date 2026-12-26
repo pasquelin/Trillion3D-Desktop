@@ -82,9 +82,9 @@ rustix = { workspace = true, features = ["process"] }
 zbus = { workspace = true }
 
 # The buttons Windows draws in a header of ours, and its menu of places, by the boundary crate; the
-# menu of the right click of the system, made by `muda`, opened and closed by it, as the alerts. The
-# notifications, by the safe projections of the system, under an identity written in the registry of
-# the person
+# menu of the right click of the system, made by `muda`, opened and closed by it, as the alerts and the
+# boxes of files. The notifications, by the safe projections of the system, under an identity written in
+# the registry of the person
 # (docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md).
 [target.'cfg(windows)'.dependencies]
 muda = { workspace = true }

@@ -45,8 +45,8 @@
 //! through the transparent part of the image ([`SystemUi::say_image_lets_through`]), or those of the
 //! interface, as under Linux; [`SystemButtonsState::interface_because`] says why a window has ours.
 //! The menu of the right click ([`SystemUi::context_menu_available`]), the alerts
-//! ([`SystemUi::alert_available`]) and the notifications ([`SystemUi::notifications_available`]) are
-//! served there too.
+//! ([`SystemUi::alert_available`]), the boxes of files ([`SystemUi::file_dialogs_available`]) and the
+//! notifications ([`SystemUi::notifications_available`]) are served there too.
 //!
 //! Under Linux the boxes of files are the desktop's: its portal shows them, or the program `zenity`
 //! ([`SystemUi::file_dialogs_available`]).
@@ -62,10 +62,10 @@
 //! At rest it costs nothing: no timer, no point of service; under Linux, from the first window whose
 //! buttons are drawn, one thread that sleeps until the desktop says a change, one more for each box of
 //! files open, and a short one, as the module starts, that looks what the desktop has to show them;
-//! under Windows, one while an alert shows, and one that sleeps between two notifications, from the
-//! first one or the first reading of what the person chose; the loop of the windows wakes for it only
-//! while a change of the full screen settles, while a box cannot show yet, or once to take back what
-//! draws a window hidden for long.
+//! under Windows, one while an alert or a box of files shows, and one that sleeps between two
+//! notifications, from the first one or the first reading of what the person chose; the loop of the
+//! windows wakes for it only while a change of the full screen settles, while a box cannot show yet, or
+//! once to take back what draws a window hidden for long.
 
 pub mod alert;
 pub(crate) mod alert_commands;

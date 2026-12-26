@@ -539,7 +539,8 @@ fn serve(
 }
 
 /// Hands the loop the line of the headers, whose buttons Windows draws or the interface, of the alerts,
-/// of the notifications and of the menu of the right click; nothing else is served.
+/// of the boxes of files, of the notifications and of the menu of the right click; nothing else is
+/// served.
 #[cfg(windows)]
 fn serve(
     client: &WindowClient,
@@ -552,14 +553,15 @@ fn serve(
     use t3dd_base::MonotonicClock;
 
     use crate::drawn::{line::DrawnLine, win32::Win32Caption};
-    use crate::shell::alert::win32::Win32Alerts;
     use crate::shell::line::SystemLine;
     use crate::shell::menu::{line::MenusLine, win32::Win32Menus};
     use crate::shell::notification::{NotificationsLine, win32::Win32Center};
     use crate::shell::sheet::SheetsLine;
+    use crate::shell::win32::{BoxThreads, Win32Sheets};
 
     no_scrollbars_said(&facts)?;
     let (shared, menus) = (Arc::clone(&ui.shared), Arc::clone(&ui.menus));
+    let file_dialogs = Arc::clone(&ui.file_dialogs);
     let (alerts, notifications) = (Arc::clone(&ui.alerts), Arc::clone(&ui.notifications));
     let windows = client.clone();
     let system = shared.values.load().system.clone();
@@ -571,8 +573,17 @@ fn serve(
     let class = system.os_dialog_class;
     client
         .serve_headers(Box::new(move || {
-            let boxes = Win32Alerts::new(Arc::clone(&shared), opener.clone(), class, &name);
-            let alerts = SheetsLine::new(alerts, Arc::clone(&shared), Box::new(boxes));
+            let threads = BoxThreads::new(Arc::clone(&shared), opener.clone(), class, &name);
+            let alerts = SheetsLine::new(
+                alerts,
+                Arc::clone(&shared),
+                Box::new(Win32Sheets::new(&threads)),
+            );
+            let file_dialogs = SheetsLine::new(
+                file_dialogs,
+                Arc::clone(&shared),
+                Box::new(Win32Sheets::new(&threads)),
+            );
             let in_front = move || {
                 let mut views = Vec::new();
                 // One the loop is writing is not counted: the notification then shows.
@@ -601,7 +612,12 @@ fn serve(
             Box::new(SystemLine {
                 header: Box::new(header.over(Box::new(Win32Caption::default()))),
                 // The menus last: one that opens holds the main thread.
-                parts: vec![Box::new(alerts), Box::new(notifications), Box::new(menus)],
+                parts: vec![
+                    Box::new(alerts),
+                    Box::new(file_dialogs),
+                    Box::new(notifications),
+                    Box::new(menus),
+                ],
             })
         }))
         .map_err(|error| error.0)

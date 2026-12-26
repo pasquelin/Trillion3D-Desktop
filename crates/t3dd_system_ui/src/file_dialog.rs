@@ -32,6 +32,9 @@ pub enum FileDialogKind {
 }
 
 impl FileDialogKind {
+    /// Fixed (structure): every kind.
+    pub const ALL: [Self; 3] = [Self::Open, Self::Save, Self::Folder];
+
     /// Fixed (format): its name in a command.
     pub const fn name(self) -> &'static str {
         match self {
@@ -43,9 +46,7 @@ impl FileDialogKind {
 
     /// The kind its name in a command gives.
     pub(crate) fn of_name(name: &str) -> Option<Self> {
-        [Self::Open, Self::Save, Self::Folder]
-            .into_iter()
-            .find(|kind| kind.name() == name)
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
     }
 }
 
@@ -53,7 +54,7 @@ impl FileDialogKind {
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct FileFilter {
     /// Its words, already in the language of the person. macOS shows none: it greys the other files.
-    /// Linux lists them, and the person takes one filter at a time.
+    /// Linux and Windows list them, and the person takes one filter at a time.
     pub name: String,
     /// The ends of its files, without the point: `png`.
     pub extensions: Vec<String>,
@@ -162,7 +163,8 @@ impl FileDialogAnswer {
 pub enum FileDialogState {
     /// It waits for its turn: another box is on its window, or the main thread has not come yet.
     Asked,
-    /// The system shows it.
+    /// The system has the box; a first folder on a computer that does not answer can keep it off the
+    /// screen for a while.
     Open,
     /// Answered, and closed.
     Answered(FileDialogAnswer),
@@ -245,8 +247,8 @@ pub(crate) fn unknown_file_dialog() -> EngineError {
 }
 
 impl SystemUi {
-    /// Whether the system shows a box of files here: a sheet under macOS, the box of the desktop under
-    /// Linux.
+    /// Whether the system shows a box of files here: a sheet under macOS, a box over the window under
+    /// Windows, the box of the desktop under Linux.
     pub fn file_dialogs_available(&self) -> bool {
         self.file_dialogs_refusal().is_none()
     }
@@ -266,7 +268,7 @@ impl SystemUi {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            (!self.available).then_some(codes::UNAVAILABLE)
+            (!self.available && !cfg!(windows)).then_some(codes::UNAVAILABLE)
         }
     }
 

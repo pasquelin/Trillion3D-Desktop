@@ -37,7 +37,7 @@ mod set {
     #[reflect(name = "system_ui.file_filter", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct FilterArg {
-        /// Its words, already in the language of the person; macOS shows none, Linux lists them.
+        /// Its words, already in the language of the person; macOS shows none, Linux and Windows list them.
         #[reflect(length(0..=TITLE_MAX_BYTES))]
         pub name: String,
         /// The ends of its files, without the point.
@@ -197,7 +197,8 @@ mod set {
     pub(crate) struct FileDialog {
         /// The number of its request.
         pub request: u64,
-        /// `asked`: it waits for its turn; `open`: the system shows it.
+        /// `asked`: it waits for its turn; `open`: the system has the box; a first folder on a
+        /// computer that does not answer can keep it off the screen for a while.
         #[reflect(trusted)]
         pub state: String,
         /// Its window.

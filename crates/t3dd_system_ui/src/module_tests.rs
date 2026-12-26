@@ -748,7 +748,7 @@ fn a_box_of_files_answers_on_every_system() {
     let _window = hosted.window(WindowHeader::System);
     #[cfg(target_os = "linux")]
     no_desktop_box_is_blocked(&mut hosted);
-    let served = cfg!(any(target_os = "macos", target_os = "linux"));
+    let served = cfg!(any(target_os = "macos", target_os = "linux", windows));
     let path = if served { "system" } else { "blocked" };
     let status = hosted.call("system_ui.status", "{}");
     assert!(
@@ -936,4 +936,12 @@ fn a_bubble_of_help_answers_on_every_system() {
     assert!(cleared.contains(&format!("\"had\":{served}")), "{cleared}");
     let list = hosted.call("system_ui.tooltip.list", "{}");
     assert!(!list.contains("Save the level"), "{list}");
+}
+
+/// A person waits for what the thread of a box draws: under Windows, a class under `Prompt` leaves it
+/// almost without a core while other programs hold them all.
+#[test]
+fn the_thread_of_a_box_takes_its_turn_among_the_other_programs() {
+    let class = crate::settings::SystemUiSettings::default().os_dialog_class;
+    assert_eq!(class.class(), t3dd_topology::ThreadClass::Prompt);
 }

@@ -468,6 +468,15 @@ pub struct OsDialogSettings {
               origin = "reasoning: a sentence of a dozen words",
               scope = global, sources = "user, session", writer = player)]
     pub button_signs_most: u32,
+
+    /// The stack of the thread of an alert or of a box of files, under Windows; taken when the box
+    /// opens. What other programs add to the boxes of Windows runs on it: a cloud, an archive, a
+    /// preview.
+    #[reflect(range(1_048_576..=67_108_864), unit = "bytes", editor(title = "Stack of the thread of a box (Windows)", category = "general"))]
+    #[setting(default = t3dd_base::MIB, machine = none,
+              origin = "reasoning: the stack Windows gives to a program that asks none, which these additions are written for",
+              scope = global, sources = "user, session", writer = player)]
+    pub stack_bytes: u64,
 }
 
 /// What the system knows the program by, where no bundle says it, and the threads that wait for the
@@ -501,11 +510,11 @@ pub struct SystemUiSettings {
               takes_effect = reload(module, reason = "the program is registered once, at its first notification"))]
     pub app_name: String,
 
-    /// The class of the thread that holds an alert of the system, and of the one that hands it the
-    /// notifications, where the call of the system waits: under Windows.
+    /// The class of the thread that holds an alert or a box of files of the system, and of the one that
+    /// hands it the notifications, where the call of the system waits: under Windows.
     #[reflect(editor(title = "Class of the threads of the boxes", category = "general"))]
-    #[setting(default = DedicatedClass::Economy, machine = none,
-              origin = "reasoning: the thread only waits for the person (011-presentation 14.8)",
+    #[setting(default = DedicatedClass::Prompt, machine = none,
+              origin = "reasoning: a person waits for the box this thread draws and for the folders it lists (003-ordonnanceur-architecture)",
               scope = global, sources = "user, session", writer = player,
               takes_effect = reload(module, reason = "the threads take their class from the start of the module"))]
     pub os_dialog_class: DedicatedClass,

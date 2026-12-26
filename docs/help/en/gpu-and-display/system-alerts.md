@@ -230,6 +230,7 @@ A click is told while the program runs. A notification whose time passed waits i
 | `system_ui.os_dialog.text_lines_most` | 5 to 100 | 20 | Windows: the most lines of the title and the message of an alert, together; the end is left out, and `…` says it |
 | `system_ui.os_dialog.text_signs_most` | 100 to 10000 | 1200 | Windows: the most signs of the title and the message of an alert, together, `…` comprised |
 | `system_ui.os_dialog.button_signs_most` | 10 to 200 | 80 | Windows: the most signs of the words of a button, on one line, `…` comprised |
+| `system_ui.os_dialog.stack_bytes` | 1048576 to 67108864 | 1048576 | Windows: the stack of the thread of an alert or of a box of files, where what other programs add to the boxes of the system runs |
 | `system_ui.notification.enabled` | true, false | true | whether the system may be asked to show a notification |
 | `system_ui.notification.sound` | true, false | false | whether a notification plays the sound of the system |
 | `system_ui.notification.while_in_front` | true, false | true | whether one shows on the screen while the program is in front too; off, it goes in silence to the centre of notifications |
@@ -237,7 +238,7 @@ A click is told while the program runs. A notification whose time passed waits i
 | `system_ui.notification.stop_wait_ms` | 0 to 5000 | 500 | the longest the end of the module, or of the program, waits for Windows to take the last notifications away; past it, they may stay in the centre |
 | `system_ui.app_id` | 0 to 128 letters, digits, `.`, `-`, `_` | empty | the identity of the program for Windows |
 | `system_ui.app_name` | 0 to 128 bytes | empty | the name of the program on its notifications and in the bar of its alerts, under Windows |
-| `system_ui.os_dialog_class` | `critical`, `prompt`, `standard`, `economy`, `idle` | `economy` | the class of the threads that wait for the system, under Windows |
+| `system_ui.os_dialog_class` | `critical`, `prompt`, `standard`, `economy`, `idle` | `prompt` | the class of the threads that show a box of the system or hand it a notification, under Windows: a person waits for them |
 
 The last three are read when the module starts.
 

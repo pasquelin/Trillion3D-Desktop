@@ -21,6 +21,10 @@ mod hosted;
 #[path = "common/powershell.rs"]
 mod powershell;
 
+#[cfg(all(debug_assertions, windows))]
+#[path = "common/user32.rs"]
+mod user32;
+
 /// The name of the one test of the binary.
 const NAME: &str = "window_alert";
 
@@ -105,15 +109,18 @@ mod hand {
 /// The alert of Windows, found by the title of its bar and answered by the keys of a person.
 #[cfg(all(debug_assertions, windows))]
 mod hand {
-    use crate::powershell::powershell;
+    use crate::user32::{CLICK, tell};
+
+    /// Fixed (format): the message of a key pressed.
+    const KEY: u32 = 0x0100;
 
     /// Fixed (format): the keys pressed, by the numbers of Windows.
     pub(crate) const ENTER: u32 = 0x0D;
     pub(crate) const ESCAPE: u32 = 0x1B;
 
-    /// Fixed (format): the message of a key pressed, and that of a button clicked.
-    const KEY: u32 = 0x0100;
-    const CLICK: u32 = 0x0111;
+    /// Fixed (format): the numbers Windows gives to Yes and No, whatever its language.
+    pub(crate) const YES: u32 = 6;
+    pub(crate) const NO: u32 = 7;
 
     /// The title of an alert: the name of this program, which chose none.
     fn title() -> Result<String, String> {
@@ -122,59 +129,19 @@ mod hand {
         Ok(name.to_string_lossy().into_owned())
     }
 
-    /// What `question` gives, `Next` finding the window after another by its title.
-    fn asked(question: &str) -> Result<String, String> {
-        powershell(&format!(
-            "Add-Type -Namespace Test -Name User32 -MemberDefinition '\
-             [DllImport(\"user32.dll\", CharSet = CharSet.Unicode)] public static extern \
-             IntPtr FindWindowEx(IntPtr parent, IntPtr after, string kind, string title); \
-             [DllImport(\"user32.dll\")] \
-             public static extern bool IsWindowEnabled(IntPtr window); \
-             [DllImport(\"user32.dll\")] public static extern \
-             bool PostMessage(IntPtr window, uint message, IntPtr button, IntPtr from);'; \
-             function Next($after, $title) {{ \
-             [Test.User32]::FindWindowEx(0, $after, [NullString]::Value, $title) }}; {question}"
-        ))
-    }
-
-    /// Fixed (format): the numbers Windows gives to Yes and No, whatever its language.
-    pub(crate) const YES: u32 = 6;
-    pub(crate) const NO: u32 = 7;
-
-    /// Hands a message to the alert on the screen: the machines of GitHub give the keys of a real
-    /// keyboard to another window at times.
-    fn tell(message: u32, number: u32) -> Result<(), String> {
-        let said = asked(&format!(
-            "[Test.User32]::PostMessage((Next 0 '{}'), {message}, {number}, 0)",
-            title()?
-        ))?;
-        (said == "True")
-            .then_some(())
-            .ok_or_else(|| format!("the alert takes no message: {said}"))
-    }
-
     /// Presses a key in the alert on the screen.
     pub(crate) fn press(key: u32) -> Result<(), String> {
-        tell(KEY, key)
+        tell(&title()?, KEY, key)
     }
 
     /// Presses the button `number` of the alert on the screen.
     pub(crate) fn click(number: u32) -> Result<(), String> {
-        tell(CLICK, number)
+        tell(&title()?, CLICK, number)
     }
 
     /// Whether an alert is on the screen.
     pub(crate) fn on_screen() -> Result<bool, String> {
-        Ok(asked(&format!("(Next 0 '{}') -ne 0", title()?))? == "True")
-    }
-
-    /// How many windows of the test take neither the mouse nor the keys.
-    pub(crate) fn windows_held() -> Result<String, String> {
-        asked(
-            "$held = 0; $window = Next 0 'header'; while ($window -ne 0) { \
-             if (-not [Test.User32]::IsWindowEnabled($window)) { $held += 1 }; \
-             $window = Next $window 'header' }; $held",
-        )
+        crate::user32::on_screen(&title()?)
     }
 }
 
@@ -255,7 +222,7 @@ mod real_window {
         until("the alert leaves the screen", || on_screen() == Ok(false))?;
         #[cfg(windows)]
         until(&format!("{what}: the window is given back"), || {
-            crate::hand::windows_held().as_deref() == Ok("0")
+            crate::user32::windows_held().as_deref() == Ok("0")
         })?;
         eprintln!("{what}: button {button}, {}", origin.name());
         Ok(())
@@ -394,7 +361,7 @@ mod real_window {
         // The one that closes gives the window back: were the next one open already, it would lose it.
         let request = shown(ui, save())?;
         until("the last alert shows", || on_screen() == Ok(true))?;
-        let held = crate::hand::windows_held()?;
+        let held = crate::user32::windows_held()?;
         if held != "1" {
             return Err(format!("under the alert, {held} windows are held"));
         }
