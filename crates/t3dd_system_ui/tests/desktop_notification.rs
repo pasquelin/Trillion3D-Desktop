@@ -1,4 +1,4 @@
-//! The notifications of the desktop of Linux over a real loop of the windows, X11 or Wayland, without the
+//! The notifications of the desktop of Linux over a real loop of the windows, that of X11, without the
 //! harness: the test plays the service of notifications of the desktop and its portal on the bus of the
 //! session
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md`).
@@ -364,7 +364,7 @@ mod desktop {
             ("ActionInvoked", None, ["\"by_action\":false", "\"person\""]),
             (
                 "NotificationClosed",
-                Some(1),
+                Some(1_u32),
                 ["\"dismissed\"", "\"system\""],
             ),
             (

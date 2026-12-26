@@ -121,9 +121,10 @@ jobs:
         env:
           T3DD_WINDOW_LOOP_TESTS: "1"
           TRACY_NO_INVARIANT_CHECK: "1"
-      # The boxes of files and the notifications of the desktop, over real windows of X11, then of Wayland:
-      # the tests play the portal of the desktop, its service of notifications and the program zenity. Only
-      # for a lot that touches what they prove.
+      # The boxes of files and the notifications of the desktop, over real windows: the tests play the
+      # portal of the desktop, its service of notifications and the program zenity. X11, then Wayland for
+      # the boxes alone: a notification knows no window, and this Wayland puts none in front. Only for a lot
+      # that touches what they prove.
       - name: Boxes of files and notifications of the desktop (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -135,13 +136,13 @@ jobs:
           sudo apt-get install --yes --no-install-recommends \
             xvfb xauth dbus xfwm4 libxkbcommon-x11-0 sway libwayland-client0
           export T3DD_WINDOW_LOOP_TESTS=1
-          test="cargo test --locked --no-fail-fast -p t3dd_system_ui --test desktop_file_dialog --test desktop_notification -- --nocapture"
+          test="cargo test --locked --no-fail-fast -p t3dd_system_ui --test desktop_file_dialog"
           echo "== X11"
-          dbus-run-session -- xvfb-run --auto-servernum sh -c "xfwm4 & $test"
+          dbus-run-session -- xvfb-run --auto-servernum sh -c "xfwm4 & $test --test desktop_notification -- --nocapture"
           echo "== Wayland"
           XDG_RUNTIME_DIR="$(mktemp -d)"
           export XDG_RUNTIME_DIR
           WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 \
             sway --config /dev/null &
           timeout 30 sh -c 'until [ -S "$XDG_RUNTIME_DIR/wayland-1" ]; do sleep 1; done'
-          WAYLAND_DISPLAY=wayland-1 dbus-run-session -- $test
+          WAYLAND_DISPLAY=wayland-1 dbus-run-session -- $test -- --nocapture
