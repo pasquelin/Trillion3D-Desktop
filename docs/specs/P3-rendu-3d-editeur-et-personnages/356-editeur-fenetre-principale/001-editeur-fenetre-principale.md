@@ -252,7 +252,7 @@ Essais à faire dans l'éditeur ouvert :
 | Rien ne reste sur la carte graphique | en partie : les objets partent avec leur moteur ; la mémoire de la carte n'est pas mesurée | `t3dd_editor/src/app/hosted.rs` | essai 13 ci-dessus |
 | L'éditeur répond et dit l'étape pendant le changement | tenue | `t3dd_editor/src/project_change.rs`, `app/engine_change.rs` | `a_change_says_where_it_is_and_what_it_goes_back_to` |
 | Un projet qui ne démarre pas laisse l'éditeur ouvert, avec la raison et trois choix | tenue | `t3dd_editor/src/app/engine_change.rs` | `a_project_that_does_not_start_is_said_and_another_opens` |
-| Un travail non enregistré n'est jamais perdu sans accord | tenue depuis le 2026-12-26 ; avant, par MCP seulement (issue #384) | `t3dd_command/src/consent.rs`, `gate.rs`, `t3dd_editor/src/command.rs`, `app.rs`, `t3dd_cli/src/remote.rs` | `work_not_saved_is_never_lost_without_a_person`, `no_way_in_loses_the_scene_without_a_person`, `no_way_of_http_loses_work_without_a_person`, `changes_made_as_a_call_comes_are_kept`, `another_project_asks_for_the_scene_and_says_where_its_end_is_read`, `changes_made_after_the_call_are_not_admitted` |
+| Un travail non enregistré n'est jamais perdu sans accord | tenue depuis le 2026-12-26 ; avant, par MCP seulement (issue #384) | `t3dd_command/src/consent.rs`, `gate.rs`, `t3dd_editor/src/command.rs`, `app.rs`, `t3dd_cli/src/remote.rs` | `work_not_saved_is_never_lost_without_a_person`, `mcp_never_loses_the_scene_without_a_person`, `http_and_utcp_never_lose_the_scene_without_a_person`, `a_direct_link_never_loses_the_scene_without_a_person`, `no_way_of_http_loses_work_without_a_person`, `changes_made_as_a_call_comes_are_kept`, `another_project_asks_for_the_scene_and_says_where_its_end_is_read`, `changes_made_after_the_call_are_not_admitted` |
 | Une seconde demande pendant un changement est refusée | tenue | `t3dd_editor/src/command.rs` | `another_project_asks_for_the_scene_and_says_where_its_end_is_read` |
 | L'IA reçoit une réponse vraie, à travers le changement de liaison | tenue | `t3dd_cli/src/relay.rs`, `remote.rs`, `t3dd_command/src/gate.rs` | `a_change_of_project_ends_as_the_editor_says`, `a_host_that_opens_its_entry_point_again_is_reached_again`, `an_end_read_later_is_pending_and_names_its_reader` |
 
@@ -344,6 +344,21 @@ Fautes posées sous macOS, chacune puis retirée. Toutes sont rouges :
   `editor.scene.open`, `editor.document.close`, `editor.app.close`, `editor.rescue.restore`. Elle vaut aussi dans un
   lot. Sans personne devant l'éditeur, la réponse est `command.needs_confirmation`, et la scène reste.
 - Un changement fait entre la demande et son exécution n'est pas perdu : la commande répond `editor.unsaved`.
+- Un fichier ou un dossier de projet illisible se dit dans la langue de la personne, avec son chemin entier. Après un
+  échec, `host.project_not_opened` donne le remède et nomme `editor.project.get_change`.
+
+Fautes posées sous macOS, chacune puis retirée. Toutes sont rouges :
+
+| Faute | Ce que l'essai dit |
+|---|---|
+| La porte ne demande rien pour une perte, et la commande croit `discard` | « nobody asked », avec les cinq commandes, par MCP, par HTTP et UTCP, par la liaison directe |
+| La même, à travers le serveur HTTP | « nobody asked », par la route des commandes et par MCP sur HTTP |
+| La commande seule croit `discard` | le changement fait entre-temps est perdu |
+| L'état de la scène n'est pas dit à la porte | personne n'est interrogé |
+| La classe `destroy` accordée vaut un accord | l'appel passe |
+| Un droit retiré de `http.*` n'est pas redit à l'hôte | l'appel attend au lieu d'être refusé |
+| Le texte brut du moteur est montré | le texte traduit manque |
+| Le relais ne lit pas le remède | « correct what it says » au lieu du remède |
 
 **Essai réel, 2026-12-26.** Tête `986369d0f`, macOS 27.2, Apple M2 Max. Environ 50 changements de projet par
 `editor.project.open`. Ces chiffres valent pour cette tête seulement : les corrections faites après elle n'ont pas été

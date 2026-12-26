@@ -1337,10 +1337,13 @@ mod tests {
         let ways = [(by_http.as_str(), forgets), (MCP_ROUTE, mcp.as_str())];
         let needs = t3dd_command::codes::NEEDS_CONFIRMATION.as_str();
         let (_folder, served, running) = opened("cli-http-nobody", false)?;
+        let mut unasked = Vec::new();
         for (path, body) in ways {
-            let answer = answered(&running, "POST", path, body)?;
-            assert!(answer.contains(needs), "{path}: {answer}");
+            if !answered(&running, "POST", path, body)?.contains(needs) {
+                unasked.push(path);
+            }
         }
+        assert!(unasked.is_empty(), "nobody asked: {unasked:?}");
         drop(running);
         served.stop();
         // Shown to a person, who refuses.

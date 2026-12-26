@@ -1113,45 +1113,24 @@ mod tests {
         });
     }
 
-    /// By every way in, the call of an agent that forgets changes not saved asks a person first, for
-    /// each command that does, and the scene keeps them; nothing to lose, it passes; accepted, it is
-    /// done. Faults posed: the class of the command alone judged → the scene opened by HTTP, UTCP and
-    /// the direct link, its changes lost; the state of the scene not told to the gate → the same.
-    #[test]
-    fn no_way_in_loses_the_scene_without_a_person() {
-        use t3dd_command::{Effect, Grants};
+    /// The call of an agent held to `scopes` — none: a direct link — that forgets changes not saved
+    /// asks a person first, for each command that does; refused, the scene keeps them; accepted, it
+    /// is done.
+    fn asks_before_it_loses_the_scene(scopes: Option<t3dd_command::Grants>) {
         let mut turn = host_turn();
         let folder = turn.alone();
         let runtime = folder.runtime();
-        let changes = [Effect::Control, Effect::Edit, Effect::Persist];
-        let mcp = t3dd_mcp::McpSettings::default();
-        let trusted = mcp.clone().with_grants(&changes, false, &[Effect::Destroy]);
-        // As `http.grants` and `http.confirm_classes` give them, to HTTP and to UTCP.
-        let http = changes
-            .into_iter()
-            .fold(Grants::NONE.grant(Effect::Observe), Grants::grant)
-            .under_confirmation(Effect::Destroy);
-        let ways = [
-            ("MCP", Some(mcp.grants())),
-            ("MCP, its changes granted", Some(trusted.grants())),
-            ("HTTP and UTCP", Some(http)),
-            ("the direct link", None),
-        ];
         let other = folder.project().join("other").display().to_string();
+        let other = serde_json::json!({ "folder": other, "discard": true }).to_string();
         let calls = [
+            ("editor.project.open", other.as_str()),
+            ("editor.document.close", r#"{"tab":0,"discard":true}"#),
+            ("editor.app.close", r#"{"discard":true}"#),
+            ("editor.rescue.restore", r#"{"discard":true}"#),
             (
                 "editor.scene.open",
-                r#"{"path":"a.scene.toml","discard":true}"#.to_owned(),
+                r#"{"path":"a.scene.toml","discard":true}"#,
             ),
-            (
-                "editor.project.open",
-                serde_json::json!({ "folder": other, "discard": true }).to_string(),
-            ),
-            (
-                "editor.document.close",
-                r#"{"tab":0,"discard":true}"#.to_owned(),
-            ),
-            ("editor.app.close", r#"{"discard":true}"#.to_owned()),
         ];
         let needs = t3dd_command::codes::NEEDS_CONFIRMATION.as_str();
         in_a_loop(|tell, said| {
@@ -1164,24 +1143,28 @@ mod tests {
                 read["result"]["modified"].as_bool()
             };
             assert_eq!(unsaved(), Some(true), "the entity made at first");
-            for (way, scopes) in ways {
-                for (name, args) in &calls {
-                    let mut agent = client_held_to(scopes, &at);
-                    let asked = answered_on(&mut agent, name, args);
-                    assert_eq!(asked["error"]["code"], needs, "{way}, {name}: {asked}");
-                    let token = &asked["error"]["details"]["token"];
-                    let args = serde_json::json!({ "token": token }).to_string();
-                    let refused = answered_by(&at, "confirmation.reject", &args);
-                    assert_eq!(refused["status"], "done", "{refused}");
+            let mut unasked = Vec::new();
+            for (name, args) in calls {
+                // Kept until she answers: a program that leaves takes its request back.
+                let mut agent = client_held_to(scopes, &at);
+                let asked = answered_on(&mut agent, name, args);
+                if asked["error"]["code"] != needs {
+                    unasked.push(name);
+                    continue;
                 }
-                assert_eq!(unsaved(), Some(true), "{way}: the scene as it was");
+                let token = &asked["error"]["details"]["token"];
+                let args = serde_json::json!({ "token": token }).to_string();
+                let refused = answered_by(&at, "confirmation.reject", &args);
+                assert_eq!(refused["status"], "done", "{refused}");
             }
-            // A person at a terminal is asked by it too: she typed the command, not the loss.
-            let (open, args) = &calls[0];
+            assert!(unasked.is_empty(), "nobody asked: {unasked:?}");
+            assert_eq!(unsaved(), Some(true), "the scene as it was");
+            // A person at a terminal is asked too: she typed the command, not the loss.
+            let [.., (open, args)] = calls;
             let typed = answered_by(&at, open, args);
             assert_eq!(typed["error"]["code"], needs, "{typed}");
-            // Accepted, it is done, once.
-            let mut agent = client_held_to(None, &at);
+            // Accepted, it is done.
+            let mut agent = client_held_to(scopes, &at);
             let asked = answered_on(&mut agent, open, args);
             let token = &asked["error"]["details"]["token"];
             let args = serde_json::json!({ "token": token }).to_string();
@@ -1194,6 +1177,41 @@ mod tests {
             };
             assert!(until(opening), "the scene agreed to opens");
         });
+    }
+
+    /// The classes that change the project granted, as `http.grants` gives them, what destroys under
+    /// confirmation.
+    fn granted_changes() -> t3dd_command::Grants {
+        use t3dd_command::{Effect, Grants};
+        [Effect::Control, Effect::Edit, Effect::Persist]
+            .into_iter()
+            .fold(Grants::NONE.grant(Effect::Observe), Grants::grant)
+            .under_confirmation(Effect::Destroy)
+    }
+
+    /// By MCP, its changes granted or not. Faults posed: the class of the command alone judged, and
+    /// `discard` alone read by the command → the scene opened, its changes lost; the state of the
+    /// scene not told to the gate → nobody asked, the call refused.
+    #[test]
+    fn mcp_never_loses_the_scene_without_a_person() {
+        use t3dd_command::Effect;
+        let mcp = t3dd_mcp::McpSettings::default();
+        asks_before_it_loses_the_scene(Some(mcp.grants()));
+        let changes = [Effect::Control, Effect::Edit, Effect::Persist];
+        let trusted = mcp.with_grants(&changes, false, &[Effect::Destroy]);
+        asks_before_it_loses_the_scene(Some(trusted.grants()));
+    }
+
+    /// By HTTP and UTCP, whose tool is held to `http.*`. Same faults posed.
+    #[test]
+    fn http_and_utcp_never_lose_the_scene_without_a_person() {
+        asks_before_it_loses_the_scene(Some(granted_changes()));
+    }
+
+    /// By the direct link, of an agent and of a terminal. Same faults posed.
+    #[test]
+    fn a_direct_link_never_loses_the_scene_without_a_person() {
+        asks_before_it_loses_the_scene(None);
     }
 
     /// The first scene of a project waits for the scene of the one before to close, then is asked.
