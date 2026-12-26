@@ -108,11 +108,12 @@ fn file_dialog_never_blocks_the_main_loop() {
     ];
     let choose = system.shown.borrow();
     let choose = choose.as_ref().unwrap_or_else(|| panic!("a box"));
-    choose(Some(paths.clone()), AnswerOrigin::Person);
+    choose(Some(Ok(paths.clone())), AnswerOrigin::Person);
     choose(None, AnswerOrigin::System);
     let answer = FileDialogAnswer {
         paths,
         origin: AnswerOrigin::Person,
+        refusal: None,
     };
     assert_eq!(*heard.locked(), [(1, answer)], "one answer, the first");
 }
@@ -128,6 +129,7 @@ fn a_box_of_files_the_system_cannot_show_is_cancelled() {
     let cancelled = FileDialogAnswer {
         paths: Vec::new(),
         origin: AnswerOrigin::System,
+        refusal: None,
     };
     assert_eq!(*heard.locked(), [(1, cancelled)]);
     assert_eq!(line.due(), None);

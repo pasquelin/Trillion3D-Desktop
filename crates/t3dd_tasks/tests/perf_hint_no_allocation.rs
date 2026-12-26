@@ -9,6 +9,7 @@
 mod machine;
 
 use core::sync::atomic::{AtomicU64, Ordering};
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -21,7 +22,20 @@ use t3dd_tasks::{
     TaskError,
 };
 
+/// The `main` of the programs whose windows count every allocation, shared by them, included by
+/// path: the standard harness allocates on its own thread while a test runs.
+#[path = "../../t3dd_base/tests/common/window_tests.rs"]
+mod window_tests;
+
 t3dd_alloc::install_counting_allocator!();
+
+/// Runs the test of the program on the main thread, as the arguments choose it.
+fn main() -> ExitCode {
+    window_tests::run_window_tests(&[(
+        "a_sink_opened_by_the_attached_participant_allocates_nothing",
+        a_sink_opened_by_the_attached_participant_allocates_nothing,
+    )])
+}
 
 /// A sink that counts its openings.
 struct CountingOpens(Arc<AtomicU64>);
@@ -44,7 +58,6 @@ const IMAGE_PERIOD: NanoDuration = NanoDuration(16_666_667);
 /// Fixed (test): how long one pump runs at most.
 const PUMP_BUDGET: NanoDuration = NanoDuration(100_000);
 
-#[test]
 fn a_sink_opened_by_the_attached_participant_allocates_nothing() {
     match t3dd_base::test_support::within_limit(run) {
         Ok(allocated) => assert_eq!(allocated, 0, "bytes allocated opening a new sink"),

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use t3dd_metal_bridge::{ApiPath, LayerExtent, MainThreadMarker, main_thread};
 use t3dd_platform::{
     KeyModifiers, KeyPlace, LogicalKey, NativeWindowId, NativeWindows, PlatformEvent, WheelUnit,
-    WindowBackend, WindowHeader, WindowMode, WindowPlacement, WindowSpec,
+    WindowBackend, WindowHeader, WindowId, WindowMode, WindowPlacement, WindowSpec,
     winit_backend::WinitBackend,
 };
 
@@ -1524,6 +1524,8 @@ struct Running {
     /// shows in, the pointer going through it.
     tooltip: widgets::Tooltip,
     tip_surface: SurfaceHost,
+    /// What is asked of the bubbles of the system, which draws them in its place.
+    system_tips: SystemTips,
     /// Whether a window of the editor lost the focus since the last turn of the loop: whether
     /// the application is still the active one is read again.
     focus_lost: bool,
@@ -5541,11 +5543,15 @@ impl Running {
         // pointer that has one.
         let now = self.now_ms();
         let mut tooltip = std::mem::replace(&mut self.tooltip, widgets::Tooltip::ASIDE);
-        // Who shows the bubbles (`editor.tooltip.host`): the editor's own, or the system's, which
-        // shows none yet but the readout's.
+        // Who draws the bubbles (`editor.tooltip.host`): the editor, or the system.
         let host = self.session.settings.followed().tooltip.now().host;
+        let served = self
+            .system_tips
+            .served(self.quiet, own_header::service().as_deref());
+        let of_controls = tip_drawer(host, false, served);
+        self.system_tips.asked = None;
         // A window of the editor under the pointer says its own, beside it.
-        let window_tip = bubble_shown(host, false)
+        let window_tip = (of_controls != TipDrawer::Nobody)
             .then(|| {
                 self.windows.iter().enumerate().find_map(|(index, window)| {
                     let (anchor, tip) = window.tip((&self.text, &self.inputs.look))?;
@@ -5555,7 +5561,12 @@ impl Running {
             .flatten();
         if let Some((index, anchor, tip)) = window_tip {
             tooltip.follow(Some(anchor), now);
-            let shown = if tooltip.shown(now, &self.inputs.look) {
+            let shown = if of_controls == TipDrawer::System {
+                tooltip.say(&tip);
+                let window = self.windows[index].pane.window.id();
+                self.system_tips.asked = Some((window, anchor));
+                None
+            } else if tooltip.shown(now, &self.inputs.look) {
                 tooltip.say(&tip);
                 tooltip.surface(
                     now,
@@ -5583,7 +5594,8 @@ impl Running {
             .detached
             .iter()
             .position(|one| one.pane.cursor.is_some());
-        let (shown, floating) = self.standing_in(over, |running| {
+        let (shown, floating, by_system) = self.standing_in(over, |running| {
+            let from_menu = running.surface.owner() == Some(Owner::SceneMenu);
             let asked = match running.surface.owner() {
                 None => tip_asked(running.tip_sources()),
                 Some(Owner::SceneMenu) => running.scene_menu_tip(),
@@ -5595,9 +5607,17 @@ impl Running {
                     .settings_pane
                     .as_ref()
                     .is_some_and(|pane| pane.cursor.is_some());
-            let asked = asked.filter(|_| bubble_shown(host, over_readout));
+            let drawer = tip_drawer(host, over_readout, served);
+            let asked = asked.filter(|_| drawer != TipDrawer::Nobody);
             tooltip.follow(asked.map(|(anchor, ..)| anchor), now);
             let look = &running.inputs.look;
+            if drawer == TipDrawer::System {
+                let by_system = asked.map(|(anchor, _, tip, in_settings)| {
+                    tooltip.say(&tip);
+                    (anchor, from_menu, in_settings)
+                });
+                return (None, look.floating, by_system);
+            }
             let shown = asked.and_then(|(_, placement, tip, in_settings)| {
                 if !tooltip.shown(now, look) {
                     return None;
@@ -5606,13 +5626,20 @@ impl Running {
                 let surface = tooltip.surface(now, (&running.text, look), placement)?;
                 Some(((Owner::Tip, surface), in_settings))
             });
-            (shown, look.floating)
+            (shown, look.floating, None)
         });
         self.tooltip = tooltip;
-        let in_settings = shown.is_some_and(|(_, in_settings)| in_settings);
+        let in_settings = shown.is_some_and(|(_, in_settings)| in_settings)
+            || by_system.is_some_and(|(.., in_settings)| in_settings);
         let opener = over
             .map(|index| &self.detached[index].pane.window)
             .unwrap_or_else(|| opener_of(&self.window, self.settings_pane.as_ref(), in_settings));
+        self.system_tips.asked = by_system.and_then(|(anchor, from_menu, _)| {
+            if from_menu {
+                return Some((self.surface.id()?, self.surface.within(anchor)?));
+            }
+            Some((opener.id(), anchor))
+        });
         self.tip_surface.follow(
             (turn, &mut self.gpu, main),
             (opener, &floating),
@@ -5641,8 +5668,19 @@ impl Running {
 
     /// When the bubble of help waiting is due to show, if one waits: the loop wakes then.
     fn tip_due(&self) -> Option<Instant> {
+        if self.system_tips.asked.is_some() {
+            // The system counts its own delay.
+            return None;
+        }
         let due = self.tooltip.due(&self.inputs.look)?;
         (due > self.now_ms()).then(|| self.started + Duration::from_millis(due))
+    }
+
+    /// Asks the system the bubble it draws, its window named by `known` for the module; whether it could
+    /// not be asked, and the editor draws it from its next turn.
+    fn serve_system_tip(&mut self, known: impl FnOnce(NativeWindowId) -> Option<WindowId>) -> bool {
+        self.system_tips
+            .serve(own_header::service, &self.tooltip, known)
     }
 
     /// Draws the bubble of help shown into its window, at the density of the window it opened
@@ -10488,6 +10526,7 @@ impl App {
             sub_surface: SurfaceHost::default(),
             tooltip: widgets::Tooltip::new(),
             tip_surface: SurfaceHost::default(),
+            system_tips: SystemTips::default(),
             quiet: self.options.unattended(),
             focus_lost: false,
             hover_let_go: false,
@@ -12592,17 +12631,6 @@ fn read_look(
     )
 }
 
-/// Whether a bubble of help shows with the host `host` (`editor.tooltip.host`): every bubble with
-/// the editor's own; with the system's, which the engine does not open yet (the step 8b of the
-/// editor), none but the readout's (`readout`), whose curves are always the editor's
-/// (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md §3.3).
-fn bubble_shown(host: crate::settings::TooltipHost, readout: bool) -> bool {
-    match host {
-        crate::settings::TooltipHost::Own => true,
-        crate::settings::TooltipHost::System => readout,
-    }
-}
-
 /// The list of the categories at the end of the bar of the panel of things to place, as `ui` last
 /// laid it with `look`, if the pointer at `at` is over it.
 fn categories_under(ui: &Ui, look: &widgets::Look, at: Option<(f64, f64)>) -> Option<Rect> {
@@ -14583,10 +14611,12 @@ mod lent_windows;
 // What each window other than the main one does of its events.
 mod pane_receiver;
 mod system_stop;
+mod system_tip;
 
 use engine_window::EngineWindow;
 pub(crate) use hosted::WINDOW;
 use pane_receiver::{Heard, PaneReceiver};
+use system_tip::{SystemTips, TipDrawer, tip_drawer};
 
 // The steps of a continuous gesture, which allocate nothing once warm.
 #[cfg(test)]
@@ -15045,23 +15075,27 @@ mod tests {
         assert!(!goes_to_later(true, (true, true)), "found");
     }
 
-    /// The editor's own bubbles show by default, on macOS as elsewhere, until the engine opens
-    /// those of the system (`editor.tooltip.host`, `own`; the answer of the maintainer of
-    /// 2026-12-03).
+    /// The bubbles of the system by default where the engine asks them, the editor's own elsewhere
+    /// (`editor.tooltip.host`; DEC-276 (2), the step 8b of the editor). With the module that asks them
+    /// off, the editor draws them: a person has their help, nothing set. Fault seen failing: none shown.
     #[test]
-    fn own_tooltips_under_macos_by_default_until_the_system_ones() {
+    fn the_bubbles_are_the_systems_by_default_where_the_engine_asks_them() {
         let host = crate::settings::TooltipSettings::default().host;
-        assert_eq!(host, crate::settings::TooltipHost::Own);
-        assert!(bubble_shown(host, false), "a control's bubble");
-        assert!(bubble_shown(host, true), "the readout's");
+        let ready = cfg!(target_os = "macos");
+        assert_eq!(host == crate::settings::TooltipHost::System, ready);
+        let drawer = tip_drawer(host, false, ready);
+        assert_eq!(drawer == TipDrawer::System, ready);
+        assert_eq!(tip_drawer(host, false, false), TipDrawer::Editor);
+        assert_eq!(tip_drawer(host, true, ready), TipDrawer::Editor);
         let settings = crate::test_kit::settings();
         assert_eq!(settings.followed().tooltip.now().host, host);
     }
 
-    /// The host `system` chosen before the engine opens the bubbles of the system shows none but
-    /// the readout's, the capacity blocked; the setting is written like any other.
+    /// The bubble of the readout is the editor's whoever draws the others: the system cannot draw its
+    /// curves. Where the engine asks none of the system, `system` shows no other, the capacity blocked;
+    /// the setting is written like any other.
     #[test]
-    fn the_system_host_before_its_service_shows_only_the_readout_curves() {
+    fn the_readout_curves_are_the_editors_whoever_draws_the_others() {
         let (_turn, _host, mut session, mut link) = crate::test_kit::opened_on_host(0);
         let written = crate::test_kit::write_setting(
             &mut session,
@@ -15072,11 +15106,11 @@ mod tests {
         assert_eq!(written, Ok(()));
         let host = session.settings.followed().tooltip.now().host;
         assert_eq!(host, crate::settings::TooltipHost::System);
-        assert!(!bubble_shown(host, false), "no bubble of a control");
-        assert!(
-            bubble_shown(host, true),
-            "the readout's, always the editor's"
-        );
+        assert_eq!(tip_drawer(host, true, true), TipDrawer::Editor);
+        assert_eq!(tip_drawer(host, true, false), TipDrawer::Editor);
+        assert_eq!(tip_drawer(host, false, true), TipDrawer::System);
+        let shown = tip_drawer(host, false, false) != TipDrawer::Nobody;
+        assert_eq!(shown, cfg!(target_os = "macos"));
     }
 
     /// The height of a bar of title the probe reads, in points: another than the default of macOS,

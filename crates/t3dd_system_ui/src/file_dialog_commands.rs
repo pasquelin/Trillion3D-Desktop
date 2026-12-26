@@ -12,7 +12,9 @@ mod set {
     };
 
     use crate::asked::{PENDING, WaitJob, WaitStep};
-    use crate::codes::{BUSY, FILE_DIALOG_INVALID, FILE_DIALOG_UNKNOWN, UNAVAILABLE};
+    use crate::codes::{
+        BUSY, FILE_DIALOG_INVALID, FILE_DIALOG_PATH_NOT_TEXT, FILE_DIALOG_UNKNOWN, UNAVAILABLE,
+    };
     use crate::commands::{WINDOW_MAX_BYTES, file_dialog_path, planned, window_of};
     use crate::file_dialog::{
         FileDialogKind, FileDialogRequest, FileDialogState, FileDialogView, FileFilter,
@@ -35,7 +37,7 @@ mod set {
     #[reflect(name = "system_ui.file_filter", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct FilterArg {
-        /// Its words, already in the language of the person; macOS shows none.
+        /// Its words, already in the language of the person; macOS shows none, Linux lists them.
         #[reflect(length(0..=TITLE_MAX_BYTES))]
         pub name: String,
         /// The ends of its files, without the point.
@@ -111,8 +113,8 @@ mod set {
     pub(crate) struct FileDialogCreateResult {
         /// The number of the request, which the other commands name; absent when it is blocked.
         pub request: Option<u64>,
-        /// `system`: the system shows it; `blocked`: the engine shows none on this system yet, and
-        /// nothing was asked.
+        /// `system`: the system shows it; `blocked`: there is none to show on this system, and nothing
+        /// was asked.
         #[reflect(trusted)]
         pub path: String,
         /// Why it is blocked.
@@ -139,17 +141,17 @@ mod set {
     ) -> HandlerResult {
         let dialog = args.dialog()?;
         *result = ctx.with_module_state::<SystemUiState, _>(|state| {
-            let available = state.ui.available();
-            let request = if available {
-                state.ui.open_file_dialog(dialog).map(Some)
+            let refusal = state.ui.file_dialogs_refusal();
+            let request = if refusal.is_none() {
+                state.ui.ask_file_dialog(dialog).map(Some)
             } else {
-                state.ui.checked_file_dialog(&dialog).map(|_| None)
+                state.ui.refused_file_dialog(&dialog).map(|()| None)
             };
             request
                 .map(|request| FileDialogCreateResult {
                     request,
-                    path: file_dialog_path(available).to_owned(),
-                    reason: (!available).then(|| UNAVAILABLE.as_str().to_owned()),
+                    path: file_dialog_path(refusal.is_none()).to_owned(),
+                    reason: refusal.map(|code| code.as_str().to_owned()),
                 })
                 .map_err(CommandError)
         })??;
@@ -164,16 +166,17 @@ mod set {
     ) -> Result<Plan, CommandError> {
         let dialog = args.dialog()?;
         let shows = ctx.with_module_state::<SystemUiState, _>(|state| {
+            let shows = state.ui.file_dialogs_available();
             state
                 .ui
-                .checked_file_dialog(&dialog)
-                .map(|_| state.ui.available())
+                .checked_file_dialog(&dialog, shows)
+                .map(|_| shows)
                 .map_err(CommandError)
         })??;
         Ok(planned(if shows {
             "the system would show the box of files over its window"
         } else {
-            "nothing would show: the engine shows no box of files on this system yet"
+            "nothing would show: this system has no box of files; system_ui.status says why"
         }))
     }
 
@@ -214,6 +217,10 @@ mod set {
         pub start_dir: Option<String>,
         /// The name written first, with `save`; empty when none was given.
         pub name: String,
+        /// What the box was asked of last: `portal` or `zenity`; absent before, and where the system has
+        /// one way alone.
+        #[reflect(trusted)]
+        pub way: Option<String>,
     }
 
     fn text(path: &Path) -> String {
@@ -236,6 +243,7 @@ mod set {
                 .collect(),
             start_dir: dialog.start_dir.as_deref().map(text),
             name: dialog.name.clone(),
+            way: view.way.map(str::to_owned),
         }
     }
 
@@ -293,6 +301,14 @@ mod set {
         /// window closed, the module stopped, or the system took it away.
         #[reflect(trusted)]
         pub origin: Option<String>,
+        /// Why the system showed no box, or ended it itself, where it says so (Linux); or that a file
+        /// chosen is left out of the paths, its name being no text.
+        #[reflect(trusted)]
+        pub reason: Option<String>,
+        /// What the box was asked of last: `portal` or `zenity`; absent before, and where the system has
+        /// one way alone.
+        #[reflect(trusted)]
+        pub way: Option<String>,
     }
 
     /// Wait until a box of files is answered, at most a delay; answers the paths and who chose them.
@@ -314,15 +330,22 @@ mod set {
         result: &mut FileDialogWaitResult,
         ctx: &mut JobCtx<'_>,
     ) -> Result<JobStep, CommandError> {
-        let state = match WaitJob::<FileDialogRequest>::step(ctx, args.request, args.timeout_ms) {
+        let kept = match WaitJob::<FileDialogRequest>::step(ctx, args.request, args.timeout_ms) {
             WaitStep::Again => return Ok(JobStep::Continue),
-            WaitStep::Over(state) => state,
+            WaitStep::Over(kept) => kept,
             WaitStep::Unknown => return Err(CommandError(unknown_file_dialog())),
         };
-        let name = if let FileDialogState::Answered(answer) = &state {
-            result.paths = answer.paths.iter().map(|path| text(path)).collect();
+        result.way = kept.way.map(str::to_owned);
+        let name = if let FileDialogState::Answered(answer) = &kept.state {
+            // Never another path than the one chosen: a file opened or saved in its place.
+            let texts = answer.paths.iter().map(|path| path.to_str());
+            result.paths = texts.flatten().map(str::to_owned).collect();
             result.origin = Some(answer.origin.name().to_owned());
-            state.name()
+            let not_said = result.paths.len() < answer.paths.len();
+            let not_said = not_said.then_some(FILE_DIALOG_PATH_NOT_TEXT);
+            let reason = answer.refusal.or(not_said);
+            result.reason = reason.map(|code| code.as_str().to_owned());
+            kept.state.name()
         } else {
             PENDING
         };

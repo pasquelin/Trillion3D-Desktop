@@ -58,13 +58,13 @@ impl AnswerOrigin {
 }
 
 /// A box a person answers: an alert, a box of files.
-pub(crate) trait Asked: 'static {
+pub(crate) trait Asked: Send + Sync + 'static {
     /// What a person chooses in it.
     type Choice: 'static;
     /// Its answer, with who gave it.
     type Answer: Clone;
     /// Where it stands.
-    type State: Clone + PartialEq;
+    type State: Clone + PartialEq + Send;
 
     /// The answer `choice` makes; with none, the one that chooses nothing and loses nothing.
     fn answer(&self, choice: Option<Self::Choice>, origin: AnswerOrigin) -> Self::Answer;
@@ -86,6 +86,9 @@ pub(crate) struct Kept<R: Asked> {
     pub(crate) parent: Option<WindowId>,
     /// What was asked.
     pub(crate) asked: Arc<R>,
+    /// The name in a command of what it was asked of last; none before, and where the system has one way
+    /// alone.
+    pub(crate) way: Option<&'static str>,
 }
 
 impl<R: Asked> Clone for Kept<R> {
@@ -95,6 +98,7 @@ impl<R: Asked> Clone for Kept<R> {
             state: self.state.clone(),
             parent: self.parent,
             asked: Arc::clone(&self.asked),
+            way: self.way,
         }
     }
 }
@@ -200,6 +204,7 @@ impl<R: Asked> AskedShared<R> {
             state,
             parent,
             asked: Arc::new(asked),
+            way: None,
         });
         drop(requests);
         self.changed.store(true, Ordering::Release);
@@ -227,7 +232,7 @@ impl<R: Asked> AskedShared<R> {
     }
 
     /// Where `request` stands once it is answered, or after `timeout`; none when it is not kept.
-    pub(crate) fn waited(&self, request: u64, timeout: Duration) -> Option<R::State> {
+    pub(crate) fn waited(&self, request: u64, timeout: Duration) -> Option<Kept<R>> {
         let requests = self.requests.locked();
         let (mut requests, _) =
             self.answered
@@ -236,7 +241,7 @@ impl<R: Asked> AskedShared<R> {
                         .of(request)
                         .is_some_and(|kept| R::waits(&kept.state))
                 });
-        requests.of(request).map(|kept| kept.state.clone())
+        requests.of(request).cloned()
     }
 
     /// The box `request` is answered by `choice`, or by what loses nothing with none; written,
@@ -288,7 +293,7 @@ impl<R: Asked> AskedShared<R> {
 }
 
 /// What the main thread reads and writes.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 impl<R: Asked> AskedShared<R> {
     /// Whether the module stopped.
     pub(crate) fn ended(&self) -> bool {
@@ -316,12 +321,23 @@ impl<R: Asked> AskedShared<R> {
     }
 }
 
+/// What the thread of a box writes, where the system has several ways to show one.
+#[cfg(target_os = "linux")]
+impl<R: Asked> AskedShared<R> {
+    /// Writes that `request` is asked of `way` now.
+    pub(crate) fn say_way(&self, request: u64, way: &'static str) {
+        if let Some(kept) = self.requests.locked().of(request) {
+            kept.way = Some(way);
+        }
+    }
+}
+
 /// Where a step of a `wait` command leaves its job.
-pub(crate) enum WaitStep<S> {
+pub(crate) enum WaitStep<R: Asked> {
     /// Not answered yet, and time is left: the job is taken again.
     Again,
     /// The wait is over: the box is answered, or the delay passed.
-    Over(S),
+    Over(Kept<R>),
     /// The request is not kept.
     Unknown,
 }
@@ -352,22 +368,22 @@ impl<R: Asked> WaitJob<R> {
 
     /// One step of the job `ctx`, which waits for the answer of `request` for `timeout_ms`, the longest
     /// wait at most.
-    pub(crate) fn step(ctx: &mut JobCtx<'_>, request: u64, timeout_ms: u32) -> WaitStep<R::State> {
+    pub(crate) fn step(ctx: &mut JobCtx<'_>, request: u64, timeout_ms: u32) -> WaitStep<R> {
         let handed = ctx.handed();
         let job = handed.and_then(|handed| handed.downcast_mut::<Self>());
         job.map_or(WaitStep::Unknown, |job| job.waited(request, timeout_ms))
     }
 
     /// One step of the wait.
-    pub(crate) fn waited(&mut self, request: u64, timeout_ms: u32) -> WaitStep<R::State> {
+    pub(crate) fn waited(&mut self, request: u64, timeout_ms: u32) -> WaitStep<R> {
         let now = Instant::now();
         let timeout = Duration::from_millis(u64::from(timeout_ms)).min(self.wait_max);
         let until = *self.until.get_or_insert(now + timeout);
         let left = until.saturating_duration_since(now);
         match self.asked.waited(request, left.min(self.step_max)) {
             None => WaitStep::Unknown,
-            Some(state) if R::waits(&state) && left > self.step_max => WaitStep::Again,
-            Some(state) => WaitStep::Over(state),
+            Some(kept) if R::waits(&kept.state) && left > self.step_max => WaitStep::Again,
+            Some(kept) => WaitStep::Over(kept),
         }
     }
 }

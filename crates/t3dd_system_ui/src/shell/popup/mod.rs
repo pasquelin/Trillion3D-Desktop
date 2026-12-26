@@ -170,7 +170,7 @@ impl PopupsLine {
             drop(state);
             if before.is_none() && read.is_some() {
                 // The pool may lack an owner until now.
-                self.popups.note_changed();
+                self.popups.note_short();
             }
             if before.is_some() && before != read {
                 self.close(|open| {
@@ -366,8 +366,6 @@ impl SystemPart for PopupsLine {
         self.popups.lost(window);
     }
 
-    fn closing(&mut self, _window: WindowId) {}
-
     fn show_raised(&mut self, window: &dyn HeaderWindow) -> bool {
         self.desk.show(window)
     }
@@ -404,8 +402,9 @@ impl SystemPart for PopupsLine {
             self.read_screens();
         }
         if changed || self.due.is_some_and(|due| due <= now) {
+            let short = self.popups.take_short();
             let values = self.shared.values.load();
-            again |= self.popups.keep_pool(&self.windows, &values.popup, now);
+            again |= (self.popups).keep_pool(&self.windows, &values.popup, short, now);
             self.due = self.popups.state().due(&values.popup);
         }
         if again {

@@ -1177,6 +1177,7 @@ setting shader_build.tools.metal
 setting shader_build.tools.slangc
 setting shader_build.tools.spirv_cross
 setting shader_build.tools.spirv_val
+setting system_ui.buttons.drawn_by
 setting system_ui.buttons.drawn_gap_pt
 setting system_ui.buttons.drawn_size_pt
 setting system_ui.buttons.fallback_layout
@@ -1203,7 +1204,9 @@ setting system_ui.header.second_click
 setting system_ui.header.zones_max
 setting system_ui.notification.enabled
 setting system_ui.os_dialog.answers_kept
+setting system_ui.os_dialog.linux_file_box
 setting system_ui.os_dialog.look_every_ms
+setting system_ui.os_dialog.portal_answer_ms
 setting system_ui.os_dialog.queue
 setting system_ui.os_dialog.wait_max_ms
 setting system_ui.popup.close_on_outside_wheel

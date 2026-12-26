@@ -313,6 +313,13 @@ impl HeaderWindow for Entry {
         self.window.window_handle().ok()
     }
 
+    fn keep_alive(&self) -> Option<WindowKeepAlive> {
+        // The hold is a clone of the main thread's: the window of the system is destroyed when the
+        // last of them goes.
+        let held: Arc<dyn HeldWindow> = Arc::clone(&self.window) as Arc<dyn HeldWindow>;
+        Some(WindowKeepAlive::new(held))
+    }
+
     fn scale(&self) -> f64 {
         self.window.scale_factor()
     }
@@ -809,18 +816,27 @@ impl ApplicationHandler for App<'_> {
                 self.header(event_loop, window, moment);
             }
             WindowEvent::Resized(size) => {
+                let mut maximized = None;
                 let minimized = self.windows.get_mut(&id).map(|entry| {
-                    entry.minimized =
-                        minimized_after_resize(entry.size, size, entry.minimized, || {
-                            entry.window.is_minimized()
-                        });
+                    let read = || entry.window.is_minimized();
+                    entry.minimized = if cfg!(windows) {
+                        // Minimised, a window without a frame keeps a size there; the read is free.
+                        read().unwrap_or(entry.minimized)
+                    } else {
+                        minimized_after_resize(entry.size, size, entry.minimized, read)
+                    };
                     entry.size = size;
+                    // One minimised is maximised again, or not, as it comes back: only then said.
+                    if cfg!(windows) && !entry.minimized {
+                        maximized = Some(system::maximized(&entry.window));
+                    }
                     entry.minimized
                 });
                 self.hand(&PlatformEvent::Resized {
                     window,
                     size_px: [size.width, size.height],
                     minimized,
+                    maximized,
                 });
                 self.header(event_loop, window, HeaderMoment::Changed);
             }
@@ -1397,11 +1413,8 @@ impl NativeWindows for Natives<'_> {
     }
 
     fn keep_alive(&mut self, id: NativeWindowId) -> Option<WindowKeepAlive> {
-        // The surface's hold is a clone of the main thread's: the window of the system is
-        // destroyed when the last of the two goes, and the loop makes it the main thread's.
-        let entry = self.windows.get(&winit_id(id))?;
-        let held: Arc<dyn HeldWindow> = Arc::clone(&entry.window) as Arc<dyn HeldWindow>;
-        Some(WindowKeepAlive::new(held))
+        // For a surface: the loop makes the main thread its last holder.
+        self.windows.get(&winit_id(id))?.keep_alive()
     }
 
     fn display_of(&mut self, id: NativeWindowId) -> Option<DisplayKey> {

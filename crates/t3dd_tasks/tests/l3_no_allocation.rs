@@ -11,6 +11,7 @@
 //! delay into the window of the next one; and no warning of the standard harness, which writes one
 //! for a test still running after 60 s.
 
+mod born;
 mod bound;
 mod l3_common;
 
@@ -33,9 +34,10 @@ use t3dd_base::test_support::{
 use t3dd_tasks::test_support::{bound, install_bound, reserved_slot};
 use t3dd_tasks::{
     Band, BlockOutput, ExclusiveOutcome, ExclusiveTask, FrameTask, GraphSpec, NoThreads, NodeKind,
-    NodeOrigin, NodeSpec, PlanInput, RunInput, RunOutcome, TaskContext, TaskFault, TaskKind,
-    TaskPayload, VersionBase, WorkPlan, WorkerLocal, graph_codes,
+    NodeOrigin, NodeSpec, PlanInput, RunInput, RunOutcome, SchedulerConfig, TaskContext, TaskFault,
+    TaskKind, TaskPayload, VersionBase, WorkPlan, WorkerLocal, graph_codes,
 };
+use t3dd_topology::CpuTopology;
 
 /// The `main` of the programs whose windows count every allocation, shared by them, included by
 /// path.
@@ -75,6 +77,14 @@ fn main() -> ExitCode {
     ])
 }
 
+/// A harness on `topology` with `config`, each of its workers born: none makes what it keeps
+/// inside a window.
+fn born_harness(config: &SchedulerConfig, topology: &CpuTopology) -> Harness {
+    let harness = Harness::new(config, topology);
+    born::wait_until_born(&harness.scheduler);
+    harness
+}
+
 /// The children run.
 static CHILDREN: AtomicU64 = AtomicU64::new(0);
 
@@ -98,7 +108,7 @@ fn rearm(track_back: &mut Track, until: u64) {
 
 fn a_graph_in_steady_state_allocates_nothing() {
     let allocated = within(|| {
-        let mut harness = Harness::new(&config(3), &one_level(4));
+        let mut harness = born_harness(&config(3), &one_level(4));
         let output = Arc::new(BlockOutput::with_capacity(BLOCKS, || 0.0_f64));
         let local = Arc::new(atomic_refcell::AtomicRefCell::new(WorkerLocal::new(
             &harness.scheduler,
@@ -229,7 +239,7 @@ fn graph(systems: usize, origin: NodeOrigin) -> GraphSpec {
 
 fn burst_rearms_and_never_overlaps() {
     let (allocated, played, expected) = within(|| {
-        let mut harness = Harness::new(&config(3), &one_level(4));
+        let mut harness = born_harness(&config(3), &one_level(4));
         let step = harness.install(graph(2, NodeOrigin::Template));
         let service = harness.install(graph(1, NodeOrigin::Template));
         let resim = harness.install(graph(3, NodeOrigin::Template));
@@ -327,7 +337,7 @@ fn the_first_run_of_a_graph_on_each_worker_allocates_nothing() {
         // service never takes a part.
         let mut config = config(FRAME);
         config.service_helps_frame = t3dd_tasks::Choice::Off;
-        let mut harness = Harness::new(&config, &one_level(4));
+        let mut harness = born_harness(&config, &one_level(4));
         let small = harness.install(GraphSpec::new(
             "test",
             vec![par("small", BLOCKS, |_, _| {}), step_end("end")],
@@ -492,7 +502,7 @@ const FAULTS_IN_A_ROW: usize = 50;
 
 fn faults_after_the_first_of_a_code_allocate_nothing() {
     let allocated = within(|| {
-        let mut harness = Harness::new(&config(3), &one_level(4));
+        let mut harness = born_harness(&config(3), &one_level(4));
         let slot = harness.install(GraphSpec::new(
             "test",
             vec![
@@ -573,7 +583,7 @@ fn faults_after_the_first_of_a_code_allocate_nothing() {
 
 fn the_names_kept_before_an_installation_cost_it_nothing() {
     let allocated = within(|| {
-        let harness = Harness::new(&config(1), &one_level(2));
+        let harness = born_harness(&config(1), &one_level(2));
         let slot = reserved_slot(&harness.scheduler);
         // Names no graph of this program had before: the table of names holds none of them.
         let graph = bound(

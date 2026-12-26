@@ -61,7 +61,8 @@ sont centralisées dans le `Cargo.toml` racine (`[workspace.dependencies]`).
 | Interface de l'éditeur | le brief imposait egui + egui_dock ; **remplacés** par le système d'interface du moteur (DEC-040), dans le style de Trillion3D (DEC-019) | aucune : `t3dd_ui` | — | P3b, P8 |
 | Mise en forme du texte | ajout : écritures complexes et de droite à gauche, pour l'éditeur et les jeux | pile de texte Parley : Fontique, HarfRust, Skrifa, ICU4X (T-UI-3, DEC-192) ; licence de la liste blanche | à vérifier en P3b | P3b |
 | Menus natifs | muda | `muda` 0.21 | Apache-2.0 OR MIT | P3b |
-| Dialogues natifs | rfd | `rfd` 0.18 | MIT | P3b |
+| Dialogues natifs | le brief imposait rfd ; **remplacé** par des appels directs du système, sur les trois systèmes (mainteneur, 2026-12-24) : `rfd` ne sait pas fermer une boîte par commande | aucune : `t3dd_system_ui`. `rfd` 0.18 (MIT) reste dans `t3dd_editor` jusqu'aux boîtes de Windows et de Linux | — | P2, P3b |
+| Bureau Linux | ajout : D-Bus et X11, pour l'en-tête des fenêtres et les demandes au bureau | `zbus` 6.5.0 (MIT), `x11rb` 0.13 (MIT OR Apache-2.0) | MIT, Apache-2.0 | P2 |
 | Transport réseau | QUIC (quinn) ou UDP maison | `quinn` 0.11, sans son option `platform-verifier`, qui tire une dépendance sous CDLA-Permissive-2.0 (DEC-061) | MIT OR Apache-2.0 | P9 |
 
 ### wasmtime après DEC-010
@@ -154,7 +155,7 @@ résolution change avec le temps.
 - L'interface est une couche gardée en mémoire : tant qu'elle ne change pas, elle n'est
   ni recalculée ni redessinée.
 - Plusieurs vues possibles, résolution de la vue indépendante de l'interface.
-- Menus et dialogues natifs via muda et rfd.
+- Barre de menus via muda ; dialogues natifs du système via `t3dd_system_ui`.
 - Redessin à la demande : rien n'est rendu si rien ne change.
 - Le mode Play tourne dans un process enfant, connecté à l'éditeur par protocole.
 - Toute action de l'éditeur est une commande (règle n°3).

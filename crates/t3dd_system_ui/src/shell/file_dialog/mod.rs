@@ -5,6 +5,8 @@ use crate::file_dialog::{FileDialogRequest, FileDialogState};
 
 #[cfg(target_os = "macos")]
 pub(crate) mod appkit;
+#[cfg(target_os = "linux")]
+pub(crate) mod desktop;
 #[cfg(test)]
 mod tests;
 
