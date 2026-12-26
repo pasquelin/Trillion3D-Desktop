@@ -107,7 +107,7 @@ Cette part sert `system_ui.context_menu.*` sous Windows. Le menu de l'applicatio
 33. **Un raccourci est seulement montré.** Windows ne l'écoute pas dans un menu du clic droit. `Meta` n'a pas de signe dans un menu de Windows : la ligne se montre sans raccourci. Emploie `Ctrl`.
 34. **Limites, dues à `muda`** : seul le bouton gauche choisit une ligne. Le menu s'ouvre toujours à droite du point, même si la personne a choisi l'autre côté dans Windows.
 35. **La crate de frontière est `t3dd_win32_bridge`**, le nom prévu par la présentation (spec 011, 14.10, marque FW11). Elle naît ici, avec un seul fichier. `win32-pont-L1` y ajoutera les siens.
-36. **La ligne du plan reste ouverte.** Le menu de l'application derrière l'icône et `system_ui.app_menu.layout` sont faits sous Windows (précisions 42 à 50). Restent dus : l'éditeur dessiné hors du fil principal, avec une image redemandée après le menu (spec 358, précision 50) ; sous Linux, les menus que nous dessinons ; sous les deux, les alertes et les notifications (leurs specs).
+36. **La ligne du plan reste ouverte.** Le menu de l'application derrière l'icône et `system_ui.app_menu.layout` sont faits sous Windows (précisions 42 à 50), sauf sa valeur `drawn_titles`. Restent dus : cette valeur ; l'éditeur dessiné hors du fil principal, avec une image redemandée après le menu (spec 358, précision 50) ; sous Linux, les menus que nous dessinons ; sous les deux, les alertes et les notifications (leurs specs).
 37. **Le contrôle d'une branche `lot/windows-<nom>` ouvre de vrais menus sous Windows.** Une étape de `lot.yml` lance les deux essais en vraie fenêtre. Elle tourne seulement quand le lot touche les fenêtres, ou `Cargo.lock`. Une branche `lot/<nom>` ne tourne pas sous Windows (précision 23). Dans le premier essai, Windows reçoit deux touches, comme d'une personne : la ligne choisie revient avec l'origine « personne ». Un essai qui dure plus de 90 s s'arrête et dit pourquoi : un menu que rien n'a fermé tient le fil principal.
 38. **Les mouvements bruts de la souris ne sont pas écoutés pendant un menu.** `winit` les garderait sans borne jusqu'à la fermeture, puis les donnerait tous au jeu d'un coup : la vue sauterait. L'écoute est coupée avant l'ouverture et rendue après, par `listen_device_events` de `winit` (source 11), sans `unsafe`. Sous macOS, cet appel ne fait rien.
 39. **Le type `NativeMenu` de 14.10 (marque FW11) n'existe pas.** 14.10 promettait que ce type tiendrait le menu, et qu'« aucun type de `muda` ne sort de la frontière ». Cette promesse n'est pas tenue à la lettre.
@@ -136,7 +136,7 @@ Cette part sert `system_ui.app_menu.*` sous Windows, selon le choix du mainteneu
     - Une autre touche, un bouton de la souris ou la molette entre les deux annule, sur l'en-tête aussi : Alt et un glissement restent à la vue 3D. AltGr n'est pas Alt.
     - Sans table, ou quand le jeu tient le pointeur, Alt et F10 restent au jeu.
     - Le réglage `system_ui.app_menu.by_keys` les rend toutes les deux au programme. Vrai par défaut.
-47. **Le réglage `system_ui.app_menu.layout`** a deux valeurs. `window_menu`, le défaut, est la précision 42. `menu_button` ouvre nos menus seuls par l'icône, Alt et F10. Le second bouton ouvre alors le menu de la fenêtre seul. **Écart avec 14.8** : le réglage est lu à chaque ouverture, sans refaire la fenêtre. Les valeurs `system_bar` et `drawn_titles` de 14.8 ne sont pas déclarées, et restent dues. Une question est posée au mainteneur (« Attend »).
+47. **Le réglage `system_ui.app_menu.layout`** a deux valeurs. `window_menu`, le défaut, est la précision 42. `menu_button` ouvre nos menus seuls par l'icône, Alt et F10. Le second bouton ouvre alors le menu de la fenêtre seul. **Écart avec 14.8** : le réglage est lu à chaque ouverture, sans refaire la fenêtre. `drawn_titles` de 14.8 n'est pas déclarée, et reste due : ce réglage affichera Fichier, Édition… dans l'en-tête. Le mainteneur a retiré `system_bar` le 2026-12-26 (« Choix du mainteneur »). L'icône reste le défaut.
 48. **Une IA fait tout par commande.** `system_ui.app_menu.open` ouvre le menu sur une fenêtre. `system_ui.app_menu.get` dit les lignes et la fenêtre (`open_in`). `system_ui.menu.simulate` choisit une ligne, et ferme le menu. `system_ui.app_menu.close` le ferme sans choix. Sous macOS, `open` est refusé : la barre est toujours là.
 49. **Limites.** Aucune lettre n'est soulignée : Alt+F n'ouvre pas Fichier. Les mouvements bruts de la souris restent écoutés pendant le menu d'Alt+Espace, que Windows ouvre seul (précision 38). Un raccourci est montré, et l'interface l'écoute elle-même (précision 33).
 50. **L'éditeur pendant un menu : le point reste dû par la spec 358.** Lu dans le code : le moteur présente depuis d'autres fils, et ses images continuent (précision 29). L'éditeur dessine encore sur le fil principal, et ne tourne que sous macOS. `system_ui` n'a donc aucune image à redemander. La spec 358 porte déjà les deux gestes (« Reçu de la spec 404 »). L'icône de l'éditeur y va aussi.
@@ -228,13 +228,14 @@ Pour les essais seuls, dans `src/test_support.rs` : `PostMessageW` (une touche),
 |------|----------|----------|------------------|
 | 2026-12-24 | 13 : où va le menu de l'application sous Windows et Linux | « Icône à gauche (Recommandé) » | Choix (a). Une icône, à gauche de notre en-tête, ouvre le menu de fenêtre de Windows. Fichier, Édition… y sont ajoutés en sous-menus. Sous Linux : la barre du haut de l'écran sur KDE, notre propre menu sur GNOME. |
 | 2026-12-24 | 19 : les surfaces du système sous Linux | « Les nôtres (Recommandé) » | Sous Linux, nous dessinons les menus du clic droit, les alertes et les bulles, chacun dans une petite fenêtre à part, jamais dans la fenêtre de l'éditeur. Nous dessinons aussi les boutons de fenêtre. Pour ce lot : les menus du clic droit. |
+| 2026-12-26 | Les deux autres valeurs de `system_ui.app_menu.layout` : la barre classique de Windows, et les titres dessinés dans l'en-tête | « Garder les titres (Recommandé) » | L'icône reste le défaut. `drawn_titles` reste due. `system_bar` est retirée : elle ajoute une seconde barre sous notre en-tête. |
 
 La part macOS n'écrit aucun code pour Windows ni pour Linux. La part Windows écrit le menu du clic droit de Windows (précisions 26 à 40), puis le menu de l'application (précisions 42 à 50). La ligne du plan reste ouverte pour ce qui est dû.
 
 ## Attend
 
 - Question 13 : répondue le 2026-12-24 (voir « Choix du mainteneur »). Les deux menus de Windows sont écrits. Le reste est à écrire (précision 36).
-- Question ouverte : les valeurs `system_bar` et `drawn_titles` de `system_ui.app_menu.layout` (14.8) restent-elles dues ? Recommandation : les retirer. L'icône est choisie, et `menu_button` donne déjà nos menus seuls.
+- Les valeurs de `system_ui.app_menu.layout` (14.8) : répondu le 2026-12-26 (voir « Choix du mainteneur »). `drawn_titles` est à écrire.
 - Ce lot et `apple-pont-L1` et `win32-pont-L1` se partagent `src/shell/**` des deux ponts (`002-boucle-d-image` A14, selon le tableau des fichiers possédés).
 
 ## Rapport
@@ -397,6 +398,7 @@ La boucle du menu regarde la file avant de retirer un message. Ce regard suffit 
 | « Taille » reste actif dans une fenêtre de taille fixe | `the_rows_of_a_window_are_those_it_can_do` | 51905746752 |
 | les touches tenues non relâchées à l'ouverture d'un menu | `a_menu_of_the_system_releases_the_keys_held` | sur la machine de travail, 2026-12-26 |
 | l'appui pris par l'en-tête non entendu ; Alt gardé pendant un menu ; Alt+Espace non entendu | `the_header_and_a_menu_let_go_of_the_keys_held` | sur la machine de travail, 2026-12-26 |
+| la ligne « Réduire » non rendue active | `the_rows_of_a_window_are_those_it_can_do` | 51929418735 |
 | l'ouverture acceptée sous macOS | `menus_answer_on_every_system` | sur la machine de travail, 2026-12-26 |
 | nos menus restent dans celui de Windows ; le choix n'est pas rendu ; les touches n'ouvrent rien | `caption_buttons` | 51905746752 |
 | la ligne de Windows ne fait rien ; « Déplacer » reste actif ; l'appui sur l'icône laissé à `winit` | `caption_buttons` | 51912506058 |
@@ -449,7 +451,7 @@ Depuis cette tête, la relecture a changé le moment de l'appel : à la vraie fi
 - La passe à la main sous macOS, dont les images à l'écran par Metal ; la passe à la main sur un vrai Windows.
 - La faute de `context_menu_keeps_presenting`, à voir rouge sous macOS. Elle est vue rouge sous Windows.
 - Le temps tenu par un menu de la barre, à compter.
-- Sous Windows : les valeurs `system_bar` et `drawn_titles` de `system_ui.app_menu.layout`, sauf si le mainteneur les retire (précision 47). Les deux menus sont écrits.
+- Sous Windows : la valeur `drawn_titles` de `system_ui.app_menu.layout` (précision 47). Les deux menus sont écrits.
 - L'icône à gauche de l'en-tête de l'éditeur, quand l'éditeur tournera sous Windows (spec 358).
 - Sous Linux : les menus que nous dessinons, selon « Choix du mainteneur ».
 - Sous Windows et sous Linux : les alertes et les notifications, dans leurs specs.
