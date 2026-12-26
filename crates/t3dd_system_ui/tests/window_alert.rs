@@ -236,16 +236,10 @@ mod real_window {
         // Enter keeps the work; the loop opens another window and answers for it meanwhile, which a
         // box that holds the main thread would not let it do.
         let request = shown(&ui, delete(window))?;
-        // Windows serves the alerts, not the headers yet: it answers by a refusal, as soon.
-        let served = cfg!(target_os = "macos");
-        let other = hosted.window(if served {
-            WindowHeader::Own
-        } else {
-            WindowHeader::System
-        });
+        let other = hosted.window(WindowHeader::Own);
         let row = ",\"top_pt\":8.0,\"height_pt\":24.0,\"left_pt\":12.0";
         let placed = hosted.call("system_ui.buttons.set", &args(other, row));
-        if placed.contains("\"failed\"") == served {
+        if placed.contains("\"failed\"") {
             return Err(format!("the buttons of the other window: {placed}"));
         }
         if ui.alert(request) != Some(AlertState::Open) {

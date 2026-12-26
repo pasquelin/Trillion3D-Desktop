@@ -123,21 +123,15 @@ mod real_window {
         let ui = system_ui(&hosted.world).ok_or("the module runs")?;
         let window = hosted.window(WindowHeader::System);
 
-        // Windows serves the boxes, not the headers yet: it answers by a refusal, as soon.
-        let served = cfg!(target_os = "macos");
         // Each kind shows once the one before has left the window, which holds one sheet at a time.
         for kind in FileDialogKind::ALL {
             let request = shown(&ui, window, kind)?;
             // The loop opens another window and answers for it meanwhile, which a box that holds the
             // main thread would not let it do.
-            let other = hosted.window(if served {
-                WindowHeader::Own
-            } else {
-                WindowHeader::System
-            });
+            let other = hosted.window(WindowHeader::Own);
             let row = ",\"top_pt\":8.0,\"height_pt\":24.0,\"left_pt\":12.0";
             let placed = hosted.call("system_ui.buttons.set", &args(other, row));
-            if placed.contains("\"failed\"") == served {
+            if placed.contains("\"failed\"") {
                 return Err(format!("the buttons of the other window: {placed}"));
             }
             if ui.file_dialog(request) != Some(FileDialogState::Open) {

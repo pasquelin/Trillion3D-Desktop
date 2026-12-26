@@ -205,7 +205,7 @@ struct Prepared {
     facts: FactOutbox,
     /// What starts the thread that follows the desktop, and those that wait for the system: one for
     /// each box of files and the one that looks what the desktop has to show them under Linux, those of
-    /// the alerts and of the notifications under Windows.
+    /// the alerts, of the boxes of files and of the notifications under Windows.
     #[cfg(any(target_os = "linux", windows))]
     opener: t3dd_module::ModuleOpener,
 }
