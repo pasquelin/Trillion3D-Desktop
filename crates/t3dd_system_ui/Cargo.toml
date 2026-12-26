@@ -105,6 +105,8 @@ t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
 t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
 t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
 t3dd_platform = { path = "../t3dd_platform", features = ["conformance", "test-support"] }
+# The settings a person changes while the module runs.
+t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
 t3dd_system_ui = { path = ".", features = ["test-support"] }
 t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
@@ -152,6 +154,12 @@ harness = false
 [[test]]
 name = "desktop_file_dialog"
 path = "tests/desktop_file_dialog.rs"
+harness = false
+
+# The notifications of the desktop over a real loop of the windows; run only when asked.
+[[test]]
+name = "desktop_notification"
+path = "tests/desktop_notification.rs"
 harness = false
 
 # The hand of a person on the server of X11, and the portal of the desktop, played by the test.

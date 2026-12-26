@@ -386,7 +386,7 @@ mod x11 {
     }
 
     fn drive(client: WindowClient) -> Done<()> {
-        let mut hosted = Hosted::new(&SYSTEM_UI, client.clone());
+        let mut hosted = Hosted::new(&SYSTEM_UI, client.clone(), &[]);
         let window = hosted.window(WindowHeader::Own);
         let ui = system_ui(&hosted.world).ok_or("the module runs")?;
         let _before = once_free(|| ui.set_row(window, Some(ROW)))?;

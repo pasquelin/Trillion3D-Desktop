@@ -100,7 +100,7 @@ mod apple {
     }
 
     fn drive(client: WindowClient) -> Result<(), String> {
-        let mut hosted = Hosted::new(&SYSTEM_UI, client.clone());
+        let mut hosted = Hosted::new(&SYSTEM_UI, client.clone(), &[]);
         let ui = system_ui(&hosted.world).ok_or("the module runs")?;
         // A window whose header is ours, as the one of an interface that raises lists.
         let owner = hosted.window(WindowHeader::Own);

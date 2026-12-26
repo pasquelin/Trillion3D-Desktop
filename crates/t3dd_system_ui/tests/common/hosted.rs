@@ -25,7 +25,7 @@ use t3dd_platform::{
     PumpOutlets, PumpProducers, WindowBackend, WindowClient, WindowHeader, WindowId, WindowMode,
     WindowPump, WindowSettings, WindowSpec,
 };
-use t3dd_settings::FactSet;
+use t3dd_settings::{FactSet, SettingSetValue};
 use t3dd_tasks::Scheduler;
 use t3dd_tasks::test_support::test_scheduler;
 use t3dd_topology::test_support::{TEST_CORES, one_level_machine};
@@ -101,8 +101,12 @@ impl Drop for Hosted {
 
 impl Hosted {
     /// The module `module` running over the windows of `client`, whose loop runs elsewhere; the loop
-    /// is asked to leave as this drops.
-    pub(crate) fn new(module: &'static PresentModule, client: WindowClient) -> Self {
+    /// is asked to leave as this drops. Its settings are `settings`, and its defaults for the others.
+    pub(crate) fn new(
+        module: &'static PresentModule,
+        client: WindowClient,
+        settings: &[Box<dyn SettingSetValue>],
+    ) -> Self {
         let scheduler = test_scheduler(&one_level_machine(TEST_CORES))
             .unwrap_or_else(|error| panic!("the scheduler: {error}"));
         let clock = MonotonicClock::start();
@@ -126,7 +130,7 @@ impl Hosted {
         assert!(commands.set_runner(Box::new(runner)));
         let given = PrepareGiven {
             facts: &FactSet::new(),
-            settings: &[],
+            settings,
             clock,
         };
         prepare(&mut host, &scheduler, &commands, &given, &|_| true)

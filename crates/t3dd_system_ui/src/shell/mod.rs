@@ -15,7 +15,7 @@ pub(crate) mod header;
 pub(crate) mod line;
 #[cfg(any(target_os = "macos", windows, test))]
 pub(crate) mod menu;
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) mod notification;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod popup;

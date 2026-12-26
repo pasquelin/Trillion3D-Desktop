@@ -148,7 +148,7 @@ Two more serve Linux; the next box takes them.
 | Setting | Values | Default | Effect |
 |---------|--------|---------|--------|
 | `system_ui.os_dialog.linux_file_box` | `auto`, `portal`, `zenity` | `auto` | what shows the box: the portal, then `zenity`; or one of them alone |
-| `system_ui.os_dialog.portal_answer_ms` | 100 to 60000 | 5000 | how long the portal has to answer before it shows the box; the person then has all their time |
+| `system_ui.os_dialog.portal_answer_ms` | 100 to 60000 | 5000 | how long the portal has to answer before it shows the box; the person then has all their time; also for each question about a notification |
 
 ## Cost
 

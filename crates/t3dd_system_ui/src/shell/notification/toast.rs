@@ -1,16 +1,10 @@
-//! A notification written as Windows reads it: its text, and the identity of the program.
+//! A notification written as Windows reads it, and where Windows looks for the program.
 
-use t3dd_base::Fnv;
-
+use super::markup::replaced;
+use super::names::{BODY, BUTTON};
 use crate::notification::NotificationRequest;
 use crate::shell::cut::cut;
 
-/// Fixed (format): what the system gives back when a person presses the button of a notification.
-pub(crate) const BUTTON: &str = "t3dd.action";
-/// Fixed (format): what it gives back for a press on the body.
-const BODY: &str = "t3dd.body";
-/// Fixed (format): the start of the identity of a program that chooses none.
-const OWN_IDENTITY: &str = "Trillion3D.";
 /// Fixed (format): the folder of the registry of the person where Windows looks for the programs that
 /// notify.
 const REGISTERED: &str = r"Software\Classes\AppUserModelId";
@@ -24,22 +18,6 @@ const TITLE_BYTES_MOST: usize = 1000;
 const BODY_BYTES_MOST: usize = 3000;
 /// Fixed (standard): the most bytes of the words of the button once written, for the same reason.
 const ACTION_BYTES_MOST: usize = 500;
-
-/// What `one` is written as in an element or in an attribute, nothing for a character the format forbids;
-/// None when it is written as it is.
-fn replaced(one: char) -> Option<&'static str> {
-    match one {
-        '&' => Some("&amp;"),
-        '<' => Some("&lt;"),
-        '>' => Some("&gt;"),
-        '"' => Some("&quot;"),
-        '\'' => Some("&apos;"),
-        '\n' | '\r' | '\t' => None,
-        '\u{FFFE}' | '\u{FFFF}' => Some(""),
-        _ if one < ' ' => Some(""),
-        _ => None,
-    }
-}
 
 /// `words` as the text of an element or of an attribute, the end past `most` bytes left out, which it then
 /// says.
@@ -79,22 +57,6 @@ pub(crate) fn toast(notification: &NotificationRequest, sound: bool) -> String {
          <text>{body}</text></binding></visual>{actions}<audio silent=\"{}\"/></toast>",
         !sound
     )
-}
-
-/// The identity `chosen` in the settings; with none, one made of the name of the file of the program, with
-/// the fingerprint of that name when a sign of it is left out: two programs never share one.
-/// None when it holds a character that has another meaning in the registry.
-pub(crate) fn identity(chosen: &str, program: &str) -> Option<String> {
-    let plain = |one: char| one.is_ascii_alphanumeric() || matches!(one, '.' | '-' | '_');
-    if chosen.is_empty() {
-        let own: String = program.chars().filter(|&one| plain(one)).collect();
-        if own == program {
-            return Some(format!("{OWN_IDENTITY}{own}"));
-        }
-        let print = Fnv::start().bytes(program.as_bytes()).value();
-        return Some(format!("{OWN_IDENTITY}{own}-{print:016x}"));
-    }
-    chosen.chars().all(plain).then(|| chosen.to_owned())
 }
 
 /// Where the program of `identity` is registered, under the registry of the person.
@@ -153,24 +115,8 @@ mod tests {
         assert!(toast(&NotificationRequest::default(), true).contains("silent=\"false\""));
     }
 
-    /// A separator would register the program elsewhere in the registry.
     #[test]
-    fn an_identity_never_leaves_its_place_in_the_registry() {
-        assert_eq!(
-            identity("", "my-game").as_deref(),
-            Some("Trillion3D.my-game")
-        );
-        let own = |program| identity("", program).unwrap_or_default();
-        assert!(own("my game").starts_with("Trillion3D.mygame-"));
-        assert_ne!(own("my game"), own("mygame"));
-        assert_ne!(own("игра"), own("ゲーム"), "no sign of either is kept");
-        assert_eq!(
-            identity("dev.studio.game", "x").as_deref(),
-            Some("dev.studio.game")
-        );
-        for chosen in [r"a\b", "a/b", "a b", "é"] {
-            assert_eq!(identity(chosen, "x"), None, "{chosen}");
-        }
+    fn a_program_is_registered_under_its_identity() {
         assert_eq!(registered_at("a.b"), r"Software\Classes\AppUserModelId\a.b");
     }
 }

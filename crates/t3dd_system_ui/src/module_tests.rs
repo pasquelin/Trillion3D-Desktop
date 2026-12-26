@@ -17,7 +17,7 @@ use hosted::args;
 #[path = "../tests/common/hosted.rs"]
 mod hosted;
 
-/// The module, under an identity Windows takes for none: no test here notifies a person for real.
+/// The module, under an identity Windows and Linux take for none: no test here notifies a person for real.
 static UNKNOWN: crate::SystemUiModule =
     crate::SystemUiModule::new(|_| {}).known_as("no identity", "The tests");
 
@@ -46,7 +46,7 @@ impl Hosted {
             hosted::run_loop(&loop_client, Box::new(backend));
         });
         Self {
-            over: Some(hosted::Hosted::new(&SYSTEM_UI, client)),
+            over: Some(hosted::Hosted::new(&SYSTEM_UI, client, &[])),
             main: Some(main),
         }
     }
@@ -580,7 +580,7 @@ fn notification_refusal_is_said_never_drawn() {
     let mut hosted = Hosted::new();
     let reason = if cfg!(target_os = "macos") {
         crate::codes::NOTIFICATION_NO_BUNDLE
-    } else if cfg!(windows) {
+    } else if cfg!(any(target_os = "linux", windows)) {
         crate::codes::NOTIFICATION_FAILED
     } else {
         crate::codes::UNAVAILABLE
@@ -627,7 +627,7 @@ fn the_end_of_a_notification_is_told_by_its_words() {
     use crate::asked::AnswerOrigin::{Command, Person, System};
     use crate::notification::{NotificationEnd, NotificationState};
 
-    let hosted = hosted::Hosted::new(&SYSTEM_UI, hosted::client());
+    let hosted = hosted::Hosted::new(&SYSTEM_UI, hosted::client(), &[]);
     let ui = crate::system_ui(&hosted.world).unwrap_or_else(|| panic!("the module runs"));
     let commands = &hosted.commands;
     let source = t3dd_command::SourceId::live(1);

@@ -72,7 +72,7 @@ pub struct SystemUiModule {
     program: Program,
 }
 
-/// What Windows knows a program by when its settings say nothing: its identity, then its name; none
+/// What Windows and Linux know a program by when its settings say nothing: its identity, then its name; none
 /// for those made of the name of its file.
 type Program = Option<(&'static str, &'static str)>;
 
@@ -86,7 +86,7 @@ impl SystemUiModule {
         }
     }
 
-    /// The same for a program Windows knows by the identity `app_id` and the name `app_name`, unless
+    /// The same for a program Windows and Linux know by the identity `app_id` and the name `app_name`, unless
     /// the settings of the same names say others.
     #[must_use]
     pub const fn known_as(self, app_id: &'static str, app_name: &'static str) -> Self {
@@ -205,7 +205,7 @@ struct Prepared {
     facts: FactOutbox,
     /// What starts the thread that follows the desktop, and those that wait for the system: one for
     /// each box of files and the one that looks what the desktop has to show them under Linux, those of
-    /// the alerts, of the boxes of files and of the notifications under Windows.
+    /// the alerts and of the boxes of files under Windows, and that of the notifications under both.
     #[cfg(any(target_os = "linux", windows))]
     opener: t3dd_module::ModuleOpener,
 }
@@ -443,24 +443,45 @@ fn identity(_settings: &SystemUiSettings) -> Option<String> {
 }
 
 /// The identity the system knows the program by: the one chosen, else that of its file.
-#[cfg(windows)]
+#[cfg(any(target_os = "linux", windows))]
 fn identity(settings: &SystemUiSettings) -> Option<String> {
-    crate::shell::notification::toast::identity(&settings.app_id, &program_file())
+    crate::shell::notification::program::identity(&settings.app_id, &program_file())
 }
 
 /// No system there knows a program by an identity of ours yet.
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn identity(_settings: &SystemUiSettings) -> Option<String> {
     None
 }
 
 /// The name of the file of the program, without its end; empty when the system does not say it.
-#[cfg(windows)]
+#[cfg(any(target_os = "linux", windows))]
 fn program_file() -> String {
     let file = std::env::current_exe().unwrap_or_default();
     file.file_stem()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// The name the notifications show the program under: the one chosen, else that of its file.
+#[cfg(any(target_os = "linux", windows))]
+fn program_name(settings: &SystemUiSettings) -> String {
+    if settings.app_name.is_empty() {
+        program_file()
+    } else {
+        settings.app_name.clone()
+    }
+}
+
+/// Whether a window of `windows` is in front, read at each call.
+#[cfg(any(target_os = "linux", windows))]
+fn in_front(windows: WindowClient) -> Box<dyn Fn() -> bool> {
+    Box::new(move || {
+        let mut views = Vec::new();
+        // One the loop is writing is not counted: the notification then shows.
+        let _busy = windows.windows(&mut views);
+        views.iter().any(|window| window.focused)
+    })
 }
 
 /// Hands the loop the line of the headers, of the alerts, of the boxes of files, of the
@@ -555,7 +576,7 @@ fn serve(
     use crate::drawn::{line::DrawnLine, win32::Win32Caption};
     use crate::shell::line::SystemLine;
     use crate::shell::menu::{line::MenusLine, win32::Win32Menus};
-    use crate::shell::notification::{NotificationsLine, win32::Win32Center};
+    use crate::shell::notification::{NotificationsLine, asker::ThreadCenter, win32};
     use crate::shell::sheet::SheetsLine;
     use crate::shell::win32::{BoxThreads, Win32Sheets};
 
@@ -565,11 +586,7 @@ fn serve(
     let (alerts, notifications) = (Arc::clone(&ui.alerts), Arc::clone(&ui.notifications));
     let windows = client.clone();
     let system = shared.values.load().system.clone();
-    let name = if system.app_name.is_empty() {
-        program_file()
-    } else {
-        system.app_name
-    };
+    let name = program_name(&system);
     let class = system.os_dialog_class;
     client
         .serve_headers(Box::new(move || {
@@ -584,19 +601,15 @@ fn serve(
                 Arc::clone(&shared),
                 Box::new(Win32Sheets::new(&threads)),
             );
-            let in_front = move || {
-                let mut views = Vec::new();
-                // One the loop is writing is not counted: the notification then shows.
-                let _busy = windows.windows(&mut views);
-                views.iter().any(|window| window.focused)
-            };
-            let center = Win32Center::new(
+            let known = notifications.identity.clone().unwrap_or_default();
+            let served = win32::server(Arc::clone(&notifications), known, name);
+            let center = ThreadCenter::new(
                 Arc::clone(&notifications),
                 opener,
                 class,
-                name,
-                Box::new(in_front),
+                in_front(windows),
                 Arc::clone(&shared),
+                served,
             );
             let notifications =
                 NotificationsLine::new(notifications, Arc::clone(&shared), Box::new(center));
@@ -623,8 +636,8 @@ fn serve(
         .map_err(|error| error.0)
 }
 
-/// Hands the loop the line of the headers whose buttons the interface draws, and of the boxes of files
-/// of the desktop; nothing else is served.
+/// Hands the loop the line of the headers whose buttons the interface draws, of the boxes of files and
+/// of the notifications of the desktop; nothing else is served.
 #[cfg(target_os = "linux")]
 fn serve(
     client: &WindowClient,
@@ -640,6 +653,7 @@ fn serve(
     use crate::drawn::{line::DrawnLine, portal};
     use crate::shell::file_dialog::desktop::{DesktopBoxes, look::WaysLine};
     use crate::shell::line::SystemLine;
+    use crate::shell::notification::{NotificationsLine, asker::ThreadCenter, desktop};
     use crate::shell::sheet::SheetsLine;
 
     /// Fixed (format): the name of the thread that follows the desktop, in the list of the threads.
@@ -647,7 +661,9 @@ fn serve(
 
     no_scrollbars_said(&facts)?;
     let (shared, windows) = (Arc::clone(&ui.shared), client.clone());
-    let file_dialogs = Arc::clone(&ui.file_dialogs);
+    let (file_dialogs, notifications) =
+        (Arc::clone(&ui.file_dialogs), Arc::clone(&ui.notifications));
+    let system = shared.values.load().system.clone();
     let (buttons_changed, desktop_changed) = (events.buttons_changed, events.desktop_changed);
     client
         .serve_headers(Box::new(move || {
@@ -659,6 +675,22 @@ fn serve(
                 opener: opener.clone(),
                 windows: windows.clone(),
             };
+            let served = desktop::server(
+                Arc::clone(&notifications),
+                Arc::clone(&shared),
+                notifications.identity.clone().unwrap_or_default(),
+                program_name(&system),
+            );
+            let center = ThreadCenter::new(
+                Arc::clone(&notifications),
+                opener.clone(),
+                system.os_dialog_class,
+                in_front(windows.clone()),
+                Arc::clone(&shared),
+                served,
+            );
+            let notifications =
+                NotificationsLine::new(notifications, Arc::clone(&shared), Box::new(center));
             let followed = Arc::clone(&shared);
             let follow = move || {
                 let within = followed.values.load().header.desktop_answer_ms;
@@ -688,7 +720,11 @@ fn serve(
             );
             Box::new(SystemLine {
                 header: Box::new(header),
-                parts: vec![Box::new(file_dialogs), Box::new(ways)],
+                parts: vec![
+                    Box::new(file_dialogs),
+                    Box::new(ways),
+                    Box::new(notifications),
+                ],
             })
         }))
         .map_err(|error| error.0)

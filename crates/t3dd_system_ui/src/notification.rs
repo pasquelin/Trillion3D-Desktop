@@ -9,6 +9,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::Arc;
 
+use arc_swap::ArcSwapOption;
 use t3dd_base::{EngineError, ErrorCode};
 
 use crate::alert::AlertLevel;
@@ -39,6 +40,10 @@ const NO_BUNDLE_WORD: u64 = 2;
 const DENIED_WORD: u64 = 3;
 /// Fixed (format): the word of a notification the system did not take.
 const FAILED_WORD: u64 = 4;
+/// Fixed (format): the word of a desktop without a service of notifications.
+const NO_SERVICE_WORD: u64 = 5;
+/// Fixed (format): the word of a desktop that does not answer.
+const SILENT_WORD: u64 = 6;
 
 /// Why the system shows no notification.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -53,6 +58,10 @@ pub enum NotificationRefusal {
     Denied,
     /// The system did not take this one.
     Failed,
+    /// Nothing on the desktop of Linux shows notifications.
+    NoService,
+    /// The desktop of Linux did not answer in time.
+    Silent,
 }
 
 impl NotificationRefusal {
@@ -64,6 +73,8 @@ impl NotificationRefusal {
             Self::NoBundle => codes::NOTIFICATION_NO_BUNDLE,
             Self::Denied => codes::NOTIFICATION_DENIED,
             Self::Failed => codes::NOTIFICATION_FAILED,
+            Self::NoService => codes::NOTIFICATION_NO_SERVICE,
+            Self::Silent => codes::NOTIFICATION_SILENT,
         }
     }
 
@@ -75,6 +86,8 @@ impl NotificationRefusal {
             Self::NoBundle => NO_BUNDLE_WORD,
             Self::Denied => DENIED_WORD,
             Self::Failed => FAILED_WORD,
+            Self::NoService => NO_SERVICE_WORD,
+            Self::Silent => SILENT_WORD,
         }
     }
 
@@ -93,8 +106,16 @@ impl NotificationRefusal {
                  bundle by `open`, not the program in it"
             }
             Self::Failed => {
-                "ask it again; say the words in the interface meanwhile; under Windows, give \
-                 system_ui.app_id letters, digits, dots, dashes and low lines alone"
+                "ask it again; say the words in the interface meanwhile; under Windows and Linux, \
+                 give system_ui.app_id letters, digits, dots, dashes and low lines alone"
+            }
+            Self::NoService => {
+                "start the notifications of the desktop, or install a program that shows them, such as \
+                 dunst or mako, then ask it again; say the words in the interface meanwhile"
+            }
+            Self::Silent => {
+                "ask it again; if the desktop is slow to start, raise \
+                 system_ui.os_dialog.portal_answer_ms; say the words in the interface meanwhile"
             }
         }
     }
@@ -208,7 +229,7 @@ pub(crate) type RefusalTell = Box<dyn Fn(NotificationRefusal) + Send + Sync>;
 /// What the threads share of the notifications.
 pub(crate) struct NotificationShared {
     /// The identity the system knows the program by: that of the bundle it runs from, under macOS; the
-    /// one registered at the first notification, under Windows.
+    /// one registered at the first notification, under Windows; the one told with each, under Linux.
     pub(crate) identity: Option<String>,
     /// The notifications kept.
     pub(crate) asked: Arc<AskedShared<NotificationRequest>>,
@@ -222,6 +243,10 @@ pub(crate) struct NotificationShared {
     allowed_once: AtomicBool,
     /// What the person said is to be read again.
     read: AtomicBool,
+    /// Why the desktop would show none, as it was last seen; none when it would.
+    lack: ArcSwapOption<NotificationRefusal>,
+    /// What the last notification was asked of, where the system has several ways.
+    way: ArcSwapOption<&'static str>,
     refused: RefusalTell,
     /// Asks another turn of the main thread.
     wake: Box<dyn Fn() + Send + Sync>,
@@ -249,6 +274,8 @@ impl NotificationShared {
             questions: AtomicU32::new(0),
             allowed_once: AtomicBool::new(false),
             read: AtomicBool::new(false),
+            lack: ArcSwapOption::empty(),
+            way: ArcSwapOption::empty(),
             refused,
             wake,
         }
@@ -281,6 +308,12 @@ impl NotificationShared {
             shared.say_allowed(request, allowed);
             shared.questions.fetch_sub(1, Ordering::AcqRel);
         })
+    }
+
+    /// The name in a command of what the last notification was asked of; none before the first one, and
+    /// where the system has one way alone.
+    pub(crate) fn way(&self) -> Option<&'static str> {
+        self.way.load().as_deref().copied()
     }
 
     /// Asks the main thread to read what the person said.
@@ -343,7 +376,7 @@ impl NotificationShared {
 }
 
 /// What the main thread, and the threads the system answers on, read and write.
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 impl NotificationShared {
     /// Whether what the person said is to be read, once.
     pub(crate) fn take_read(&self) -> bool {
@@ -397,8 +430,23 @@ impl NotificationShared {
     }
 }
 
+/// What the thread of the notifications writes, where the desktop may show none, or by several ways.
+#[cfg(target_os = "linux")]
+impl NotificationShared {
+    /// Writes why the desktop would show no notification; none when it would.
+    pub(crate) fn say_lack(&self, why: Option<NotificationRefusal>) {
+        self.lack.store(why.map(Arc::new));
+    }
+
+    /// Writes that `request` is asked of `way` now.
+    pub(crate) fn say_way(&self, request: u64, way: &'static str) {
+        self.way.store(Some(Arc::new(way)));
+        self.asked.say_way(request, way);
+    }
+}
+
 /// The refusal of a program without an identity.
-pub(crate) const NO_IDENTITY: NotificationRefusal = if cfg!(windows) {
+pub(crate) const NO_IDENTITY: NotificationRefusal = if cfg!(any(target_os = "linux", windows)) {
     NotificationRefusal::Failed
 } else {
     NotificationRefusal::NoBundle
@@ -496,11 +544,14 @@ impl SystemUi {
     }
 
     /// Why the next notification would be refused, as far as it is known: [`Self::notification_refusal`],
-    /// then what the person said, as last read; it is read again, for they may have changed it since.
+    /// then what the person said, or what the desktop lacks, as last read; it is read again, for either
+    /// may have changed since.
     pub(crate) fn notification_blocked(&self) -> Option<NotificationRefusal> {
         let denied = NotificationAuthorization::Denied;
         self.notification_refusal().or_else(|| {
-            (self.notification_authorization() == denied).then_some(NotificationRefusal::Denied)
+            (self.notification_authorization() == denied)
+                .then_some(NotificationRefusal::Denied)
+                .or_else(|| self.notifications.lack.load().as_deref().copied())
         })
     }
 
@@ -735,8 +786,18 @@ pub(crate) mod tests {
     /// Each reason has its own word and its own code: a program reads the event alone.
     #[test]
     fn every_refusal_is_told_apart() {
-        use NotificationRefusal::{Denied, Disabled, Failed, NoBundle, Unavailable};
-        let every = [Disabled, Unavailable, NoBundle, Denied, Failed];
+        use NotificationRefusal::{
+            Denied, Disabled, Failed, NoBundle, NoService, Silent, Unavailable,
+        };
+        let every = [
+            Disabled,
+            Unavailable,
+            NoBundle,
+            Denied,
+            Failed,
+            NoService,
+            Silent,
+        ];
         for (word, refusal) in (0..).zip(every) {
             assert_eq!(refusal.word(), word);
             assert!(!refusal.hint().is_empty());

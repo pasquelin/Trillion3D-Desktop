@@ -7,17 +7,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use t3dd_base::sync::MutexThroughPoison as _;
-use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT};
 use zbus::fdo;
 
-use super::portal::{connection, paths_of, refusal_of_bus};
+use super::portal::{paths_of, refusal_of_bus};
 use super::zenity::{arguments, paths_in};
 use super::{Answering, Ended, pattern_of, shown_filter, ways};
 use crate::asked::AnswerOrigin;
 use crate::codes;
 use crate::file_dialog::{FileDialogKind, FileDialogRequest, FileFilter};
 use crate::settings::LinuxFileBox::{Auto, Portal, Zenity};
-use crate::sleeper::Sleeper;
 
 fn paths(paths: &[&str]) -> Option<Vec<PathBuf>> {
     Some(paths.iter().map(PathBuf::from).collect())
@@ -143,48 +141,15 @@ fn what_zenity_writes_is_read_whole() {
     }
 }
 
-/// A portal that is not here, one that does not answer and one that refuses have each their name.
+/// Each refusal of the bus has its name for a box of files.
 #[test]
 fn each_refusal_of_the_portal_has_its_name() {
     let of = |error| refusal_of_bus(&zbus::Error::FDO(Box::new(error)));
     let why = String::new;
-    for absent in [
-        fdo::Error::ServiceUnknown(why()),
-        fdo::Error::UnknownInterface(why()),
-        fdo::Error::SpawnChildExited(why()),
-    ] {
-        assert_eq!(of(absent), codes::FILE_DIALOG_NO_DESKTOP_BOX);
-    }
-    let late = std::io::Error::from(std::io::ErrorKind::TimedOut);
-    let late = zbus::Error::InputOutput(Arc::new(late));
-    assert_eq!(refusal_of_bus(&late), codes::FILE_DIALOG_PORTAL_SILENT);
-    assert_eq!(of(fdo::Error::ZBus(late)), codes::FILE_DIALOG_PORTAL_SILENT);
-    assert_eq!(
-        of(fdo::Error::AccessDenied(why())),
-        codes::FILE_DIALOG_PORTAL_REFUSED
-    );
-}
-
-/// A bus that takes the connection and never speaks holds no box for ever: the delay of the portal is
-/// that of the connection too.
-/// Fault seen failing: the connection made without a delay.
-#[test]
-fn a_bus_that_never_speaks_is_given_up() {
-    let place = std::env::temp_dir().join(format!("t3dd-silent-bus-{}", std::process::id()));
-    let _left = std::fs::remove_file(&place);
-    let bus = std::os::unix::net::UnixListener::bind(&place)
-        .unwrap_or_else(|error| panic!("the bus: {error}"));
-    let address = format!("unix:path={}", place.display());
-    let (says, heard) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let session = zbus::connection::Builder::address(address.as_str());
-        let made = connection(session, &Sleeper::default(), || false, TEST_PAUSE);
-        let why = made.map(|made| made.err().map(|error| refusal_of_bus(&error)));
-        let _heard = says.send(why);
-    });
-    let why = heard.recv_timeout(TEST_WAIT_LIMIT);
-    drop(bus);
-    let _gone = std::fs::remove_file(&place);
-    let silent = Some(Some(codes::FILE_DIALOG_PORTAL_SILENT));
-    assert_eq!(why, Ok(silent), "given up in time");
+    let absent = of(fdo::Error::ServiceUnknown(why()));
+    assert_eq!(absent, codes::FILE_DIALOG_NO_DESKTOP_BOX);
+    let silent = of(fdo::Error::NoReply(why()));
+    assert_eq!(silent, codes::FILE_DIALOG_PORTAL_SILENT);
+    let refused = of(fdo::Error::AccessDenied(why()));
+    assert_eq!(refused, codes::FILE_DIALOG_PORTAL_REFUSED);
 }

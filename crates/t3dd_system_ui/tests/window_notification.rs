@@ -219,7 +219,7 @@ mod real_centre {
 
     /// What the test found, and when the loop was asked to leave.
     fn drive(client: WindowClient) -> (Result<(), String>, Instant) {
-        let mut hosted = Hosted::new(&SYSTEM_UI, client);
+        let mut hosted = Hosted::new(&SYSTEM_UI, client, &[]);
         let led = system_ui(&hosted.world)
             .ok_or_else(|| "the module runs".to_owned())
             .and_then(|ui| lead(&mut hosted, &ui));

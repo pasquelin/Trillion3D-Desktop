@@ -229,7 +229,7 @@ mod real_window {
     }
 
     fn drive(client: WindowClient) -> Result<(), String> {
-        let mut hosted = Hosted::new(&SYSTEM_UI, client.clone());
+        let mut hosted = Hosted::new(&SYSTEM_UI, client.clone(), &[]);
         let ui = system_ui(&hosted.world).ok_or("the module runs")?;
         let window = hosted.window(WindowHeader::System);
 

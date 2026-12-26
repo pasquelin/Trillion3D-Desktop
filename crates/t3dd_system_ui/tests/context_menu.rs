@@ -103,7 +103,7 @@ mod real_window {
     }
 
     fn drive(client: WindowClient) -> Result<(), String> {
-        let mut hosted = Hosted::new(&SYSTEM_UI, client.clone());
+        let mut hosted = Hosted::new(&SYSTEM_UI, client.clone(), &[]);
         let ui = system_ui(&hosted.world).ok_or("the module runs")?;
         let led = lead(&mut hosted, &ui, &client);
         // Said now: the main thread, if it stays held, never says it.

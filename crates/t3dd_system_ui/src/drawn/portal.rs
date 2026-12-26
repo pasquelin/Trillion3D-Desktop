@@ -17,7 +17,7 @@ use crate::state::Shared;
 
 /// Fixed (format): the service, the object and the interface of the portal of the settings.
 pub(crate) const SERVICE: &str = "org.freedesktop.portal.Desktop";
-const OBJECT: &str = "/org/freedesktop/portal/desktop";
+pub(crate) const OBJECT: &str = "/org/freedesktop/portal/desktop";
 const INTERFACE: &str = "org.freedesktop.portal.Settings";
 
 /// Fixed (format): the read of one key, the older one a portal may have alone, the word of a change,

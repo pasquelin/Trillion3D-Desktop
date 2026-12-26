@@ -3,13 +3,21 @@
 //! At rest a turn reads three flags: no call to the system, no allocation, no wake asked. The centre of the
 //! system is reached at the first notification, or the first reading of what the person said, never before.
 
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) mod asker;
 #[cfg(target_os = "macos")]
 pub(crate) mod center;
+#[cfg(target_os = "linux")]
+pub(crate) mod desktop;
+#[cfg(any(target_os = "linux", windows, test))]
+mod markup;
 mod names;
+#[cfg(any(target_os = "linux", windows, test))]
+pub(crate) mod program;
 #[cfg(test)]
 mod tests;
 #[cfg(any(windows, test))]
-pub(crate) mod toast;
+mod toast;
 #[cfg(windows)]
 pub(crate) mod win32;
 

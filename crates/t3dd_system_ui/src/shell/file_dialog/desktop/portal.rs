@@ -8,10 +8,8 @@ use core::future::poll_fn;
 use core::pin::pin;
 use core::task::Poll;
 use core::time::Duration;
-use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use ashpd::desktop::ResponseError;
 use ashpd::desktop::file_chooser::{
@@ -30,10 +28,11 @@ use zbus::wire::serialized::Context;
 use zbus::wire::{LE, to_bytes};
 
 use super::{Closing, Ended, Shown, shown_filter, whole_path};
+use crate::bus::{self, BusRefusal, connection, is_named};
 use crate::codes;
 use crate::drawn::portal::SERVICE;
 use crate::file_dialog::{FileDialogKind, FileDialogRequest, FileFilter};
-use crate::sleeper::{Sleeper, ended_within};
+use crate::sleeper::Sleeper;
 
 /// Fixed (format): the first version of the portal that lets a person choose a folder.
 const FOLDERS_SINCE: u32 = 3;
@@ -51,40 +50,11 @@ pub(super) fn is_here(
         Err(error) => return Some(refusal_of_bus(&error) == codes::FILE_DIALOG_PORTAL_SILENT),
     };
     let here = async {
-        let here = named(&connection).await;
+        let here = is_named(&connection, SERVICE).await;
         let _closed = connection.close().await;
         here.unwrap_or(true)
     };
     zbus::block_on(sleeper.unless(over, here))
-}
-
-/// Whether a program has the name of the portal on `connection`, or the bus may start one.
-async fn named(connection: &Connection) -> fdo::Result<bool> {
-    let bus = DBusProxy::new(connection).await?;
-    let name = WellKnownName::try_from(SERVICE)?;
-    if bus.name_has_owner(name.into()).await? {
-        return Ok(true);
-    }
-    let startable = bus.list_activatable_names().await?;
-    Ok(startable.iter().any(|name| name.as_str() == SERVICE))
-}
-
-/// The connection to `bus`, made `within`, as each question it asks then is answered; none once `over`,
-/// read again after each wake of `sleeper`.
-///
-/// `zbus` bounds the questions alone: a bus that takes the connection and never speaks would hold it for
-/// ever. Polled out of `zbus::block_on`, a connection is read by a thread of `zbus`, one for the process.
-pub(super) fn connection(
-    bus: Builder<'_>,
-    sleeper: &Sleeper,
-    over: impl Fn() -> bool,
-    within: Duration,
-) -> Option<zbus::Result<Connection>> {
-    let made = sleeper.unless(over, bus.method_timeout(within).build());
-    ended_within(within, made).unwrap_or_else(|| {
-        let late = std::io::Error::from(ErrorKind::TimedOut);
-        Some(Err(zbus::Error::InputOutput(Arc::new(late))))
-    })
 }
 
 /// Asks `dialog` of the portal over the window `hold`, each question answered `within`, and waits for
@@ -273,28 +243,9 @@ fn refusal_of(error: &Error) -> ErrorCode {
 
 /// As [`refusal_of`], for a refusal of the bus.
 pub(super) fn refusal_of_bus(error: &zbus::Error) -> ErrorCode {
-    match error {
-        zbus::Error::InputOutput(error) if error.kind() == ErrorKind::TimedOut => {
-            codes::FILE_DIALOG_PORTAL_SILENT
-        }
-        zbus::Error::FDO(error) => match **error {
-            fdo::Error::ZBus(ref error) => refusal_of_bus(error),
-            fdo::Error::NoReply(_) | fdo::Error::Timeout(_) | fdo::Error::TimedOut(_) => {
-                codes::FILE_DIALOG_PORTAL_SILENT
-            }
-            // Nobody serves the portal, it could not start, or it has no part for the files.
-            fdo::Error::ServiceUnknown(_)
-            | fdo::Error::NameHasNoOwner(_)
-            | fdo::Error::UnknownObject(_)
-            | fdo::Error::UnknownInterface(_)
-            | fdo::Error::UnknownMethod(_)
-            | fdo::Error::SpawnExecFailed(_)
-            | fdo::Error::SpawnChildExited(_)
-            | fdo::Error::SpawnChildSignaled(_)
-            | fdo::Error::SpawnFailed(_)
-            | fdo::Error::SpawnServiceNotFound(_) => codes::FILE_DIALOG_NO_DESKTOP_BOX,
-            _ => codes::FILE_DIALOG_PORTAL_REFUSED,
-        },
-        _ => codes::FILE_DIALOG_PORTAL_REFUSED,
+    match bus::refusal_of(error) {
+        BusRefusal::Absent => codes::FILE_DIALOG_NO_DESKTOP_BOX,
+        BusRefusal::Silent => codes::FILE_DIALOG_PORTAL_SILENT,
+        BusRefusal::Refused => codes::FILE_DIALOG_PORTAL_REFUSED,
     }
 }
