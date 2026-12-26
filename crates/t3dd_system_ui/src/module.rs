@@ -383,7 +383,8 @@ fn serve(
     let (buttons_changed, desktop_changed) = (events.buttons_changed, events.desktop_changed);
     client
         .serve_headers(Box::new(move || {
-            let boxes = DesktopBoxes::new(Arc::clone(&shared), opener.clone());
+            let asked = Arc::clone(&file_dialogs);
+            let boxes = DesktopBoxes::new(Arc::clone(&shared), asked, opener.clone());
             let file_dialogs = SheetsLine::new(file_dialogs, Arc::clone(&shared), Box::new(boxes));
             let ways = WaysLine {
                 shared: Arc::clone(&shared),

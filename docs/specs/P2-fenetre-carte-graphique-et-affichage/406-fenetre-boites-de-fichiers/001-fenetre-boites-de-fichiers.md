@@ -74,9 +74,9 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 
 ### La part Linux
 
-16. **Une boîte, un fil, une connexion au bureau.** Le fil principal lance la boîte et la ferme. Il ne l'attend jamais. Le fil de la boîte dort jusqu'à la réponse, puis finit. Il garde la fenêtre en vie pendant ce temps, car le bureau lit son identifiant.
+16. **Une boîte, un fil, une connexion au bureau.** Le fil principal lance la boîte et la ferme. Il ne l'attend jamais. Le fil de la boîte dort jusqu'à la réponse, puis finit. Il garde la fenêtre en vie pendant ce temps, car le bureau lit son identifiant. Il garde aussi la connexion à l'écran : sous Wayland, la fenêtre seule n'en garde que l'adresse. Le moteur peut donc s'arrêter pendant la demande.
 17. **L'ordre : le portail, puis `zenity`.** Le réglage `system_ui.os_dialog.linux_file_box` vaut `auto` (cet ordre), `portal` ou `zenity`. Le moteur passe au second seulement si le premier n'a montré aucune boîte. Une boîte déjà montrée n'est jamais demandée deux fois.
-18. **Le portail a un délai pour chaque question avant la boîte** : `system_ui.os_dialog.portal_answer_ms`, 5 000 ms par défaut. La personne a ensuite tout son temps.
+18. **Le portail a un délai pour chaque question avant la boîte** : `system_ui.os_dialog.portal_answer_ms`, 5 000 ms par défaut. La personne a ensuite tout son temps. Le même délai borne la connexion au bus : `zbus` ne borne que les questions. Un bus muet rend donc `portal_silent`. Un fil de `zbus` lit le bus, un seul pour toutes les boîtes ouvertes.
 19. **Fermer une boîte du portail, c'est quitter le bus.** `ashpd` 0.14.3 ne donne la demande, et son appel `Close`, qu'après la réponse de la personne. Le portail retire les boîtes d'un programme qui quitte le bus : chaque boîte a donc sa connexion. Une boîte de `zenity` se ferme par la fin de son programme et de tout ce qu'il a lancé : `zenity` est parfois un script qui lance le vrai programme. `rustix`, déjà dans le dépôt, finit ce groupe : aucun paquet neuf.
 20. **Chaque fin a son nom**, dans le champ `reason` de `system_ui.file_dialog.wait` :
 
@@ -97,7 +97,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
     - **Ni portail, ni `zenity`** : `create` répond `blocked` et sa raison, comme 14.8 le promet. Aucune demande ne part. `system_ui.status` le dit aussi (`file_dialog`, `file_dialog_reason`). Le réglage `linux_file_box` compte : `portal` seul ne regarde que le portail.
     - **Un refus fait regarder de nouveau.** Une boîte installée entre-temps sert donc à la demande suivante.
     - **`system` ne promet pas la voie.** Avant la fin du premier regard, `create` répond `system`. Un portail peut aussi être là sans boîte de fichiers : seule la demande le montre. La boîte est alors annulée, avec sa raison (précision 20).
-    - `system_ui.status` dit la voie de la dernière boîte (`file_dialog_way` : `portal` ou `zenity`). `create` ne peut pas la dire : le portail peut encore refuser.
+    - **Chaque demande dit sa voie** : `way` vaut `portal` ou `zenity` dans `.wait` et `.list`. C'est la dernière voie essayée. `system_ui.status` dit celle de la dernière boîte (`file_dialog_way`). `create` ne peut pas la dire : le portail peut encore refuser.
 22. **La fenêtre parente** se nomme par son numéro sous X11, et par un nom que Wayland donne (`xdg-foreign`). Si le bureau ne sait pas la nommer, la boîte s'ouvre sans parente. `zenity` ne reçoit de parente que sous X11 ; sa version 4 l'ignore.
 23. **Un dossier demande la version 3 du portail.** Un portail plus ancien ferait choisir un fichier : le moteur passe alors à `zenity`.
 24. **Les filtres se choisissent un à la fois sous Linux**, par leur nom. Une extension vaut en minuscules et en majuscules. Un filtre sans nom prend ses extensions pour nom (`*.png, *.jpg`) : le portail refuse un nom vide.

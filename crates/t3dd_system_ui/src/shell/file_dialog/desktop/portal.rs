@@ -11,6 +11,7 @@ use core::time::Duration;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ashpd::desktop::ResponseError;
 use ashpd::desktop::file_chooser::{
@@ -32,19 +33,29 @@ use super::{Closing, Ended, Shown, shown_filter, whole_path};
 use crate::codes;
 use crate::drawn::portal::SERVICE;
 use crate::file_dialog::{FileDialogKind, FileDialogRequest, FileFilter};
+use crate::sleeper::{Sleeper, ended_within};
 
 /// Fixed (format): the first version of the portal that lets a person choose a folder.
 const FOLDERS_SINCE: u32 = 3;
 
 /// Whether the bus of the session has a portal, or can start one, each question answered `within`; asks
 /// nothing of the portal, and does not start it. A bus that does not say it leaves the portal to be asked.
-pub(super) async fn is_here(within: Duration) -> bool {
-    let Ok(connection) = connection(within).await else {
-        return false;
+/// None once `over`, read again after each wake of `sleeper`.
+pub(super) fn is_here(
+    sleeper: &Sleeper,
+    over: impl Fn() -> bool,
+    within: Duration,
+) -> Option<bool> {
+    let connection = match connection(Builder::session(), sleeper, &over, within)? {
+        Ok(connection) => connection,
+        Err(error) => return Some(refusal_of_bus(&error) == codes::FILE_DIALOG_PORTAL_SILENT),
     };
-    let here = named(&connection).await;
-    let _closed = connection.close().await;
-    here.unwrap_or(true)
+    let here = async {
+        let here = named(&connection).await;
+        let _closed = connection.close().await;
+        here.unwrap_or(true)
+    };
+    zbus::block_on(sleeper.unless(over, here))
 }
 
 /// Whether a program has the name of the portal on `connection`, or the bus may start one.
@@ -58,33 +69,56 @@ async fn named(connection: &Connection) -> fdo::Result<bool> {
     Ok(startable.iter().any(|name| name.as_str() == SERVICE))
 }
 
-/// A connection to the bus of the session, each question answered `within`.
-async fn connection(within: Duration) -> zbus::Result<Connection> {
-    Builder::session().method_timeout(within).build().await
+/// The connection to `bus`, made `within`, as each question it asks then is answered; none once `over`,
+/// read again after each wake of `sleeper`.
+///
+/// `zbus` bounds the questions alone: a bus that takes the connection and never speaks would hold it for
+/// ever. Polled out of `zbus::block_on`, a connection is read by a thread of `zbus`, one for the process.
+pub(super) fn connection(
+    bus: Builder<'_>,
+    sleeper: &Sleeper,
+    over: impl Fn() -> bool,
+    within: Duration,
+) -> Option<zbus::Result<Connection>> {
+    let made = sleeper.unless(over, bus.method_timeout(within).build());
+    ended_within(within, made).unwrap_or_else(|| {
+        let late = std::io::Error::from(ErrorKind::TimedOut);
+        Some(Err(zbus::Error::InputOutput(Arc::new(late))))
+    })
 }
 
 /// Asks `dialog` of the portal over the window `hold`, each question answered `within`, and waits for
 /// the person; none once the box is closed.
-pub(super) async fn ask(
+pub(super) fn ask(
     dialog: &FileDialogRequest,
     hold: &WindowKeepAlive,
     closing: &Closing,
     within: Duration,
 ) -> Option<Shown> {
     let closed = || closing.closed();
-    let connecting = closing.sleeper.unless(closed, connection(within));
-    let Ok(connection) = connecting.await? else {
-        // No bus of the session: no desktop to ask.
-        return Some(Err(codes::FILE_DIALOG_NO_DESKTOP_BOX));
+    let connection = match connection(Builder::session(), &closing.sleeper, closed, within)? {
+        Ok(connection) => connection,
+        // Without a bus of the session, no desktop to ask.
+        Err(error) => {
+            let why = refusal_of_bus(&error);
+            let silent = why == codes::FILE_DIALOG_PORTAL_SILENT;
+            return Some(Err(if silent {
+                why
+            } else {
+                codes::FILE_DIALOG_NO_DESKTOP_BOX
+            }));
+        }
     };
-    // Never given up half way: under Wayland, `ashpd` asks the handle on a short thread of its own, which
-    // ends the program when nobody takes its answer.
-    let parent = parent_of(hold).await;
-    let shown = shown(dialog, parent.as_ref(), &connection);
-    let ended = closing.sleeper.unless(closed, shown).await;
-    // Closed already, or the bus is gone: the box went with it.
-    let _closed = connection.close().await;
-    ended
+    zbus::block_on(async {
+        // Never given up half way: under Wayland, `ashpd` asks the handle on a short thread of its own,
+        // which ends the program when nobody takes its answer.
+        let parent = parent_of(hold).await;
+        let shown = shown(dialog, parent.as_ref(), &connection);
+        let ended = closing.sleeper.unless(closed, shown).await;
+        // Closed already, or the bus is gone: the box went with it.
+        let _closed = connection.close().await;
+        ended
+    })
 }
 
 /// The window `hold` as the portal names it; none where the desktop cannot say it, and the box is

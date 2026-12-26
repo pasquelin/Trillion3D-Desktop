@@ -32,14 +32,18 @@ mod desktop {
     use std::process::Command;
     use std::sync::{Arc, Mutex};
 
+    use raw_window_handle::{HasDisplayHandle as _, HasWindowHandle as _};
     use t3dd_base::sync::MutexThroughPoison as _;
     use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
-    use t3dd_base::{ErrorCode, HostKind, HostSet};
+    use t3dd_base::{ErrorCode, HostKind, HostSet, Nanos};
     use t3dd_module::{PresentModule, Switch, SwitchSense};
     use t3dd_platform::test_support::outcome::Ran;
     use t3dd_platform::test_support::{WINDOW_LOOP_NOT_ASKED, window_loop_tests_asked};
     use t3dd_platform::winit_backend::WinitBackend;
-    use t3dd_platform::{WindowClient, WindowHeader, WindowId};
+    use t3dd_platform::{
+        HeaderLine, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows, WindowClient,
+        WindowHeader, WindowId, WindowKeepAlive,
+    };
     use t3dd_system_ui::codes;
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
@@ -230,6 +234,10 @@ mod desktop {
         Ok(())
     }
 
+    /// Fixed (test): how a command says the way of a box.
+    const BY_PORTAL: &str = "\"way\":\"portal\"";
+    const BY_ZENITY: &str = "\"way\":\"zenity\"";
+
     /// The boxes asked of the module, over one window.
     struct Boxes {
         hosted: Hosted,
@@ -303,6 +311,69 @@ mod desktop {
         }
     }
 
+    /// What takes a hold of a window, as the box of files over it does.
+    struct HoldLine {
+        window: WindowId,
+        says: std::sync::mpsc::Sender<Option<WindowKeepAlive>>,
+    }
+
+    impl HeaderLine for HoldLine {
+        fn moment(&mut self, _: WindowId, _: HeaderMoment, _: &dyn HeaderWindow, _: Nanos) {}
+
+        fn pointer(&mut self, _: WindowId, _: Option<[f64; 2]>, _: &dyn HeaderWindow) {}
+
+        fn pressed(&mut self, _: WindowId, _: &dyn HeaderWindow) -> HeaderPress {
+            HeaderPress::Passed
+        }
+
+        fn leave_full_screen(&mut self, _: WindowId, _: &dyn HeaderWindow, _: Nanos) -> bool {
+            false
+        }
+
+        fn serve(&mut self, windows: &mut dyn HeaderWindows, _now: Nanos) {
+            let window = windows.window(self.window);
+            let _heard = self.says.send(window.and_then(HeaderWindow::keep_alive));
+        }
+
+        fn due(&self) -> Option<Nanos> {
+            None
+        }
+
+        fn ended(&self) -> bool {
+            true
+        }
+    }
+
+    /// A hold of `window`, whose loop runs.
+    fn held(client: &WindowClient, window: WindowId) -> Done<WindowKeepAlive> {
+        let (says, heard) = std::sync::mpsc::channel();
+        client
+            .serve_headers(Box::new(move || Box::new(HoldLine { window, says })))
+            .map_err(|error| error.to_string())?;
+        let hold = heard.recv_timeout(TEST_WAIT_LIMIT)?;
+        hold.ok_or_else(|| "no hold of the window".into())
+    }
+
+    /// The loop of the windows ended, a box still asked of the desktop: its thread names the window all
+    /// the same, by the connection its hold keeps, then lets both go.
+    /// Fault seen failing, under Wayland: a hold that keeps the window alone.
+    fn named_after_the_loop(hold: WindowKeepAlive) -> Result<(), String> {
+        let names = std::thread::spawn(move || {
+            let window = hold.window_handle().map(|handle| handle.as_raw());
+            let display = hold.display_handle().map(|handle| handle.as_raw());
+            let (Ok(window), Ok(display)) = (window, display) else {
+                return None;
+            };
+            let named = ashpd::WindowIdentifier::from_raw_handle(&window, Some(&display));
+            zbus::block_on(named).map(|named| named.to_string())
+        });
+        let named = names.join().ok().flatten();
+        eprintln!("named after the loop: {named:?}");
+        named
+            .map(|_| ())
+            .ok_or_else(|| "the window has no name after the loop".to_owned())
+    }
+
     /// Whether `parent` is the window the manager of X11 lists.
     fn named_by_x11(parent: &str) -> Done<()> {
         let number = parent.strip_prefix("x11:").ok_or("no window of X11")?;
@@ -334,7 +405,13 @@ mod desktop {
         let request = boxes.asks(",\"many\":true,\"title\":\"Images\"")?;
         boxes.ends(
             request,
-            &["\"answered\"", "/a b/1.png", "\"/c/2.png", "\"person\""],
+            &[
+                "\"answered\"",
+                "/a b/1.png",
+                "\"/c/2.png",
+                "\"person\"",
+                BY_ZENITY,
+            ],
         )?;
         boxes.status_has("\"file_dialog_way\":\"zenity\"")?;
         let asked = std::fs::read_to_string(programs.join("asked"))?;
@@ -384,11 +461,13 @@ mod desktop {
     /// A portal too old for the folders, then one that refuses: said, or the program shows the box.
     fn refused_by_the_portal(boxes: &mut Boxes, portal: &Portal, programs: &Path) -> Done<()> {
         portal.version.store(BEFORE_FOLDERS, Ordering::Relaxed);
-        let request = boxes.asks(",\"kind\":\"folder\"")?;
-        boxes.lost(request, codes::FILE_DIALOG_PORTAL_REFUSED)?;
+        let refused = boxes.asks(",\"kind\":\"folder\"")?;
+        boxes.lost(refused, codes::FILE_DIALOG_PORTAL_REFUSED)?;
         zenity(programs, "printf '/levels\\n'")?;
         let request = boxes.asks(",\"kind\":\"folder\"")?;
-        boxes.ends(request, &["\"answered\"", "\"/levels\""])?;
+        boxes.ends(request, &["\"answered\"", "\"/levels\"", BY_ZENITY])?;
+        // The way of a box stays its own, whatever the box after it took.
+        boxes.ends(refused, &["\"cancelled\"", BY_PORTAL])?;
         std::fs::remove_file(programs.join("zenity"))?;
         portal.version.store(NOW, Ordering::Relaxed);
         if !portal.asked.locked().is_empty() {
@@ -426,6 +505,10 @@ mod desktop {
             return Err(format!("no window of Wayland: {:?}", asked.parent).into());
         }
         boxes.status_has("\"file_dialog_way\":\"portal\"")?;
+        has(
+            &boxes.hosted.call("system_ui.file_dialog.list", "{}"),
+            &[BY_PORTAL],
+        )?;
         answers(
             bus,
             &asked,
@@ -459,7 +542,8 @@ mod desktop {
         asker_leaves(bus, &asked)
     }
 
-    fn drive(client: WindowClient, programs: &Path) -> Done<()> {
+    /// Each box; gives back a hold of its window, which outlives the loop.
+    fn drive(client: WindowClient, programs: &Path) -> Done<WindowKeepAlive> {
         let mut hosted = Hosted::new(&SYSTEM_UI, client.clone());
         let window = hosted.window(WindowHeader::System);
         let mut boxes = Boxes { hosted, window };
@@ -519,7 +603,8 @@ mod desktop {
         boxes.hosted.serves_until("the module off", |hosted| {
             t3dd_system_ui::system_ui(&hosted.world).is_none()
         });
-        asker_leaves(&bus, &asked)
+        asker_leaves(&bus, &asked)?;
+        held(&client, first)
     }
 
     /// Runs this program again, whose programs are those of `programs` alone.
@@ -558,6 +643,7 @@ mod desktop {
         driver
             .join()
             .unwrap_or_else(|_| Err("the driver panicked".to_owned()))
+            .and_then(named_after_the_loop)
             .map(|()| None)
     }
 }

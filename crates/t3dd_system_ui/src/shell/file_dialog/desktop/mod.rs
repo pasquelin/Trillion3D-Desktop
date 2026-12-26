@@ -27,7 +27,7 @@ use t3dd_tasks::{DedicatedContext, DedicatedSpec};
 
 use crate::asked::AnswerOrigin;
 use crate::codes;
-use crate::file_dialog::{FileDialogRequest, FileFilter};
+use crate::file_dialog::{FileDialogRequest, FileDialogShared, FileFilter};
 use crate::settings::{LinuxFileBox, OsDialogSettings};
 use crate::shell::sheet::{Chosen, Opening, SheetsBridge};
 use crate::sleeper::Sleeper;
@@ -175,13 +175,13 @@ fn pattern_of(extension: &str) -> String {
 }
 
 /// Asks `dialog` of the desktop over the window `hold`, and waits for its end, by each way `rules` let
-/// it take; none once the box is closed.
+/// it take, told to `says_way`; none once the box is closed.
 fn asked(
     dialog: &FileDialogRequest,
     hold: &WindowKeepAlive,
     closing: &Closing,
     rules: &OsDialogSettings,
-    shared: &Shared,
+    says_way: &dyn Fn(&'static str),
 ) -> Option<Ended> {
     let mut why = codes::FILE_DIALOG_NO_DESKTOP_BOX;
     for &way in ways(rules.linux_file_box) {
@@ -191,14 +191,14 @@ fn asked(
         if way == LinuxFileBox::Zenity {
             // One that is not here says less than the portal did.
             if let Some(program) = zenity::started(dialog, hold) {
-                shared.say_file_box_way(way.name());
+                says_way(way.name());
                 return zenity::ended(program, dialog.many, closing);
             }
             continue;
         }
-        shared.say_file_box_way(way.name());
+        says_way(way.name());
         let within = portal_within(rules);
-        match zbus::block_on(portal::ask(dialog, hold, closing, within))? {
+        match portal::ask(dialog, hold, closing, within)? {
             Ok(ended) => return Some(ended),
             Err(refusal) => why = refusal,
         }
@@ -209,15 +209,22 @@ fn asked(
 /// The boxes of files of the desktop, on the main thread.
 pub(crate) struct DesktopBoxes {
     shared: Arc<Shared>,
+    /// The boxes asked, where each says its way.
+    asked: Arc<FileDialogShared>,
     opener: ModuleOpener,
     /// The boxes open, by the number of their requests.
     open: Vec<(u64, Arc<Closing>)>,
 }
 
 impl DesktopBoxes {
-    pub(crate) fn new(shared: Arc<Shared>, opener: ModuleOpener) -> Self {
+    pub(crate) fn new(
+        shared: Arc<Shared>,
+        asked: Arc<FileDialogShared>,
+        opener: ModuleOpener,
+    ) -> Self {
         Self {
             shared,
+            asked,
             opener,
             open: Vec::new(),
         }
@@ -246,11 +253,16 @@ impl SheetsBridge<FileDialogRequest> for DesktopBoxes {
         };
         let answering = Answering(chosen);
         let closing = Arc::new(Closing::default());
-        let (dialog, shared) = (asked_for.clone(), Arc::clone(&self.shared));
+        let dialog = asked_for.clone();
+        let (shared, boxes) = (Arc::clone(&self.shared), Arc::clone(&self.asked));
         let rules = self.shared.values.load().os_dialog.clone();
         let closes = Arc::clone(&closing);
         let body = Box::new(move |_: &DedicatedContext| {
-            let ended = asked(&dialog, &hold, &closes, &rules, &shared);
+            let says_way = |way| {
+                shared.say_file_box_way(way);
+                boxes.say_way(request, way);
+            };
+            let ended = asked(&dialog, &hold, &closes, &rules, &says_way);
             // The window may close once its box is answered.
             drop(hold);
             if let Some(ended) = ended {

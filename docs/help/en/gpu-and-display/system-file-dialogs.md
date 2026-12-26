@@ -65,12 +65,15 @@ the images, the simulation and the main thread go on.
 
 The engine asks the portal of the desktop (`xdg-desktop-portal`), which shows the box of GNOME, of KDE or
 of another. It asks `zenity` when the portal shows none. The box is attached to the window, under X11 as
-under Wayland; under Wayland, that of `zenity` stands alone. `system_ui.status` says the way of the last
-box in `file_dialog_way`: `portal` or `zenity`.
+under Wayland; under Wayland, that of `zenity` stands alone.
+
+`way` says what a box was asked of last: `portal` or `zenity`. `system_ui.file_dialog.list` gives it for
+a box that waits, `system_ui.file_dialog.wait` for one that ended too. `system_ui.status` says that of the
+last box in `file_dialog_way`.
 
 The engine looks as the module starts, and again after each box refused, whether the desktop has a portal
-or `zenity`; it starts none of them. `system_ui.status` says `blocked` in `file_dialog` when there is neither, and why in
-`file_dialog_reason`.
+or `zenity`; it starts none of them. `system_ui.status` says `blocked` in `file_dialog` when there is
+neither, and why in `file_dialog_reason`.
 
 | `reason` | Meaning | What to do |
 |----------|---------|------------|
@@ -113,7 +116,7 @@ An answer wakes the loop: read it at each turn, and wait for nothing.
 | Command | Effect |
 |---------|--------|
 | `system_ui.file_dialog.create`, `.wait`, `.destroy` | ask a box, await its answer, close it with nothing chosen |
-| `system_ui.file_dialog.list` | the boxes that wait: what they ask, the first folder (`start_dir`) and the first name (`name`) included, and where they stand |
+| `system_ui.file_dialog.list` | the boxes that wait: what they ask, the first folder (`start_dir`) and the first name (`name`) included, where they stand, and their `way` under Linux |
 | `system_ui.status` | `file_dialog`: `system` or `blocked`, with `file_dialog_reason`; `file_dialog_way` under Linux; `file_dialogs_waiting` |
 
 | Event | Its words |
@@ -143,8 +146,9 @@ apart. Two more serve Linux; the next box takes them.
 ## Cost
 
 Nothing at rest: no thread, no timer, no allocation. A turn of the main thread reads one flag.
-Under Linux, a short thread looks at the desktop as the module starts and after each box refused, then ends; a box open has one
-thread, asleep until the answer.
+Under Linux, a short thread looks at the desktop as the module starts and after each box refused, then
+ends. A box open has one thread, asleep until the answer; the boxes of the portal share one more, which
+reads the bus.
 
 ## The test that shows boxes
 
@@ -166,5 +170,5 @@ T3DD_WINDOW_LOOP_TESTS=1 dbus-run-session -- xvfb-run --auto-servernum \
 
 `crates/t3dd_system_ui/src/file_dialog.rs` (the request, its checks, the answers), `src/asked.rs` (the
 requests kept, shared with the alerts), `src/shell/sheet.rs` (one box at a time over a window),
-`src/shell/file_dialog/` (AppKit; `desktop/` for Linux), `crates/t3dd_metal_bridge/src/system_sheet.rs` (the box attached to a
-window).
+`src/shell/file_dialog/` (AppKit; `desktop/` for Linux), `crates/t3dd_metal_bridge/src/system_sheet.rs`
+(the box attached to a window).

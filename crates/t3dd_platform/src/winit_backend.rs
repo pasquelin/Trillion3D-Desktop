@@ -20,6 +20,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
+};
 use t3dd_base::{Fnv, NanoDuration, Nanos};
 use t3dd_collections::intern;
 use t3dd_math::PAIR_PARTS;
@@ -29,7 +32,7 @@ use winit::event::{
     DeviceEvent, DeviceId, ElementState, Ime, MouseButton, MouseScrollDelta, WindowEvent,
 };
 use winit::event_loop::{
-    ActiveEventLoop, ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy,
+    ActiveEventLoop, ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy, OwnedDisplayHandle,
 };
 use winit::keyboard::{Key, KeyCode, ModifiersState, PhysicalKey};
 use winit::monitor::MonitorHandle;
@@ -287,11 +290,39 @@ enum Held {
     Confined,
 }
 
+/// A window of winit with the connection to the screen its handles read: a hold let go after the loop
+/// still reads a connection open. Under Wayland, the window alone keeps the address of the connection, not
+/// the connection. The fields drop in this order: the window first.
+struct ConnectedWindow {
+    window: Window,
+    _connection: OwnedDisplayHandle,
+}
+
+impl core::ops::Deref for ConnectedWindow {
+    type Target = Window;
+
+    fn deref(&self) -> &Window {
+        &self.window
+    }
+}
+
+impl HasWindowHandle for ConnectedWindow {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        self.window.window_handle()
+    }
+}
+
+impl HasDisplayHandle for ConnectedWindow {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        self.window.display_handle()
+    }
+}
+
 /// One window of winit: the main thread's hold, whether it has the focus, how the engine holds
 /// its cursor, its inner size as last told, and the last position of the cursor seen inside it
 /// while the engine holds it.
 struct Entry {
-    window: Arc<Window>,
+    window: Arc<ConnectedWindow>,
     focused: bool,
     held: Held,
     size: PhysicalSize<u32>,
@@ -308,8 +339,7 @@ struct Entry {
 }
 
 impl HeaderWindow for Entry {
-    fn handle(&self) -> Option<raw_window_handle::WindowHandle<'_>> {
-        use raw_window_handle::HasWindowHandle as _;
+    fn handle(&self) -> Option<WindowHandle<'_>> {
         self.window.window_handle().ok()
     }
 
@@ -1060,7 +1090,7 @@ impl Natives<'_> {
     fn open_window(&self, id: NativeWindowId) -> Result<&Window, WindowError> {
         self.windows
             .get(&winit_id(id))
-            .map(|entry| &*entry.window)
+            .map(|entry| &**entry.window)
             .ok_or_else(|| system_refused(&"the window is no longer open"))
     }
 
@@ -1154,7 +1184,7 @@ impl Natives<'_> {
             attributes = attributes.with_enabled_buttons(WindowButtons::CLOSE);
         }
         let parent = parent.and_then(|parent| self.windows.get(&parent));
-        system::under_parent(attributes, parent.map(|entry| &*entry.window), child.role)
+        system::under_parent(attributes, parent.map(|entry| &**entry.window), child.role)
     }
 
     /// The monitor of `key`, or the primary one.
@@ -1284,7 +1314,10 @@ impl NativeWindows for Natives<'_> {
         self.windows.insert(
             id,
             Entry {
-                window: Arc::new(window),
+                window: Arc::new(ConnectedWindow {
+                    window,
+                    _connection: self.event_loop.owned_display_handle(),
+                }),
                 focused: false,
                 held: Held::BySystem,
                 size,
@@ -1301,10 +1334,9 @@ impl NativeWindows for Natives<'_> {
     fn change(&mut self, id: NativeWindowId, change: &WindowChange) -> Result<(), WindowError> {
         let key = winit_id(id);
         let fullscreen = match *change {
-            WindowChange::Mode(mode) => self.fullscreen(
-                mode,
-                self.windows.get(&key).map(|entry| entry.window.as_ref()),
-            )?,
+            WindowChange::Mode(mode) => {
+                self.fullscreen(mode, self.windows.get(&key).map(|entry| &**entry.window))?
+            }
             _ => None,
         };
         let placed = match *change {

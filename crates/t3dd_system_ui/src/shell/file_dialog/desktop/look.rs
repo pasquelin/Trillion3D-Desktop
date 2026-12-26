@@ -125,8 +125,7 @@ impl Looking {
         let ways = &self.shared.file_ways;
         let within = portal_within(&self.shared.values.load().os_dialog);
         let stopped = || self.shared.stopping.load(Ordering::SeqCst);
-        let portal = zbus::block_on(ways.looker.unless(stopped, portal::is_here(within)));
-        if let Some(portal) = portal {
+        if let Some(portal) = portal::is_here(&ways.looker, stopped, within) {
             ways.say(portal, zenity::is_here());
         }
     }

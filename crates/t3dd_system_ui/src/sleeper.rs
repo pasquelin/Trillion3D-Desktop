@@ -42,3 +42,41 @@ impl Sleeper {
         .await
     }
 }
+
+/// What `work` ends with, polled on this thread, which sleeps meanwhile; none once `within` passed.
+#[cfg(target_os = "linux")]
+pub(crate) fn ended_within<T>(
+    within: core::time::Duration,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    use core::task::{Context, Poll};
+    use std::sync::Arc;
+    use std::task::Wake;
+    use std::thread::{Thread, current, park_timeout};
+    use std::time::Instant;
+
+    /// Wakes the thread that polls.
+    struct Unparks(Thread);
+
+    impl Wake for Unparks {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    let waker = Waker::from(Arc::new(Unparks(current())));
+    let mut context = Context::from_waker(&waker);
+    let mut work = core::pin::pin!(work);
+    let began = Instant::now();
+    loop {
+        if let Poll::Ready(ended) = work.as_mut().poll(&mut context) {
+            return Some(ended);
+        }
+        // Woken before its time, it polls again.
+        park_timeout(
+            within
+                .checked_sub(began.elapsed())
+                .filter(|left| !left.is_zero())?,
+        );
+    }
+}

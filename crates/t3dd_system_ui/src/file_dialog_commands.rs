@@ -217,6 +217,10 @@ mod set {
         pub start_dir: Option<String>,
         /// The name written first, with `save`; empty when none was given.
         pub name: String,
+        /// What the box was asked of last: `portal` or `zenity`; absent before, and where the system has
+        /// one way alone.
+        #[reflect(trusted)]
+        pub way: Option<String>,
     }
 
     fn text(path: &Path) -> String {
@@ -239,6 +243,7 @@ mod set {
                 .collect(),
             start_dir: dialog.start_dir.as_deref().map(text),
             name: dialog.name.clone(),
+            way: view.way.map(str::to_owned),
         }
     }
 
@@ -300,6 +305,10 @@ mod set {
         /// chosen is left out of the paths, its name being no text.
         #[reflect(trusted)]
         pub reason: Option<String>,
+        /// What the box was asked of last: `portal` or `zenity`; absent before, and where the system has
+        /// one way alone.
+        #[reflect(trusted)]
+        pub way: Option<String>,
     }
 
     /// Wait until a box of files is answered, at most a delay; answers the paths and who chose them.
@@ -321,12 +330,13 @@ mod set {
         result: &mut FileDialogWaitResult,
         ctx: &mut JobCtx<'_>,
     ) -> Result<JobStep, CommandError> {
-        let state = match WaitJob::<FileDialogRequest>::step(ctx, args.request, args.timeout_ms) {
+        let kept = match WaitJob::<FileDialogRequest>::step(ctx, args.request, args.timeout_ms) {
             WaitStep::Again => return Ok(JobStep::Continue),
-            WaitStep::Over(state) => state,
+            WaitStep::Over(kept) => kept,
             WaitStep::Unknown => return Err(CommandError(unknown_file_dialog())),
         };
-        let name = if let FileDialogState::Answered(answer) = &state {
+        result.way = kept.way.map(str::to_owned);
+        let name = if let FileDialogState::Answered(answer) = &kept.state {
             // Never another path than the one chosen: a file opened or saved in its place.
             let texts = answer.paths.iter().map(|path| path.to_str());
             result.paths = texts.flatten().map(str::to_owned).collect();
@@ -335,7 +345,7 @@ mod set {
             let not_said = not_said.then_some(FILE_DIALOG_PATH_NOT_TEXT);
             let reason = answer.refusal.or(not_said);
             result.reason = reason.map(|code| code.as_str().to_owned());
-            state.name()
+            kept.state.name()
         } else {
             PENDING
         };

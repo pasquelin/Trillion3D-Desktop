@@ -199,6 +199,9 @@ pub struct FileDialogView {
     pub parent: Option<WindowId>,
     /// What was asked.
     pub dialog: Arc<FileDialogRequest>,
+    /// What it was asked of last: `portal` or `zenity` (Linux); none before, and where the system has
+    /// one way alone.
+    pub way: Option<&'static str>,
 }
 
 impl Asked for FileDialogRequest {
@@ -352,6 +355,7 @@ impl SystemUi {
             state: kept.state,
             parent: kept.parent,
             dialog: kept.asked,
+            way: kept.way,
         };
         self.file_dialogs.pending().into_iter().map(view).collect()
     }
