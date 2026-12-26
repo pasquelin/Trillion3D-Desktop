@@ -127,7 +127,7 @@ Cette part sert `system_ui.app_menu.*` sous Windows, selon le choix du mainteneu
     - Les sous-menus viennent de la table de `system_ui.app_menu.set`, par le code commun à macOS (`made.rs`). Aucune ligne n'est décrite deux fois (DEC-265).
     - Ils sont prêtés le temps de l'ouverture, puis retirés. `muda` les garde.
     - **Écart avec 14.4 (a)** : 14.4 attendait le choix par `WM_SYSCOMMAND`, avec des numéros multiples de 16. `TrackPopupMenu` rend ici le numéro choisi (`TPM_RETURNCMD`). La contrainte des multiples de 16 tombe, et aucun numéro n'est à tenir.
-43. **L'icône est une zone `window_menu` de l'en-tête** (spec 403, précision 6). L'interface la dessine à gauche. Trois traits sont le signe conseillé dans l'aide : un débutant le connaît. Le menu s'ouvre sous l'icône. Un second clic sur l'icône le ferme : ce clic est retiré de la file, sinon il rouvrirait le menu.
+43. **L'icône est une zone `window_menu` de l'en-tête** (spec 403, précision 6). L'interface la dessine à gauche. Trois traits sont le signe conseillé dans l'aide : un débutant le connaît. Le menu s'ouvre sous l'icône. Un second clic sur l'icône le ferme. Windows garde ce clic : le menu ne se rouvre pas (mesuré, passage 51912506058).
 44. **Les deux sortes de boutons donnent le même menu.** Le chemin ne lit pas `system_ui.buttons.drawn_by`. L'essai joue tout avec les boutons de l'interface, puis avec ceux de Windows.
 45. **Un seul chemin pour toutes les ouvertures** : l'icône, le second bouton de la souris, les touches et la commande. Le fil principal ouvre le menu au tour suivant. Les mouvements bruts de la souris ne sont pas écoutés pendant ce temps (précision 38). L'événement `system_ui.os_box_opened` dit 2 : l'interface ferme ses listes. Un menu du clic droit, une alerte et une boîte de fichiers ferment ce menu, et l'inverse vaut pour le menu du clic droit.
 46. **Le clavier.** Alt seul et F10 ouvrent le menu de l'application, comme dans un programme de Windows. Alt+Espace reste à Windows : il ouvre lui-même le menu de la fenêtre, sans nos menus (vu en vraie fenêtre).
@@ -190,7 +190,6 @@ La crate ne nomme aucun type du moteur. Elle est vide hors de Windows.
 | `ClientToScreen`, `SetForegroundWindow`, `TrackPopupMenu` | La fenêtre et son menu sont vivants, comme ci-dessus. Le point vit pendant l'appel. |
 | `muda` : `attach_menu_subclass_for_hwnd`, `detach_menu_subclass_from_hwnd` | `muda` garde l'adresse du menu entre les deux. Le menu est emprunté pour tout l'appel, et la procédure est retirée avant sa fin. |
 | `SendMessageW(WM_COMMAND)`, `PostMessageW(WM_SYSCOMMAND)` | Les messages portent un numéro, aucune adresse. |
-| `PeekMessageW` | La fenêtre est vivante, sur son fil. Le message lu vit pendant l'appel. |
 
 Pour les essais seuls, dans `src/test_support.rs` : `PostMessageW` (une touche), `SendMessageTimeoutW(MN_GETHMENU)`, `GetMenuItemCount`, `GetMenuStringW` et `GetMenuState`. Windows vérifie chaque numéro de fenêtre et de menu.
 
@@ -367,6 +366,53 @@ La boucle du menu regarde la file avant de retirer un message. Ce regard suffit 
 7. Clique hors du menu, puis appuie sur Échap. Vérifie que chaque menu se ferme sans choix.
 8. Ferme un menu ouvert par `system_ui.context_menu.destroy`.
 9. Quand Direct3D 12 existe, vérifie que l'image bouge encore pendant le menu.
+
+### Rapport du menu de l'application sous Windows
+
+**Sous Windows, l'icône ouvre le menu de fenêtre de Windows, avec Fichier et Édition en tête.** L'essai `caption_buttons` le prouve dans une vraie fenêtre, sur une machine de GitHub (passage 51912506058). Il joue la même suite avec les boutons de l'interface, puis avec ceux de Windows :
+
+| Geste de l'essai | Résultat |
+|------------------|----------|
+| un clic sur l'icône | nos deux menus, un trait, les sept lignes de Windows |
+| Bas, Entrée, Entrée | « Save » est choisie, avec l'origine « personne » |
+| un second clic sur l'icône | le menu se ferme et reste fermé |
+| `system_ui.app_menu.open`, `.close`, `system_ui.menu.simulate` | le menu s'ouvre, se ferme, et rend le choix d'une commande |
+| Alt seul, F10 | le même menu |
+| Alt+Espace | le menu de Windows, sans les nôtres |
+| Alt+W | rien |
+| Agrandir, puis Restaurer, par le menu | la fenêtre obéit ; « Déplacer » est grisé quand elle est agrandie |
+| la table retirée | le menu de Windows, sans reste des nôtres |
+
+**Fautes vues rouges** (branche de mesure, jamais fusionnée) :
+
+| Faute posée | Essai | Passage |
+|-------------|-------|---------|
+| la place de l'icône non lue ; le réglage `layout` non lu | `the_icon_and_the_second_click_open_the_menu_the_setting_says` | 51905746752 |
+| le réglage `by_keys` non lu ; le pointeur tenu non regardé | `the_keys_open_it_unless_the_game_has_them` | 51905746752 |
+| rien ne s'ouvre sans table | `without_menus_of_the_application_the_icon_opens_that_of_the_window` | 51905746752 |
+| le choix d'une commande laisse le menu ouvert | `the_menu_of_the_application_says_its_choice_and_closes_by_command` | 51905746752 |
+| deux menus à la fois | `one_menu_is_open_over_the_windows` | 51905746752 |
+| une autre touche n'annule pas ; la souris non plus ; Maj non regardée ; un relâcher perdu bloque la touche | `the_keys_of_windows_alone_open_the_menu_once_up` | 51912506058 |
+| « Taille » reste actif dans une fenêtre de taille fixe | `the_rows_of_a_window_are_those_it_can_do` | 51905746752 |
+| l'ouverture acceptée sous macOS | `menus_answer_on_every_system` | sur la machine de travail, 2026-12-26 |
+| nos menus restent dans celui de Windows ; le choix n'est pas rendu ; les touches n'ouvrent rien | `caption_buttons` | 51905746752 |
+| la ligne de Windows ne fait rien ; « Déplacer » reste actif ; l'appui sur l'icône laissé à `winit` | `caption_buttons` | 51912506058 |
+
+**Ce que l'essai a fait corriger** :
+
+- Alt+Espace était pris pour une touche que `winit` garde. Windows ouvre en fait son menu lui-même. Notre code de cette touche est retiré.
+- Une garde retirait de la file le clic qui ferme le menu. Sans elle, le menu ne se rouvre pas : quatre jeux de l'essai le montrent, deux par sorte de boutons. La garde et son appel `unsafe` sont retirés.
+
+**Non essayé dans une vraie fenêtre** : `layout: menu_button`, le menu du second bouton avec nos menus, une fenêtre à barre de titre de Windows, le plein écran, deux écrans d'échelles différentes.
+
+**L'essai à faire sur un vrai Windows** :
+
+1. Lance `T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test caption_buttons`. Ne touche ni la souris ni le clavier.
+2. Lance un jeu qui dessine son en-tête. Donne des menus par `system_ui.app_menu.set`. Publie l'icône en zone `window_menu`.
+3. Clique l'icône. Vérifie que le menu est sous elle, à 100 % et à 150 %, en thème clair et en thème sombre.
+4. Clique le second bouton sur l'en-tête. Vérifie que le menu est sous le pointeur.
+5. Mets `system_ui.app_menu.layout` à `menu_button`. Vérifie que l'icône ouvre nos menus seuls.
+6. Tiens Alt et fais glisser la souris dans la vue. Vérifie qu'aucun menu ne s'ouvre.
 
 ### L'essai à faire dans une vraie fenêtre (macOS)
 

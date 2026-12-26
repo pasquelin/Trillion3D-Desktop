@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use t3dd_base::Nanos;
-use t3dd_math::{PAIR_PARTS, Rect};
+use t3dd_math::PAIR_PARTS;
 use t3dd_platform::{HeaderWindow, HeaderWindows, PlatformEvent, WindowId};
 
 use super::keys::MenuKeys;
@@ -33,9 +33,6 @@ pub(crate) struct AppMenuShape<'a> {
     pub(crate) of_window: bool,
     /// Its top left corner, in pixels of the window.
     pub(crate) at_px: [f64; PAIR_PARTS],
-    /// The icon that opens it, in pixels of the window: the click there that closes the menu does not
-    /// open it again.
-    pub(crate) icon_px: Option<Rect>,
 }
 
 /// The calls to the system for the menus, on the main thread.
@@ -169,7 +166,7 @@ impl MenusLine {
         let rows = self.menus.bar();
         let whole = self.shared.values.load().app_menu.layout == AppMenuLayout::WindowMenu;
         self.holding(windows, window, |line, lent| {
-            let (under_icon, icon_px) = line.shared.app_menu_place(window, lent.scale());
+            let under_icon = line.shared.app_menu_place(window, lent.scale());
             let shape = AppMenuShape {
                 request: app.request,
                 rows: rows
@@ -178,7 +175,6 @@ impl MenusLine {
                     .map(|rows| rows.as_slice()),
                 of_window: whole || of_window || rows.is_none(),
                 at_px: at_px.unwrap_or(under_icon),
-                icon_px,
             };
             line.bridge.open_app(lent, &shape);
             true

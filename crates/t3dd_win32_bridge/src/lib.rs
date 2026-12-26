@@ -26,4 +26,4 @@ pub use system_alert::{AlertButtons, AlertPicture, AlertThread, show_alert};
 #[cfg(windows)]
 pub use system_menu::pop_up_menu;
 #[cfg(windows)]
-pub use window_menu::{WindowMenuState, drop_press_in, pop_up_window_menu};
+pub use window_menu::{WindowMenuState, pop_up_window_menu};

@@ -7,9 +7,7 @@ use std::sync::Arc;
 use muda::Menu;
 use t3dd_math::PAIR_PARTS;
 use t3dd_platform::HeaderWindow;
-use t3dd_win32_bridge::{
-    BoxOwner, WindowMenuState, drop_press_in, pop_up_menu, pop_up_window_menu,
-};
+use t3dd_win32_bridge::{BoxOwner, WindowMenuState, pop_up_menu, pop_up_window_menu};
 
 use super::line::{AppMenuShape, MenusBridge};
 use super::made::{made, next_click};
@@ -92,7 +90,8 @@ impl MenusBridge for Win32Menus {
             resizable: window.resizable(),
         };
         let rows = shape.rows.unwrap_or_default();
-        let chosen = self.opens(
+        // The row chosen is said by `clicked`.
+        let _chosen = self.opens(
             (shape.request, MenuFrom::Bar),
             BoxOwner::of(&handle),
             rows,
@@ -104,9 +103,6 @@ impl MenusBridge for Win32Menus {
                 }
             },
         );
-        if let Some(icon) = shape.icon_px.filter(|_| !chosen) {
-            drop_press_in(&handle, icon);
-        }
     }
 
     fn let_go(&mut self) {

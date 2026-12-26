@@ -287,7 +287,7 @@ const fn size_of_u32<T>() -> u32 {
     clippy::cast_possible_truncation,
     reason = "the system packs two halves of 16 bits in the word"
 )]
-pub(crate) fn point_of(long: LPARAM) -> POINT {
+fn point_of(long: LPARAM) -> POINT {
     POINT {
         x: i32::from(long.0 as i16),
         y: i32::from((long.0 >> 16) as i16),

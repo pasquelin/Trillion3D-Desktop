@@ -6,19 +6,18 @@
 
 use muda::{ContextMenu as _, MenuItemKind};
 use raw_window_handle::WindowHandle;
-use t3dd_math::{PAIR_PARTS, Rect};
+use t3dd_math::PAIR_PARTS;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnableMenuItem, GetSystemMenu, HMENU, InsertMenuW, MF_BYCOMMAND, MF_BYPOSITION, MF_ENABLED,
-    MF_GRAYED, MF_POPUP, MF_SEPARATOR, MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostMessageW,
-    RemoveMenu, SC_MAXIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SendMessageW, SetForegroundWindow,
-    TPM_RETURNCMD, TrackPopupMenu, WM_COMMAND, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_SYSCOMMAND,
+    MF_GRAYED, MF_POPUP, MF_SEPARATOR, PostMessageW, RemoveMenu, SC_MAXIMIZE, SC_MOVE, SC_RESTORE,
+    SC_SIZE, SendMessageW, SetForegroundWindow, TPM_RETURNCMD, TrackPopupMenu, WM_COMMAND,
+    WM_SYSCOMMAND,
 };
 use windows::core::{HSTRING, PCWSTR};
 
 use crate::box_owner::BoxOwner;
-use crate::caption::point_of;
 
 /// Fixed (format): the commands of the system start there; those of `muda` stay below.
 const SYSTEM_COMMANDS: usize = 0xF000;
@@ -155,33 +154,6 @@ fn track(window: HWND, menu: HMENU, at_px: [f64; PAIR_PARTS]) -> usize {
     // SAFETY: the window and its menu are alive, as above; no rectangle is given.
     let chosen = unsafe { TrackPopupMenu(menu, TPM_RETURNCMD, at.x, at.y, None, window, None) };
     usize::try_from(chosen.0).unwrap_or(0)
-}
-
-/// Takes out of the queue of `window` the press of the main button that waits there, if it is in
-/// `place`, in pixels of the content: the click that closed a menu, over what opened it, which would
-/// open it again.
-pub fn drop_press_in(window: &WindowHandle<'_>, place: Rect) {
-    let Some(owner) = BoxOwner::of(window) else {
-        return;
-    };
-    let mut message = MSG::default();
-    for remove in [PM_NOREMOVE, PM_REMOVE] {
-        // SAFETY: the window is alive for the whole call, on this thread; `message` lives through it.
-        let there = unsafe {
-            PeekMessageW(
-                &raw mut message,
-                Some(owner.hwnd()),
-                WM_LBUTTONDOWN,
-                WM_LBUTTONDBLCLK,
-                remove,
-            )
-        };
-        let at = point_of(message.lParam);
-        let pressed = matches!(message.message, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK);
-        if !there.as_bool() || !pressed || !place.contains([f64::from(at.x), f64::from(at.y)]) {
-            return;
-        }
-    }
 }
 
 #[cfg(test)]

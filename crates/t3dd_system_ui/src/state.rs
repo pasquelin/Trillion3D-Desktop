@@ -431,24 +431,19 @@ impl Shared {
     }
 
     /// Where the menu of the application of `window` opens, in pixels: under its icon, else under the
-    /// header, else at the top; and its icon.
+    /// header, else at the top.
     #[cfg(any(target_os = "macos", windows, test))]
-    pub(crate) fn app_menu_place(
-        &self,
-        window: WindowId,
-        scale: f64,
-    ) -> ([f64; PAIR_PARTS], Option<Rect>) {
+    pub(crate) fn app_menu_place(&self, window: WindowId, scale: f64) -> [f64; PAIR_PARTS] {
         let zones = self.parts(window).map(|parts| parts.zones());
         let icon = zones.into_iter().flatten().find_map(|zone| {
             let opens = zone.part == WindowPart::WindowMenu;
             opens.then_some(zone.rect_px)
         });
-        let at_px = match (icon, self.row(window)) {
+        match (icon, self.row(window)) {
             (Some(icon), _) => [icon.left, icon.top + icon.height],
             (None, Some(row)) => [0.0, (row.top_pt + row.height_pt) * scale],
             (None, None) => [0.0; PAIR_PARTS],
-        };
-        (at_px, icon)
+        }
     }
 
     /// The part of the header of `window` at `at_px`.
