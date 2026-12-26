@@ -218,7 +218,7 @@ pub(crate) struct NotificationShared {
     /// the system still shows them.
     questions: AtomicU32,
     /// A yes of the person was read: macOS asks them once, so a refusal read later is theirs, even when
-    /// it never answers the question itself.
+    /// it never answers the question itself. Off again when macOS says it never asked.
     allowed_once: AtomicBool,
     /// What the person said is to be read again.
     read: AtomicBool,
@@ -353,8 +353,13 @@ impl NotificationShared {
     /// Writes what the person said.
     pub(crate) fn say_authorization(&self, said: NotificationAuthorization) {
         self.authorization.store(said as u8, Ordering::Release);
-        if said == NotificationAuthorization::Granted {
-            self.allowed_once.store(true, Ordering::Release);
+        match said {
+            NotificationAuthorization::Granted => self.allowed_once.store(true, Ordering::Release),
+            // Reset in the settings of the system: it asks them once more.
+            NotificationAuthorization::NotAsked => {
+                self.allowed_once.store(false, Ordering::Release);
+            }
+            _ => {}
         }
     }
 
@@ -687,6 +692,19 @@ pub(crate) mod tests {
         assert_eq!(shared.authorization(), Granted);
         shared.say_authorization(Denied);
         assert_eq!(shared.authorization(), Denied, "they were asked already");
+    }
+
+    /// The person may reset the notifications of the program in the settings of macOS, which then asks
+    /// them once more: its refusal is no longer theirs.
+    #[test]
+    fn a_program_reset_is_asked_about_as_the_first_time() {
+        use NotificationAuthorization::{Asking, Denied, Granted, NotAsked};
+        let (shared, _) = shared();
+        shared.say_authorization(Granted);
+        shared.say_authorization(NotAsked);
+        let _open = shared.question(ask(&shared, None, 4));
+        shared.say_authorization(Denied);
+        assert_eq!(shared.authorization(), Asking);
     }
 
     /// A no of the person closes the question: the refusal read is then theirs.
