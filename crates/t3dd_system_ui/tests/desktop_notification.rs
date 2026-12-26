@@ -73,8 +73,8 @@ mod desktop {
 
     /// How long the desktop has to answer in the test.
     const ANSWERS_WITHIN_MS: u32 = 3000;
-    /// How long the module, then its threads, take at most to end while the desktop is silent: above the
-    /// wait they are given, below the time of one question.
+    /// How long the loop takes at most to end while the desktop is silent: above the wait its thread is
+    /// given, below the time of one question.
     const STOPS_WITHIN: Duration = Duration::from_millis(ANSWERS_WITHIN_MS as u64 * 9 / 10);
 
     /// A notification the desktop was asked.
@@ -406,7 +406,7 @@ mod desktop {
         mut program: Program,
         desktop: &Desktop,
         bus: zbus::Connection,
-    ) -> Done<()> {
+    ) -> Done<Left> {
         desktop.silent.store(true, Ordering::Relaxed);
         let request = program.asks("")?;
         loop_goes_on(&mut program.hosted)?;
@@ -427,8 +427,8 @@ mod desktop {
         program.shown("service")?;
 
         // Closed while the service is silent: the command answers all the same, and the module stops.
-        let held = program.asks("")?;
-        let last = desktop.next()?;
+        program.asks("")?;
+        desktop.next()?;
         until("both are shown", || {
             let said = program.hosted.call("system_ui.notification.list", "{}");
             said.matches("\"state\":\"shown\"").count() == 2
@@ -437,23 +437,11 @@ mod desktop {
         program.ends(request, &["\"dismissed\"", "\"origin\":\"command\""])?;
         desktop.loses(&asked.id.to_string())?;
         desktop.silent.store(true, Ordering::Relaxed);
-        let began = Instant::now();
         switched_off(&mut program.hosted)?;
-        // The threads of the program end here.
-        drop(program);
-        let stopped = began.elapsed();
-        eprintln!(
-            "the notification {held}, {} for the desktop; stopped in {stopped:?}",
-            last.id
-        );
-        if stopped > STOPS_WITHIN {
-            return Err(format!("the program waits for a silent desktop: {stopped:?}").into());
-        }
-        zbus::block_on(bus.close())?;
-        Ok(())
+        Ok(Some(bus))
     }
 
-    fn service_case(client: WindowClient) -> Done<()> {
+    fn service_case(client: WindowClient) -> Done<Left> {
         let hosted = Hosted::new(&SYSTEM_UI, client, &[answers_within()]);
         let mut program = Program { hosted };
         without_a_service(&mut program)?;
@@ -465,7 +453,7 @@ mod desktop {
 
     /// The sound asked, and silence while a window of the program is in front; the module takes away what it
     /// leaves.
-    fn quiet_case(client: WindowClient) -> Done<()> {
+    fn quiet_case(client: WindowClient) -> Done<Left> {
         let quiet = NotificationSettings {
             sound: true,
             while_in_front: false,
@@ -495,11 +483,11 @@ mod desktop {
         for one in [behind, front] {
             desktop.loses(&one.id.to_string())?;
         }
-        Ok(())
+        Ok(None)
     }
 
     /// The portal, as in a sandbox.
-    fn portal_case(client: WindowClient) -> Done<()> {
+    fn portal_case(client: WindowClient) -> Done<Left> {
         let by_portal = NotificationSettings {
             linux_way: LinuxNotifier::Portal,
             ..NotificationSettings::default()
@@ -549,16 +537,18 @@ mod desktop {
         desktop.next()?;
         program.shown("portal")?;
         zbus::block_on(bus.close())?;
-        program.ends(request, &["\"dismissed\"", "\"origin\":\"system\""])
+        program.ends(request, &["\"dismissed\"", "\"origin\":\"system\""])?;
+        Ok(None)
     }
 
     /// The program ends with a notification on the screen. The desktop is played by the program that runs
     /// the cases, which outlives this one and looks that nothing stays there.
-    fn end_case(client: WindowClient) -> Done<()> {
+    fn end_case(client: WindowClient) -> Done<Left> {
         let hosted = Hosted::new(&SYSTEM_UI, client, &[answers_within()]);
         let mut program = Program { hosted };
         program.asks("")?;
-        program.shown("service")
+        program.shown("service")?;
+        Ok(None)
     }
 
     /// Runs `end_case`, and looks that the notification left with its program.
@@ -581,7 +571,10 @@ mod desktop {
     const END: &str = "end";
 
     /// A case: its name, and what it does over the windows.
-    type Case = (&'static str, fn(WindowClient) -> Done<()>);
+    type Case = (&'static str, fn(WindowClient) -> Done<Left>);
+
+    /// The desktop a case leaves on the bus, silent, while the loop of its windows ends.
+    type Left = Option<zbus::Connection>;
 
     /// The cases, each in a program of its own.
     const CASES: [Case; 4] = [
@@ -625,12 +618,22 @@ mod desktop {
         let client = client();
         let driven = client.clone();
         // `Hosted` asks the loop to leave as it drops, a panic included.
-        let driver = std::thread::spawn(move || case(driven).map_err(|error| error.to_string()));
+        let driver = std::thread::spawn(move || {
+            let left = case(driven).map_err(|error| error.to_string());
+            (left, Instant::now())
+        });
         run_loop(&client, Box::new(backend));
-        driver
-            .join()
-            .unwrap_or_else(|_| Err("the driver panicked".to_owned()))
-            .map(|()| None)
+        let ended = Instant::now();
+        let Ok((left, asked)) = driver.join() else {
+            return Err("the driver panicked".to_owned());
+        };
+        let _left = left?;
+        let took = ended.saturating_duration_since(asked);
+        eprintln!("the loop ended in {took:?}");
+        if took > STOPS_WITHIN {
+            return Err(format!("the loop waits for the desktop: {took:?}"));
+        }
+        Ok(None)
     }
 }
 

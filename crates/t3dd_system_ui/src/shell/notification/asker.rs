@@ -59,7 +59,8 @@ impl Waking {
         self.given_up.load(Ordering::SeqCst)
     }
 
-    fn give_up(&self) {
+    /// The end waits no longer.
+    pub(crate) fn give_up(&self) {
         self.given_up.store(true, Ordering::SeqCst);
         self.sleeper.wake();
     }

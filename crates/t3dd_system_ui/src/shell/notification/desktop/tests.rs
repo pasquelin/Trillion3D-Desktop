@@ -1,10 +1,12 @@
 //! What is asked of a desktop of Linux for a notification, and what is read of its words. The
 //! notifications over a real bus are in `tests/desktop_notification.rs`.
 
+use t3dd_base::test_support::TEST_WAIT_LIMIT;
 use zbus::fdo;
 
 use super::*;
 use crate::settings::LinuxNotifier::{Auto, Portal, Service};
+use crate::sleeper::ended_within;
 
 /// The portal takes the notification of a program it does not know, and shows nothing: out of a sandbox it is
 /// asked only when the person chose it.
@@ -53,4 +55,16 @@ fn a_time_that_passed_is_no_act_of_a_person() {
     assert_eq!(pressed_end(SERVICE_BODY), pressed(false));
     assert_eq!(pressed_end(BODY), pressed(false));
     assert_eq!(pressed_end("inline-reply"), None);
+}
+
+/// A question the desktop never answers holds the thread no longer than the end lets it.
+#[test]
+fn a_question_is_left_there_once_the_end_waits_no_longer() {
+    let waking = Waking::default();
+    let ended = std::thread::scope(|scope| {
+        scope.spawn(|| waking.give_up());
+        let question = waking.sleeper.unless(|| waking.given_up(), pending::<()>());
+        ended_within(TEST_WAIT_LIMIT, question)
+    });
+    assert_eq!(ended, Some(None));
 }
