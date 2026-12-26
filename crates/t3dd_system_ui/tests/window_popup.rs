@@ -111,6 +111,8 @@ mod real_window {
         let owner = hosted.window(WindowHeader::Own);
         let row = ",\"top_pt\":8.0,\"height_pt\":24.0,\"left_pt\":12.0";
         hosted.call("system_ui.buttons.set", &args(owner, row));
+        #[cfg(windows)]
+        under_windows::takes_the_keyboard(&client, owner)?;
         until("the window has the focus", || {
             client.window(owner).is_ok_and(|view| view.focused)
         })?;
@@ -177,6 +179,26 @@ mod real_window {
         const PAUSE: Duration = Duration::from_millis(60);
         /// Fixed (test): how long a surface that is to stay is looked at.
         const REST: Duration = Duration::from_millis(500);
+
+        /// Presses in the only window of the test, as a person does to work in it: Windows refuses to
+        /// put a new window in front by itself once a menu of another test had the keyboard.
+        pub(super) fn takes_the_keyboard(
+            client: &WindowClient,
+            owner: WindowId,
+        ) -> Result<(), String> {
+            let hand = Hand::over_title("header").ok_or("the window of the test")?;
+            until("a press gives the keyboard to the window", || {
+                if client.window(owner).is_ok_and(|view| view.focused) {
+                    return true;
+                }
+                // The middle of the content, far from the buttons of the header.
+                let _taken = hand.moves([320.0, 300.0])
+                    && hand.button(MouseButton::Main, true)
+                    && hand.button(MouseButton::Main, false);
+                std::thread::sleep(REST);
+                false
+            })
+        }
 
         /// Presses the main button at `at_px` of the desktop, and lets it go; the focus of `owner` looked
         /// at from the press on: whether it kept it.

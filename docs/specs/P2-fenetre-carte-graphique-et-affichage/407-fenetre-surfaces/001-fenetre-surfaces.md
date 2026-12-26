@@ -1,7 +1,7 @@
 # 407 — `fenetre-surfaces`
 
 - **Famille** : P2
-- **État** : EN COURS. La part macOS est faite (fusionnée le 2026-12-24). La part Windows est écrite le 2026-12-26, relecture à faire. La part Linux n'est pas faite (question 16).
+- **État** : EN COURS. La part macOS est faite (fusionnée le 2026-12-24). La part Windows est écrite le 2026-12-26, relecture à faire. La part Linux reste due (question 16, répondue).
 - **Ce que c'est** : le temps de la fenêtre pour le service « surfaces (les listes, le sélecteur de couleur et les bulles dans des fenêtres de la réserve unique) » de `system_ui` (contenu écrit ci-dessous)
 
 ## La ligne du plan, telle qu'écrite
@@ -150,7 +150,10 @@ Les signatures ont été lues le 2026-12-24 dans les paquets `objc2-app-kit` 0.3
 - **Windows** : la ligne de `t3dd_win32_bridge` dans `tools/frontieres-autorisees.txt`, que l'agent qui conduit écrit ; puis la relecture complète et la conformité.
 - Question 19, répondue le 2026-12-24 : « Les nôtres (Recommandé) ». Sous Linux, nous dessinons les menus du clic droit, les alertes, les bulles et les boutons.
 - Question 13, répondue le 2026-12-24 : « Icône à gauche (Recommandé) ». Elle ne retient rien ici.
-- Question 16 (ouverte, Linux seulement) : sous Linux, avec Wayland, comment ouvrir les listes déroulantes et les petites fenêtres par-dessus le contenu ? Reportée (DEC-276) : à poser au mainteneur au départ de la part Linux. Rien de la part Linux ne se code avant sa réponse ; la part macOS et Windows n'en dépend pas.
+- Question 16, répondue le 2026-12-26 : « Dans la fenêtre (Recommandé) ». La réponse vaut pour Wayland.
+  - Nous dessinons la liste et le sélecteur de couleur à l'intérieur de la fenêtre. Ils ne dépassent pas son bord : ils se retournent ou défilent.
+  - Nous passerons aux petites fenêtres natives quand winit 0.31 sera stable (0.31.0-beta.5 le 2026-12-08).
+  - La part Linux reste due.
 
 - **Deux écrans réels d'échelles différentes** : essai non fait. La machine de GitHub n'a qu'un écran. Seuls des essais simulés couvrent ce cas. Il se fait à la main avec la spec 358, quand l'éditeur ouvre ces listes.
 
@@ -171,9 +174,9 @@ La part macOS est faite. Relecture complète et conformité faites le 2026-12-24
 
 La part Windows est écrite le 2026-12-26. Relecture complète et conformité à faire.
 
-- **Vraies fenêtres sous Windows** : `window_popup`, sur la machine de GitHub, vert à chaque passage sans faute (51925899409, 51927175507). La main du système clique, tourne la molette et change de programme.
+- **Vraies fenêtres sous Windows** : `window_popup`, sur la machine de GitHub, vert quand il est lancé seul (51925899409, 51927175507), puis après les autres essais (51933805015). La main du système clique, tourne la molette et change de programme.
 - **Fautes vues rouges sur de vraies fenêtres** (mêmes passages, branche effacée) : propriétaire non changé ; surface laissée derrière sa fenêtre ; clic qui active ; opacité non dite ; zone de travail prise pour l'écran entier ; programme en usage mal lu ; pointeur arrêté par la bulle.
 - **Fautes vues rouges sans fenêtre**, sur la machine de travail : taille lue en points ; place du propriétaire lue en points ; molette donnée au propriétaire ; surface non adoptée ; zone de travail non lue ; changement de propriétaire non demandé ; nombre de fils faux ; taille absente de la réserve.
 - **Défaut de l'essai corrigé** : l'essai du propriétaire lisait la table du moteur. Il restait vert avec sa faute. Il lit maintenant la fenêtre de Windows.
-- **Ordre des essais sur GitHub** : `window_popup` passe avec l'en-tête, avant les menus et les alertes. Après eux, Windows refuse de mettre la fenêtre de l'essai devant (passage 51927965860, rouge).
+- **Clavier de l'essai** : après l'essai de l'en-tête ou celui des notifications, Windows refuse de mettre la fenêtre de `window_popup` devant (passages 51927965860 et 51932041906, rouges). L'essai clique donc d'abord dans sa fenêtre, comme une personne. Il est vert six fois sur six, après chacun des autres essais (passage 51933805015).
 - **Non fait** : deux écrans d'échelles différentes sur du vrai matériel ; le dessin dans une bulle, qui reste à la spec 358 ; le banc B11 ; la molette que Windows donne à la fenêtre du clavier, essayée sur un double seulement.

@@ -93,25 +93,24 @@ jobs:
               xvfb-run --auto-servernum --server-args="-screen 0 1600x1200x24" \
               sh -c "$manager & cargo test --locked -p t3dd_system_ui --test drawn_header -- --nocapture"
           done
-      # The header of a window whose buttons the interface draws, then Windows, and the surfaces raised
-      # over a window, over real windows nobody watches: only for a lot that touches what they prove.
-      # Before the menus and the alerts: the pointer and the keyboard need these windows in front, which
-      # was refused once they had run.
-      - name: Real header and surfaces under Windows
+      # The header of a window whose buttons the interface draws, then Windows, over a real window
+      # nobody watches: only for a lot that touches what it proves. Before the menus and the alerts: the
+      # pointer needs this window in front, which was refused once they had run.
+      - name: Real header under Windows
         if: runner.os == 'Windows' && !cancelled()
         run: |
           if git diff --quiet "$(git merge-base origin/develop HEAD)" HEAD -- Cargo.toml Cargo.lock crates/t3dd_platform crates/t3dd_system_ui crates/t3dd_win32_bridge .github/workflows/lot.yml; then
             echo "This lot touches no window: nothing to prove here."
             exit 0
           fi
-          cargo test --locked --no-fail-fast -p t3dd_system_ui --test caption_buttons --test window_popup -- --nocapture
+          cargo test --locked -p t3dd_system_ui --test caption_buttons -- --nocapture
         env:
           T3DD_WINDOW_LOOP_TESTS: "1"
           TRACY_NO_INVARIANT_CHECK: "1"
-      # The menu of the right click, the alerts, the boxes of files and the notifications of
+      # The menu of the right click, the alerts, the boxes of files, the notifications and the surfaces of
       # Windows, over real windows nobody watches: only for a lot that touches what opens them, the libraries in
       # Cargo.lock included.
-      - name: Real menus, alerts, boxes of files and notifications under Windows
+      - name: Real menus, alerts, boxes of files, notifications and surfaces under Windows
         if: runner.os == 'Windows' && !cancelled()
         run: |
           if git diff --quiet "$(git merge-base origin/develop HEAD)" HEAD -- Cargo.lock crates/t3dd_system_ui crates/t3dd_win32_bridge crates/t3dd_platform examples/p2-fenetre; then
@@ -119,7 +118,7 @@ jobs:
             exit 0
           fi
           # One command: the crates they share are compiled once.
-          cargo test --locked --no-fail-fast -p t3dd_system_ui -p p2-fenetre --test context_menu --test window_alert --test window_file_dialog --test window_notification --test menu_keeps_presenting -- --nocapture
+          cargo test --locked --no-fail-fast -p t3dd_system_ui -p p2-fenetre --test context_menu --test window_alert --test window_file_dialog --test window_notification --test window_popup --test menu_keeps_presenting -- --nocapture
         env:
           T3DD_WINDOW_LOOP_TESTS: "1"
           TRACY_NO_INVARIANT_CHECK: "1"

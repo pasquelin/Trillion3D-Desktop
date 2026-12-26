@@ -53,7 +53,7 @@ Le texte est celui des parties 14.6, 14.8, 14.10, 14.12, 14.16 et 14.18 de la pr
 |---------|-------|
 | Windows | `TipDesk` par le contrôle de bulle du système (FW12), son dossier d'`unsafe`, et le défaut `system`. |
 | Linux | Rien ici : la bulle est la nôtre (spec 409). |
-| Wayland | Rien ici : la question 16 est ouverte. |
+| Wayland | Rien ici. La question 16 porte sur les listes et les petites fenêtres. Le mainteneur y a répondu le 2026-12-26 (spec 407). |
 
 ## Sources (macOS, API publiques seulement)
 
