@@ -2008,8 +2008,8 @@ pub mod commands {
     /// the images; once read, its world takes the place of the one shown, its history empty,
     /// nothing chosen; a file that cannot be read is refused in the log, the scene shown kept.
     /// Refused while the scene shown has changes not saved (`editor.unsaved`), unless `discard`
-    /// asks to forget them: called by a program, a person agrees to it first, by every way in. Refused too for
-    /// a file that does not end as a scene (`editor.not_a_scene`).
+    /// asks to forget them: called by a program, a person agrees to it first, by every way in.
+    /// Refused too for a file that does not end as a scene (`editor.not_a_scene`).
     #[command(name = "editor.scene.open", effect = control,
               errors(codes::NO_NAME, codes::NOT_A_SCENE, codes::UNSAVED, codes::MAKING, codes::OUTSIDE_PROJECT),
               example(args = r#"{"path": "Scenes/Main.scene.toml"}"#))]

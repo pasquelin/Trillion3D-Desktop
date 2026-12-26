@@ -173,12 +173,13 @@ impl RemoteHost {
     }
 
     /// The host holds the tool to `scopes` from the next call on: those of the surface, which a
-    /// setting may have changed since the connections in hand were made.
+    /// setting may have changed since the connections in hand were made, or those of a terminal,
+    /// which says none before a call that may wait for a person.
     pub(crate) fn hold_to(&self, scopes: Grants) {
         // In the order a connection is given back: none made before is in hand after.
         let mut idle = self.idle.locked();
         let mut reach = self.reach.locked();
-        if reach.identity.scopes.is_none_or(|held| held == scopes) {
+        if reach.identity.scopes == Some(scopes) {
             return;
         }
         let identity = ClientIdentity {
@@ -684,10 +685,42 @@ pub(crate) mod tests {
             })
         }
 
+        /// A connection of the person in front of it, who answers for programs.
+        pub(crate) fn person(&self) -> Result<LinkClient, LinkError> {
+            let person = ClientIdentity {
+                terminal: true,
+                ..ClientIdentity::default()
+            };
+            let token = self.announcement.read_token()?;
+            LinkClient::attach_as(&self.announcement, &token, &person)
+        }
+
         pub(crate) fn stop(self) {
             self.handle.stop();
             assert!(self.thread.join().is_ok_and(|ended| ended.is_ok()));
         }
+    }
+
+    /// The token of the first call `person` is asked to confirm, if one waits.
+    pub(crate) fn token_shown(person: &mut LinkClient) -> Option<String> {
+        let list = person
+            .call(&ClientCall::new("confirmation.list", "{}"))
+            .ok()?;
+        let list = serde_json::from_slice::<serde_json::Value>(list.bytes()).ok()?;
+        let token = &list["result"]["confirmations"][0]["token"];
+        token.as_str().map(str::to_owned)
+    }
+
+    /// Answers the call that waits for `person` by the command `name`, once one is shown to her:
+    /// whether she could.
+    pub(crate) fn answered_by_person(person: &mut LinkClient, name: &str) -> bool {
+        use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            token_shown(person).is_some_and(|token| {
+                let args = serde_json::json!({ "token": token }).to_string();
+                person.call(&ClientCall::new(name, &args)).is_ok()
+            })
+        })
     }
 
     /// A process that closes its entry point and opens another (an editor whose project changed) is

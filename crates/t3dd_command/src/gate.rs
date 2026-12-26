@@ -754,7 +754,7 @@ pub(crate) fn key_out_of_bounds() -> CommandError {
 
 /// Fixed (structure): the commands by which a person answers for a program: refused at once to any
 /// source without the scope `approve`, whatever its classes, never shown to a person as a request.
-const PERSON_COMMANDS: [&str; 3] = [
+pub const PERSON_COMMANDS: [&str; 3] = [
     crate::CONFIRMATION_APPROVE,
     crate::CONFIRMATION_REJECT,
     crate::CONFIRMATION_SESSION_REMOVE,

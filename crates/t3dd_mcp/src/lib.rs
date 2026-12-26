@@ -102,7 +102,7 @@ pub use gate_host::GateHost;
 pub use host::{HostCall, McpHost, TraceContext};
 pub use plan_b::{
     HttpCall, HttpCalled, HttpExchange, HttpReply, HttpStep, ServeThreads, StdThreads, answer_http,
-    finish_http, serve_lines, serve_lines_on,
+    finish_http, lose_http, serve_lines, serve_lines_on,
 };
 pub use result::{UNTRUSTED_CLOSE, UNTRUSTED_OPEN};
 #[cfg(feature = "rmcp")]

@@ -173,7 +173,9 @@ pub use federation::{
     FEDERATION_SET, ProviderCall, ProviderCallId, ProviderDecl, ProviderOutcome, ProviderRead,
     ProviderReply, ProviderTransport, WakeThroughRegistry,
 };
-pub use gate::{CallArgs, CallRequest, CallTicket, REQUEST_KEY_MAX_BYTES, RecordedStamp};
+pub use gate::{
+    CallArgs, CallRequest, CallTicket, PERSON_COMMANDS, REQUEST_KEY_MAX_BYTES, RecordedStamp,
+};
 pub use history::{
     BatchMoment, ChangeKey, DocumentAccess, EditExpectations, HistoryBounds, HistoryFailed,
     HistoryOutcome, HistoryStore, NoDocuments, OpenDocuments, RecordedStep, Step, StepSink,

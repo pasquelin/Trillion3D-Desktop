@@ -360,6 +360,11 @@ impl PreparedCall {
         self.inner.as_deref().unwrap_or(&self.name)
     }
 
+    /// Its number among the calls of the server, from [`McpServer::begin`] on.
+    pub(crate) fn number(&self) -> u64 {
+        self.number
+    }
+
     /// Whether its client cancelled it.
     pub(crate) fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
@@ -1283,8 +1288,20 @@ impl McpServer {
     /// mark it had; the host is not told again (it was told by the cancellation, or the call
     /// never passed the gate).
     pub(crate) fn cancel_every_call(&mut self) {
+        self.lose(|_| true);
+    }
+
+    /// The connection of the call `number` alone ended, each call having its own (HTTP): lost as by
+    /// [`Self::cancel_every_call`].
+    pub(crate) fn lose_call(&mut self, number: u64) {
+        self.lose(|in_flight| in_flight.number == number);
+    }
+
+    /// Marks lost the calls in flight `which` names, unless their client cancelled them, and tells
+    /// the host.
+    fn lose(&mut self, which: impl Fn(&InFlight) -> bool) {
         let mut any = false;
-        for in_flight in &mut self.calls {
+        for in_flight in self.calls.iter_mut().filter(|call| which(call)) {
             if let Some(cancelled) = in_flight.cancelled.upgrade()
                 && !cancelled.swap(true, Ordering::AcqRel)
             {

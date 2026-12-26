@@ -112,12 +112,13 @@ A call with `discard` that would lose work not saved waits for a person too, by 
 terminal, MCP, HTTP, UTCP, a direct link, alone or as a step of a batch. No setting nor option agrees
 to it ahead: `*.grants`, `*.confirm_classes` and `--grant destroy` do not take it out of confirmation.
 A connection refused the class `destroy` is refused (`command.permission_denied`). When nothing is
-unsaved, nothing is asked. In front of the editor, which shows the question, a call of MCP, HTTP or
-UTCP waits for her answer; a direct link and `t3dd call` read `command.needs_confirmation` at once,
-and so does every way when nobody is shown it. The answer says what happened: `command.needs_confirmation` (a person
-answers with `confirmation.approve` or `confirmation.reject`), `command.cancelled` (she refused),
-`command.confirmation_expired` (nobody answered in time). In these three cases the work is still
-there: save it, then call without `discard`.
+unsaved, nothing is asked. In front of the editor, which shows the question, a call of the terminal,
+MCP, HTTP or UTCP waits for the answer of the person. A caller that leaves before it (a client gone,
+a terminal stopped) takes its question away. A direct link reads `command.needs_confirmation` at
+once, and so does every way when nobody is shown the question. The answer says what happened:
+`command.needs_confirmation` (a person answers with `confirmation.approve` or `confirmation.reject`),
+`command.cancelled` (the person refused), `command.confirmation_expired` (nobody answered in time).
+In these three cases the work is still there: save it, then call without `discard`.
 
 ## Several commands in one call
 

@@ -371,3 +371,37 @@ fn work_not_saved_is_never_lost_without_a_person() -> Outcome {
     assert_eq!(refused, Some(codes::PERMISSION_DENIED));
     Ok(())
 }
+
+/// A line of a script that forgets work not saved waits for a person when its turn comes, though its
+/// class is granted to the caller of the script: it runs once she accepts, with her accord, and never
+/// when she refuses. Fault posed: `admit_loss` that asks nothing → nobody asked, the line played.
+#[test]
+fn a_line_of_a_script_waits_for_a_person_before_it_loses_work() -> Outcome {
+    use crate::test_support::unsaved_work::scenes;
+    const LINE: &str = r#"{"call":"session.scene.open","args":{"discard":true},"track":0}"#;
+    const TURNS: usize = 8;
+    for (answer, played) in [(CONFIRMATION_APPROVE, true), (CONFIRMATION_REJECT, false)] {
+        let registry = registry_with(&settings(), host(true), |builder| {
+            builder.add_set(&scenes::SET)?;
+            Ok(())
+        })?;
+        let runner = held_jobs(&registry);
+        let mut track = Track::open(&registry, TrackId::MAIN)?;
+        registry.say_unsaved_work(true);
+        let script = script_text(&[LINE]);
+        let args = serde_json::json!({"script": script, "timing": "asap"}).to_string();
+        let run = called_at_once(&registry, &mut granted(2), "script.run", &args)?;
+        assert_eq!(run.status, crate::envelope::Status::Pending, "{run:?}");
+        let early = run_until_answered(&registry, &runner, &mut track, run.invocation, TURNS);
+        assert!(early.is_none(), "ended before her answer: {early:?}");
+        let args = format!(r#"{{"token":"{}"}}"#, token(&registry)?);
+        assert_eq!(refusal(&registry, &mut interface(), answer, &args), None);
+        let report = run_until_answered(&registry, &runner, &mut track, run.invocation, TURNS);
+        let report = report.ok_or("a report")?;
+        let report = report.result_as::<crate::scripts::ScriptReport>();
+        let lines = &report.ok_or("the lines")?.lines;
+        let agreed = lines.iter().any(|line| line.contains(r#""may_lose":true"#));
+        assert_eq!(agreed, played, "{lines:?}");
+    }
+    Ok(())
+}

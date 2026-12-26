@@ -1211,6 +1211,14 @@ enum HttpWork {
 pub struct HttpCalled(Option<(Box<PreparedCall>, Option<Value>)>);
 
 impl HttpCall {
+    /// The number of the call in flight, which [`lose_http`] names; none for a job to cancel.
+    pub fn number(&self) -> Option<u64> {
+        match &self.work {
+            HttpWork::Call { call, .. } => Some(call.number()),
+            HttpWork::Cancel(_) => None,
+        }
+    }
+
     /// Calls the host: the second step, which holds nothing of the server (a `job.wait` keeps
     /// no other exchange waiting). A call without a place waits for one first, the thread
     /// waiting; a call cancelled meanwhile never reaches the host. The place is given back when
@@ -1351,6 +1359,15 @@ pub fn answer_http(server: &mut McpServer, exchange: &HttpExchange<'_>) -> HttpS
         Some(last) => json_reply(HTTP_OK, last.into_bytes()),
         None => empty_reply(HTTP_ACCEPTED),
     })
+}
+
+/// The connection of the call `number` ([`HttpCall::number`]) ended before its answer, under
+/// `&mut McpServer`: its host is told, so that it asks no person for it any more; the job it
+/// launched, if any, goes on, since only a cancellation the client sent cancels a job. Its
+/// [`HttpCall::call_host`] then ends, and [`finish_http`] answers `202`. Nothing for a call that
+/// ended.
+pub fn lose_http(server: &mut McpServer, number: u64) {
+    server.lose_call(number);
 }
 
 /// The last step of an exchange of HTTP, under `&mut McpServer`: the answer of the call the

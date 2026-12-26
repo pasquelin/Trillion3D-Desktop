@@ -7,12 +7,11 @@
 //! registry with the source of its surface (a local source of the scopes of the surface, or the
 //! gate of MCP of `mcp.grants`): the registry judges it, a call by name, each step of a batch and
 //! each line of a script too, and answers `needs_confirmation` for a class under confirmation. A
-//! relayed call is judged here, before anything is sent, since the link carries no scope asked
-//! by its client: the command it reaches and every command it holds — through each call by name,
-//! each step of a batch, each line of a script given in its text — by the catalogue of the host;
-//! a command of no class known is refused; a class under confirmation answers
-//! `needs_confirmation`, which a person confirms by calling the command from a terminal attached
-//! to the host (the link does not carry a confirmation of a surface of the tool).
+//! relayed call is judged here, before anything is sent, and the host is held to the same scopes:
+//! the command it reaches and every command it holds — through each call by name, each step of a batch, each line
+//! of a script given in its text — by the catalogue of the host; a command of no class known is
+//! refused; a class under confirmation answers `needs_confirmation`, unless the host shows its requests
+//! to a person: the call then waits there for her answer, that of a terminal too.
 
 use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
@@ -23,8 +22,8 @@ use serde_json::Value;
 use t3dd_base::MessageTemplate;
 use t3dd_command::grammar::{TOOL_NAME, domain_of, is_tool_domain};
 use t3dd_command::{
-    CALL_BY_NAME, Catalog, CatalogCommand, CommandError, Effect, Envelope, InvocationId, RUN_BATCH,
-    Registry, Script, ScriptLine, Status, codes, take_catalog_commands,
+    CALL_BY_NAME, Catalog, CatalogCommand, CommandError, Effect, Envelope, Grants, InvocationId,
+    PERSON_COMMANDS, RUN_BATCH, Registry, Script, ScriptLine, Status, codes, take_catalog_commands,
 };
 use t3dd_link::{ClientCall, LinkError};
 use t3dd_mcp::{HostCall, McpHost, McpSettings};
@@ -581,7 +580,7 @@ impl ToolHost {
     /// confirmation goes to a host that shows it to a person, which judges it by the same scopes.
     fn judged(&self, name: &str, args: &Value) -> Result<Waits, CommandError> {
         let Some(grants) = self.surface_grants.as_ref().map(|grants| grants()) else {
-            return Ok(Waits::default());
+            return Ok(self.waits_of_terminal(name, args));
         };
         if let Some(remote) = &self.remote {
             remote.hold_to(grants);
@@ -635,6 +634,31 @@ impl ToolHost {
             }
         }
         Ok(waits)
+    }
+
+    /// What the host may wait for before it answers a call of a terminal, `name` with `args`: the
+    /// person in front of it for any call that changes something. The tool ends with its answer, and
+    /// what it asked goes with its connection: answered before her, she could never accept it. The
+    /// host waits for a client that says its scopes: all of them, which leaves the terminal those the
+    /// link gives it, less `approve` — so a call that answers for a program says none.
+    fn waits_of_terminal(&self, name: &str, args: &Value) -> Waits {
+        let mut names = Vec::new();
+        // A script named by its path is not read here: it may ask.
+        let unread = reached_names(name, args, &mut names).is_err();
+        let merged = self.merged(false);
+        let reads = |name: &String| {
+            let asks = merged.asks.get(name);
+            asks.is_some_and(|asks| asks.effect == Effect::Observe)
+        };
+        let answers = |name: &String| PERSON_COMMANDS.contains(&name.as_str());
+        let person = !names.iter().any(answers) && (unread || !names.iter().all(reads));
+        if let Some(remote) = self.remote.as_ref().filter(|_| person) {
+            remote.hold_to(Grants::NONE.grant_all().grant_admin());
+        }
+        Waits {
+            person,
+            read: false,
+        }
     }
 
     /// Relays `call` to `remote`, judged first by the scopes of the surface through the command
@@ -958,8 +982,6 @@ impl McpHost for ToolHost {
 
 #[cfg(test)]
 mod tests {
-    use t3dd_command::Grants;
-
     use super::*;
     use crate::commands::tool_commands::HostListCommand;
     use t3dd_command::{CALL_BY_NAME, RUN_BATCH, SESSION_INFO};
@@ -1119,6 +1141,65 @@ mod tests {
             &CliSettings::default(),
             None,
         ))
+    }
+
+    /// A call of a terminal that a person must confirm waits for her answer: the tool ends with it, and
+    /// its connection takes the request away. Her own answer, given from a terminal, is taken as
+    /// before. Faults posed: the scopes of the terminal not said → refused at once, nothing left for
+    /// her to accept; said for her answer too → she may not give it.
+    #[test]
+    fn a_call_of_a_terminal_waits_for_the_person_in_front_of_the_host()
+    -> t3dd_base::test_support::Outcome {
+        use crate::remote::tests::{Served, answered_by_person, token_shown};
+        use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, TestFolder, until_within};
+        use t3dd_command::test_support::unsaved_work::scenes;
+        use t3dd_command::{CONFIRMATION_REJECT, CORE_SET, test_support::test_registry};
+        let folder = TestFolder::new("cli-terminal-waits");
+        let served = Served::open(folder.path(), &[&scenes::SET])?;
+        served.registry.say_unsaved_work(true);
+        served.registry.show_confirmations(Box::new(|| {}));
+        let terminal = || -> t3dd_base::test_support::Outcome<ToolHost> {
+            let identity = t3dd_link::ClientIdentity {
+                terminal: true,
+                ..t3dd_link::ClientIdentity::default()
+            };
+            let at = served.announcement.clone();
+            let remote = RemoteHost::attach(at, identity, TEST_WAIT_LIMIT)?;
+            let registry = Arc::new(test_registry(&[&CORE_SET], Vec::new())?);
+            let (cli, remote) = (CliSettings::default(), Some(remote));
+            Ok(ToolHost::new(
+                Box::new(Done),
+                registry,
+                remote,
+                None,
+                &cli,
+                None,
+            ))
+        };
+        let (asking, answering) = (terminal()?, terminal()?);
+        let mut person = served.person()?;
+        let opens = HostCall::new("session.scene.open", r#"{"discard":true}"#);
+        std::thread::scope(|scope| {
+            let asked = scope.spawn(|| asking.call(&opens));
+            let mut token = None;
+            let shown = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                token = token_shown(&mut person);
+                token.is_some()
+            });
+            assert!(shown, "no request came");
+            let args = serde_json::json!({ "token": token }).to_string();
+            let answer = answering.call(&HostCall::new(CONFIRMATION_REJECT, &args));
+            let answer = serde_json::from_slice::<Value>(&answer).unwrap_or_default();
+            let taken = answer["status"] == "done";
+            // So that the call ends, whatever became of that answer.
+            let _ended = taken || answered_by_person(&mut person, CONFIRMATION_REJECT);
+            let end = asked.join().unwrap_or_default();
+            let end = String::from_utf8_lossy(&end).into_owned();
+            assert!(taken, "{answer}");
+            assert!(end.contains(codes::CANCELLED.as_str()), "{end}");
+        });
+        served.stop();
+        Ok(())
     }
 
     /// A change of project cut by the link says what reads its state; any other call cut is worth

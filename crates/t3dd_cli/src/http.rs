@@ -46,7 +46,7 @@ use t3dd_command::codes;
 use t3dd_link::SessionToken;
 use t3dd_mcp::{
     HostCall, HttpExchange, HttpStep, McpHost, McpServer, McpSettings, SettingsInbox, answer_http,
-    finish_http,
+    finish_http, lose_http,
 };
 use t3dd_utcp::refusal_of;
 use tokio::sync::Notify;
@@ -696,10 +696,62 @@ async fn bounded_body(mut body: Incoming, most: usize, idle: Duration) -> Read {
 
 /// Calls the host for `name` with `args`, on a thread of blocking: nothing of the server is held.
 /// `None` when the call panicked.
-async fn call_off_the_executor(host: Arc<ToolHost>, name: String, args: String) -> Option<Vec<u8>> {
-    tokio::task::spawn_blocking(move || host.call(&HostCall::new(&name, &args)))
-        .await
-        .ok()
+/// Given up when `client` leaves before its answer.
+async fn call_off_the_executor(
+    host: Arc<ToolHost>,
+    client: &mut Client,
+    name: String,
+    args: String,
+) -> Option<Vec<u8>> {
+    let given_up = Arc::new(AtomicBool::new(false));
+    let (told, flag) = (Arc::clone(&host), Arc::clone(&given_up));
+    let called = tokio::task::spawn_blocking(move || {
+        host.call(&HostCall {
+            cancelled: Some(&given_up),
+            ..HostCall::new(&name, &args)
+        })
+    });
+    let give_up = move || {
+        flag.store(true, Ordering::Release);
+        told.call_cancelled(&flag);
+    };
+    answered_or_given_up(client, called, give_up).await
+}
+
+/// Changes when the client of a request left before its answer: its connection let go of it.
+type Client = tokio::sync::watch::Receiver<()>;
+
+/// A call given up unless its answer came: told once, as its client leaves, or as the stop of the
+/// server lets go of its request.
+struct GivenUp<F: FnOnce()>(Option<F>);
+
+impl<F: FnOnce()> Drop for GivenUp<F> {
+    fn drop(&mut self) {
+        if let Some(give_up) = self.0.take() {
+            give_up();
+        }
+    }
+}
+
+/// What `called` answers, `None` when it panicked. `give_up` is told when `client` leaves first:
+/// what the call still asks a person goes with it, so that nothing is done for nobody; a call that
+/// asks nothing goes on to its end.
+async fn answered_or_given_up<T>(
+    client: &mut Client,
+    called: tokio::task::JoinHandle<T>,
+    give_up: impl FnOnce(),
+) -> Option<T> {
+    let mut unless_answered = GivenUp(Some(give_up));
+    let mut called = pin!(called);
+    let left = pin!(async {
+        let _left = client.changed().await;
+    });
+    if let Some(answered) = until_woken(called.as_mut(), left).await {
+        unless_answered.0 = None;
+        return answered.ok();
+    }
+    drop(unless_answered);
+    called.await.ok()
 }
 
 /// The refusal of a request past the rate of its connection.
@@ -844,17 +896,20 @@ async fn answer_or_internal(
 ) -> Response<String> {
     let host = Arc::clone(&served.gate.host);
     let shared = Arc::clone(&served.shared);
-    let serving = tokio::spawn(serve(request, served, rate, accepted));
+    // Let go of with this answer, when the client leaves before it: `serve` sees it.
+    let (_reads, client) = tokio::sync::watch::channel(());
+    let serving = tokio::spawn(serve(request, served, rate, accepted, client));
     let _ended_by_the_stop = EndedByTheStop(shared, serving.abort_handle());
     serving.await.unwrap_or_else(|_| internal(&host))
 }
 
-/// Serves one request; `accepted` is raised once it is read whole.
+/// Serves one request of `client`; `accepted` is raised once it is read whole.
 async fn serve(
     request: Request<Incoming>,
     served: Served,
     rate: Arc<Mutex<(Instant, u32)>>,
     accepted: Arc<AtomicBool>,
+    mut client: Client,
 ) -> Response<String> {
     let gate = &served.gate;
     let (parts, body) = request.into_parts();
@@ -921,14 +976,13 @@ async fn serve(
     let _called = Called::new(&served.shared);
     accepted.store(true, Ordering::Release);
     if path == MCP_ROUTE {
-        return serve_mcp(
-            gate,
-            method.as_str(),
-            header("mcp-method"),
-            header("mcp-name"),
-            &body,
-        )
-        .await;
+        let exchange = HttpExchange {
+            method: method.as_str(),
+            mcp_method: header("mcp-method"),
+            mcp_name: header("mcp-name"),
+            body: &body,
+        };
+        return serve_mcp(gate, &mut client, &exchange).await;
     }
     if body.len() > most {
         return refused(
@@ -940,6 +994,7 @@ async fn serve(
     if method == Method::GET && path == MANUAL_ROUTE {
         let Some(envelope) = call_off_the_executor(
             Arc::clone(&gate.host),
+            &mut client,
             UtcpGetManualCommand::NAME.to_owned(),
             "{}".to_owned(),
         )
@@ -975,8 +1030,8 @@ async fn serve(
             text_of(body)
         };
         let call = crate::terminal::made_call_text(name, args, dry_run);
-        let Some(envelope) =
-            call_off_the_executor(Arc::clone(&gate.host), call.name, call.args).await
+        let host = Arc::clone(&gate.host);
+        let Some(envelope) = call_off_the_executor(host, &mut client, call.name, call.args).await
         else {
             return internal(&gate.host);
         };
@@ -992,22 +1047,14 @@ async fn serve(
     )
 }
 
-/// Serves one exchange of MCP: the server locked to read it and to make its answer, never while
-/// the host is called.
+/// Serves one exchange of MCP of `client`: the server locked to read it and to make its answer,
+/// never while the host is called.
 async fn serve_mcp(
-    gate: &HttpGate,
-    method: &str,
-    mcp_method: Option<&str>,
-    mcp_name: Option<&str>,
-    body: &[u8],
+    gate: &Arc<HttpGate>,
+    client: &mut Client,
+    exchange: &HttpExchange<'_>,
 ) -> Response<String> {
-    let exchange = HttpExchange {
-        method,
-        mcp_method,
-        mcp_name,
-        body,
-    };
-    let mut step = answer_http(&mut gate.mcp.locked(), &exchange);
+    let mut step = answer_http(&mut gate.mcp.locked(), exchange);
     loop {
         match step {
             HttpStep::Answered(reply) => {
@@ -1016,7 +1063,14 @@ async fn serve_mcp(
                 return answer(status, text_of(reply.body));
             }
             HttpStep::Call(call) => {
-                let Ok(called) = tokio::task::spawn_blocking(move || call.call_host()).await else {
+                let (told, number) = (Arc::clone(gate), call.number());
+                let give_up = move || {
+                    if let Some(number) = number {
+                        lose_http(&mut told.mcp.locked(), number);
+                    }
+                };
+                let called = tokio::task::spawn_blocking(move || call.call_host());
+                let Some(called) = answered_or_given_up(client, called, give_up).await else {
                     return internal(&gate.host);
                 };
                 step = finish_http(&mut gate.mcp.locked(), called);
@@ -1279,66 +1333,116 @@ mod tests {
         !waited.timed_out()
     }
 
-    /// What `running` answers to `body` sent to `path`, read to the end.
-    fn answered(running: &HttpRunning, method: &str, path: &str, body: &str) -> io::Result<String> {
+    /// A client of `running` that sent `body` to `path`, and reads nothing yet.
+    fn sent(
+        running: &HttpRunning,
+        method: &str,
+        path: &str,
+        body: &str,
+    ) -> io::Result<std::net::TcpStream> {
         let token = std::fs::read_to_string(&running.token_file)?;
         let (address, length) = (running.address(), body.len());
         let said = format!(
             "{method} {path} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {token}\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n{body}"
         );
+        client(running, &said)
+    }
+
+    /// What `running` answers to `body` sent to `path`, read to the end.
+    fn answered(running: &HttpRunning, method: &str, path: &str, body: &str) -> io::Result<String> {
         let mut answer = String::new();
-        let _read = io::Read::read_to_string(&mut client(running, &said)?, &mut answer)?;
+        let _read = io::Read::read_to_string(&mut sent(running, method, path, body)?, &mut answer)?;
         Ok(answer)
     }
 
-    /// By HTTP — the route the manual of UTCP gives each command — and by MCP over HTTP, a call that forgets
-    /// work not saved in the host never loses it without a person: nobody in front, it is refused and
-    /// says what asks; shown to a person who refuses, its caller reads her refusal; a class that
+    /// The command of the tests that opens a scene, and its arguments that forget the one shown.
+    const OPEN: (&str, &str) = ("session.scene.open", r#"{"discard":true}"#);
+
+    /// The ways of HTTP to [`OPEN`], each its route and its body: the route the manual of UTCP gives
+    /// each command, and MCP.
+    fn ways_to_open() -> [(String, String); 2] {
+        let args: serde_json::Value = serde_json::from_str(OPEN.1).unwrap_or_default();
+        let mcp = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": OPEN.0, "arguments": args}});
+        [
+            (format!("{COMMANDS_ROUTE}{}", OPEN.0), OPEN.1.to_owned()),
+            (MCP_ROUTE.to_owned(), mcp.to_string()),
+        ]
+    }
+
+    /// A server of HTTP of the scopes `given`, attached to a host in `folder` that holds work not
+    /// saved, which shows its requests to a person when `shown`.
+    fn attached_to_unsaved(
+        folder: &Path,
+        shown: bool,
+        given: &Arc<Mutex<t3dd_command::Grants>>,
+    ) -> Result<(crate::remote::tests::Served, HttpRunning), Box<dyn std::error::Error>> {
+        use t3dd_command::test_support::unsaved_work::scenes;
+        let served = crate::remote::tests::Served::open(folder, &[&scenes::SET])?;
+        served.registry.say_unsaved_work(true);
+        if shown {
+            served.registry.show_confirmations(Box::new(|| {}));
+        }
+        let identity = t3dd_link::ClientIdentity {
+            scopes: Some(*given.locked()),
+            ..t3dd_link::ClientIdentity::default()
+        };
+        let remote = crate::remote::RemoteHost::attach(
+            served.announcement.clone(),
+            identity,
+            t3dd_base::test_support::TEST_WAIT_LIMIT,
+        )?;
+        let live = Arc::clone(given);
+        let live = Arc::new(move || *live.locked());
+        let gate = test_gate_granted(&[&t3dd_command::CORE_SET], None, live, Some(remote))?;
+        let running = start(gate, 0, &folder.join(t3dd_user_folders::ENGINE_USER_FOLDER))?;
+        Ok((served, running))
+    }
+
+    /// A client that leaves while its call waits for a person takes its request away, by the route of
+    /// a command and by MCP: she is not left to accept what nobody waits for. Fault posed: the call
+    /// not given up as its client leaves → the request stays, and the work is lost once accepted.
+    #[test]
+    fn a_client_gone_takes_its_request_from_the_person() -> t3dd_base::test_support::Outcome {
+        use crate::remote::tests::token_shown;
+        use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, TestFolder, until_within};
+        let folder = TestFolder::new("cli-http-gone");
+        let given = Arc::new(Mutex::new(HttpSettings::default().grants()));
+        let (served, running) = attached_to_unsaved(folder.path(), true, &given)?;
+        let mut person = served.person()?;
+        let mut shown = |wanted: bool| {
+            until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+                token_shown(&mut person).is_some() == wanted
+            })
+        };
+        for (path, body) in &ways_to_open() {
+            let waiting = sent(&running, "POST", path, body)?;
+            assert!(shown(true), "{path}: no request came");
+            drop(waiting);
+            assert!(shown(false), "{path}: her request stays");
+        }
+        drop(running);
+        served.stop();
+        Ok(())
+    }
+
+    /// By HTTP — the route the manual of UTCP gives each command — and by MCP over HTTP, a call that
+    /// forgets work not saved in the host never loses it without a person: nobody in front, it is
+    /// refused and says what asks; shown to a person who refuses, its caller reads her refusal; a class that
     /// `http.*` withholds is refused, whatever the link grants. Faults posed: the loss not judged by
     /// the gate → each call taken; the scopes of HTTP not said to the host → the last one asked by
     /// those of the link; a change of `http.*` not told → the same.
     #[test]
     fn no_way_of_http_loses_work_without_a_person() -> t3dd_base::test_support::Outcome {
-        use crate::remote::{RemoteHost, tests::Served};
-        use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, TestFolder, until_within};
-        use t3dd_command::test_support::unsaved_work::scenes;
+        use t3dd_base::test_support::TestFolder;
         use t3dd_command::{Effect, Grants};
-        use t3dd_link::{ClientCall, ClientIdentity, LinkClient};
-        const OPEN: &str = "session.scene.open";
-        let http = HttpSettings::default().grants();
-        let given = Arc::new(Mutex::new(http));
-        // A server of HTTP attached to a host that holds work not saved, which shows its requests to
-        // a person or to nobody.
-        let opened = |name: &str, shown: bool| {
-            let folder = TestFolder::new(name);
-            let served = Served::open(folder.path(), &[&scenes::SET])?;
-            served.registry.say_unsaved_work(true);
-            if shown {
-                served.registry.show_confirmations(Box::new(|| {}));
-            }
-            let identity = ClientIdentity {
-                scopes: Some(http),
-                ..ClientIdentity::default()
-            };
-            let at = served.announcement.clone();
-            let remote = RemoteHost::attach(at, identity, TEST_WAIT_LIMIT)?;
-            let live = Arc::clone(&given);
-            let live = Arc::new(move || *live.locked());
-            let gate = test_gate_granted(&[&t3dd_command::CORE_SET], None, live, Some(remote))?;
-            let dir = folder.path().join(t3dd_user_folders::ENGINE_USER_FOLDER);
-            let running = start(gate, 0, &dir)?;
-            Ok::<_, Box<dyn std::error::Error>>((folder, served, running))
-        };
-        let forgets = r#"{"discard":true}"#;
-        let mcp = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": OPEN, "arguments": {"discard": true}}})
-        .to_string();
-        let by_http = format!("{COMMANDS_ROUTE}{OPEN}");
-        let ways = [(by_http.as_str(), forgets), (MCP_ROUTE, mcp.as_str())];
+        let given = Arc::new(Mutex::new(HttpSettings::default().grants()));
+        let ways = ways_to_open();
         let needs = t3dd_command::codes::NEEDS_CONFIRMATION.as_str();
-        let (_folder, served, running) = opened("cli-http-nobody", false)?;
+        let folder = TestFolder::new("cli-http-nobody");
+        let (served, running) = attached_to_unsaved(folder.path(), false, &given)?;
         let mut unasked = Vec::new();
-        for (path, body) in ways {
+        for (path, body) in &ways {
             if !answered(&running, "POST", path, body)?.contains(needs) {
                 unasked.push(path);
             }
@@ -1347,26 +1451,14 @@ mod tests {
         drop(running);
         served.stop();
         // Shown to a person, who refuses.
-        let (_folder, served, running) = opened("cli-http-person", true)?;
-        let person = ClientIdentity {
-            terminal: true,
-            ..ClientIdentity::default()
-        };
-        let token = served.announcement.read_token()?;
-        let mut person = LinkClient::attach_as(&served.announcement, &token, &person)?;
-        for (path, body) in ways {
+        let folder = TestFolder::new("cli-http-person");
+        let (served, running) = attached_to_unsaved(folder.path(), true, &given)?;
+        let mut person = served.person()?;
+        for (path, body) in &ways {
             let answer = std::thread::scope(|scope| {
                 let asking = scope.spawn(|| answered(&running, "POST", path, body));
-                let refused = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
-                    let list = person.call(&ClientCall::new("confirmation.list", "{}"));
-                    let list = list.map(|said| said.bytes().to_vec()).unwrap_or_default();
-                    let list = serde_json::from_slice::<serde_json::Value>(&list);
-                    let token =
-                        list.unwrap_or_default()["result"]["confirmations"][0]["token"].clone();
-                    let args = serde_json::json!({ "token": token }).to_string();
-                    let reject = ClientCall::new("confirmation.reject", &args);
-                    token.is_string() && person.call(&reject).is_ok()
-                });
+                let reject = t3dd_command::CONFIRMATION_REJECT;
+                let refused = crate::remote::tests::answered_by_person(&mut person, reject);
                 assert!(refused, "{path}: no request came");
                 asking.join().unwrap_or_else(|_| Ok("a panic".to_owned()))
             })?;
@@ -1378,7 +1470,7 @@ mod tests {
         *given.locked() = changes
             .into_iter()
             .fold(Grants::NONE.grant(Effect::Observe), Grants::grant);
-        for (path, body) in ways {
+        for (path, body) in &ways {
             let answer = answered(&running, "POST", path, body)?;
             let denied = t3dd_command::codes::PERMISSION_DENIED.as_str();
             assert!(answer.contains(denied), "{path}: {answer}");

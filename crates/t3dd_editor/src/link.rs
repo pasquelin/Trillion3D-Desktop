@@ -418,8 +418,8 @@ pub(crate) mod tests {
         )
     }
 
-    /// A connection to the host of `announcement`, of a terminal or of an agent, with its session, held to
-    /// `scopes`.
+    /// A connection to the host of `announcement`, of a terminal or of an agent, with its session,
+    /// held to `scopes`.
     fn attached(
         (terminal, session): (bool, Option<t3dd_command::ClientSession>),
         scopes: Option<t3dd_command::Grants>,
