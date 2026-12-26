@@ -631,7 +631,7 @@ macro_rules! followed {
 
 /// Fixed (structure): the count of the sets the editor follows, the editor's own, the controls' and
 /// those of the module `system_ui`.
-const FOLLOWED_SETS: usize = 36;
+const FOLLOWED_SETS: usize = 37;
 
 /// Fixed (structure): every set the editor follows, the editor's own, the controls' and those of the
 /// module `system_ui`, in the order of [`FollowedSets`]: what it passes to the host and what the
