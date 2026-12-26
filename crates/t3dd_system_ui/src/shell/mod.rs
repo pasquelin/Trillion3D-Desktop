@@ -25,6 +25,7 @@ pub(crate) mod sheet;
 pub(crate) mod tips;
 
 use t3dd_base::Nanos;
+use t3dd_math::PAIR_PARTS;
 use t3dd_platform::{HeaderWindow, HeaderWindows, PlatformEvent, WindowId};
 
 /// What the line of the module serves beside the headers, on the main thread.
@@ -38,9 +39,9 @@ pub(crate) trait SystemPart {
     fn event(&mut self, _window: Option<WindowId>, _event: &PlatformEvent<'_>) {}
     /// The header of `window` took a press, which no event tells.
     fn pressed(&mut self, _window: WindowId) {}
-    /// The header of the window `id` asks its menu, by a second click or by its icon: whether this part
-    /// opens it.
-    fn window_menu(&mut self, _id: WindowId, _second_click: bool) -> bool {
+    /// The header of the window `id` asks its menu, by a second click at `second_click_px` (pixels of the
+    /// window) or by its icon: whether this part opens it.
+    fn window_menu(&mut self, _id: WindowId, _second_click_px: Option<[f64; PAIR_PARTS]>) -> bool {
         false
     }
     /// The window `window` is gone.

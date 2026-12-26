@@ -17,6 +17,8 @@ pub(super) struct MenuKeys {
     held: u8,
     modifiers: KeyModifiers,
     asks: bool,
+    /// The window whose menu Windows opens by itself, at Alt+Space.
+    by_windows: Option<WindowId>,
 }
 
 impl MenuKeys {
@@ -52,6 +54,10 @@ impl MenuKeys {
                     Some(KeyPlace::F10) => F10,
                     _ => 0,
                 };
+                let space = code == Some(KeyPlace::Space.usage());
+                if space && down && self.modifiers.holds(KeyModifiers::ALT) {
+                    self.by_windows = window;
+                }
                 self.key(key, down);
                 if self.held == 0 && core::mem::take(&mut self.asks) {
                     return window;
@@ -66,9 +72,20 @@ impl MenuKeys {
         None
     }
 
+    /// The window whose menu Windows opens by itself, once.
+    pub(super) fn opened_by_windows(&mut self) -> Option<WindowId> {
+        self.by_windows.take()
+    }
+
+    /// A menu opens and takes the releases, or the header took a press no event tells: the keys held ask
+    /// nothing any more.
+    pub(super) fn forget(&mut self) {
+        self.held = 0;
+        self.asks = false;
+    }
+
     /// The key `key` went down or came up; 0 for one that asks no menu.
     fn key(&mut self, key: u8, down: bool) {
-        // A menu Windows opened itself took the release of a key pressed again.
         let others = self.held & !key;
         if !down {
             self.held = others;

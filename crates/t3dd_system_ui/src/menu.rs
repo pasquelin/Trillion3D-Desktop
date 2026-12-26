@@ -252,12 +252,10 @@ pub(crate) struct ContextAsked {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) struct AppMenuAsk {
     pub(crate) window: WindowId,
-    /// Where its top left corner goes, in pixels from the top left corner of the window; none, under
-    /// its icon.
-    pub(crate) at_px: Option<[f64; t3dd_math::PAIR_PARTS]>,
-    /// Whether a person asked what Windows opens as the menu of the window, by a second click: the
-    /// rows of the window are always there.
-    pub(crate) of_window: bool,
+    /// Where a person asked, by a second click, what Windows opens as the menu of the window, in pixels
+    /// from its top left corner: the menu opens there, always with the rows of the window. None, and it
+    /// opens under its icon.
+    pub(crate) second_click_px: Option<[f64; t3dd_math::PAIR_PARTS]>,
 }
 
 /// The menu of the application asked, or open.
@@ -798,8 +796,7 @@ impl SystemUi {
         self.checked_app_menu_opening(window)?;
         self.menus.ask_app(AppMenuAsk {
             window,
-            at_px: None,
-            of_window: false,
+            second_click_px: None,
         });
         self.windows.wake_loop();
         Ok(())

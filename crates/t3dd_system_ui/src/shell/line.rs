@@ -18,21 +18,30 @@ pub(crate) struct SystemLine {
     pub(crate) header: Box<dyn HeaderLine>,
     /// The others, in the order they are served.
     pub(crate) parts: Vec<Box<dyn SystemPart>>,
+    /// The pointer as last said, in pixels of the window it is over: the loop says it again before a
+    /// press, when the window moved under it.
+    pub(crate) pointer_px: Option<[f64; PAIR_PARTS]>,
 }
 
 impl SystemLine {
-    /// What the loop does of `press`: nothing more once a part opens the menu it asks.
+    /// The parts told that the header took `press`, which no event tells; then what the loop does of it:
+    /// nothing more once a part opens the menu it asks.
     fn left_to_loop(
         &mut self,
         id: WindowId,
         press: HeaderPress,
-        second_click: bool,
+        second_click_px: Option<[f64; PAIR_PARTS]>,
     ) -> HeaderPress {
+        if press != HeaderPress::Passed {
+            for part in &mut self.parts {
+                part.pressed(id);
+            }
+        }
         let opens = press == HeaderPress::WindowMenu
             && self
                 .parts
                 .iter_mut()
-                .any(|part| part.window_menu(id, second_click));
+                .any(|part| part.window_menu(id, second_click_px));
         if opens { HeaderPress::Taken } else { press }
     }
 }
@@ -85,17 +94,13 @@ impl HeaderLine for SystemLine {
         at_px: Option<[f64; PAIR_PARTS]>,
         window: &dyn HeaderWindow,
     ) {
+        self.pointer_px = at_px;
         self.header.pointer(id, at_px, window);
     }
 
     fn pressed(&mut self, id: WindowId, window: &dyn HeaderWindow) -> HeaderPress {
         let press = self.header.pressed(id, window);
-        if press != HeaderPress::Passed {
-            for part in &mut self.parts {
-                part.pressed(id);
-            }
-        }
-        self.left_to_loop(id, press, false)
+        self.left_to_loop(id, press, None)
     }
 
     fn released(&mut self, id: WindowId, window: &dyn HeaderWindow) -> HeaderPress {
@@ -104,7 +109,7 @@ impl HeaderLine for SystemLine {
 
     fn second_pressed(&mut self, id: WindowId, window: &dyn HeaderWindow) -> HeaderPress {
         let press = self.header.second_pressed(id, window);
-        self.left_to_loop(id, press, true)
+        self.left_to_loop(id, press, self.pointer_px)
     }
 
     fn cursor(&self, id: WindowId) -> Option<CursorIcon> {

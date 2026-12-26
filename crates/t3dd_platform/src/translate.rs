@@ -116,6 +116,14 @@ impl Translator {
         };
         self.accepts = ring.set_process_focus(any_focused);
         if let Some(window) = lost {
+            self.release(Some(ring), window, at);
+        }
+    }
+
+    /// Releases what `window` holds, whose releases go elsewhere from now on: to another window, or to
+    /// a menu of the system.
+    pub(crate) fn release(&mut self, ring: Option<&mut ProducerRing>, window: u32, at: Nanos) {
+        if let Some(ring) = ring {
             self.accepts = ring
                 .focus_lost(window, EventTime::received(at))
                 .accepts_presses;

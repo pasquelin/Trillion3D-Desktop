@@ -926,6 +926,9 @@ impl PumpCore {
                 table: &self.table,
                 board: &self.shared.board,
                 out,
+                producers: &mut self.producers,
+                translator: &mut self.translator,
+                now,
             },
             now,
         );
@@ -1993,6 +1996,9 @@ struct HeaderView<'a, 'w> {
     table: &'a WindowTable,
     board: &'a WindowBoard,
     out: &'a mut (dyn NativeWindows + 'w),
+    producers: &'a mut PumpProducers,
+    translator: &'a mut Translator,
+    now: Nanos,
 }
 
 impl HeaderWindows for HeaderView<'_, '_> {
@@ -2015,8 +2021,12 @@ impl HeaderWindows for HeaderView<'_, '_> {
         native.is_some_and(|(slot, _)| self.table.holds_pointer(slot))
     }
 
-    fn hear_motions(&mut self, on: bool) {
-        self.out.hear_motions(on);
+    fn menu_open(&mut self, id: WindowId, open: bool) {
+        if open {
+            self.translator
+                .release(self.producers.ring(), compact(id), self.now);
+        }
+        self.out.hear_motions(!open);
     }
 }
 

@@ -531,6 +531,7 @@ fn serve(
                 }),
             );
             Box::new(SystemLine {
+                pointer_px: None,
                 header: Box::new(header),
                 // The menus last: one that opens holds the main thread.
                 parts: vec![
@@ -607,6 +608,7 @@ fn serve(
                 Box::new(move || clock.now()),
             );
             Box::new(SystemLine {
+                pointer_px: None,
                 header: Box::new(header.over(Box::new(Win32Caption::default()))),
                 // The menus last: one that opens holds the main thread.
                 parts: vec![Box::new(alerts), Box::new(notifications), Box::new(menus)],
@@ -679,6 +681,7 @@ fn serve(
                 Box::new(move || clock.now()),
             );
             Box::new(SystemLine {
+                pointer_px: None,
                 header: Box::new(header),
                 parts: vec![Box::new(file_dialogs), Box::new(ways)],
             })

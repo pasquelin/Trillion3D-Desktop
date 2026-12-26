@@ -122,7 +122,7 @@ mod set {
     pub(crate) struct AppMenu {
         /// Whether the system shows them now: in its bar, or behind the icon of a window.
         pub shown: bool,
-        /// The window they are open over, as `window.list` writes it; absent when they are not open. The
+        /// The window they are asked or open over, as `window.list` writes it; absent when closed. The
         /// bar of macOS does not say it.
         #[reflect(trusted)]
         pub open_in: Option<String>,

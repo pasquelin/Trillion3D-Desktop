@@ -71,6 +71,8 @@ size, minimise, maximise, close). A row of the window acts by itself, greyed whe
 
 - The keys open it once they are up. Another key, or the mouse, between the two opens nothing: a pull with
   `Alt` held stays yours. While the game holds the pointer in place, the keys are the game's.
+- A key held as a menu opens, this one or that of the right click, is released for the game: the menu
+  keeps the real release (`input.focus_loss.release`).
 - It works alike whoever draws the buttons of the window (`system_ui.buttons.drawn_by`).
 - `system_ui.app_menu.layout: menu_button` opens your menus alone from the icon, from `Alt` and from `F10`.
   The second button then opens the menu of the window alone.

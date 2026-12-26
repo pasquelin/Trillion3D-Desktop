@@ -1007,6 +1007,8 @@ mod tests {
         due: Option<Nanos>,
         ends: bool,
         last_calls: u32,
+        /// The window a menu of the system opens over at the next turn.
+        menu_over: Option<WindowId>,
     }
 
     /// The line of the headers of the tests: writes what it is told.
@@ -1051,8 +1053,13 @@ mod tests {
             told.shown.push(id);
             told.shows
         }
-        fn serve(&mut self, _: &mut dyn HeaderWindows, _: Nanos) {
-            self.0.locked().served += 1;
+        fn serve(&mut self, windows: &mut dyn HeaderWindows, _: Nanos) {
+            let mut told = self.0.locked();
+            told.served += 1;
+            if let Some(over) = told.menu_over.take() {
+                windows.menu_open(over, true);
+                windows.menu_open(over, false);
+            }
         }
         fn due(&self) -> Option<Nanos> {
             self.0.locked().due
@@ -2426,6 +2433,27 @@ mod tests {
         assert_eq!(
             released,
             vec![(0x04, false, true, window), (0x05, false, true, window)]
+        );
+    }
+
+    /// The menu keeps the release of a key held as it opens: without this one, the game would believe it
+    /// held long after. The window keeps the focus: a press after the menu is written.
+    /// Fault posed: nothing released: red, and the press after is lost too.
+    #[test]
+    fn a_menu_of_the_system_releases_the_keys_held() {
+        let (mut driven, own, told) = with_headers();
+        driven.focus(0, true);
+        driven.key(0, 0x1A, true, false);
+        drained(&mut driven.rings);
+        told.locked().menu_over = Some(own);
+        driven.turn();
+        driven.key(0, 0x1A, true, false);
+        assert_eq!(
+            fronts(&drained(&mut driven.rings)),
+            vec![
+                (0x1A, false, true, compact(own)),
+                (0x1A, true, false, compact(driven.ids[0])),
+            ]
         );
     }
 

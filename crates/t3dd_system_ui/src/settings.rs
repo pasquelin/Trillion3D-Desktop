@@ -389,7 +389,7 @@ pub struct AppMenuSettings {
     /// opens the menu of the window in both cases. No effect elsewhere: macOS has its bar.
     #[reflect(editor(title = "Menu behind the icon of a window", category = "general"))]
     #[setting(default = AppMenuLayout::WindowMenu, machine = none,
-              origin = "reasoning: one icon at the left for both, as the maintainer chose (404-fenetre-menu-natif, precision 36)",
+              origin = "reasoning: one icon at the left for both, as the maintainer chose (404-fenetre-menu-natif, question 13)",
               scope = user, sources = "user, session", writer = player)]
     pub layout: AppMenuLayout,
 

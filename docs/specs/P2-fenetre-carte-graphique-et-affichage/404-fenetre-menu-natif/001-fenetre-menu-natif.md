@@ -39,7 +39,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 | `crates/t3dd_system_ui/`, partagés avec les specs 403, 405, 406 et 407 | `Cargo.toml`, `src/lib.rs`, `src/module.rs`, `src/module_tests.rs`, `src/state.rs`, `src/settings.rs`, `src/commands.rs`, `src/test_support.rs`, `src/shell/mod.rs`, `src/shell/line.rs` ; pour l'attente commune : `src/asked.rs`, `src/alert_commands.rs`, `src/file_dialog_commands.rs`, `src/shell/sheet.rs` ; pour fermer les surfaces : `src/popup.rs`, `src/popup_commands.rs`, `src/alert.rs`, `src/file_dialog.rs`, `src/shell/popup/tests.rs` ; pour les essais en fenêtre : `tests/common/hosted.rs`, `tests/caption_buttons.rs` |
 | `crates/t3dd_metal_bridge/` | `src/system_menu.rs`, `src/windows_at_exit.rs`, `tests/windows_at_exit.rs`, leurs lignes dans `src/lib.rs`, les options de `Cargo.toml` |
 | `crates/t3dd_win32_bridge/` (part Windows) | crate de frontière neuve : `Cargo.toml`, `src/lib.rs`, `src/system_menu.rs`, `src/window_menu.rs` ; pour les essais : `src/test_support.rs` |
-| `crates/t3dd_platform/` (part Windows, précisions 27 et 38) | `src/client.rs`, `src/header.rs`, `src/backend.rs`, `src/pump.rs`, `src/winit_backend.rs`, `src/conformance.rs` ; pour la limite des essais : `src/test_support.rs` ; pour le pointeur tenu (précision 46) : `src/window.rs` |
+| `crates/t3dd_platform/` (part Windows, précisions 27 et 38) | `src/client.rs`, `src/header.rs`, `src/backend.rs`, `src/pump.rs`, `src/winit_backend.rs`, `src/conformance.rs` ; pour la limite des essais : `src/test_support.rs` ; pour le pointeur tenu (précision 46) : `src/window.rs` ; pour les touches relâchées (précision 45) : `src/translate.rs` |
 | `crates/t3dd_platform/` et `crates/t3dd_editor/` | l'appel avant la fin de la boucle (`leaving`, `at_loop_end`) : `src/backend.rs`, `src/header.rs`, `src/pump.rs`, `src/winit_backend.rs`, `src/conformance.rs` ; `src/app/hosted.rs` |
 | `crates/t3dd_system_ui/` | `src/shell/line.rs` (le même appel) |
 | `examples/p2-fenetre/` | `tests/menu_keeps_presenting.rs`, `Cargo.toml` (dépendances d'essai) |
@@ -123,16 +123,17 @@ Cette part sert `system_ui.context_menu.*` sous Windows. Le menu de l'applicatio
 
 Cette part sert `system_ui.app_menu.*` sous Windows, selon le choix du mainteneur du 2026-12-24.
 
-42. **Le menu est celui que Windows donne à la fenêtre** (`GetSystemMenu`). Fichier, Édition… y entrent en tête, en sous-menus, puis un trait. Restaurer, Déplacer, Taille, Réduire, Agrandir et Fermer suivent, dans la langue de Windows. Windows fait lui-même ces six gestes. Une ligne que la fenêtre ne peut pas faire est grisée.
+42. **Le menu est celui que Windows donne à la fenêtre** (`GetSystemMenu`). Fichier, Édition… y entrent en tête, en sous-menus, puis un trait. Restaurer, Déplacer, Taille, Réduire, Agrandir et Fermer suivent, dans la langue de Windows. Windows fait lui-même ces six gestes. Une ligne que la fenêtre ne peut pas faire est grisée. « Réduire » est toujours rendu actif, comme dans `winit` : Windows le grise quand il ouvre lui-même ce menu sur une fenêtre réduite (non vu en vraie fenêtre).
     - Les sous-menus viennent de la table de `system_ui.app_menu.set`, par le code commun à macOS (`made.rs`). Aucune ligne n'est décrite deux fois (DEC-265).
     - Ils sont prêtés le temps de l'ouverture, puis retirés. `muda` les garde.
     - **Écart avec 14.4 (a)** : 14.4 attendait le choix par `WM_SYSCOMMAND`, avec des numéros multiples de 16. `TrackPopupMenu` rend ici le numéro choisi (`TPM_RETURNCMD`). La contrainte des multiples de 16 tombe, et aucun numéro n'est à tenir.
 43. **L'icône est une zone `window_menu` de l'en-tête** (spec 403, précision 6). L'interface la dessine à gauche. Trois traits sont le signe conseillé dans l'aide : un débutant le connaît. Le menu s'ouvre sous l'icône. Un second clic sur l'icône le ferme. Windows garde ce clic : le menu ne se rouvre pas (mesuré, passage 51912506058).
 44. **Les deux sortes de boutons donnent le même menu.** Le chemin ne lit pas `system_ui.buttons.drawn_by`. L'essai joue tout avec les boutons de l'interface, puis avec ceux de Windows.
 45. **Un seul chemin pour toutes les ouvertures** : l'icône, le second bouton de la souris, les touches et la commande. Le fil principal ouvre le menu au tour suivant. Les mouvements bruts de la souris ne sont pas écoutés pendant ce temps (précision 38). L'événement `system_ui.os_box_opened` dit 2 : l'interface ferme ses listes. Un menu du clic droit, une alerte et une boîte de fichiers ferment ce menu, et l'inverse vaut pour le menu du clic droit.
-46. **Le clavier.** Alt seul et F10 ouvrent le menu de l'application, comme dans un programme de Windows. Alt+Espace reste à Windows : il ouvre lui-même le menu de la fenêtre, sans nos menus (vu en vraie fenêtre).
+    - **Ce que la personne tient à l'ouverture est relâché pour le jeu**, comme à la perte du focus (`input.focus_loss.release`). Le menu garde les relâchers : sans cela, une touche de marche tenue resterait enfoncée. Le menu du clic droit suit la même règle, sous macOS aussi. Alt+Espace aussi : Windows garde les deux relâchers.
+46. **Le clavier.** Alt seul et F10 ouvrent le menu de l'application, comme dans un programme de Windows. Alt+Espace reste à Windows : il ouvre lui-même le menu de la fenêtre, sans nos menus (vu en vraie fenêtre). **Écart avec 14.4 (a)**, qui y attendait aussi nos menus : Alt seul et F10 les ouvrent.
     - Le menu s'ouvre quand la touche est relâchée. Ouvert, il prend le clavier : le jeu n'entendrait jamais le relâcher, et croirait la touche tenue.
-    - Une autre touche, un bouton de la souris ou la molette entre les deux annule : Alt et un glissement restent à la vue 3D. AltGr n'est pas Alt.
+    - Une autre touche, un bouton de la souris ou la molette entre les deux annule, sur l'en-tête aussi : Alt et un glissement restent à la vue 3D. AltGr n'est pas Alt.
     - Sans table, ou quand le jeu tient le pointeur, Alt et F10 restent au jeu.
     - Le réglage `system_ui.app_menu.by_keys` les rend toutes les deux au programme. Vrai par défaut.
 47. **Le réglage `system_ui.app_menu.layout`** a deux valeurs. `window_menu`, le défaut, est la précision 42. `menu_button` ouvre nos menus seuls par l'icône, Alt et F10. Le second bouton ouvre alors le menu de la fenêtre seul. **Écart avec 14.8** : le réglage est lu à chaque ouverture, sans refaire la fenêtre. Les valeurs `system_bar` et `drawn_titles` de 14.8 ne sont pas déclarées, et restent dues. Une question est posée au mainteneur (« Attend »).
@@ -394,6 +395,8 @@ La boucle du menu regarde la file avant de retirer un message. Ce regard suffit 
 | deux menus à la fois | `one_menu_is_open_over_the_windows` | 51905746752 |
 | une autre touche n'annule pas ; la souris non plus ; Maj non regardée ; un relâcher perdu bloque la touche | `the_keys_of_windows_alone_open_the_menu_once_up` | 51912506058 |
 | « Taille » reste actif dans une fenêtre de taille fixe | `the_rows_of_a_window_are_those_it_can_do` | 51905746752 |
+| les touches tenues non relâchées à l'ouverture d'un menu | `a_menu_of_the_system_releases_the_keys_held` | sur la machine de travail, 2026-12-26 |
+| l'appui pris par l'en-tête non entendu ; Alt gardé pendant un menu ; Alt+Espace non entendu | `the_header_and_a_menu_let_go_of_the_keys_held` | sur la machine de travail, 2026-12-26 |
 | l'ouverture acceptée sous macOS | `menus_answer_on_every_system` | sur la machine de travail, 2026-12-26 |
 | nos menus restent dans celui de Windows ; le choix n'est pas rendu ; les touches n'ouvrent rien | `caption_buttons` | 51905746752 |
 | la ligne de Windows ne fait rien ; « Déplacer » reste actif ; l'appui sur l'icône laissé à `winit` | `caption_buttons` | 51912506058 |

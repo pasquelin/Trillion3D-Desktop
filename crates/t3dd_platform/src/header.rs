@@ -253,9 +253,12 @@ pub trait HeaderWindows {
     fn holds_pointer(&self, _id: WindowId) -> bool {
         false
     }
-    /// Hears the raw motions of the mouse, or no more. Not heard while a menu of the system holds the
-    /// main thread: they would wait for its end without a bound, then reach the game all at once.
-    fn hear_motions(&mut self, _on: bool) {}
+    /// A menu of the system opens over the window `id` and holds the main thread, or closed (`open`).
+    ///
+    /// The menu keeps the releases: what is held as it opens is released there, by the rule of a loss of
+    /// the focus. Meanwhile the raw motions of the mouse are not heard: they would wait for its end
+    /// without a bound, then reach the game all at once.
+    fn menu_open(&mut self, _id: WindowId, _open: bool) {}
 }
 
 /// A moment the buttons of the system may no longer be where the header wants them.

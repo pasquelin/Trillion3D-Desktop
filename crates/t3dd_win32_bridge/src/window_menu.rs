@@ -11,9 +11,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnableMenuItem, GetSystemMenu, HMENU, InsertMenuW, MF_BYCOMMAND, MF_BYPOSITION, MF_ENABLED,
-    MF_GRAYED, MF_POPUP, MF_SEPARATOR, PostMessageW, RemoveMenu, SC_MAXIMIZE, SC_MOVE, SC_RESTORE,
-    SC_SIZE, SendMessageW, SetForegroundWindow, TPM_RETURNCMD, TrackPopupMenu, WM_COMMAND,
-    WM_SYSCOMMAND,
+    MF_GRAYED, MF_POPUP, MF_SEPARATOR, PostMessageW, RemoveMenu, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE,
+    SC_RESTORE, SC_SIZE, SendMessageW, SetForegroundWindow, TPM_RETURNCMD, TrackPopupMenu,
+    WM_COMMAND, WM_SYSCOMMAND,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -41,6 +41,8 @@ impl WindowMenuState {
             (SC_RESTORE, self.maximized && !self.full_screen),
             (SC_MOVE, free),
             (SC_SIZE, free && self.resizable),
+            // Greyed by Windows when it opens this menu itself over the window minimised.
+            (SC_MINIMIZE, true),
             (SC_MAXIMIZE, free && self.resizable),
         ]
     }
@@ -171,12 +173,19 @@ mod tests {
         rows.filter(|(_, on)| *on).map(|(row, _)| row).collect()
     }
 
-    /// Fault posed: the size not looked at, or the full screen: red.
+    /// Faults posed: the size not looked at, the full screen, the row that minimises left out: red.
     #[test]
     fn the_rows_of_a_window_are_those_it_can_do() {
-        assert_eq!(on(false, false, true), [SC_MOVE, SC_SIZE, SC_MAXIMIZE]);
-        assert_eq!(on(false, false, false), [SC_MOVE], "of a fixed size");
-        assert_eq!(on(true, false, true), [SC_RESTORE]);
-        assert_eq!(on(false, true, true), [0_u32; 0], "in full screen");
+        assert_eq!(
+            on(false, false, true),
+            [SC_MOVE, SC_SIZE, SC_MINIMIZE, SC_MAXIMIZE]
+        );
+        assert_eq!(
+            on(false, false, false),
+            [SC_MOVE, SC_MINIMIZE],
+            "of a fixed size"
+        );
+        assert_eq!(on(true, false, true), [SC_RESTORE, SC_MINIMIZE]);
+        assert_eq!(on(false, true, true), [SC_MINIMIZE], "in full screen");
     }
 }

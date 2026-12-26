@@ -9,7 +9,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::allocations_of;
 use t3dd_math::Rect;
 use t3dd_platform::{
-    HeaderWindow, HeaderWindows, KeyPlace, LogicalKey, NativeWindowId, PlatformEvent,
+    HeaderWindow, HeaderWindows, KeyModifiers, KeyPlace, LogicalKey, NativeWindowId, PlatformEvent,
     PublishOutcome, WindowId, WindowPart, WindowPartWriter, WindowPartZone,
 };
 
@@ -34,6 +34,8 @@ struct System {
     /// application, whether those of the window are there, the place.
     over_windows: bool,
     apps: Vec<(Option<usize>, bool, [f64; 2])>,
+    /// The menus the input was told of.
+    menus: usize,
     /// The window holds the pointer in place.
     holds_pointer: bool,
     /// The places of the menus opened.
@@ -106,8 +108,10 @@ impl HeaderWindows for Double {
     fn holds_pointer(&self, _: WindowId) -> bool {
         self.0.borrow().holds_pointer
     }
-    fn hear_motions(&mut self, on: bool) {
-        self.0.borrow_mut().deaf = !on;
+    fn menu_open(&mut self, _: WindowId, open: bool) {
+        let mut system = self.0.borrow_mut();
+        system.deaf = open;
+        system.menus += usize::from(open);
     }
 }
 
@@ -164,18 +168,31 @@ impl Tried {
         self.shared.values.store(Arc::new(values));
     }
 
+    fn key(&mut self, key: KeyPlace, down: bool) {
+        let event = PlatformEvent::Key {
+            window: NativeWindowId(1),
+            code: Some(key.usage()),
+            logical: LogicalKey::Unknown,
+            down,
+            repeat: false,
+            synthetic: false,
+        };
+        self.line.event(Some(window()), &event);
+    }
+
+    fn modifiers(&mut self, held: KeyModifiers) {
+        let native = NativeWindowId(1);
+        let event = PlatformEvent::Modifiers {
+            window: native,
+            held,
+        };
+        self.line.event(Some(window()), &event);
+    }
+
     /// The key `key` pressed then let go.
     fn taps(&mut self, key: KeyPlace) {
         for down in [true, false] {
-            let event = PlatformEvent::Key {
-                window: NativeWindowId(1),
-                code: Some(key.usage()),
-                logical: LogicalKey::Unknown,
-                down,
-                repeat: false,
-                synthetic: false,
-            };
-            self.line.event(Some(window()), &event);
+            self.key(key, down);
         }
     }
 
@@ -214,20 +231,15 @@ fn the_icon_and_the_second_click_open_the_menu_the_setting_says() {
         rect_px: ICON,
     };
     assert_eq!(writer.publish(&[zone]), PublishOutcome::Published);
-    let moved = PlatformEvent::PointerMoved {
-        window: NativeWindowId(1),
-        position_px: POINTER,
-    };
-    tried.line.event(Some(window()), &moved);
     let under_icon = [8.0, 34.0];
     for (layout, by_icon, by_second_click) in [
         (AppMenuLayout::WindowMenu, (Some(2), true), (Some(2), true)),
         (AppMenuLayout::MenuButton, (Some(2), false), (None, true)),
     ] {
         tried.chosen(|values| values.app_menu.layout = layout);
-        assert!(tried.line.window_menu(window(), false));
+        assert!(tried.line.window_menu(window(), None));
         assert_eq!(tried.apps(), [(by_icon.0, by_icon.1, under_icon)]);
-        assert!(tried.line.window_menu(window(), true));
+        assert!(tried.line.window_menu(window(), Some(POINTER)));
         assert_eq!(
             tried.apps(),
             [(by_second_click.0, by_second_click.1, POINTER)]
@@ -243,13 +255,13 @@ fn without_menus_of_the_application_the_icon_opens_that_of_the_window() {
     let mut tried = Tried::over_windows();
     tried.menus.ask_bar(None);
     tried.chosen(|values| values.app_menu.layout = AppMenuLayout::MenuButton);
-    assert!(tried.line.window_menu(window(), false));
+    assert!(tried.line.window_menu(window(), None));
     assert_eq!(tried.apps(), [(None, true, [0.0, 0.0])]);
     tried.taps(KeyPlace::F10);
     assert!(tried.apps().is_empty());
     let mut tried = Tried::over_windows();
     tried.system(|system| system.over_windows = false);
-    assert!(!tried.line.window_menu(window(), false));
+    assert!(!tried.line.window_menu(window(), None));
     tried.taps(KeyPlace::F10);
     assert!(tried.apps().is_empty());
 }
@@ -270,13 +282,44 @@ fn the_keys_open_it_unless_the_game_has_them() {
     assert!(tried.apps().is_empty(), "the setting leaves them");
 }
 
+/// The window pulled by its header with Alt held asks no menu; a menu opened with Alt held, which takes
+/// its release, leaves F10 as it was. Faults posed: the press of the header not heard, the keys kept
+/// through a menu, Alt+Space not heard: red.
+#[test]
+fn the_header_and_a_menu_let_go_of_the_keys_held() {
+    let mut tried = Tried::over_windows();
+    tried.key(KeyPlace::AltLeft, true);
+    tried.line.pressed(window());
+    tried.key(KeyPlace::AltLeft, false);
+    assert!(tried.apps().is_empty(), "pulled by the header");
+    tried.key(KeyPlace::AltLeft, true);
+    ask(&tried.menus);
+    tried.serve();
+    tried.taps(KeyPlace::F10);
+    assert_eq!(tried.apps().len(), 1, "after a menu");
+    // Windows opens the menu of Alt+Space by itself, and takes both releases.
+    let menus = tried.system.0.borrow().menus;
+    tried.modifiers(KeyModifiers::ALT);
+    tried.key(KeyPlace::AltLeft, true);
+    tried.key(KeyPlace::Space, true);
+    assert!(tried.apps().is_empty());
+    assert_eq!(
+        tried.system.0.borrow().menus,
+        menus + 1,
+        "the keys released"
+    );
+    tried.modifiers(KeyModifiers::NONE);
+    tried.taps(KeyPlace::F10);
+    assert_eq!(tried.apps().len(), 1, "after a menu of Windows");
+}
+
 /// A row chosen by a person is said as one of the bar; a command that closes the menu open, or chooses a
 /// row of it, closes it on the screen. Faults posed: the menu left open by a choice of a command: red.
 #[test]
 fn the_menu_of_the_application_says_its_choice_and_closes_by_command() {
     let mut tried = Tried::over_windows();
     tried.system(|system| system.chooses = true);
-    tried.line.window_menu(window(), false);
+    tried.line.window_menu(window(), None);
     assert_eq!(tried.apps().len(), 1);
     let choice = |origin| {
         MenuTold::Chosen(MenuChoice {
@@ -296,7 +339,7 @@ fn the_menu_of_the_application_says_its_choice_and_closes_by_command() {
 
     // Open on the screen, the main thread held by it.
     for by_choice in [false, true] {
-        tried.line.window_menu(window(), false);
+        tried.line.window_menu(window(), None);
         let open = tried.menus.take_app(|_| false);
         let request = open.unwrap_or_else(|| panic!("asked")).request;
         if by_choice {
@@ -308,7 +351,7 @@ fn the_menu_of_the_application_says_its_choice_and_closes_by_command() {
         assert_eq!(tried.menus.app(), None);
     }
     // Asked, then closed before the main thread opens it.
-    tried.line.window_menu(window(), false);
+    tried.line.window_menu(window(), None);
     tried.menus.close_app();
     assert!(tried.closed.locked().is_empty(), "nothing on the screen");
     assert!(tried.apps().is_empty());
@@ -319,11 +362,11 @@ fn the_menu_of_the_application_says_its_choice_and_closes_by_command() {
 fn one_menu_is_open_over_the_windows() {
     let mut tried = Tried::over_windows();
     let request = ask(&tried.menus);
-    tried.line.window_menu(window(), false);
+    tried.line.window_menu(window(), None);
     assert!(!tried.menus.pending(request));
     assert_eq!(tried.apps().len(), 1);
     assert!(tried.system.0.borrow().opened.is_empty());
-    tried.line.window_menu(window(), false);
+    tried.line.window_menu(window(), None);
     ask(&tried.menus);
     assert!(tried.apps().is_empty());
     assert_eq!(tried.system.0.borrow().opened.len(), 1);

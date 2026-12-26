@@ -79,8 +79,6 @@ pub(crate) struct MenusLine {
     keys: MenuKeys,
     /// The window whose keys asked the menu since the last turn.
     keyed: Option<WindowId>,
-    /// The pointer as last said, in pixels of its window.
-    pointer: Option<(WindowId, [f64; PAIR_PARTS])>,
     ended: bool,
 }
 
@@ -100,7 +98,6 @@ impl MenusLine {
             again: None,
             keys: MenuKeys::default(),
             keyed: None,
-            pointer: None,
             ended: false,
         }
     }
@@ -123,8 +120,7 @@ impl MenusLine {
         if by_keys && !windows.holds_pointer(window) && self.menus.bar().is_some() {
             self.menus.ask_app(AppMenuAsk {
                 window,
-                at_px: None,
-                of_window: false,
+                second_click_px: None,
             });
         }
     }
@@ -135,22 +131,23 @@ impl MenusLine {
         windows.asked(id) && windows.window(id).is_none()
     }
 
-    /// Gives `open` the window `id`, the motions of the mouse not heard meanwhile and the time counted:
-    /// what it answers. A window closed since shows nothing.
+    /// Gives `open` the window `id`, the input told that a menu holds it and the time counted: what it
+    /// answers. A window closed since shows nothing.
     fn holding(
         &mut self,
         windows: &mut dyn HeaderWindows,
         id: WindowId,
         open: impl FnOnce(&mut Self, &dyn HeaderWindow) -> bool,
     ) -> bool {
-        windows.hear_motions(false);
+        self.keys.forget();
+        windows.menu_open(id, true);
         let done = windows.window(id).is_some_and(|window| {
             let opened = Instant::now();
             let done = open(self, window);
             self.menus.add_held(opened.elapsed());
             done
         });
-        windows.hear_motions(true);
+        windows.menu_open(id, false);
         done
     }
 
@@ -160,9 +157,9 @@ impl MenusLine {
         self.bridge.let_go();
         let AppMenuAsk {
             window,
-            at_px,
-            of_window,
+            second_click_px,
         } = app.ask;
+        let of_window = second_click_px.is_some();
         let rows = self.menus.bar();
         let whole = self.shared.values.load().app_menu.layout == AppMenuLayout::WindowMenu;
         self.holding(windows, window, |line, lent| {
@@ -174,7 +171,7 @@ impl MenusLine {
                     .filter(|_| whole || !of_window)
                     .map(|rows| rows.as_slice()),
                 of_window: whole || of_window || rows.is_none(),
-                at_px: at_px.unwrap_or(under_icon),
+                at_px: second_click_px.unwrap_or(under_icon),
             };
             line.bridge.open_app(lent, &shape);
             true
@@ -193,23 +190,22 @@ impl SystemPart for MenusLine {
         if !self.bridge.opens_app() {
             return;
         }
-        if let (Some(window), PlatformEvent::PointerMoved { position_px, .. }) = (window, event) {
-            self.pointer = Some((window, *position_px));
-        }
         if let Some(asked) = self.keys.hear(window, event) {
             self.keyed = Some(asked);
         }
     }
 
-    fn window_menu(&mut self, id: WindowId, second_click: bool) -> bool {
+    fn pressed(&mut self, _: WindowId) {
+        self.keys.forget();
+    }
+
+    fn window_menu(&mut self, id: WindowId, second_click_px: Option<[f64; PAIR_PARTS]>) -> bool {
         if !self.bridge.opens_app() {
             return false;
         }
-        let at_px = self.pointer.filter(|(of, _)| *of == id).map(|(_, at)| at);
         self.menus.ask_app(AppMenuAsk {
             window: id,
-            at_px: at_px.filter(|_| second_click),
-            of_window: second_click,
+            second_click_px,
         });
         true
     }
@@ -233,6 +229,12 @@ impl SystemPart for MenusLine {
             let shows = self.bridge.show_bar(self.shown.as_ref());
             self.menus
                 .say_bar_shown(self.shown.clone().filter(|_| shows));
+        }
+        if let Some(window) = self.keys.opened_by_windows() {
+            // It takes the releases of Alt and of Space, and nothing tells its end.
+            self.keys.forget();
+            windows.menu_open(window, true);
+            windows.menu_open(window, false);
         }
         self.ask_keyed(windows);
         let mut unmade = false;
