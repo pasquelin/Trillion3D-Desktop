@@ -154,6 +154,10 @@ mod set {
         pub body: String,
         /// The words of its button.
         pub action: Option<String>,
+        /// Under Linux, what it was asked of: `service` or `portal`; absent elsewhere, and before it is
+        /// asked.
+        #[reflect(trusted)]
+        pub way: Option<String>,
     }
 
     fn said(kept: Kept<NotificationRequest>) -> Notification {
@@ -164,6 +168,7 @@ mod set {
             title: kept.asked.title.clone(),
             body: kept.asked.body.clone(),
             action: kept.asked.action.clone(),
+            way: kept.way.map(str::to_owned),
         }
     }
 
@@ -219,7 +224,7 @@ mod set {
         /// Whether the person pressed its button rather than its body.
         pub by_action: bool,
         /// Who ended it: `person`, `command`, or `system` when it was refused, pushed out by newer ones,
-        /// or when the module stopped.
+        /// or when the module stopped; under Linux, when its time passed or the desktop lost it too.
         #[reflect(trusted)]
         pub origin: Option<String>,
         /// Why it is refused.
@@ -228,6 +233,9 @@ mod set {
         /// What to do about it.
         #[reflect(trusted)]
         pub hint: Option<String>,
+        /// Under Linux, what it was asked of last: `service` or `portal`; absent elsewhere.
+        #[reflect(trusted)]
+        pub way: Option<String>,
     }
 
     /// Wait until a person acts on a notification, at most a delay.
@@ -253,7 +261,10 @@ mod set {
             WaitJob::<AskedShared<NotificationRequest>>::step(ctx, args.request, args.timeout_ms);
         let state = match step {
             WaitStep::Again => return Ok(JobStep::Continue),
-            WaitStep::Over(kept) => kept.state,
+            WaitStep::Over(kept) => {
+                result.way = kept.way.map(str::to_owned);
+                kept.state
+            }
             WaitStep::Unknown => return Err(CommandError(unknown_notification())),
         };
         let name = if let NotificationState::Ended(end, origin) = state {
@@ -344,14 +355,19 @@ mod set {
         /// Whether this system is served.
         pub served: bool,
         /// The identity the system knows the program by: under macOS, that of the bundle it runs from,
-        /// absent when it runs bare, as in development; under Windows, `system_ui.app_id`,
-        /// registered at the first notification.
+        /// absent when it runs bare, as in development; under Windows and Linux,
+        /// `system_ui.app_id`, which Windows registers at the first notification.
         pub bundle: Option<String>,
         /// What the person said, as last read: `granted`, `denied`, `not_asked`, or `unknown` until the
         /// system answers. This call has it read again: call once more for the fresh one. `asking`: macOS
-        /// asks the person now, and waits for their answer; they refused nothing.
+        /// asks the person now, and waits for their answer; they refused nothing. A desktop of Linux says
+        /// nothing: `unknown`, and `denied` once its portal refused one for the person.
         #[reflect(trusted)]
         pub authorization: String,
+        /// Under Linux, what the last notification was asked of: `service` or `portal`; absent elsewhere,
+        /// and before the first one.
+        #[reflect(trusted)]
+        pub way: Option<String>,
     }
 
     /// The notifications of the system: shown or refused, why, and what to do. Asks the person nothing.
@@ -371,6 +387,7 @@ mod set {
                 served: state.ui.notifications_available(),
                 bundle: state.ui.notifications.identity.clone(),
                 authorization: authorization.name().to_owned(),
+                way: state.ui.notifications.way().map(str::to_owned),
             }
         })
     }
@@ -379,7 +396,8 @@ mod set {
     ///
     /// Its words: why, then the request, 0 when it has none. Why: 0 switched off by its setting, 1 not
     /// available on this system, 2 the program does not run from a bundle, 3 the person refuses the
-    /// notifications of this program, 4 the system did not take it.
+    /// notifications of this program, 4 the system did not take it, 5 nothing on the desktop of Linux shows
+    /// them, 6 the desktop of Linux did not answer in time.
     #[event_topic(name = "system_ui.notification.refused")]
     pub(crate) type Refused;
 

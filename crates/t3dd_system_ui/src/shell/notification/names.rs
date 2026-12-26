@@ -2,6 +2,13 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Fixed (format): what the system gives back when a person presses the button of a notification.
+#[cfg(any(target_os = "linux", windows, test))]
+pub(crate) const BUTTON: &str = "t3dd.action";
+/// Fixed (format): what it gives back for a press on the body.
+#[cfg(any(target_os = "linux", windows, test))]
+pub(crate) const BODY: &str = "t3dd.body";
+
 /// The names of the notifications of one run of the program: the centre keeps those of the runs
 /// before, whose numbers are the same.
 #[derive(Clone, Debug)]
@@ -20,7 +27,7 @@ impl Names {
     }
 
     /// The request `name` names; none for one of another run.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", target_os = "linux", test))]
     pub(crate) fn request(&self, name: &str) -> Option<u64> {
         name.strip_prefix(&self.0)?.parse().ok()
     }

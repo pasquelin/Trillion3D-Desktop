@@ -19,6 +19,10 @@ mod one_test_on_main;
 #[path = "common/hosted.rs"]
 mod hosted;
 
+#[cfg(all(debug_assertions, target_os = "linux"))]
+#[path = "common/desktop_asked.rs"]
+mod desktop_asked;
+
 /// The name of the one test of the binary.
 const NAME: &str = "desktop_file_dialog";
 
@@ -26,7 +30,6 @@ const NAME: &str = "desktop_file_dialog";
 mod desktop {
     use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::collections::HashMap;
-    use std::error::Error;
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -36,7 +39,7 @@ mod desktop {
     use t3dd_base::sync::MutexThroughPoison as _;
     use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
     use t3dd_base::{ErrorCode, HostKind, HostSet, Nanos};
-    use t3dd_module::{PresentModule, Switch, SwitchSense};
+    use t3dd_module::PresentModule;
     use t3dd_platform::test_support::outcome::Ran;
     use t3dd_platform::test_support::{WINDOW_LOOP_NOT_ASKED, window_loop_tests_asked};
     use t3dd_platform::winit_backend::WinitBackend;
@@ -50,9 +53,8 @@ mod desktop {
     use zbus::message::Header;
     use zbus::{OwnedObjectPath, OwnedVariant, Variant, fdo};
 
-    use crate::hosted::{Hosted, args, client, run_loop};
-
-    type Done<T> = Result<T, Box<dyn Error + Send + Sync>>;
+    use crate::desktop_asked::{Done, has, loop_goes_on, request_of, switched_off, until};
+    use crate::hosted::{Hosted, client, run_loop};
 
     static SYSTEM_UI: PresentModule = PresentModule::new(
         t3dd_system_ui::MODULE_NAME,
@@ -205,25 +207,6 @@ mod desktop {
         })
     }
 
-    fn until(what: &str, mut held: impl FnMut() -> bool) -> Done<()> {
-        if until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut held) {
-            eprintln!("{what}");
-            Ok(())
-        } else {
-            Err(what.into())
-        }
-    }
-
-    /// Fails with `said` unless it has each of `words`.
-    fn has(said: &str, words: &[&str]) -> Done<()> {
-        for word in words {
-            if !said.contains(word) {
-                return Err(format!("{word}: {said}").into());
-            }
-        }
-        Ok(())
-    }
-
     /// The program `zenity` of the test: it writes what it was asked, then does `body`.
     fn zenity(programs: &Path, body: &str) -> Done<()> {
         let (new, asked) = (programs.join("new"), programs.join("asked"));
@@ -257,9 +240,7 @@ mod desktop {
         fn asks(&mut self, fields: &str) -> Done<u64> {
             let said = self.creates(fields);
             has(&said, &["\"path\":\"system\""])?;
-            let number = said.split("\"request\":\"").nth(1);
-            let number = number.and_then(|rest| rest.split('"').next());
-            Ok(number.ok_or("no request")?.parse()?)
+            request_of(&said)
         }
 
         /// How the box `request` ended, by the command, which has each of `words`.
@@ -301,13 +282,7 @@ mod desktop {
 
         /// The loop of the windows goes on: another window opens, answers a command, and closes.
         fn loop_goes_on(&mut self) -> Done<()> {
-            let other = self.hosted.window(WindowHeader::System);
-            self.hosted.call("system_ui.buttons.get", &args(other, ""));
-            self.hosted
-                .client
-                .request_destroy(other)
-                .map_err(|error| error.to_string())?;
-            Ok(())
+            loop_goes_on(&mut self.hosted)
         }
     }
 
@@ -544,7 +519,7 @@ mod desktop {
 
     /// Each box; gives back a hold of its window, which outlives the loop.
     fn drive(client: WindowClient, programs: &Path) -> Done<WindowKeepAlive> {
-        let mut hosted = Hosted::new(&SYSTEM_UI, client.clone());
+        let mut hosted = Hosted::new(&SYSTEM_UI, client.clone(), &[]);
         let window = hosted.window(WindowHeader::System);
         let mut boxes = Boxes { hosted, window };
         without_a_portal(&mut boxes, programs)?;
@@ -591,18 +566,7 @@ mod desktop {
         let bus = served(&portal)?;
         let _request = boxes.asks("")?;
         let asked = portal.next()?;
-        let switch = Switch {
-            sense: SwitchSense::Off { cascade: false },
-            admin: true,
-            invocation: 0,
-        };
-        let board = boxes.hosted.host.board();
-        let _asked_off = board
-            .request(t3dd_system_ui::MODULE_NAME.0, switch)
-            .map_err(|error| error.to_string())?;
-        boxes.hosted.serves_until("the module off", |hosted| {
-            t3dd_system_ui::system_ui(&hosted.world).is_none()
-        });
+        switched_off(&mut boxes.hosted)?;
         asker_leaves(&bus, &asked)?;
         held(&client, first)
     }

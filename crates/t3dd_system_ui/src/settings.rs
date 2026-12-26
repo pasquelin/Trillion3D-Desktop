@@ -387,6 +387,30 @@ impl LinuxFileBox {
     }
 }
 
+/// What shows the notifications under Linux.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "system_ui.linux_notifier", version = 1, default)]
+pub enum LinuxNotifier {
+    /// The service of notifications of the desktop; in a sandbox, its portal, then the service.
+    #[default]
+    Auto,
+    /// The service of notifications of the desktop alone.
+    Service,
+    /// The portal of the desktop alone. Out of a sandbox, it may take a notification and show nothing.
+    Portal,
+}
+
+impl LinuxNotifier {
+    /// Fixed (format): its name in a command.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Service => "service",
+            Self::Portal => "portal",
+        }
+    }
+}
+
 /// The alerts and the boxes of files of the system (`system_ui.os_dialog.*`).
 #[derive(Clone, Debug, PartialEq, Settings, Reflect)]
 #[reflect(
@@ -437,9 +461,10 @@ pub struct OsDialogSettings {
               scope = user, sources = "user, session", writer = player)]
     pub linux_file_box: LinuxFileBox,
 
-    /// How long the portal of the desktop has to answer each question before it shows a box of files
-    /// under Linux; the person then has all their time. Taken by the next box.
-    #[reflect(range(100..=60000), unit = "ms", editor(title = "Wait for the portal of the files", category = "general"))]
+    /// How long the desktop has to answer each question before it shows a box of files under Linux, and
+    /// each question about a notification; the person then has all their time. Taken by the next box, and
+    /// by the notifications as they reach the desktop.
+    #[reflect(range(100..=60000), unit = "ms", editor(title = "Wait for the boxes and notifications of the desktop", category = "general"))]
     #[setting(default = 5000, machine = none,
               origin = "reasoning: the first question starts the portal, seconds on a slow disk; no window waits for it",
               scope = global, sources = "user, session", writer = player)]
@@ -481,8 +506,8 @@ pub struct OsDialogSettings {
 )]
 #[settings(domain = "system_ui", group = none)]
 pub struct SystemUiSettings {
-    /// The identity Windows knows the program by, that of its notifications: letters, digits, dots,
-    /// dashes and low lines. Empty, it is the one the program gives itself, else one made of the name
+    /// The identity Windows and a desktop of Linux know the program by, that of its notifications: letters,
+    /// digits, dots, dashes and low lines; under Linux, the name of its file `.desktop`. Empty, it is the one the program gives itself, else one made of the name
     /// of its file. macOS reads it from the bundle.
     #[reflect(length(0..=IDENTITY_BYTES_MOST), editor(title = "Identity of the program", category = "general"))]
     #[setting(default = String::new(), machine = none,
@@ -491,8 +516,8 @@ pub struct SystemUiSettings {
               takes_effect = reload(module, reason = "the program is registered once, at its first notification"))]
     pub app_id: String,
 
-    /// The name of the program in the title of its alerts and on its notifications, under Windows.
-    /// Empty, it is the one the program gives itself, else the name of its file. macOS reads it from
+    /// The name of the program in the title of its alerts and on its notifications, under Windows; under
+    /// Linux, on its notifications. Empty, it is the one the program gives itself, else the name of its file. macOS reads it from
     /// the bundle.
     #[reflect(length(0..=IDENTITY_BYTES_MOST), editor(title = "Name of the program", category = "general"))]
     #[setting(default = String::new(), machine = none,
@@ -502,7 +527,8 @@ pub struct SystemUiSettings {
     pub app_name: String,
 
     /// The class of the thread that holds an alert of the system, and of the one that hands it the
-    /// notifications, where the call of the system waits: under Windows.
+    /// notifications, where the call of the system waits: under Windows; under Linux, that of the
+    /// notifications.
     #[reflect(editor(title = "Class of the threads of the boxes", category = "general"))]
     #[setting(default = DedicatedClass::Economy, machine = none,
               origin = "reasoning: the thread only waits for the person (011-presentation 14.8)",
@@ -555,13 +581,20 @@ pub struct NotificationSettings {
               scope = global, sources = "user, session", writer = player)]
     pub kept: u32,
 
-    /// The longest the end of the module, or of the program, waits for Windows to take its last notifications away; past it,
-    /// they may stay in the centre, where a press does nothing. macOS is not waited for.
+    /// The longest the end of the module, or of the program, waits for Windows, or for the desktop of Linux, to take
+    /// its last notifications away; past it, they may stay in the centre, where a press does nothing. macOS is not waited for.
     #[reflect(range(0..=5000), unit = "ms", editor(title = "Wait for the last notifications", category = "general"))]
     #[setting(default = 500, machine = none,
               origin = "reasoning: a few calls to a service of the system, and an exit nobody sees wait",
               scope = global, sources = "user, session", writer = player)]
     pub stop_wait_ms: u32,
+
+    /// What shows the notifications under Linux; taken by the next one.
+    #[reflect(editor(title = "Notifications of Linux", category = "general"))]
+    #[setting(default = LinuxNotifier::Auto, machine = none,
+              origin = "reasoning: the service every desktop has; its portal where a sandbox hides the service (011-presentation 14.6)",
+              scope = user, sources = "user, session", writer = player)]
+    pub linux_way: LinuxNotifier,
 }
 
 /// The windows the lists, the chooser of colours and the bubbles open in (`system_ui.popup.*`).

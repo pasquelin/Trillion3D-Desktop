@@ -1,7 +1,7 @@
 # 405 — `fenetre-alertes-notifications`
 
 - **Famille** : P2
-- **État** : PAS FAIT ; la part macOS des alertes est faite (fusionnée le 2026-12-24) ; l'envoi des notifications sous macOS est écrit, son essai sur un vrai Mac reste à faire ; la part Windows est écrite, relue et conforme, l'essai d'une personne reste à faire ; la part Linux n'est pas faite
+- **État** : PAS FAIT ; la part macOS des alertes est faite (fusionnée le 2026-12-24) ; l'envoi des notifications sous macOS est écrit, son essai sur un vrai Mac reste à faire ; la part Windows est écrite, relue et conforme, l'essai d'une personne reste à faire ; la part Linux des notifications est écrite, son essai devant une personne reste à faire ; les alertes de Linux attendent ses surfaces
 - **Ce que c'est** : le temps de la fenêtre pour le service « alertes et notifications (les notifications du système, jamais dessinées) » de `system_ui` (contenu non décrit dans le découpage)
 
 ## La ligne du plan, telle qu'écrite
@@ -39,11 +39,11 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 |--------|------------------------|
 | 14.1 | Les alertes et les notifications vivent dans le module `system_ui`. Éteint, il ne coûte rien. |
 | 14.6, alertes | macOS : une feuille du système, attachée à la fenêtre. Windows : la boîte de message du système (précisions 27 à 31) ; une alerte `person_only` y est `absent`. Ailleurs : `absent`, et l'interface ouvre son dialogue pour la même demande. Entrée ne prend jamais le bouton qui fait perdre le travail. |
-| 14.6, notifications | Le refus est dit avec sa raison, jamais remplacé par un dessin. macOS : le centre de notifications du système (précisions 19 à 25). Windows : le centre de Windows (précisions 32 à 37). |
+| 14.6, notifications | Le refus est dit avec sa raison, jamais remplacé par un dessin. macOS : le centre de notifications du système (précisions 19 à 25). Windows : le centre de Windows (précisions 32 à 37). Linux : le service de notifications du bureau, ou son portail (précisions 43 à 52). |
 | 14.7 | Une alerte ouverte ne tient pas le fil principal. Une seule par fenêtre, les autres en file bornée. |
 | 14.8 | Commandes `system_ui.alert.create`, `.list`, `.wait`, `.destroy` ; `system_ui.notification.create`, `.list`, `.wait`, `.destroy` et `.status` ; leurs événements et leurs réglages. |
 
-**Fichiers** : `crates/t3dd_system_ui/` (`src/alert.rs`, `src/alert_commands.rs`, `src/asked.rs`, `src/test_support.rs`, `src/notification.rs`, `src/notification_commands.rs`, `src/shell/alert/`, `src/shell/appkit.rs`, `src/shell/sheet.rs`, `src/shell/notification/`, `src/shell/line.rs`, `tests/system_alerts.rs`, `tests/window_alert.rs`) ; `crates/t3dd_metal_bridge/src/system_sheet.rs` et `system_notification.rs` ; pour Windows, `crates/t3dd_win32_bridge/src/system_alert.rs` et `box_owner.rs`, `crates/t3dd_system_ui/src/shell/door.rs` et `tests/window_notification.rs`, `crates/t3dd_platform/src/winit_backend.rs` (le départ de la boucle), `crates/t3dd_editor/src/own_header.rs` et `bundle.rs` (l'identité de l'éditeur), `.github/workflows/lot.yml` (les essais en vraie fenêtre) ; `xtask/src/notification_bundle.rs` et sa commande ; `docs/help/en/gpu-and-display/system-alerts.md` ; `tools/crates.tsv` et la carte des crates ; `crates/t3dd_editor/src/engine_settings.rs` (l'éditeur suit les réglages des boîtes et des notifications, page « Général ») et les deux listes de réglages tenues par ses essais ; dans `crates/t3dd_platform/src/`, `header.rs` et `pump.rs` (la ligne du module apprend la fin de chaque fenêtre, même à en-tête du système, et sait si une fenêtre demandée n'est pas encore faite : une feuille part ainsi avant sa fenêtre), et `conformance.rs` (l'essai de cette fin).
+**Fichiers** : `crates/t3dd_system_ui/` (`src/alert.rs`, `src/alert_commands.rs`, `src/asked.rs`, `src/test_support.rs`, `src/notification.rs`, `src/notification_commands.rs`, `src/shell/alert/`, `src/shell/appkit.rs`, `src/shell/sheet.rs`, `src/shell/notification/`, `src/bus.rs`, `src/shell/line.rs`, `tests/system_alerts.rs`, `tests/window_alert.rs`, `tests/desktop_notification.rs`, `tests/common/desktop_asked.rs`) ; `crates/t3dd_metal_bridge/src/system_sheet.rs` et `system_notification.rs` ; pour Windows, `crates/t3dd_win32_bridge/src/system_alert.rs` et `box_owner.rs`, `crates/t3dd_system_ui/src/shell/door.rs` et `tests/window_notification.rs`, `crates/t3dd_platform/src/winit_backend.rs` (le départ de la boucle), `crates/t3dd_editor/src/own_header.rs` et `bundle.rs` (l'identité de l'éditeur), `.github/workflows/lot.yml` (les essais en vraie fenêtre) ; `xtask/src/notification_bundle.rs` et sa commande ; `docs/help/en/gpu-and-display/system-alerts.md` ; `tools/crates.tsv` et la carte des crates ; `crates/t3dd_editor/src/engine_settings.rs` (l'éditeur suit les réglages des boîtes et des notifications, page « Général ») et les deux listes de réglages tenues par ses essais ; dans `crates/t3dd_platform/src/`, `header.rs` et `pump.rs` (la ligne du module apprend la fin de chaque fenêtre, même à en-tête du système, et sait si une fenêtre demandée n'est pas encore faite : une feuille part ainsi avant sa fenêtre), et `conformance.rs` (l'essai de cette fin).
 
 **Dépend de** : `fenetre-en-tete` (spec 403), fusionné : le module, sa ligne sur le fil principal.
 
@@ -126,6 +126,37 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
     - **La règle** : une question part avec la demande d'accord, et finit avec la réponse de macOS. Entre les deux, seul un « accordé » lu est cru. Après un « accordé », tout est cru : macOS ne pose sa question qu'une fois. La personne peut donc accorder, puis refuser dans les Réglages, sans répondre à la question. Un « jamais demandé » lu ensuite annule cela : la personne a réinitialisé les notifications, et macOS la questionne de nouveau. Une notification fermée entre-temps ne ferme pas la question : macOS la montre encore.
     - **Le mot** : `not_asked` serait faux, car la personne est interrogée. `pending` est déjà la réponse de `wait` quand le délai passe.
     - **L'effet** : `path` reste `system`, sans raison de refus, tant que la personne n'a pas répondu. Windows ne pose pas de question : il ne dit jamais `asking`.
+43. **Sous Linux, le service de notifications du bureau montre la notification** (choix 5 ; sources 15 et 16). Le réglage `system_ui.notification.linux_way` choisit la voie :
+
+    | Valeur | Voies essayées, dans l'ordre |
+    |--------|------------------------------|
+    | `auto`, par défaut | hors d'un bac à sable : le service ; dans un bac à sable (Flatpak, Snap) : le portail, puis le service |
+    | `service` | le service seul |
+    | `portal` | le portail seul |
+
+    - Hors d'un bac à sable, le portail ne connaît pas le programme. Il peut prendre une notification et ne rien montrer, sans le dire (source 17). `auto` ne le prend donc pas.
+    - Le champ `way` dit la voie prise, dans `wait`, `list` et `status` : `service` ou `portal`.
+44. **Le portail est appelé par `zbus`, et non par `ashpd`.** `ashpd` 0.14.3 reconnaît le bac à sable. Il ne sait pas demander une notification sans son. Il rend aussi la version 1 pour un portail qui ne répond pas. Aucune bibliothèque ni option ne s'ajoute.
+45. **Deux raisons de refus de plus**, chacune avec son conseil. L'événement `refused` les porte par les mots 5 et 6.
+    - `system_ui.notification.no_service` : rien ne montre de notification, ou le programme tourne sans session de bureau.
+    - `system_ui.notification.silent` : le bureau ne répond pas à temps.
+46. **Chaque question au bureau a un délai** : `system_ui.os_dialog.portal_answer_ms`, déjà là pour les boîtes de fichiers. La connexion au bus, son délai et la lecture d'un refus vivent une seule fois, dans `src/bus.rs`. Un service qui répond après ce délai peut encore montrer une notification dite refusée : le bureau ne permet pas de la reprendre sans son numéro.
+47. **Un fil à part sert les notifications**, le même code sous Windows et sous Linux (`asker.rs`). Il dort entre deux appels et entre deux signaux du bureau. Une question en cours est abandonnée quand la fin a trop attendu (`system_ui.notification.stop_wait_ms`).
+48. **Ce que dit la fin d'une notification** :
+
+    | Ce qui arrive | Réponse |
+    |---------------|---------|
+    | un clic sur le corps ou sur le bouton | `activated`, origine `person` |
+    | la personne la ferme (raison 2 du service) | `dismissed`, origine `person` |
+    | son temps passe, ou une autre raison du service | `dismissed`, origine `system` |
+    | le service ou le portail part, ou le bus tombe | `dismissed`, origine `system` |
+
+    - Le portail ne dit pas qu'une personne ferme une notification : elle reste `shown`.
+    - Un signal arrivé avant la réponse qui donne un numéro parle d'une autre notification : il est ignoré.
+49. **Les mots de la personne restent des mots.** Un service qui lit du balisage reçoit un corps échappé. Un autre reçoit le texte simple. Un bouton est envoyé seulement à un service qui sait en montrer.
+50. **Le son et la notification silencieuse.** `suppress-sound` part toujours avec la notification. Le nom du son est `message-new-instant`. Avec `.while_in_front` éteint et le programme devant, l'urgence est basse et sans son. GNOME la met dans sa liste seule (source 18) ; un autre bureau peut la montrer. Le portail reçoit `display-hint: tray` à partir de sa version 2.
+51. **Linux ne dit pas ce que la personne a choisi** : `authorization` vaut `unknown`. Il vaut `denied` quand le portail refuse au nom de la personne. `bundle` est `system_ui.app_id`, sinon l'identité tirée du nom du programme. Le bureau la reçoit comme nom du fichier `.desktop`.
+52. **`status` ne lance aucun service.** Il demande au bus si une voie est présente ou peut être lancée. La première lecture peut encore dire `system` : la réponse arrive après elle.
 
 ## Dossier de l'`unsafe` des alertes de Windows
 
@@ -216,6 +247,13 @@ Source ajoutée après l'essai sur un vrai Mac :
 
 14. L'accord (lues le 2026-12-26) : [`UNAuthorizationStatus.notDetermined`](https://developer.apple.com/documentation/usernotifications/unauthorizationstatus/notdetermined) (« The user hasn't yet made a choice about whether the app is allowed to schedule notifications »), [`denied`](https://developer.apple.com/documentation/usernotifications/unauthorizationstatus/denied), [`getNotificationSettings(completionHandler:)`](https://developer.apple.com/documentation/usernotifications/unusernotificationcenter/getnotificationsettings(completionhandler:)) et la page [« Asking permission to use notifications »](https://developer.apple.com/documentation/usernotifications/asking-permission-to-use-notifications).
 
+Sources de la part Linux (lues le 2026-12-26) :
+
+15. [Protocole des notifications de freedesktop.org](https://specifications.freedesktop.org/notification-spec/latest/protocol.html) : `Notify`, `replaces_id`, les capacités, les quatre raisons de `NotificationClosed`.
+16. [Portail des notifications](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Notification.html), version 2 : `sound`, `display-hint`, `ActionInvoked`. Aucun signal ne dit une fermeture par la personne.
+17. `xdg-desktop-portal` 1.20.0, `src/notification.c` : un refus de la personne donne `NotAllowed` ; une erreur du bureau derrière le portail ne remonte pas.
+18. GNOME Shell, `messageTray.js` et `notificationDaemon.js` : une urgence basse n'a pas de bannière ; `desktop-entry` et `sound-name` sont lus.
+
 ## Attend
 
 - **La fin de l'essai sur un vrai Mac.** La première part est faite (« Rapport »). Restent à voir :
@@ -237,13 +275,14 @@ Source ajoutée après l'essai sur un vrai Mac :
   - Les boutons à nos mots, et l'alerte `person_only` : ils attendent le manifeste (14.13, livraison).
   - `.while_in_front` éteint, pendant qu'une alerte du programme a le clavier : la notification se montre quand même. Aucune fenêtre du moteur n'a alors le focus. Savoir que le programme est devant demande deux appels natifs de plus.
   - L'icône du programme sur ses notifications : elle attend l'icône du programme.
-- **Linux**, à écrire dans un lot suivant ; aucune réponse ne manque.
+- **Linux** : la part des notifications est écrite. Restent dus :
   - Alertes : le dialogue de l'interface, dans sa propre fenêtre (choix 4). Le service répond déjà `absent`. Le réglage `system_ui.alert.linux` et sa voie `zenity`, éteinte par défaut, restent à écrire, jamais pour une alerte `person_only`.
-  - Notifications : le service du bureau par `zbus` 6.5.0, ou le portail par `ashpd` 0.14.3 sous un bac à sable (choix 5). `cargo deny` contrôle d'abord les licences.
+  - L'essai sur un vrai bureau (GNOME, KDE Plasma), devant une personne : la notification à l'écran, le clic sur elle et sur son bouton, le son, et `.while_in_front` éteint.
+  - L'essai dans un vrai bac à sable (Flatpak) : l'essai de GitHub choisit le portail par le réglage.
 
 ## Rapport
 
-**Les alertes sont faites sous macOS. L'envoi des notifications sous macOS est écrit, et essayé en partie sur un vrai Mac. La part Windows est écrite, et attend l'essai d'une personne pour le clic. La part Linux n'est pas faite** : la ligne du plan reste ouverte.
+**Les alertes sont faites sous macOS. L'envoi des notifications sous macOS est écrit, et essayé en partie sur un vrai Mac. La part Windows est écrite, et attend l'essai d'une personne pour le clic. La part Linux des notifications est écrite, et essayée contre un bureau joué par l'essai ; ses alertes attendent ses surfaces** : la ligne du plan reste ouverte.
 
 - **Relecture complète** : faite par un agent neuf. Ses défauts sont corrigés : une attente recréée sans fin, un arrêt du moteur retardé, une boîte posée sur la mauvaise fenêtre.
 - **Conformité** : aucun écart bloquant. Les écarts relevés sont corrigés, ou écrits dans les précisions.

@@ -8,7 +8,8 @@ notification speaks to a person who is in another program.
 |--------|--------|---------------|
 | macOS | served: a sheet attached to the window | served, for a program that runs from an application bundle |
 | Windows | served: a message box over the window; an alert for a person alone is `absent` | served |
-| Linux and the others | not available yet: the interface shows its own dialog, for the same request | not available yet: refused |
+| Linux | `absent`: the interface shows its own dialog, for the same request | served: those of the desktop |
+| the others | `absent`, as under Linux | not available yet: refused |
 
 A new project does not take the module; it requires `window`. The editor does not use these alerts yet:
 it asks its own.
@@ -132,25 +133,27 @@ in your line of state.
 
 `create` answers at once: `system` and the number of the request, or `refused`, the `reason`, and the
 `hint`, what to do. **The person has the last word.** At the first notification, macOS asks them whether
-they allow this program; it asks once. If they refuse, the event `system_ui.notification.refused` says it. Windows asks nothing: it follows what the
-person chose in its settings.
+they allow this program; it asks once. If they refuse, the event `system_ui.notification.refused` says it. Windows and Linux ask nothing: they follow what the
+person chose in their settings.
 
 `wait` answers `activated` (a person pressed it; `by_action` says if it was its button), `dismissed`,
-`refused`, or `pending` when the delay passed. The system does not say that a person ignored one: it stays in
+`refused`, or `pending` when the delay passed. Its `origin` says who ended it. macOS and Windows do not say that a person ignored one: it stays in
 `system_ui.notification.list` until you close it, or until newer ones push it out
 (`system_ui.notification.kept`). The notifications leave the screen when the module stops.
 
 `status` asks the person nothing. Its `authorization` is what they said when it was last read: `granted`,
 `denied`, `not_asked`, or `unknown` before the first reading. Each call has it read again, and so does each call
 of `system_ui.status`. `asking` means that macOS asks the person now and waits for their answer: they refused
-nothing. Tell them to answer the question of macOS.
+nothing. Tell them to answer the question of macOS. Linux does not say what the person chose: `unknown`.
 
 | Reason | Meaning | What to do |
 |--------|---------|------------|
 | `system_ui.notification.disabled` | switched off by `system_ui.notification.enabled` | switch it on |
 | `system_ui.notification.no_bundle` | macOS: the program does not run from an application bundle, as in development | make the bundle and open the program from it, below |
 | `system_ui.notification.denied` | the person refuses the notifications of this program, or the system did for them | allow the program in the settings of the system, page Notifications |
-| `system_ui.notification.failed` | the system did not take this one; under Windows, `system_ui.app_id` may hold another sign than letters, digits, dots, dashes and low lines | ask it again |
+| `system_ui.notification.failed` | the system did not take this one; under Windows and Linux, `system_ui.app_id` may hold another sign than letters, digits, dots, dashes and low lines | ask it again |
+| `system_ui.notification.no_service` | Linux: nothing on the desktop shows notifications, or the program runs without a session of a desktop | start the notifications of the desktop, or install a program that shows them, such as dunst or mako; then ask it again |
+| `system_ui.notification.silent` | Linux: the desktop did not answer in time | ask it again; on a slow machine, raise `system_ui.os_dialog.portal_answer_ms` |
 | `system_ui.unavailable` | the engine does not show them on this system yet | nothing yet |
 
 ### See them in development
@@ -190,6 +193,30 @@ Long words are cut, and end with `…`: Windows takes 5 KiB for a notification, 
 
 A click is told while the program runs. A notification whose time passed waits in the centre of Windows.
 
+### Under Linux
+
+The service of notifications of the desktop shows them: that of GNOME, KDE Plasma, Xfce, or a program such as
+dunst or mako. In a sandbox (Flatpak, Snap), the portal of the desktop comes first, then the service.
+`system_ui.notification.linux_way` chooses one alone. `way` says which one was asked, in `wait`, `list` and
+`status`: `service` or `portal`. Out of a sandbox, keep `portal` for a trial: it does not know your program, and may
+take a notification it never shows.
+
+| What happens | What `wait` answers |
+|--------------|---------------------|
+| the person presses the body or the button | `activated`, `person` |
+| the person closes it | `dismissed`, `person`; the portal does not say it: the notification stays `pending` |
+| its time passes, and the desktop does not keep it | `dismissed`, `system` |
+| the desktop, or its service, stops | `dismissed`, `system` |
+| nothing shows notifications, or nothing answers | `refused`, with `no_service` or `silent` |
+
+- The first `status` may still say `system`: the desktop is being looked at. Call once more.
+- `system_ui.app_id` is told to the desktop with each notification. Give it the name of your file `.desktop`, without its
+  end: the desktop then shows your icon, and the choices of the person for your program.
+- A desktop that shows no button still shows the notification.
+- With `while_in_front` off, a notification asked while the program is in front has a low urgency and no sound. GNOME
+  puts it in its list alone. Another desktop may still show it.
+- A desktop that answers too late may still show a notification said `silent`.
+
 ## Commands and events
 
 | Command | Effect |
@@ -198,13 +225,13 @@ A click is told while the program runs. A notification whose time passed waits i
 | `system_ui.alert.list` | the alerts that wait: words, buttons, roles, where they stand |
 | `system_ui.notification.create`, `.wait`, `.destroy` | ask a notification, await what a person did, take it off the screen |
 | `system_ui.notification.list` | the notifications that wait for a person |
-| `system_ui.notification.status` | shown or refused, why, what to do, `bundle` (macOS: the identity of the bundle; Windows: the identity of the program), what the person said |
+| `system_ui.notification.status` | shown or refused, why, what to do, `bundle` (macOS: the identity of the bundle; Windows and Linux: the identity of the program), what the person said, `way` under Linux |
 | `system_ui.status` | `alert`: `system` or `absent`; `alerts_waiting`; `notification`: `system` or `refused`; `notifications_waiting` |
 
 | Event | Its words |
 |-------|-----------|
 | `system_ui.alert.answered` | the request, the button from zero, then who answered: 0 a person, 1 a command, 2 the system |
-| `system_ui.notification.refused` | why: 0 switched off, 1 not available, 2 no bundle, 3 the person refuses, 4 the system did not take it; then the request, 0 when it has none |
+| `system_ui.notification.refused` | why: 0 switched off, 1 not available, 2 no bundle, 3 the person refuses, 4 the system did not take it, 5 nothing on the desktop shows them, 6 the desktop did not answer; then the request, 0 when it has none |
 | `system_ui.notification.activated` | the request, then 1 for its button, 0 for its body |
 | `system_ui.notification.dismissed` | the request, then who closed it: 0 a person, 1 a command, 2 the system |
 
@@ -234,10 +261,12 @@ A click is told while the program runs. A notification whose time passed waits i
 | `system_ui.notification.sound` | true, false | false | whether a notification plays the sound of the system |
 | `system_ui.notification.while_in_front` | true, false | true | whether one shows on the screen while the program is in front too; off, it goes in silence to the centre of notifications |
 | `system_ui.notification.kept` | 1 to 256 | 16 | the most notifications that wait for a person, the ones replaced left out; past it, the oldest goes |
-| `system_ui.notification.stop_wait_ms` | 0 to 5000 | 500 | the longest the end of the module, or of the program, waits for Windows to take the last notifications away; past it, they may stay in the centre |
-| `system_ui.app_id` | 0 to 128 letters, digits, `.`, `-`, `_` | empty | the identity of the program for Windows |
-| `system_ui.app_name` | 0 to 128 bytes | empty | the name of the program on its notifications and in the bar of its alerts, under Windows |
-| `system_ui.os_dialog_class` | `critical`, `prompt`, `standard`, `economy`, `idle` | `economy` | the class of the threads that wait for the system, under Windows |
+| `system_ui.notification.stop_wait_ms` | 0 to 5000 | 500 | the longest the end of the module, or of the program, waits for Windows, or for the desktop of Linux, to take the last notifications away; past it, they may stay in the centre |
+| `system_ui.notification.linux_way` | `auto`, `service`, `portal` | `auto` | what shows the notifications under Linux; taken by the next one |
+| `system_ui.os_dialog.portal_answer_ms` | 100 to 60000 | 5000 | Linux: how long the desktop has to answer each question about a notification; also for the boxes of files |
+| `system_ui.app_id` | 0 to 128 letters, digits, `.`, `-`, `_` | empty | the identity of the program for Windows and for the desktop of Linux |
+| `system_ui.app_name` | 0 to 128 bytes | empty | the name of the program on its notifications and in the bar of its alerts, under Windows; on its notifications, under Linux |
+| `system_ui.os_dialog_class` | `critical`, `prompt`, `standard`, `economy`, `idle` | `economy` | the class of the threads that wait for the system, under Windows; that of the notifications, under Linux |
 
 The last three are read when the module starts.
 
@@ -247,8 +276,8 @@ Nothing at rest: no thread, no timer, no allocation. A turn of the main thread r
 alerts, three for the notifications. The centre of the system is reached at the first need.
 
 Under Windows, each alert shown has its thread, which ends with it: the box of Windows holds the thread that
-opens it. The first notification, or the first reading of what the person chose, makes one more, which sleeps
-until the module stops.
+opens it. Under Windows and Linux, the first notification, or the first reading of what the person chose, makes
+one more, which sleeps until the module stops. Under Linux, it holds one connection to the desktop.
 
 ## The tests that show alerts and notifications
 
@@ -260,12 +289,15 @@ T3DD_WINDOW_LOOP_TESTS=1 cargo test -p t3dd_system_ui --test window_alert
 ```
 
 `window_notification` shows three notifications under Windows, reads them back in its centre, and takes them away.
+Under Linux, `desktop_notification` plays the desktop itself, on a bus of its own; its first lines say how to run it.
 
 ## For the developers of the engine
 
 `crates/t3dd_system_ui/src/alert.rs` (the request, its checks, the answers), `src/asked.rs` and
 `src/shell/sheet.rs` (the requests kept and the main thread, shared with the boxes of files),
-`src/shell/alert/` (AppKit and Windows), `src/notification.rs` and `src/shell/notification/` (the notifications),
+`src/shell/alert/` (AppKit and Windows), `src/notification.rs` and `src/shell/notification/` (the notifications: `center.rs` for
+macOS, `asker.rs` for the thread of Windows and Linux, `win32.rs`, `desktop.rs` for Linux), `src/bus.rs` (the bus of
+Linux, shared with the boxes of files),
 `crates/t3dd_metal_bridge/src/system_sheet.rs` (the alert attached to a window) and
 `system_notification.rs` (the centre of notifications), `crates/t3dd_win32_bridge/src/system_alert.rs` (the
 message box of Windows), `xtask/src/notification_bundle.rs`.

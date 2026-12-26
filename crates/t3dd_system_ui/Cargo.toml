@@ -154,6 +154,12 @@ name = "desktop_file_dialog"
 path = "tests/desktop_file_dialog.rs"
 harness = false
 
+# The notifications of the desktop over a real loop of the windows; run only when asked.
+[[test]]
+name = "desktop_notification"
+path = "tests/desktop_notification.rs"
+harness = false
+
 # The hand of a person on the server of X11, and the portal of the desktop, played by the test.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 x11rb = { workspace = true, features = ["xtest"] }

@@ -49,7 +49,8 @@
 //! served there too.
 //!
 //! Under Linux the boxes of files are the desktop's: its portal shows them, or the program `zenity`
-//! ([`SystemUi::file_dialogs_available`]).
+//! ([`SystemUi::file_dialogs_available`]). The notifications are the desktop's too: its service of
+//! notifications shows them, or its portal in a sandbox.
 //!
 //! The rest is served under macOS alone. For what a system does not serve, the module runs and says
 //! it is not available ([`SystemUi::available`]); a window that asks `header: own` is refused by its
@@ -62,14 +63,16 @@
 //! At rest it costs nothing: no timer, no point of service; under Linux, from the first window whose
 //! buttons are drawn, one thread that sleeps until the desktop says a change, one more for each box of
 //! files open, and a short one, as the module starts, that looks what the desktop has to show them;
-//! under Windows, one while an alert shows, and one that sleeps between two notifications, from the
-//! first one or the first reading of what the person chose; the loop of the windows wakes for it only
+//! under Windows, one while an alert shows; under both, one that sleeps between two notifications, from
+//! the first one or the first reading of what the person chose; the loop of the windows wakes for it only
 //! while a change of the full screen settles, while a box cannot show yet, or once to take back what
 //! draws a window hidden for long.
 
 pub mod alert;
 pub(crate) mod alert_commands;
 pub(crate) mod asked;
+#[cfg(target_os = "linux")]
+pub(crate) mod bus;
 pub(crate) mod commands;
 pub mod desktop;
 pub(crate) mod desktop_commands;
@@ -121,8 +124,8 @@ pub use notification::{
 pub use popup::{CloseCause, RaisedWindowPlaced, RaisedWindowRequest};
 pub use settings::{
     BandFill, ButtonsDrawnBy, ButtonsSettings, FullScreenSettings, HeaderDoubleClick,
-    HeaderSecondClick, HeaderSettings, LinuxFileBox, MenuSettings, NotificationSettings,
-    OsDialogSettings, PopupSettings, SystemUiSettings,
+    HeaderSecondClick, HeaderSettings, LinuxFileBox, LinuxNotifier, MenuSettings,
+    NotificationSettings, OsDialogSettings, PopupSettings, SystemUiSettings,
 };
 pub use state::{
     ButtonsPlace, DrawnButtons, FullScreenBar, InterfaceBecause, SystemButtonsState, SystemUi,
@@ -191,6 +194,10 @@ pub mod codes {
         pub NOTIFICATION_DENIED = "system_ui.notification.denied";
         /// The system did not take the notification.
         pub NOTIFICATION_FAILED = "system_ui.notification.failed";
+        /// Nothing on the desktop of Linux shows notifications, or its bus is not there.
+        pub NOTIFICATION_NO_SERVICE = "system_ui.notification.no_service";
+        /// The desktop of Linux did not answer in time (`system_ui.os_dialog.portal_answer_ms`).
+        pub NOTIFICATION_SILENT = "system_ui.notification.silent";
         /// No notification of this request is kept.
         pub NOTIFICATION_UNKNOWN = "system_ui.notification.unknown";
         /// The request does not make a surface: its anchor or its size is not one.

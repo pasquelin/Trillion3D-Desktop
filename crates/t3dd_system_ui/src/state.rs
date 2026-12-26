@@ -484,7 +484,7 @@ impl SystemUi {
 
     /// Whether the system is asked to show the notifications.
     pub fn notifications_available(&self) -> bool {
-        self.available || cfg!(windows)
+        self.available || cfg!(any(target_os = "linux", windows))
     }
 
     /// Whether the menu of the right click is the system's: under Windows it is, though the headers are
