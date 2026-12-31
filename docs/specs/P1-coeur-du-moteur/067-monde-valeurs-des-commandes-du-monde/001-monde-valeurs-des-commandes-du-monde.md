@@ -1,7 +1,7 @@
 # 067 — `ecs-L8b-valeurs`
 
 - **Famille** : P1
-- **État** : PAS FAIT
+- **État** : FAIT
 - **Ce que c'est** : le point 1 de `004-monde-entites-et-composants` 52.1 (les valeurs des commandes du monde en ValueText : enti
 
 ## La ligne du plan, telle qu'écrite
@@ -17,4 +17,26 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+**Fait.** Onze commandes neuves et le sujet `entity.moved`. Les valeurs passent en `ValueText`.
+
+| Point | État | Preuve (`crates/t3dd_ecs/tests/l8_commands/`) |
+|-------|------|-----------------------------------------------|
+| `entity.create`, `entity.get`, `component.get`, `component.set`, `component.add`, `component.remove` | fait | `values.rs` |
+| `world.event.read`, `world.event.add`, `world.resource.get`, `world.resource.set` | fait | `values.rs` |
+| charge d'un lien, valeur de départ de `component.describe` | fait | `values.rs` |
+| `entity.move`, tous les handles neufs, `entity.moved`, refus d'une paire en marche | fait | `moving.rs`, les quatre essais `entity_move_*` |
+| page du manuel | fait | `docs/help/en/world/world-commands.md` |
+
+**Choix pris.**
+
+- Le parent s'écrit seulement par `entity.set_parent`, un lien seulement par `entity.relation.*`. Les commandes de composant les refusent et nomment la bonne commande.
+- Une valeur écrite entière garde les champs en lecture seule. Un champ en lecture seule nommé par `field` est refusé.
+- `component.set` sur un composant absent est refusé (`ecs.no_component`).
+- `entity.create` avec `count` plus grand que 1 refuse une identité stable. Un refus tardif détruit ce qui a été créé.
+- `entity.move` refuse une identité déjà tenue avant tout départ. `follow` avec `spatial.parent` emmène les descendants.
+- `lost` vaut 0 dans `world.event.read` sans curseur.
+
+**Hors de ce lot.**
+
+- `entity.move` dans un vrai hôte : `t3dd_frame` ne prête pas encore ses mondes (`frame-mondes-pretes`).
+- Le point 7 de 52 reste au premier lot qui part après `commandes-destruction-annulable`, comme écrit plus haut.
