@@ -10,18 +10,21 @@
 )]
 mod rewind;
 
+use core::cell::Cell;
+
 use t3dd_base::TickIndex;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, allocations_of};
 use t3dd_collections::ContentHash;
 use t3dd_ecs::rollback::{
     CellContent, EcsRollbackSettings, PhotoCosts, RollbackScope, calibrate_photo,
 };
 use t3dd_ecs::{
     BatchOrigin, CellKey, Component, ComponentKey, CreationBatch, EcsError, EntityHandle,
-    FingerprintForm, ReflectedValues, RelationOrder, TypeRegistry, World, component_set,
+    FingerprintForm, ReflectedValues, RelationOrder, SystemId, TypeRegistry, World, component_set,
 };
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::SettingValue;
+use t3dd_tasks::NodeRank;
 
 use rewind::{last_photo_allocations, open_window, open_window_with, read, step};
 
@@ -115,17 +118,15 @@ fn links_of<T: Component + Copy>(world: &World, entities: &[EntityHandle]) -> Ou
     Ok(all)
 }
 
-/// The links `links` with the index of each entity in place of its handle.
-fn by_index(links: &LinksOf<Tied>) -> Vec<[Vec<(u32, Tied)>; 2]> {
-    let indexed = |ends: &Vec<(EntityHandle, Tied)>| {
-        ends.iter()
-            .map(|(entity, payload)| (entity.raw().index(), *payload))
-            .collect()
-    };
-    links
-        .iter()
-        .map(|(targets, sources)| [indexed(targets), indexed(sources)])
-        .collect()
+/// Names `again` in `links` wherever they name `undone`.
+fn renamed(links: &mut LinksOf<Tied>, undone: EntityHandle, again: EntityHandle) {
+    for (targets, sources) in links {
+        for (entity, _) in targets.iter_mut().chain(sources) {
+            if *entity == undone {
+                *entity = again;
+            }
+        }
+    }
 }
 
 /// Every link of the predicted types of `entities`.
@@ -172,6 +173,7 @@ fn relation_rollback_exact() -> Outcome {
     world.relate_now(tied, i, j, &Tied(1))?;
     open_window(&mut world, 16, RollbackScope::All)?;
     let mut seen = vec![every_link(&world, &all)?];
+    let last_born = Cell::new(EntityHandle::DANGLING);
     let steps: [Step<'_>; 7] = [
         // The first of the ring of a target undone, and one linked in the middle.
         &|world| {
@@ -197,6 +199,7 @@ fn relation_rollback_exact() -> Outcome {
         // A link to an entity born in the step.
         &|world| {
             let born = world.create_now(&mut ReflectedValues(&[(Speed::DECL, &Speed(0))]))?;
+            last_born.set(born);
             world.relate_now(tied, h, born, &Tied(2))
         },
     ];
@@ -215,13 +218,19 @@ fn relation_rollback_exact() -> Outcome {
             "step {at}: {report:?}"
         );
     }
+    // Played again, the steps give the same links to the same handles, but for the entity born in
+    // them: its birth was undone, so it is born again under a new handle, and the one undone names
+    // nothing for ever (§3.17.2, « Revenir au pas N »).
+    let undone = last_born.get();
+    assert!(!world.contains(undone));
     for (at, play) in steps.iter().enumerate() {
         step(&mut world, u64::try_from(at)? + 1, play)?;
-        let (now, before) = (every_link(&world, &all)?, seen.get(at + 1).ok_or("a step")?);
-        assert_eq!((&now.0, &now.1), (&before.0, &before.1));
-        // The entity born again has its index, never its handle: the one undone names nothing.
-        assert_eq!(by_index(&now.2), by_index(&before.2));
+        let mut before = seen.get(at + 1).ok_or("a step")?.clone();
+        renamed(&mut before.2, undone, last_born.get());
+        assert_eq!(every_link(&world, &all)?, before, "step {at} again");
     }
+    assert_ne!(last_born.get(), undone);
+    assert!(world.contains(last_born.get()) && !world.contains(undone));
     world.rollback_to(TickIndex(0))?;
     assert_eq!(Some(&every_link(&world, &all)?), seen.first());
     Ok(())
@@ -322,28 +331,56 @@ fn an_entity_brought_back_finds_its_links_not_predicted() -> Outcome {
 }
 
 #[test]
-fn the_photo_of_the_links_allocates_nothing_once_warm() -> Outcome {
+fn the_links_allocate_nothing_once_warm() -> Outcome {
     let mut world = photo_world()?;
     let rank = key_of::<Rank>(&world)?;
-    let all = speeds(&mut world, 40)?;
-    let (target, sources) = all.split_first().ok_or("entities")?;
+    let all = speeds(&mut world, 41)?;
+    let (&target, sources) = all.split_first().ok_or("entities")?;
+    let (at_once, deferred) = sources.split_at(20);
+    let writer = world.add_writer(SystemId(NodeRank(1)))?;
     open_window(&mut world, 4, RollbackScope::All)?;
+    // The links written in the step, at once and by the deferred changes of a system, made,
+    // undone and given another payload while the window notes them; then the photo.
+    let mut last = (u64::MAX, u64::MAX);
     for tick in 1..40_u64 {
+        let order = Rank(u32::from(tick % 2 == 0));
+        let mut written = 0;
         step(&mut world, tick, |world| {
-            for &source in sources {
-                world.relate_now(rank, source, *target, &Rank(u32::from(tick % 2 == 0)))?;
-            }
-            Ok(())
+            let mut done = Ok(());
+            written = allocations_of!(|| {
+                done = (|| {
+                    for (at, &source) in at_once.iter().enumerate() {
+                        if at % 2 == 0 {
+                            world.unrelate_now(rank, source, target)?;
+                        }
+                        world.relate_now(rank, source, target, &order)?;
+                    }
+                    world.begin_writes(writer, 1)?;
+                    world.write_deferred(writer, 0, 0, &mut |changes| {
+                        for (at, &source) in deferred.iter().enumerate() {
+                            if at % 2 == 0 {
+                                changes.unrelate::<Rank>(source, target);
+                            }
+                            changes.relate(source, target, order);
+                        }
+                    })?;
+                    world.write_queued_now().map(|_| ())
+                })();
+            });
+            done
         })?;
+        last = (written, last_photo_allocations());
     }
-    assert_eq!(last_photo_allocations(), 0);
+    assert_eq!(links_of::<Rank>(&world, &[target])?[0].1.len(), 40);
+    assert_eq!(last, (0, 0));
     Ok(())
 }
 
 /// A world whose rows of a speed change by a tenth, a half, all, then twice by the same tenth,
-/// at `costs`: what each step back gives, and the rows the photos kept. The first photo after
-/// the opening of the window, or after a larger change, may read the rows of before too: the
-/// last step alone is sure to see a tenth.
+/// at `costs`: what each step back gives, and the rows the photos kept. A photo
+/// reads again the rows written at its own version (`TypedPhoto::since`), as those of a step are
+/// here: the first reads every row, made at the version the window opened at, and the fourth
+/// those of the third. The fifth alone sees a tenth.
 fn played(costs: Option<PhotoCosts>, margin: Option<f64>) -> Outcome<(Vec<ContentHash>, u64)> {
     let mut world = photo_world()?;
     let all = speeds(&mut world, 1_000)?;
