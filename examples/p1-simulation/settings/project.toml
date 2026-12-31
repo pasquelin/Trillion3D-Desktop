@@ -1,7 +1,15 @@
+#:schema ../.t3dd/schema/settings.schema.json
 # The settings of the project of the example: written by the lot `reglages-L6`.
 format = "t3dd.settings.v1"
+
+[platforms]
+# The platform files of the project, the later one winning over the one before.
+order = ["phone", "handheld"]
 
 [values]
 # The cadence of the output stage of trial (`main`), served by the module of the game: a host
 # without a window has no output by default; the example draws its images at the rate of its steps.
 "frame.output.rate_hz" = 120
+# The steps per second of the simulation of the example, which a platform file lowers where a
+# battery feeds the machine.
+"frame.sim.rate_hz" = 120

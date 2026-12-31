@@ -1,0 +1,9 @@
+#:schema ../../.t3dd/schema/settings.schema.json
+# A handheld console: it runs on a battery, so the simulation plays half the steps of the project.
+format = "t3dd.settings.v1"
+
+[match]
+"device.class" = "handheld"
+
+[values]
+"frame.sim.rate_hz" = 60
