@@ -29,8 +29,10 @@ mod runner;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
 
 use t3dd_base::HasErrorCode;
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{Outcome, allocations_of};
 use t3dd_ecs::query::{Enabled, QueryState, RowsChanged};
 use t3dd_ecs::{
@@ -192,6 +194,76 @@ impl<'w> SystemNeed for Undeclared<'w> {
     ) -> Result<Self::Item<'a, 'b>, EcsError> {
         Ok(Undeclared(PhantomData))
     }
+}
+
+/// What `Laps` was told of the first query of its system once every parameter was planned: the
+/// rows a window counts, and whether the query keeps its rows by what changed.
+static TOLD: Mutex<Vec<Option<(u32, bool)>>> = Mutex::new(Vec::new());
+
+/// A parameter that serves the rows lap by lap: here the three rows from the second.
+struct Laps<'w>(PhantomData<&'w ()>);
+
+impl<'w> SystemNeed for Laps<'w> {
+    type State = ();
+    type Item<'a, 'b>
+        = Laps<'a>
+    where
+        'b: 'a;
+
+    fn build(need: &mut NeedBuild<'_>) -> Result<Self::State, EcsError> {
+        need.want_row_laps();
+        Ok(())
+    }
+
+    fn plan_rows(_state: &mut Self::State, plan: &mut NeedPlan<'_>) -> Result<(), EcsError> {
+        let told = plan.rows().map(|rows| (rows, plan.filters_changes()));
+        TOLD.locked().push(told);
+        if told.is_some() {
+            plan.narrow_rows(1, 3)?;
+        }
+        Ok(())
+    }
+
+    fn fetch<'a, 'c: 'a, 'b: 'c>(
+        _state: &'a Self::State,
+        _ctx: &'a RunCtx<'c, 'b>,
+    ) -> Result<Self::Item<'a, 'b>, EcsError> {
+        Ok(Laps(PhantomData))
+    }
+}
+
+/// Its parameter of laps before its query, which filters nothing.
+#[system(module = "window", always)]
+fn laps_first(_laps: Laps<'_>, mut served: Query<'_, &mut Served>) -> Result<(), EcsError> {
+    served.for_each(|mut served| served.0 += 1)
+}
+
+/// Its parameter of laps after its query, which keeps the rows changed.
+#[system(module = "window", always)]
+fn laps_last(
+    mut served: Query<'_, &Served, RowsChanged<Served>>,
+    _laps: Laps<'_>,
+) -> Result<(), EcsError> {
+    served.for_each(|_| {})
+}
+
+/// Laps without a query: nothing to narrow, not refused.
+#[system(module = "window", always)]
+fn laps_alone(_laps: Laps<'_>) {}
+
+/// Laps of a system `predicted` that reads: never narrowed.
+#[system(module = "window", always, predicted)]
+fn laps_predicted(_laps: Laps<'_>, mut served: Query<'_, &Served>) -> Result<(), EcsError> {
+    served.for_each(|_| {})
+}
+
+/// Laps of a system `predicted` whose first query writes: refused at its building.
+#[system(module = "window", always, predicted)]
+fn laps_predicted_writer(
+    _laps: Laps<'_>,
+    mut served: Query<'_, &mut Served>,
+) -> Result<(), EcsError> {
+    served.for_each(|mut served| served.0 += 1)
 }
 
 /// A parameter that reserves an output per block of the plan.
@@ -706,6 +778,34 @@ fn a_window_with_nothing_to_narrow_or_an_output_per_block_is_refused_at_the_buil
         assert_eq!(refused.code(), t3dd_ecs::codes::DECLARATION_REFUSED);
         assert!(refused.to_string().contains(why), "{refused}");
     }
+    Ok(())
+}
+
+#[test]
+fn laps_are_planned_once_every_parameter_is() -> Outcome {
+    let mut world = TestWorld::new(&[&WINDOW_TYPES], &[], &machine::rules())?;
+    fill(&mut world)?;
+    let rows = 2 * PLAIN_ROWS + 3 * BAND_ROWS;
+    for (rank, decl) in (0..).zip([&LAPS_FIRST, &LAPS_LAST, &LAPS_ALONE, &LAPS_PREDICTED]) {
+        world.run_alone_at(decl, NodeRank(rank))?;
+    }
+    // Whatever the order of the parameters; nothing for a system never narrowed.
+    let told = core::mem::take(&mut *TOLD.locked());
+    assert_eq!(told, [Some((rows, false)), Some((rows, true)), None, None]);
+    let served: u32 = counts(&mut world)?
+        .values()
+        .map(|&(served, _)| served)
+        .sum();
+    assert_eq!(served, 3);
+    let refused = world
+        .run_alone_at(&LAPS_PREDICTED_WRITER, NodeRank(4))
+        .err()
+        .ok_or("built")?;
+    assert_eq!(refused.code(), t3dd_ecs::codes::DECLARATION_REFUSED);
+    assert!(
+        refused.to_string().contains("first query writes"),
+        "{refused}"
+    );
     Ok(())
 }
 

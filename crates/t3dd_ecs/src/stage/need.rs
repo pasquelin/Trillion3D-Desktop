@@ -103,6 +103,19 @@ pub trait SystemNeed {
         false
     }
 
+    /// Plans the rows the node walks, once every parameter is planned, whatever their order:
+    /// the count of the rows of the query that gives the blocks is known (`NeedPlan::rows`), and
+    /// the parameter narrows that query to a window of them (`NeedPlan::narrow_rows`). Not read
+    /// by a node whose gate is shut or that is not due. Nothing by default.
+    ///
+    /// # Errors
+    ///
+    /// The plan failed: the node gives the fault to its run.
+    fn plan_rows(state: &mut Self::State, plan: &mut NeedPlan<'_>) -> Result<(), EcsError> {
+        let _ = (state, plan);
+        Ok(())
+    }
+
     /// What a task receives.
     ///
     /// # Errors
@@ -126,6 +139,8 @@ pub struct NeedBuild<'s> {
     pub(crate) shape: Vec<ComponentKey>,
     /// Whether the first query, which gives the blocks of the node, is taken.
     pub(crate) driven: bool,
+    /// Whether the first query, which gives the blocks of the node, writes.
+    pub(crate) driver_writes: bool,
     pub(crate) readers: EventReaders,
     pub(crate) deadline: Option<Arc<DeadlineCell>>,
     /// Whether the node runs as one task over all its blocks.
@@ -140,6 +155,9 @@ pub struct NeedBuild<'s> {
     /// plan (`want_row_window`): the node then keeps the ranks of its archetypes in a vector of
     /// its own.
     pub(crate) row_window: bool,
+    /// Whether a parameter serves the rows of the query that gives the blocks lap by lap
+    /// (`want_row_laps`): decided once every parameter is built.
+    pub(crate) row_laps: bool,
 }
 
 impl<'s> NeedBuild<'s> {
@@ -151,12 +169,14 @@ impl<'s> NeedBuild<'s> {
             accesses: AccessList::new(),
             shape: Vec::new(),
             driven: false,
+            driver_writes: false,
             readers: EventReaders::default(),
             deadline: None,
             single_task: false,
             block_runs: false,
             without_blocks: false,
             row_window: false,
+            row_laps: false,
         }
     }
 
@@ -266,6 +286,23 @@ impl<'s> NeedBuild<'s> {
         self.row_window = true;
     }
 
+    /// The parameter serves the rows of the query that gives the blocks of the node lap by lap,
+    /// a window of them at each run, from a cursor it keeps (`SystemNeed::plan_rows`). Decided
+    /// once every parameter is built, whatever their order:
+    ///
+    /// - a system whose blocks no query gives has no row to serve: nothing is asked;
+    /// - a system `predicted` that is not `derived` is never narrowed, since the cursor of the
+    ///   parameter does not go back with the world: its node runs as one task over every row, and
+    ///   its module keeps the cursor. Refused (`ecs.declaration_refused`) when its first query
+    ///   writes: that query keeps the entities predicted only where the authority is elsewhere, so
+    ///   a rank there names another row than on the authority;
+    /// - any other system may be narrowed, under the rules of `want_row_window`.
+    ///
+    /// `NeedPlan::rows` says at each plan whether the node may be narrowed.
+    pub fn want_row_laps(&mut self) {
+        self.row_laps = true;
+    }
+
     /// What the one that assembles the graph lends every building of its systems
     /// (`SystemSetup::with_host`): a parameter that knows it converts it, the others leave it.
     /// `None` without a host.
@@ -301,6 +338,8 @@ pub struct NeedPlan<'s> {
     /// first among the parameters): what `blocks` and `block_runs` answer for, never the work
     /// another parameter that plans the blocks of the node gives (the propagation).
     pub(crate) query_blocks: Option<u32>,
+    /// Whether the query that gives the blocks filters its rows by what changed: set by its plan.
+    pub(crate) filters_changes: bool,
     /// The vector of the node the query that gives the blocks fills, for a node a parameter of
     /// which asked it (`NeedBuild::want_block_runs`); `None` otherwise.
     pub(crate) block_runs: Option<&'s mut Vec<BlockRun>>,
@@ -331,6 +370,7 @@ impl<'s> NeedPlan<'s> {
             version,
             work: None,
             query_blocks: None,
+            filters_changes: false,
             block_runs,
             reads_since: None,
             row_spans: None,
@@ -378,6 +418,23 @@ impl NeedPlan<'_> {
             (Some(_), Some(runs)) => runs,
             _ => &[],
         }
+    }
+
+    /// The rows of the query that gives the blocks of the node, those of the archetypes it
+    /// matches, before its filters of rows: what the ranks of a window count. Known once that
+    /// query is planned, so for every parameter in `SystemNeed::plan_rows`; `None` before, and for
+    /// a node that may not be narrowed. One read.
+    pub fn rows(&self) -> Option<u32> {
+        self.query_blocks?;
+        let spans = self.row_spans.as_deref()?;
+        Some(spans.last().map_or(0, |span| span.rows_end))
+    }
+
+    /// Whether the query that gives the blocks of the node keeps its rows by what changed
+    /// (`RowsChanged`, `AnyRowsChanged`): a parameter that narrows it then gives the version its
+    /// lap reads from (`read_changes_since`). False before that query is planned.
+    pub fn filters_changes(&self) -> bool {
+        self.filters_changes
     }
 
     /// The run of this plan reads the changes after `since` rather than after the last run of
@@ -492,6 +549,8 @@ impl<'c, 'b> RunCtx<'c, 'b> {
 pub struct QueryNeed<D: RowAccess, F: RowFilter> {
     state: QueryState<D, F>,
     drives: bool,
+    /// Whether its filters keep rows by what changed, found once when it is built.
+    filters_changes: bool,
     blocks: u32,
 }
 
@@ -525,6 +584,9 @@ where
             accesses.push(AccessKey::Component(key), mode);
         });
         let drives = need.claim_blocks();
+        if drives {
+            need.driver_writes = writes;
+        }
         // A query that does not give the blocks is walked whole by each task: one that writes
         // makes the system one task, or each task would write it again (`011-api-publique.md` precision 24 point
         // 12). One that only reads stays shared: it serves the reads by handle.
@@ -532,6 +594,7 @@ where
             need.single_task();
         }
         Ok(QueryNeed {
+            filters_changes: state.filters_changes(),
             state,
             drives,
             blocks: 0,
@@ -553,6 +616,7 @@ where
         if state.drives {
             plan.work = Some(work);
             plan.query_blocks = Some(work.blocks);
+            plan.filters_changes = state.filters_changes;
         }
         Ok(())
     }
