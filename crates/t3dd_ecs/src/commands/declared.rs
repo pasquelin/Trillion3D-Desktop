@@ -9,19 +9,24 @@ mod set {
     use t3dd_command::{CommandError, ControlCtx, NoArgs, ObserveCtx, Plan};
 
     use crate::commands::forms::{
-        ArchetypeListArgs, ArchetypeListResult, ChangeListArgs, ChangeListResult,
-        ComponentDescribeArgs, ComponentDescribeResult, ComponentListArgs, ComponentListResult,
-        EntityDestroyArgs, EntityDestroyResult, EntityListArgs, EntityListResult, EntitySearchArgs,
-        EntitySearchResult, EventListArgs, EventListResult, FingerprintArgs, FingerprintResult,
-        RandomSetArgs, RandomSetResult, RelationArgs, RelationListArgs, RelationListResult,
-        RelationResult, ResourceListArgs, ResourceListResult, SetParentArgs, SetParentResult,
-        SwitchArgs, SwitchResult, TypesReloadResult, WorldStatusResult,
+        ArchetypeListArgs, ArchetypeListResult, ChangeListArgs, ChangeListResult, ComponentAddArgs,
+        ComponentAddResult, ComponentDescribeArgs, ComponentDescribeResult, ComponentGetArgs,
+        ComponentListArgs, ComponentListResult, ComponentRemoveArgs, ComponentRemoveResult,
+        ComponentSetArgs, EntityCreateArgs, EntityCreateResult, EntityDestroyArgs,
+        EntityDestroyResult, EntityGetArgs, EntityGetResult, EntityListArgs, EntityListResult,
+        EntityMoveArgs, EntityMoveResult, EntitySearchArgs, EntitySearchResult, EventAddArgs,
+        EventKept, EventListArgs, EventListResult, EventReadArgs, EventReadResult, FingerprintArgs,
+        FingerprintResult, RandomSetArgs, RandomSetResult, RelationAddArgs, RelationArgs,
+        RelationListArgs, RelationListResult, RelationResult, ResourceGetArgs, ResourceListArgs,
+        ResourceListResult, ResourceSetArgs, SetParentArgs, SetParentResult, SwitchArgs,
+        SwitchResult, TypesReloadResult, ValueResult, ValueSetResult, WorldStatusResult,
     };
     use crate::commands::reach::{read_cells, type_of, write_world};
-    use crate::commands::{observe, write};
+    use crate::commands::{moving, observe, values, write};
     use crate::registry::error::codes::{
-        BINDING_OPEN, BUSY, NO_COMPONENT, NOT_COPYABLE, NOT_RELATION, NOT_TOGGLE, PAIR_RUNNING,
-        PARENT_REFUSED, QUERY_REFUSED, REKEY_REFUSED, STEP_OPEN, UNKNOWN_TYPE,
+        BINDING_OPEN, BUSY, DUPLICATE_COMPONENT, FULL, IDENTITY_TAKEN, NO_COMPONENT, NOT_COPYABLE,
+        NOT_RELATION, NOT_TOGGLE, PAIR_RUNNING, PARENT_REFUSED, QUERY_REFUSED, REKEY_REFUSED,
+        STEP_OPEN, UNKNOWN_TYPE, WRONG_TYPE,
     };
     use crate::spatial::HierarchyStatus;
 
@@ -77,6 +82,96 @@ mod set {
             args,
             page(ctx.registry(), args.limit),
         )
+    }
+
+    /// Create entities with their components and their values.
+    ///
+    /// Each component starts from the starting value of its type, filled by the fields `value`
+    /// names, its bounds checked; an entity asked under a `parent` becomes its last child. Every
+    /// entity asked is created, or none. `entity.destroy` with the handles given undoes it. A link
+    /// is made by `entity.relation.add`, never here.
+    #[command(
+        name = "entity.create",
+        effect = control,
+        errors(UNKNOWN_TYPE, WRONG_TYPE, NOT_COPYABLE, DUPLICATE_COMPONENT, IDENTITY_TAKEN, PARENT_REFUSED, FULL, BUSY),
+        example(args = r#"{"components":[{"type":"spatial.placement","value":{"position":[0.0,1.0,0.0]}}],"parent":"4v1","count":2}"#),
+    )]
+    fn entity_create(
+        args: &EntityCreateArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<EntityCreateResult, CommandError> {
+        values::entity_create(write_world(ctx.world()?)?, args)
+    }
+
+    /// What `entity.create` would create.
+    #[plan]
+    fn entity_create_plan(
+        args: &EntityCreateArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        values::entity_create_plan(read_cells(ctx.world())?, args)
+    }
+
+    /// An entity with its components and their values.
+    ///
+    /// Its handle, its stable identity, its archetype, and each of its components: its value, and
+    /// whether its switch is on. Only the components of `types` when it names some, each held by the
+    /// entity. Its links are read by `entity.relation.list`.
+    #[command(
+        name = "entity.get",
+        effect = observe,
+        idempotent,
+        errors(UNKNOWN_TYPE, WRONG_TYPE, NO_COMPONENT, BUSY),
+        example(args = r#"{"entity":"17v3"}"#),
+        example(args = r#"{"entity":"17v3","types":["spatial.placement"]}"#),
+    )]
+    fn entity_get(
+        args: &EntityGetArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<EntityGetResult, CommandError> {
+        values::entity_get(read_cells(ctx.world())?, args)
+    }
+
+    /// Move or copy entities from the world of a track to the world of another.
+    ///
+    /// The entities named, or those `with` and `without` keep, and those the links of `follow` add.
+    /// In the world of arrival they have new handles, a page of which is in the result with the
+    /// window of the log that gives every one; their stable identities stay. A reference to an
+    /// entity left behind names nothing there, and is counted; a type that world does not have is
+    /// left out, and named. Refused, with nothing moved: a world of a running pair
+    /// (`world.pair_running`), an identity the world of arrival holds already
+    /// (`ecs.identity_taken`). In `move`, the same command from the world of arrival, with the new
+    /// handles, brings them back, under new handles again.
+    #[command(
+        name = "entity.move",
+        effect = control,
+        scope = global,
+        lends_tracks("from_track", "to_track"),
+        errors(UNKNOWN_TYPE, NOT_RELATION, QUERY_REFUSED, PAIR_RUNNING, IDENTITY_TAKEN, FULL, BUSY),
+        example(args = r#"{"entities":["17v3"],"from_track":0,"to_track":1,"mode":"move","follow":["spatial.parent"]}"#),
+    )]
+    fn entity_move(
+        args: &EntityMoveArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<EntityMoveResult, CommandError> {
+        let limit = page(ctx.registry(), 0);
+        let registry = ctx.registry();
+        let site = ctx.site();
+        let call = (site.track(), site.tick(), site.invocation());
+        let (from, to) = moving::tracks_of(args)?;
+        let worlds = ctx.lent_worlds(from, to).map_err(moving::not_lent)?;
+        let result = moving::entity_move(worlds, args, limit)?;
+        moving::tell_moved(registry, call, args, &result);
+        Ok(result)
+    }
+
+    /// What `entity.move` would move or copy.
+    #[plan]
+    fn entity_move_plan(args: &EntityMoveArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+        let (from, to) = moving::tracks_of(args)?;
+        let from = read_cells(Some(ctx.lent_world(from).map_err(moving::not_lent)?))?;
+        let to = read_cells(Some(ctx.lent_world(to).map_err(moving::not_lent)?))?;
+        moving::entity_move_plan(from, to, args)
     }
 
     /// Destroy entities of the living world, and with them their trees or not.
@@ -139,8 +234,10 @@ mod set {
 
     /// Link two entities by a type of link.
     ///
-    /// For a type of one target, the pair of the source to another target is replaced: the
-    /// result names that target, and calling again with it puts the pair back.
+    /// The pair carries `payload`, read over the starting value of the type; a pair made already
+    /// takes the payload given, and is left as it is without one. For a type of one target, the
+    /// pair of the source to another target is replaced: the result names that target and gives
+    /// its payload, and calling again with both puts the pair back.
     #[command(
         name = "entity.relation.add",
         effect = control,
@@ -148,7 +245,7 @@ mod set {
         example(args = r#"{"type":"game.follows","source":"17v3","target":"4v1"}"#),
     )]
     fn entity_relation_add(
-        args: &RelationArgs,
+        args: &RelationAddArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<RelationResult, CommandError> {
         write::relation_add(write_world(ctx.world()?)?, args)
@@ -157,15 +254,16 @@ mod set {
     /// The pair `entity.relation.add` would make, and the one it would replace.
     #[plan]
     fn entity_relation_add_plan(
-        args: &RelationArgs,
+        args: &RelationAddArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        observe::relation_plan(read_cells(ctx.world())?, args, true)
+        observe::relation_add_plan(read_cells(ctx.world())?, args)
     }
 
     /// Undo the link of two entities by a type of link.
     ///
-    /// `entity.relation.add` with the same arguments puts it back.
+    /// `entity.relation.add` with the same arguments and `payload_before` as `payload` puts it
+    /// back.
     #[command(
         name = "entity.relation.remove",
         effect = control,
@@ -185,13 +283,13 @@ mod set {
         args: &RelationArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        observe::relation_plan(read_cells(ctx.world())?, args, false)
+        observe::relation_remove_plan(read_cells(ctx.world())?, args)
     }
 
     /// The pairs of an entity: its targets, or its sources, type by type.
     ///
     /// The hierarchy reads as the link `spatial.parent`: the child is its source, the parent
-    /// its target. Type after type in the order of their stable names, then in the order of
+    /// its target, without a payload. Type after type in the order of their stable names, then in the order of
     /// the links.
     #[command(
         name = "entity.relation.list",
@@ -248,6 +346,103 @@ mod set {
         let cells = read_cells(ctx.world())?;
         let key = type_of(cells, &args.r#type)?;
         observe::component_describe(cells, key)
+    }
+
+    /// The value of a component of an entity, or of one of its fields.
+    ///
+    /// `field` names one field by its path, as `/spawn/count`; the whole value without it.
+    #[command(
+        name = "component.get",
+        effect = observe,
+        idempotent,
+        errors(UNKNOWN_TYPE, WRONG_TYPE, NO_COMPONENT, BUSY, NOT_COPYABLE),
+        example(args = r#"{"entity":"17v3","type":"spatial.placement","field":"/position"}"#),
+    )]
+    fn component_get(
+        args: &ComponentGetArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<ValueResult, CommandError> {
+        values::component_get(read_cells(ctx.world())?, args)
+    }
+
+    /// Write the value of a component an entity has, or one of its fields.
+    ///
+    /// The value is read over the starting value of the type, its bounds checked, before anything
+    /// is written; with `field`, the other fields stay. The fields a command may not write
+    /// (`read_only` in `component.describe`) keep their value. The result gives the value held
+    /// before: the same command with it puts it back.
+    #[command(
+        name = "component.set",
+        effect = control,
+        errors(UNKNOWN_TYPE, WRONG_TYPE, NO_COMPONENT, NOT_COPYABLE, IDENTITY_TAKEN, BUSY),
+        example(args = r#"{"entity":"17v3","type":"spatial.placement","field":"/position","value":[0.0,2.0,0.0]}"#),
+    )]
+    fn component_set(
+        args: &ComponentSetArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<ValueSetResult, CommandError> {
+        values::component_set(write_world(ctx.world()?)?, args)
+    }
+
+    /// The value `component.set` would replace, and the one it would leave.
+    #[plan]
+    fn component_set_plan(
+        args: &ComponentSetArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        values::component_set_plan(read_cells(ctx.world())?, args)
+    }
+
+    /// Give an entity a component with its value.
+    ///
+    /// A component the entity has already is replaced, and the result says it with the value held
+    /// before. `component.remove` undoes an addition; `component.set` with the value before, a
+    /// replacement.
+    #[command(
+        name = "component.add",
+        effect = control,
+        errors(UNKNOWN_TYPE, WRONG_TYPE, NOT_COPYABLE, IDENTITY_TAKEN, FULL, BUSY),
+        example(args = r#"{"entity":"17v3","type":"spatial.placement","value":{"position":[0.0,1.0,0.0]}}"#),
+    )]
+    fn component_add(
+        args: &ComponentAddArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<ComponentAddResult, CommandError> {
+        values::component_add(write_world(ctx.world()?)?, args)
+    }
+
+    /// What `component.add` would add or replace.
+    #[plan]
+    fn component_add_plan(
+        args: &ComponentAddArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        values::component_add_plan(read_cells(ctx.world())?, args)
+    }
+
+    /// Take a component away from an entity.
+    ///
+    /// The result gives the value it had: `component.add` with it puts the component back.
+    #[command(
+        name = "component.remove",
+        effect = control,
+        errors(UNKNOWN_TYPE, WRONG_TYPE, NO_COMPONENT, BUSY),
+        example(args = r#"{"entity":"17v3","type":"spatial.placement"}"#),
+    )]
+    fn component_remove(
+        args: &ComponentRemoveArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<ComponentRemoveResult, CommandError> {
+        values::component_remove(write_world(ctx.world()?)?, args)
+    }
+
+    /// The value `component.remove` would take away.
+    #[plan]
+    fn component_remove_plan(
+        args: &ComponentRemoveArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        values::component_remove_plan(read_cells(ctx.world())?, args)
     }
 
     /// Switch a component of an entity on.
@@ -342,6 +537,49 @@ mod set {
         Ok(observe::resource_list(read_cells(ctx.world())?, args))
     }
 
+    /// The value of a resource, or of one of its fields.
+    ///
+    /// `field` names one field by its path, as `/spawn/count`; the whole value without it.
+    #[command(
+        name = "world.resource.get",
+        effect = observe,
+        idempotent,
+        errors(UNKNOWN_TYPE, NO_COMPONENT, NOT_COPYABLE, BUSY),
+        example(args = r#"{"type":"game.score"}"#),
+    )]
+    fn world_resource_get(
+        args: &ResourceGetArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<ValueResult, CommandError> {
+        values::resource_get(read_cells(ctx.world())?, args)
+    }
+
+    /// Write the value of a resource the world holds, or one of its fields.
+    ///
+    /// As `component.set` writes a component. The systems that read the resource see it at the next
+    /// step. The result gives the value held before: the same command with it puts it back.
+    #[command(
+        name = "world.resource.set",
+        effect = control,
+        errors(UNKNOWN_TYPE, NO_COMPONENT, NOT_COPYABLE, BUSY),
+        example(args = r#"{"type":"game.score","value":{"points":10}}"#),
+    )]
+    fn world_resource_set(
+        args: &ResourceSetArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<ValueSetResult, CommandError> {
+        values::resource_set(write_world(ctx.world()?)?, args)
+    }
+
+    /// The value `world.resource.set` would replace, and the one it would leave.
+    #[plan]
+    fn world_resource_set_plan(
+        args: &ResourceSetArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        values::resource_set_plan(read_cells(ctx.world())?, args)
+    }
+
     /// The trees of the world and what the propagation of the placement did.
     ///
     /// The trees, their nodes, the deepest depth and the pages of the table of the hierarchy;
@@ -406,6 +644,55 @@ mod set {
             args,
             page(ctx.registry(), args.limit),
         )
+    }
+
+    /// The events of a type the world keeps, from a cursor on.
+    ///
+    /// Each with its number, its step, its rank in the step and its value, from the oldest. A read
+    /// takes nothing from the systems that read the events. `next` is the `cursor` of the next
+    /// call; `lost` counts the events from `cursor` on the queues no longer keep.
+    #[command(
+        name = "world.event.read",
+        effect = observe,
+        idempotent,
+        errors(UNKNOWN_TYPE, BUSY),
+        example(args = r#"{"type":"game.hit","limit":20}"#),
+    )]
+    fn world_event_read(
+        args: &EventReadArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<EventReadResult, CommandError> {
+        values::event_read(
+            read_cells(ctx.world())?,
+            args,
+            page(ctx.registry(), args.limit),
+        )
+    }
+
+    /// Write an event, which the systems read at the next step.
+    ///
+    /// Its value is read over the starting value of its type. An event is not undone: its queue
+    /// forgets it after the steps it keeps.
+    #[command(
+        name = "world.event.add",
+        effect = control,
+        errors(UNKNOWN_TYPE, NOT_COPYABLE, FULL, BUSY),
+        example(args = r#"{"type":"game.hit","value":{}}"#),
+    )]
+    fn world_event_add(
+        args: &EventAddArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<EventKept, CommandError> {
+        values::event_add(write_world(ctx.world()?)?, args)
+    }
+
+    /// The event `world.event.add` would write.
+    #[plan]
+    fn world_event_add_plan(
+        args: &EventAddArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        values::event_add_plan(read_cells(ctx.world())?, args)
     }
 
     /// The records of the structure log after a version: what was created, destroyed, added.
@@ -548,6 +835,14 @@ mod set {
     #[event_topic(name = "entity.reparented")]
     pub type EntityReparented;
 
+    /// Entities were moved or copied from the world of a track to that of another.
+    ///
+    /// `{from_track, to_track, count, from, to, 0}`: the two tracks, the entities arrived, and
+    /// the window of the log of the world of arrival they landed in: `world.change.list {after:
+    /// from, kinds: ["create"]}` on `to_track` gives each.
+    #[event_topic(name = "entity.moved")]
+    pub type EntityMoved;
+
     /// The values of a type changed since the last boundary that said so.
     ///
     /// `{type, from, to}`: the type by the first eight bytes of the hash of its stable name, and
@@ -574,8 +869,8 @@ mod set {
 
 pub use set::markers::*;
 pub use set::{
-    COMPONENT_CHANGED, ENTITY_CREATED, ENTITY_DESTROYED, ENTITY_RELATED, ENTITY_REPARENTED,
-    ENTITY_UNRELATED, IDENTITY_REFUSED, SET, TYPES_RELOADED,
+    COMPONENT_CHANGED, ENTITY_CREATED, ENTITY_DESTROYED, ENTITY_MOVED, ENTITY_RELATED,
+    ENTITY_REPARENTED, ENTITY_UNRELATED, IDENTITY_REFUSED, SET, TYPES_RELOADED,
 };
 
 /// The public names of the commands of the world, written in clear: besides their declarations, the
@@ -584,13 +879,20 @@ pub use set::{
 #[cfg(test)]
 mod declared_names {
     /// The names of the set, in their order.
-    const NAMES: [&str; 20] = [
+    const NAMES: [&str; 31] = [
+        "component.add",
         "component.describe",
         "component.disable",
         "component.enable",
+        "component.get",
         "component.list",
+        "component.remove",
+        "component.set",
+        "entity.create",
         "entity.destroy",
+        "entity.get",
         "entity.list",
+        "entity.move",
         "entity.relation.add",
         "entity.relation.list",
         "entity.relation.remove",
@@ -598,11 +900,15 @@ mod declared_names {
         "entity.set_parent",
         "world.archetype.list",
         "world.change.list",
+        "world.event.add",
         "world.event.list",
+        "world.event.read",
         "world.get_fingerprint",
         "world.hierarchy.status",
         "world.random.set",
+        "world.resource.get",
         "world.resource.list",
+        "world.resource.set",
         "world.status",
         "world.types.reload",
     ];

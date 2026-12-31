@@ -15,19 +15,24 @@
 //! - **The graveyard** (`grave`): a sink of removed rows on every store keeps each value an
 //!   entity followed leaves the world with, whatever the path, and holds the index of an entity
 //!   destroyed until its step passes under the floor.
+//! - **The links** (`links`): each store of pairs notes the pairs it makes and undoes, kept for
+//!   a type `predicted` when an end is followed, and for every type when an end followed died.
 //! - **Going back** (`restore`): `World::rollback_to(N)` undoes, from the newest step down to
 //!   N + 1, the structure in reverse, then the values, the switches and the resources; a row
 //!   given back is a write, marked at the version of the node that gives it back.
 //! - **The floor**: the oldest step still reachable, raised by the window, by the part of the
 //!   bound of the memory of this world (`World::set_rollback_share`), by a batch of a service,
-//!   and by what leaves the world whole (an entity moved into another world, a link undone by a
-//!   destruction): never a wrong going back, nor a partial one.
+//!   and by what leaves the world whole (an entity moved into another world): never a wrong
+//!   going back, nor a partial one.
 
 mod born;
 mod capture;
+mod cells;
 mod check;
 pub mod commands;
+mod forms;
 pub(crate) mod grave;
+pub(crate) mod links;
 mod observer;
 pub(crate) mod photo;
 mod resources;
@@ -45,7 +50,9 @@ use t3dd_collections::BitSet;
 pub use crate::registry::error::RollbackScopeRefusal;
 pub(crate) use born::BornPredicted;
 pub use capture::{CaptureNodes, capture_nodes};
+pub use cells::CellContent;
 pub use check::check_rollback_all_scope;
+pub use forms::{PhotoCosts, calibrate_photo};
 pub use settings::{
     EcsRollbackSettings, ROLLBACK_BYTES_LEAST, ROLLBACK_BYTES_MOST, WINDOW_TICKS_MOST,
 };
@@ -132,8 +139,9 @@ pub enum FloorReason {
         owner: ModuleName,
     },
     /// What left the world whole at that step, which no going back can bring back: an entity
-    /// followed moved into another world, a link undone by the destruction of an entity
-    /// followed (`ecs.rollback_before_load`, the world named as the owner).
+    /// followed moved into another world, or one tied to another by a link that destroys its
+    /// source with its target and is not predicted (`ecs.rollback_before_load`, the world named
+    /// as the owner).
     LeftWhole,
 }
 
@@ -238,6 +246,8 @@ pub struct RollbackReport {
     pub resources: u32,
     /// The switches `Predicted` set back.
     pub switches: u32,
+    /// The links undone or given back, and their payloads.
+    pub links: u32,
 }
 
 impl RollbackReport {
@@ -251,6 +261,7 @@ impl RollbackReport {
             self.removals_undone,
             self.resources,
             self.switches,
+            self.links,
         ]
         .iter()
         .map(|count| u64::from(*count))
@@ -368,6 +379,9 @@ pub(crate) struct StatusWords {
     pub(crate) last_nanos: AtomicU64,
     pub(crate) given_back: AtomicU64,
     pub(crate) unmarked_before_floor: AtomicU64,
+    /// The share past which the photo keeps a block whole (`PhotoCosts::block_share`), as the
+    /// bits of an `f64`; 0 without costs, which keeps the rows alone.
+    pub(crate) block_share: AtomicU64,
 }
 
 impl RollbackCells {
@@ -391,6 +405,13 @@ impl RollbackCells {
             words: StatusWords::default(),
             bytes: PhotoBytes::default(),
         })
+    }
+
+    /// The share past which the photo of the type `decl` declares keeps a block whole: none
+    /// without costs, and for a type that records its replacements.
+    pub(crate) fn block_share(&self, decl: &crate::registry::decl::ComponentDecl) -> Option<f64> {
+        let bits = self.words.block_share.load(Ordering::Acquire);
+        (bits != 0 && !decl.replace_recorded).then(|| f64::from_bits(bits))
     }
 
     /// The state a share reads.
@@ -459,6 +480,8 @@ pub(crate) struct RollbackState {
     /// The graphs prepared that break the rule of the scope `all`, and how: kept while the
     /// window is closed too, one place per graph at most.
     pub(crate) broken_graphs: Vec<(GraphSlot, RollbackScopeRefusal)>,
+    /// The costs of the two forms of the photo, when the track gave them.
+    pub(crate) photo_costs: Option<PhotoCosts>,
     /// The part of `ecs.rollback.max_bytes` of this world, when the track gave one.
     pub(crate) share: Option<u64>,
     pub(crate) floor: u64,
@@ -475,6 +498,16 @@ pub(crate) struct RollbackState {
     pub(crate) toggles: VecDeque<Labelled<Toggle>>,
     /// The graveyard of each store, by key.
     pub(crate) graves: Graves,
+    /// The content of the cells that entered, oldest first.
+    pub(crate) cells: VecDeque<Labelled<cells::CellEntry>>,
+    /// What says whether that content can be given again, when the host gave it.
+    pub(crate) cell_content: Option<Box<dyn CellContent>>,
+    /// The types of links, whose stores of pairs note their changes while the window is open.
+    pub(crate) link_keys: Vec<ComponentKey>,
+    /// The ends of the links of the change followed in it, by index, and their list, to clear
+    /// them one by one: empty between two changes.
+    pub(crate) link_ends: BitSet,
+    pub(crate) link_ends_noted: Vec<usize>,
     /// The photo of each resource `predicted`.
     pub(crate) resources: Vec<ResourcePhoto>,
     /// The service of a batch applied since the last photo: the floor rises to its step.
@@ -810,6 +843,7 @@ impl World {
         let opened = self
             .fill_photos()
             .and_then(|()| self.open_resource_photos())
+            .and_then(|()| self.open_links())
             .and_then(|()| {
                 self.hooks.keep_deaths = true;
                 self.plug_graves()
@@ -864,6 +898,7 @@ impl World {
             kept: 0,
             room: 0,
         };
+        self.close_links()?;
         self.hooks.keep_deaths = false;
         self.hooks.deaths.clear();
         let deaths = core::mem::take(&mut self.rollback.deaths);
@@ -880,6 +915,7 @@ impl World {
         state.active = false;
         state.structure.clear();
         state.toggles.clear();
+        state.cells.clear();
         state.dead_open.clear();
         state.captures.clear();
         state.resources.clear();
@@ -922,6 +958,7 @@ impl World {
                 marked,
                 followed: marked.map(|_| &*followed),
                 version: self.version,
+                block_share: None,
             };
             let mut photo = photo.exclusive(&cells.rollback.bytes)?;
             if whole {
@@ -951,6 +988,16 @@ impl World {
         words.newest.store(state.newest, Ordering::Release);
         words.bytes.store(self.rollback_bytes(), Ordering::Release);
         words.share_bytes.store(share, Ordering::Release);
+        words.block_share.store(
+            state
+                .photo_costs
+                .and_then(|costs| {
+                    let margin = self.rollback_rules().ok()?.block_copy_margin;
+                    Some(costs.block_share(margin).to_bits())
+                })
+                .unwrap_or(0),
+            Ordering::Release,
+        );
         words.restores.store(state.restores, Ordering::Release);
         words.last_depth.store(state.last_depth, Ordering::Release);
         words.last_nanos.store(state.last_nanos, Ordering::Release);
@@ -991,6 +1038,7 @@ impl World {
             .saturating_add(graves)
             .saturating_add(resources)
             .saturating_add(self.hooks.born.room_bytes())
+            .saturating_add(self.link_bytes().1)
             .saturating_add(u64::try_from(records).unwrap_or(u64::MAX))
     }
 
@@ -1025,6 +1073,7 @@ impl World {
         photos
             .saturating_add(graves)
             .saturating_add(resources)
+            .saturating_add(self.link_bytes().0)
             .saturating_add(u64::try_from(records).unwrap_or(u64::MAX))
     }
 

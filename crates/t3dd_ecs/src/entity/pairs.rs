@@ -9,6 +9,7 @@
 //! key of their payload, then in the order they were linked.
 
 use core::any::Any;
+use core::mem;
 
 use t3dd_alloc::MemoryAccount;
 use t3dd_reflect::{Reflect, Reflected};
@@ -18,6 +19,8 @@ use crate::entity::pages::{PageTable, entry_of_rank, rank_of_entry};
 use crate::registry::decl::{BundleValue, OnTargetDestroyed, RelationTargets};
 use crate::registry::detached::value_from_source;
 use crate::registry::error::EcsError;
+#[cfg(feature = "rollback")]
+use crate::rollback::links::{LinkOp, LinkUndo, Links, Place};
 use crate::room_to_free::RoomToFree;
 
 /// One pair, and its places in the two rings. A pair kept with a dangling target is out of the
@@ -92,6 +95,23 @@ pub(crate) trait PairColumn: Any + Send + Sync {
     fn trim(&mut self, gone: &mut RoomToFree) -> u64;
     /// The bytes the store holds.
     fn bytes(&self) -> u64;
+    /// The links this store made and undid, for the going back.
+    #[cfg(feature = "rollback")]
+    fn journal(&self) -> &dyn crate::rollback::links::LinkJournal;
+    /// The same, to change.
+    #[cfg(feature = "rollback")]
+    fn journal_mut(&mut self) -> &mut dyn crate::rollback::links::LinkJournal;
+    /// Undoes what the journal kept under `label`, the newest first: each pair goes back to its
+    /// place in its two rings. Calls `f` with the two ends of each pair made (`true`) or undone
+    /// again; returns how many changes were undone. A change whose ends are not both in the
+    /// world is passed over: a pair has no place without them.
+    #[cfg(feature = "rollback")]
+    fn undo_links(
+        &mut self,
+        label: u64,
+        cx: &LinkUndo<'_>,
+        f: &mut dyn FnMut(EntityHandle, EntityHandle, bool),
+    ) -> u32;
 }
 
 /// The store of pairs of a link whose payload is `T`.
@@ -100,6 +120,9 @@ struct PairStore<T> {
     payloads: Vec<T>,
     sources: PageTable,
     targets: PageTable,
+    /// What the going back undoes (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.18).
+    #[cfg(feature = "rollback")]
+    journal: Links<T>,
 }
 
 /// An empty store of pairs of `T`, whose index pages are `page_bytes` long, counted in
@@ -113,6 +136,8 @@ pub(crate) fn pair_column_for<T: Reflected>(
         payloads: Vec::new(),
         sources: PageTable::new(page_bytes, account),
         targets: PageTable::new(page_bytes, account),
+        #[cfg(feature = "rollback")]
+        journal: Links::default(),
     })
 }
 
@@ -234,12 +259,22 @@ impl<T: Reflected> PairStore<T> {
 
     /// The rank of the pair of `source` to `target`.
     fn find(&self, source: EntityHandle, target: EntityHandle) -> Option<usize> {
+        self.find_nth(source, target, 0)
+    }
+
+    /// The rank of the pair of `source` to `target` that `before` others come before: only pairs
+    /// kept with a dangling target are several.
+    fn find_nth(&self, source: EntityHandle, target: EntityHandle, before: u32) -> Option<usize> {
+        let mut before = before;
         let head = self.head(Ring::Source, source)?;
         let mut at = head;
         loop {
             let pair = self.pairs.get(at)?;
             if pair.target == target {
-                return Some(at);
+                match before.checked_sub(1) {
+                    Some(left) => before = left,
+                    None => return Some(at),
+                }
             }
             at = rank_of(pair.next_of_source);
             if at == head {
@@ -271,24 +306,22 @@ impl<T: Reflected> PairStore<T> {
     }
 
     /// Removes the pair `rank` from both rings and from the dense array; the last pair takes
-    /// its place.
-    fn remove_pair(&mut self, rank: usize) {
-        let Some(&pair) = self.pairs.get(rank) else {
-            return;
-        };
+    /// its place. Returns its payload.
+    fn remove_pair(&mut self, rank: usize) -> Option<T> {
+        let &pair = self.pairs.get(rank)?;
         self.remove_from(Ring::Source, pair.source, rank);
         if pair.in_target_ring() {
             self.remove_from(Ring::Target, pair.target, rank);
         }
         let last = self.pairs.len().saturating_sub(1);
         self.pairs.swap_remove(rank);
-        drop(self.payloads.swap_remove(rank));
+        let payload = self.payloads.swap_remove(rank);
         if rank == last {
-            return;
+            return Some(payload);
         }
         // The pair that was last is now at `rank`: its neighbors and heads point to it again.
         let Some(&moved) = self.pairs.get(rank) else {
-            return;
+            return Some(payload);
         };
         let rings: &[Ring] = if moved.in_target_ring() {
             &[Ring::Source, Ring::Target]
@@ -310,6 +343,219 @@ impl<T: Reflected> PairStore<T> {
             }
             if rank_of_entry(self.heads(ring).get(owner.raw().index())) == Some(last) {
                 self.set_head(ring, owner, Some(rank));
+            }
+        }
+        Some(payload)
+    }
+
+    /// Undoes the pair `rank`: `remove_pair`, kept by the journal of the going back while it is
+    /// open.
+    fn undo_pair(&mut self, rank: usize) {
+        #[cfg(feature = "rollback")]
+        if self.journal.open
+            && let Some(&pair) = self.pairs.get(rank)
+        {
+            let of_source = self.place(Ring::Source, rank);
+            let of_target = if pair.in_target_ring() {
+                self.place(Ring::Target, rank)
+            } else {
+                Place::End
+            };
+            if let Some(payload) = self.remove_pair(rank) {
+                self.journal.push(
+                    pair.source,
+                    pair.target,
+                    LinkOp::Undone {
+                        payload,
+                        of_source,
+                        of_target,
+                    },
+                );
+            }
+            return;
+        }
+        drop(self.remove_pair(rank));
+    }
+
+    /// The place of the pair `rank` in its ring on `ring`: the pair it comes before.
+    #[cfg(feature = "rollback")]
+    fn place(&self, ring: Ring, rank: usize) -> Place {
+        let (Some(pair), Some((next, _))) = (self.pairs.get(rank), self.links(ring, rank)) else {
+            return Place::End;
+        };
+        let owner = match ring {
+            Ring::Source => pair.source,
+            Ring::Target => pair.target,
+        };
+        let next = rank_of(next);
+        if self.head(ring, owner) == Some(next) {
+            return Place::End;
+        }
+        let Some(after) = self.pairs.get(next) else {
+            return Place::End;
+        };
+        match ring {
+            Ring::Source => {
+                // The pair itself is gone when its place is read again: never counted.
+                let itself = u32::from(!pair.in_target_ring() && !after.in_target_ring());
+                let before = self.rank_among_same(next).saturating_sub(itself);
+                Place::Before(after.target, before)
+            }
+            Ring::Target => Place::Before(after.source, 0),
+        }
+    }
+
+    /// How many pairs of the source of `rank` with the same target come before it: none, but for
+    /// the pairs kept with a dangling target.
+    #[cfg(feature = "rollback")]
+    fn rank_among_same(&self, rank: usize) -> u32 {
+        let Some(&pair) = self.pairs.get(rank) else {
+            return 0;
+        };
+        if pair.in_target_ring() {
+            return 0;
+        }
+        let mut before = 0_u32;
+        let mut at = self.head(Ring::Source, pair.source);
+        while let Some(here) = at.filter(|here| *here != rank) {
+            let Some(other) = self.pairs.get(here) else {
+                break;
+            };
+            before = before.saturating_add(u32::from(!other.in_target_ring()));
+            at = Some(rank_of(other.next_of_source));
+        }
+        before
+    }
+
+    /// The pair the place `place` comes before in the ring of `owner` on `ring`, if it is still
+    /// there.
+    #[cfg(feature = "rollback")]
+    fn before_of(&self, ring: Ring, owner: EntityHandle, place: Place) -> Option<usize> {
+        match (place, ring) {
+            (Place::End, _) => None,
+            (Place::Before(target, before), Ring::Source) => self.find_nth(owner, target, before),
+            (Place::Before(source, _), Ring::Target) => self.find(source, owner),
+        }
+    }
+
+    /// Puts the pair `rank` back in the ring of its target at `place`; an ordered link whose
+    /// neighbor is gone takes the place of its key.
+    #[cfg(feature = "rollback")]
+    fn back_to_target(
+        &mut self,
+        rank: usize,
+        target: EntityHandle,
+        place: Place,
+        cx: &LinkUndo<'_>,
+    ) {
+        let before = self.before_of(Ring::Target, target, place).or_else(|| {
+            let order_of = cx.order_of?;
+            let key = order_of(self.payloads.get(rank)?)?;
+            self.ordered_place(target, key, order_of)
+        });
+        self.insert(Ring::Target, target, rank, before);
+    }
+
+    /// Undoes one change of the journal; whether it did, and whether a pair was made again
+    /// (`Some(true)`) or undone (`Some(false)`).
+    #[cfg(feature = "rollback")]
+    fn undo_one(
+        &mut self,
+        source: EntityHandle,
+        target: EntityHandle,
+        op: LinkOp<T>,
+        cx: &LinkUndo<'_>,
+    ) -> (bool, Option<bool>) {
+        if !(cx.live)(source) {
+            return (false, None);
+        }
+        let gone = target != EntityHandle::DANGLING && !(cx.live)(target);
+        // A pair undone comes back without its target when its type keeps such pairs.
+        let target = match op {
+            LinkOp::Undone { .. } if gone && cx.dangles => EntityHandle::DANGLING,
+            _ => target,
+        };
+        let dangling = target == EntityHandle::DANGLING;
+        match op {
+            // The pair went with a target whose birth is undone. With another it dangles, the
+            // last of its source: a source followed has every pair made after it undone. Its end
+            // was told when its target was destroyed.
+            LinkOp::Made if gone && (cx.never_born)(target) => (true, None),
+            LinkOp::Made if gone => {
+                let last = self
+                    .head(Ring::Source, source)
+                    .and_then(|head| self.links(Ring::Source, head))
+                    .map(|(_, previous)| rank_of(previous));
+                if let Some(rank) = last.filter(|rank| {
+                    self.pairs
+                        .get(*rank)
+                        .is_some_and(|pair| !pair.in_target_ring())
+                }) {
+                    drop(self.remove_pair(rank));
+                }
+                (true, None)
+            }
+            _ if gone && !dangling => (false, None),
+            LinkOp::Made => match self.find(source, target) {
+                Some(rank) => {
+                    drop(self.remove_pair(rank));
+                    (true, Some(false))
+                }
+                None => (false, None),
+            },
+            LinkOp::Undone {
+                payload,
+                of_source,
+                of_target,
+            } => {
+                // A type not predicted may have been linked again since: what it holds now stays.
+                let taken = match cx.targets {
+                    RelationTargets::One => self.has_targets(source),
+                    RelationTargets::Many => !dangling && self.find(source, target).is_some(),
+                };
+                let rank = self.pairs.len();
+                if taken || entry_of_rank(rank).is_none() {
+                    return (false, None);
+                }
+                self.pairs.push(Pair {
+                    source,
+                    target,
+                    next_of_source: link_of(rank),
+                    previous_of_source: link_of(rank),
+                    next_of_target: link_of(rank),
+                    previous_of_target: link_of(rank),
+                });
+                self.payloads.push(payload);
+                let before = self.before_of(Ring::Source, source, of_source);
+                self.insert(Ring::Source, source, rank, before);
+                if !dangling {
+                    self.back_to_target(rank, target, of_target, cx);
+                }
+                // Without its target, there is no link to tell.
+                (true, (!dangling).then_some(true))
+            }
+            LinkOp::Replaced { payload, of_target } => {
+                let Some(rank) = self.find(source, target) else {
+                    return (false, None);
+                };
+                if let Some(slot) = self.payloads.get_mut(rank) {
+                    *slot = payload;
+                }
+                if let Some(place) = of_target {
+                    self.remove_from(Ring::Target, target, rank);
+                    self.back_to_target(rank, target, place, cx);
+                }
+                (true, None)
+            }
+            LinkOp::LeftDangling { before, of_target } => {
+                let Some(rank) = self.find_nth(source, EntityHandle::DANGLING, before) else {
+                    return (false, None);
+                };
+                if let Some(pair) = self.pairs.get_mut(rank) {
+                    pair.target = target;
+                }
+                self.back_to_target(rank, target, of_target, cx);
+                (true, Some(true))
             }
         }
     }
@@ -362,9 +608,22 @@ impl<T: Reflected> PairColumn for PairStore<T> {
                 }
                 _ => None,
             };
-            if let Some(slot) = self.payloads.get_mut(rank) {
-                *slot = payload;
+            #[cfg(feature = "rollback")]
+            let of_target =
+                (self.journal.open && moved.is_some()).then(|| self.place(Ring::Target, rank));
+            let old = self
+                .payloads
+                .get_mut(rank)
+                .map(|slot| mem::replace(slot, payload));
+            #[cfg(feature = "rollback")]
+            if self.journal.open
+                && let Some(payload) = old
+            {
+                self.journal
+                    .push(source, target, LinkOp::Replaced { payload, of_target });
             }
+            #[cfg(not(feature = "rollback"))]
+            drop(old);
             if let Some((key, order_of)) = moved {
                 self.remove_from(Ring::Target, target, rank);
                 let before = self.ordered_place(target, key, order_of);
@@ -381,7 +640,7 @@ impl<T: Reflected> PairColumn for PairStore<T> {
         };
         if let Some((head, old_target)) = previous {
             outcome = Linked::ReplacedTarget(old_target);
-            self.remove_pair(head);
+            self.undo_pair(head);
         }
         let rank = self.pairs.len();
         if entry_of_rank(rank).is_none() {
@@ -404,13 +663,17 @@ impl<T: Reflected> PairColumn for PairStore<T> {
         self.payloads.push(payload);
         self.insert(Ring::Source, source, rank, None);
         self.insert(Ring::Target, target, rank, before);
+        #[cfg(feature = "rollback")]
+        if self.journal.open {
+            self.journal.push(source, target, LinkOp::Made);
+        }
         Ok(outcome)
     }
 
     fn unlink(&mut self, source: EntityHandle, target: EntityHandle) -> bool {
         match self.find(source, target) {
             Some(rank) => {
-                self.remove_pair(rank);
+                self.undo_pair(rank);
                 true
             }
             None => false,
@@ -430,7 +693,7 @@ impl<T: Reflected> PairColumn for PairStore<T> {
             if let Some(pair) = self.pairs.get(head) {
                 f(pair.target);
             }
-            self.remove_pair(head);
+            self.undo_pair(head);
         }
     }
 
@@ -446,7 +709,7 @@ impl<T: Reflected> PairColumn for PairStore<T> {
                     if let Some(pair) = self.pairs.get(head) {
                         f(pair.source);
                     }
-                    self.remove_pair(head);
+                    self.undo_pair(head);
                 }
             }
             OnTargetDestroyed::KeepDangling => {
@@ -456,9 +719,27 @@ impl<T: Reflected> PairColumn for PairStore<T> {
                 };
                 let mut at = head;
                 while let Some(pair) = self.pairs.get_mut(at) {
-                    f(pair.source);
+                    let source = pair.source;
+                    f(source);
                     pair.target = EntityHandle::DANGLING;
+                    #[cfg(feature = "rollback")]
+                    let rank = at;
                     at = rank_of(pair.next_of_target);
+                    #[cfg(feature = "rollback")]
+                    if self.journal.open {
+                        // The ring is still whole, its head read here: its pairs dangle one by
+                        // one.
+                        let of_target = match self.pairs.get(at) {
+                            Some(next) if at != head => Place::Before(next.source, 0),
+                            _ => Place::End,
+                        };
+                        let before = self.rank_among_same(rank);
+                        self.journal.push(
+                            source,
+                            target,
+                            LinkOp::LeftDangling { before, of_target },
+                        );
+                    }
                     if at == head {
                         break;
                     }
@@ -492,6 +773,34 @@ impl<T: Reflected> PairColumn for PairStore<T> {
             .saturating_add(crate::held::held_by(&self.payloads))
             .saturating_add(self.sources.bytes())
             .saturating_add(self.targets.bytes())
+    }
+
+    #[cfg(feature = "rollback")]
+    fn journal(&self) -> &dyn crate::rollback::links::LinkJournal {
+        &self.journal
+    }
+
+    #[cfg(feature = "rollback")]
+    fn journal_mut(&mut self) -> &mut dyn crate::rollback::links::LinkJournal {
+        &mut self.journal
+    }
+
+    #[cfg(feature = "rollback")]
+    fn undo_links(
+        &mut self,
+        label: u64,
+        cx: &LinkUndo<'_>,
+        f: &mut dyn FnMut(EntityHandle, EntityHandle, bool),
+    ) -> u32 {
+        let mut undone = 0_u32;
+        while let Some((source, target, op)) = self.journal.pop(label) {
+            let (done, made) = self.undo_one(source, target, op, cx);
+            undone = undone.saturating_add(u32::from(done));
+            if let Some(made) = made {
+                f(source, target, made);
+            }
+        }
+        undone
     }
 }
 

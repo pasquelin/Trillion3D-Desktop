@@ -516,7 +516,6 @@ fn the_freeze_refuses_what_a_hand_declares_against_the_classes() -> Outcome {
         (&FOLD_REPLICATED, ShapeRule::CosmeticNotLocal),
         (&FOLD_AUTHORED, ShapeRule::CosmeticNotLocal),
         (&FOLD_DERIVED, ShapeRule::CosmeticNotLocal),
-        (&FOLD_LINK_PREDICTED, ShapeRule::PredictedLink),
     ] {
         assert_eq!(
             freeze(&[set], &[]),
@@ -526,6 +525,8 @@ fn the_freeze_refuses_what_a_hand_declares_against_the_classes() -> Outcome {
             })
         );
     }
+    // A link `predicted`: admitted, the going back keeps its pairs.
+    assert_eq!(freeze(&[&FOLD_LINK_PREDICTED], &[]), None);
     // A type `cosmetic` of the role `runtime`: admitted.
     assert_eq!(freeze(&[&FOLD_COSMETIC], &[]), None);
     Ok(())

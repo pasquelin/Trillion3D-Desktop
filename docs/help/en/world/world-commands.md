@@ -34,12 +34,18 @@ it declares. `component.list` lists them.
 | Command | What it answers |
 |---------|-----------------|
 | `entity.list` | the entities that hold the types of `with` and none of `without`, a page of at most `limit`, and how many in all; `changed_since` keeps those a row of a type of `with` of which changed after that version; `enabled` keeps those whose switch of that type is on |
+| `entity.get` | one entity: its handle, its stable identity, its archetype, and each of its components with its value and the state of its switch; only the components of `types` when it names some |
 | `entity.search` | the entity that holds a stable identity, or the entities an author gave a readable name |
-| `entity.relation.list` | the pairs of an entity, as a source (`side: "source"`, its targets) or as a target (`side: "target"`, its sources), type by type; the hierarchy reads as the link `spatial.parent`, the child its source |
+| `entity.relation.list` | the pairs of an entity, as a source (`side: "source"`, its targets) or as a target (`side: "target"`, its sources), type by type; each pair with its payload; the hierarchy reads as the link `spatial.parent`, the child its source, without a payload |
 | `component.list` | the declared types: module, storage, how their changes are marked, role, switch, replication, prediction, link, version |
-| `component.describe` | one type as its reflection describes it: its fields, their kinds, ranges, lengths and units |
+| `component.describe` | one type as its reflection describes it: its fields, their kinds, ranges, lengths and units, and the value it starts from |
+| `component.get` | the value of a component of an entity, or of the one field `field` names |
 | `world.archetype.list` | the archetypes: their types, rows, chunks, rows per chunk, the bytes their chunks hold and the bytes left empty, the type that groups their rows |
 | `world.resource.list` | the declared resources and the version at which each last changed |
+| `world.resource.get` | the value of a resource, or of the one field `field` names |
+| `world.event.list` | the declared types of events: their module, the bytes of one event, the steps their queues keep, how many events each holds, and each reader with the events it lost |
+| `world.event.read` | the events of a type the world keeps, from the oldest, each with its number, its step, its rank in the step and its value; nothing is taken from the systems that read them |
+| `world.status` | the sizes of the world, its memory, its version, the refusals and the losses counted since it was made, the settings and the reload of the types that wait |
 | `world.change.list` | the records of the structure log after a version: creations, destructions, components added, removed or replaced, links made and undone |
 | `world.get_fingerprint` | the fingerprint of the world, `layout` or `content`, whole or type by type |
 | `world.hierarchy.status` | the trees of the world, their nodes, the deepest depth, and what the propagation of the placement did since the world was made: its runs and the form each took, the rows it computed and wrote, the passes by depths it planned, the links to a parent refused ([Placing things](placement.md)) |
@@ -66,6 +72,14 @@ When `world.change.list` answers `gap_start` and `gap_end`, the log no longer ke
 records of those versions: read the world again (`entity.list`) rather than trust the records
 alone.
 
+`world.event.read` pages by the number of an event: the `next` of a page is the `cursor` of the
+next one. The queues keep the events of a few steps only: `lost` counts those from `cursor` on
+that are gone, and is 0 without a cursor, when the read starts at the oldest event kept.
+
+Every read of this page, `world.status` and `world.event.list` included, reads a share of the
+storage of the world: several run at once, beside one another, and none of them waits for a
+system.
+
 ### The two fingerprints
 
 - `layout` covers every entity in the order of its index, its generation and its archetype:
@@ -91,10 +105,17 @@ A name of `components` the world does not know is refused, with `by_component` o
 
 | Command | What it does | What puts it back |
 |---------|--------------|-------------------|
+| `entity.create` | creates `count` entities (one when absent) with the components given and their values, each the last child of `parent` when it is given; the result gives their handles | `entity.destroy` with the handles |
+| `entity.move` | moves or copies entities from the world of a track to the world of another ([Moving between worlds](#moving-between-worlds)) | in `move`, `entity.move` the other way with the new handles: they come back under new handles; in `copy`, `entity.destroy` of the copies on the track of arrival |
 | `entity.destroy` | destroys entities with their links, the deepest first, each before its parent; with `recursive`, their whole trees; otherwise their children are detached and keep their place in the world; the result counts the entities destroyed (those a link destroys with its target included) and detached and lists a page of each (`more` when the lists are shorter than the counts) | nothing: a destroyed entity does not come back with its handle; change the scene document to keep a step of undo |
 | `entity.set_parent` | gives an entity a parent at `position` among its children (the last when absent), or none; with `keep_global`, it keeps its place in the world | the same command with `parent_before` and `position_before` from its result |
-| `entity.relation.add` | links a source to a target; for a type of one target, the pair to the old target is replaced | `entity.relation.remove`, then `entity.relation.add` with `replaced_target` from its result |
-| `entity.relation.remove` | undoes a pair | `entity.relation.add` with the same arguments |
+| `entity.relation.add` | links a source to a target with a `payload`; for a type of one target, the pair to the old target is replaced; a pair made already takes the payload given, and stays as it is without one | `entity.relation.remove`; for a pair replaced, `entity.relation.add` with `replaced_target` and `payload_before` from its result; for a payload replaced, the same command with `payload_before` |
+| `entity.relation.remove` | undoes a pair | `entity.relation.add` with the same arguments and `payload_before` from its result as `payload` |
+| `component.set` | writes the value of a component the entity has, or its one field `field` | the same command with `value_before` from its result |
+| `component.add` | gives the entity a component; one it has already is replaced, and the result says it (`replaced`) | `component.remove`; for a component replaced, `component.set` with `value_before` |
+| `component.remove` | takes a component away | `component.add` with `value_before` from its result, then `component.enable` or `component.disable` as `enabled_before` says, for a type with a switch |
+| `world.resource.set` | writes the value of a resource the world holds, or its one field `field` | the same command with `value_before` from its result |
+| `world.event.add` | writes an event, of the step that opens next | nothing: its queue forgets it after the steps it keeps |
 | `component.enable` / `component.disable` | turns the switch of a component on or off; the row does not move | each other |
 | `world.random.set` | sets the seed of the world, 128 bits in hexadecimal, which every draw of the world follows | the same command with `seed_before` from its result |
 | `world.types.reload` | freezes the declared types again and gives the world their new keys, as a reload of the code of the game does: each type keeps its rows, its chunks and its marks; no entity moves; declarations that hold, type by type, the very declarations of the world change nothing (`rekeyed: false`); any change, a name or a range included, gives new keys; a type renamed takes its new name; a type declared otherwise at the same shape is refused | nothing to put back: the world is the same, under new keys |
@@ -108,6 +129,27 @@ t3dd call entity.set_parent '{"entity":"17v3","parent":"4v1","position":0,"keep_
 t3dd call entity.destroy '{"entities":["4v1"],"recursive":true}' --dry-run
 t3dd call world.random.set '{"seed":"2a"}'
 ```
+
+### Writing a value
+
+A value given is read over the starting value of its type, which `component.describe` gives:
+name only the fields that differ. `component.set` and `world.resource.set` with a `field` change
+that field alone, and keep the others:
+
+```sh
+t3dd call component.set '{"entity":"17v3","type":"spatial.placement","field":"/position","value":[0.0,2.0,0.0]}'
+```
+
+A field is named by its path, as a refusal writes it: `/spawn/count`, `/items/3/count` for the
+fourth item of a list, `/shape/sphere/radius` for a field of the variant `sphere`. An optional
+field is emptied by `null`.
+
+- The range, the length and the pattern of each field are checked before anything is written.
+- A field marked `read_only` is never changed: a whole value keeps the one held, and `field`
+  refuses it.
+- The result gives the value the world holds after the write, read again.
+- The hierarchy is not written as a value: use `entity.set_parent`, or the `parent` of
+  `entity.create`. A link is not either: use `entity.relation.add` and its `payload`.
 
 ### Giving a parent at a place
 
@@ -125,6 +167,13 @@ placement cannot hold: the nearest rotation and scale are then taken, and the re
 See [the placement and the hierarchy](placement.md) for how a placement in the world follows
 the placements of its parents.
 
+### What becomes of a link when its target goes
+
+The rule of each type of link is a setting, `ecs.relation.on_target_destroyed.<key>`: the pair
+goes, stays with a target that names nothing, or takes its source with the target
+([Links](deferred-changes.md#links)). Read it with `setting.get` and change it with
+`setting.set`; `entity.destroy` and the systems follow the new rule from the next boundary.
+
 ### Reloading the types
 
 `world.types.reload` is refused while a graph of systems is bound to the world, while a step
@@ -141,6 +190,25 @@ freeze, and `world.types.reload` compares the world to it. A reload of the same 
 answers `rekeyed: false` at once, every type kept at its key; its dry run reads the world
 against the freeze published, without freezing anything during a frame. A type a module
 declares outside its domain refuses the start, the module named.
+
+A host that runs keeps its graphs bound to the world. The call is then refused with
+`ecs.binding_open`, unless a service of the host gives the new keys out of the frame: the
+outcome of such a reload is the event `world.types_reloaded` and a line of `world.status`.
+
+## Following the changes
+
+Subscribe to a topic rather than ask again and again. Each event says a window of versions, `from`
+and `to`, and a count; a command gives the details. A topic nobody listens to costs nothing.
+
+| Topic | When | What gives each |
+|-------|------|-----------------|
+| `entity.created`, `entity.destroyed` | entities were created, destroyed | `world.change.list` with `after: from` and `kinds` |
+| `entity.related`, `entity.unrelated` | links were made, undone | `world.change.list` with `after: from` and `kinds` |
+| `entity.reparented` | entities changed parent | `entity.list` with `with: ["spatial.parent"]` and `changed_since: from` |
+| `entity.moved` | entities passed from the world of a track to that of another | `world.change.list` on the track of arrival with `after: from` and `kinds: ["create"]` |
+| `component.changed` | the values of a type changed, one event per type | `entity.list` with the type in `with` and `changed_since: from` |
+| `world.identity_refused` | a stable identity already held was refused | the event itself |
+| `world.types_reloaded` | a reload of the types asked in a running host ended | the event itself |
 
 ## A game action that writes the world
 
@@ -197,6 +265,24 @@ in its order, and the service of the main track plays it, once both worlds are l
 - A track closed while the call waits ends it with `command.not_found`.
 - Its dry run reads both worlds and changes nothing.
 
+Name the entities, or let `with` and `without` choose them. `follow` names the types of link
+whose sources come with their target; `spatial.parent` brings the descendants. In `move`, an
+entity that a link would destroy with its target comes with it.
+
+```sh
+t3dd call entity.move '{"entities":["17v3"],"from_track":0,"to_track":1,"mode":"move","follow":["spatial.parent"]}'
+```
+
+An entity has a new handle in the world of arrival, and keeps its stable identity. The result
+gives a page of the new handles, the window `arrived` of the log of that world, and `next`, the
+`cursor` of `world.change.list` that gives the others. It counts the references to an entity left
+behind, which name nothing there (`dangling_refs`), and names the types that world does not have,
+whose values are left out (`types_absent`).
+
+Nothing leaves when the world of arrival holds one of the identities already
+(`ecs.identity_taken`) or has no room for the entities (`ecs.full`), nor when one of the two
+worlds belongs to a running pair (`world.pair_running`).
+
 ## When a command is refused
 
 | Code | Why |
@@ -204,9 +290,14 @@ in its order, and the service of the main track plays it, once both worlds are l
 | `command.stale_reference` | the entity no longer exists |
 | `ecs.unknown_type` | no type of this world has this name |
 | `ecs.query_refused` | a filter names a type whose values do not live in the archetypes (keyed by entity, or a link) |
+| `ecs.no_component` | the entity does not have this component, or the world does not hold this resource |
+| `ecs.wrong_type` | a link or the hierarchy given as a plain component: the message names the command to use |
+| `ecs.duplicate_component` | a type is given twice to one entity |
+| `ecs.identity_taken` | the stable identity is held by another entity of the world |
+| `world.pair_running` | the world belongs to a running pair |
 | `ecs.not_toggle` | the type has no switch |
 | `ecs.not_relation` | the type is not a link between entities; the hierarchy (`spatial.parent`) is changed by `entity.set_parent` |
-| `ecs.not_copyable` | the type of link has no starting value for the payload of a pair |
+| `ecs.not_copyable` | the type has no starting value, or the reflection does not describe the resource: no command makes a value of it |
 | `ecs.parent_refused` | the parent is not alive, is the entity itself, one of its descendants, or makes a tree too deep |
 | `command.busy` | a part of the world is in use by a node of the step: call again |
 | `ecs.rekey_refused`, `ecs.binding_open`, `ecs.step_open` | the types cannot take new keys now |

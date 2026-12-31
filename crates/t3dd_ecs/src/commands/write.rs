@@ -11,11 +11,12 @@ use t3dd_command::{CommandError, Registry, published};
 use t3dd_math::{Affine, Vec3A, WorldPosition};
 
 use crate::commands::forms::{
-    EntityDestroyArgs, EntityDestroyResult, RandomSetArgs, RandomSetResult, RelationArgs,
-    RelationResult, SetParentArgs, SetParentResult, SwitchArgs, SwitchResult, TypesReloadResult,
+    EntityDestroyArgs, EntityDestroyResult, RandomSetArgs, RandomSetResult, RelationAddArgs,
+    RelationArgs, RelationResult, SetParentArgs, SetParentResult, SwitchArgs, SwitchResult,
+    TypesReloadResult,
 };
 use crate::commands::observe::{
-    chain_place, destruction, link_state, pair_of, parent_move, payload_of,
+    LinkState, chain_place, destruction, link_made, link_state, pair_of, parent_move,
 };
 use crate::commands::reach::{entity_of, entity_text, invalid, refused, type_of};
 use crate::entity::EntityHandle;
@@ -187,23 +188,31 @@ pub(crate) fn entity_set_parent(
     Ok(result(true, sheared))
 }
 
-/// `entity.relation.add`: the pair made with the starting value of its payload.
+/// `entity.relation.add`: the pair made with the payload given, or with the starting value of
+/// its type; a pair made already takes the payload given, and is left as it is without one.
 pub(crate) fn relation_add(
     world: &mut World,
-    args: &RelationArgs,
+    args: &RelationAddArgs,
 ) -> Result<RelationResult, CommandError> {
-    let (key, link, source, target) = pair_of(&world.cells, args)?;
-    let made = payload_of(&world.cells, key)?;
-    let (linked, replaced) = link_state(&world.cells, key, link, source, target)?;
-    if linked {
-        return Ok(RelationResult::default());
-    }
+    let decided = link_made(&world.cells, args)?;
+    let LinkState { held, replaced } = decided.state;
+    let Some(made) = decided.payload else {
+        return Ok(RelationResult {
+            payload: held,
+            ..RelationResult::default()
+        });
+    };
+    let (key, source, target) = (decided.key, decided.source, decided.target);
     world
-        .relate_now(key, source, target, &*made())
+        .relate_now(key, source, target, &*made)
         .map_err(refused)?;
+    let now = link_state(&world.cells, key, decided.link, source, target)?.held;
+    let (replaced_target, replaced_payload) = replaced.unzip();
     Ok(RelationResult {
         changed: true,
-        replaced_target: replaced.map(entity_text),
+        replaced_target: replaced_target.map(entity_text),
+        payload: now,
+        payload_before: held.or(replaced_payload),
     })
 }
 
@@ -212,10 +221,13 @@ pub(crate) fn relation_remove(
     world: &mut World,
     args: &RelationArgs,
 ) -> Result<RelationResult, CommandError> {
-    let (key, _, source, target) = pair_of(&world.cells, args)?;
+    let (key, link, source, target) =
+        pair_of(&world.cells, &args.r#type, &args.source, &args.target)?;
+    let payload_before = link_state(&world.cells, key, link, source, target)?.held;
     Ok(RelationResult {
         changed: world.unrelate_now(key, source, target).map_err(refused)?,
-        replaced_target: None,
+        payload_before,
+        ..RelationResult::default()
     })
 }
 

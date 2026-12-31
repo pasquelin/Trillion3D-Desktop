@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use t3dd_collections::{BitSet, WordOnes};
 use t3dd_reflect::Reflected;
 
-use crate::change::marks::{WORD_ROWS, word_rows};
+use crate::change::marks::{ChunkMarks, WORD_ROWS};
 use crate::entity::EntityHandle;
 use crate::entity::observer::{StructureKind, StructureRecord};
 use crate::entity::table::EntityTable;
@@ -45,6 +45,10 @@ pub(crate) struct PhotoCx<'a, 'g> {
     pub(crate) followed: Option<&'a BitSet>,
     /// The version the walk is made at.
     pub(crate) version: u64,
+    /// The share of the rows of a block past which the photo keeps the block whole
+    /// (`PhotoCosts::block_share`); `None` keeps the rows alone: without a calibration, and for
+    /// a type that records its replacements, whose rows given back each cost a record.
+    pub(crate) block_share: Option<f64>,
 }
 
 /// What a photo writes when it gives rows back: the entities, and the records of the types
@@ -183,7 +187,9 @@ fn shadow_slot<T: Copy>(
 
 /// Walks every row of the type of `cx` in the archetypes `archetypes` marked after `since`,
 /// every row with `None`: `f` receives its entity, its value and its switch, and whether the
-/// entity is followed.
+/// entity is followed. In a block where the rows marked and followed pass `cx.block_share`,
+/// every row, in one straight loop: a row not marked has the value of its shadow, so the photo
+/// that keeps it too gives back the same world.
 fn walk<T: Reflected + Copy>(
     cx: &PhotoCx<'_, '_>,
     archetypes: &[ArchetypeId],
@@ -233,26 +239,40 @@ fn walk<T: Reflected + Copy>(
                         None => None,
                     };
                     let len = usize::try_from(rows).unwrap_or(0).min(values.len());
-                    for word in 0..len.div_ceil(WORD_ROWS) {
-                        let bits = if every {
-                            word_rows(word, len)
-                        } else {
-                            marks.word_changed_since(word, since, len)
-                        };
-                        for offset in WordOnes::new(bits, word * WORD_ROWS) {
-                            let (Some(&entity), Some(&value)) =
-                                (entities.get(offset), values.get(offset))
-                            else {
-                                continue;
-                            };
+                    let is_followed = |entity: EntityHandle, at: u32| {
+                        all_followed
+                            || switch_meta.as_ref().is_some_and(|meta| meta.switch(at))
+                            || cx
+                                .followed
+                                .is_some_and(|followed| followed.contains(index_of(entity)))
+                    };
+                    let mut visit = |offset: usize| {
+                        if let (Some(&entity), Some(&value)) =
+                            (entities.get(offset), values.get(offset))
+                        {
                             let at = u32::try_from(offset).unwrap_or(u32::MAX);
-                            let followed = all_followed
-                                || switch_meta.as_ref().is_some_and(|meta| meta.switch(at))
-                                || cx
-                                    .followed
-                                    .is_some_and(|followed| followed.contains(index_of(entity)));
-                            f(entity, (value, meta.switch(at)), followed);
+                            f(entity, (value, meta.switch(at)), is_followed(entity, at));
                         }
+                    };
+                    let whole = every
+                        || cx.block_share.is_some_and(|share| {
+                            let read = |offset: usize| {
+                                let at = u32::try_from(offset).unwrap_or(u32::MAX);
+                                entities
+                                    .get(offset)
+                                    .is_some_and(|entity| is_followed(*entity, at))
+                            };
+                            let followed: Option<&dyn Fn(usize) -> bool> =
+                                if all_followed { None } else { Some(&read) };
+                            passes_share(marks, since, len, share, followed)
+                        });
+                    if whole {
+                        (0..len).for_each(visit);
+                        return Ok(());
+                    }
+                    for word in 0..len.div_ceil(WORD_ROWS) {
+                        let bits = marks.word_changed_since(word, since, len);
+                        WordOnes::new(bits, word * WORD_ROWS).for_each(&mut visit);
                     }
                     Ok(())
                 })();
@@ -260,6 +280,37 @@ fn walk<T: Reflected + Copy>(
         failed?;
     }
     Ok(())
+}
+
+/// Whether the rows of a block of `len` rows marked after `since`, and `followed` (every one
+/// with `None`), are more than `share` of it. The marks alone are counted first: whether a row
+/// is followed is read only when they pass.
+fn passes_share(
+    marks: &ChunkMarks,
+    since: u64,
+    len: usize,
+    share: f64,
+    followed: Option<&dyn Fn(usize) -> bool>,
+) -> bool {
+    let words = 0..len.div_ceil(WORD_ROWS);
+    let least = share * f64::from(t3dd_base::saturated_u32(len));
+    let marked: u32 = words
+        .clone()
+        .map(|word| marks.word_changed_since(word, since, len).count_ones())
+        .sum();
+    if f64::from(marked) <= least {
+        return false;
+    }
+    let Some(followed) = followed else {
+        return true;
+    };
+    let kept = words
+        .flat_map(|word| {
+            WordOnes::new(marks.word_changed_since(word, since, len), word * WORD_ROWS)
+        })
+        .filter(|offset| followed(*offset))
+        .count();
+    f64::from(t3dd_base::saturated_u32(kept)) > least
 }
 
 impl<T: Reflected + Copy> TypedPhoto<T> {

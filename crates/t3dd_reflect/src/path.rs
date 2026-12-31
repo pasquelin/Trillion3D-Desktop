@@ -242,6 +242,66 @@ fn write_field_name(
     }
 }
 
+/// The path from the type `root` that `text` names, in the form `write_path_names` writes:
+/// `/spawn/count`, `/items/3/count`, `/shape/sphere/radius`; `/` for the value as a whole.
+/// A field and a variant are found by their name, then by a former name; a wrapper and an
+/// optional value are passed without a name. `None` for a text that does not start with `/`, a
+/// name the type does not have, an index that is not a number, or a path longer than a
+/// `FieldPath` holds. Whether a value has the item or the variant named is known only by
+/// `resolve`.
+pub fn read_path_names(root: &'static TypeDesc, text: &str) -> Option<FieldPath> {
+    let mut path = FieldPath::EMPTY;
+    let names = text.strip_prefix('/')?;
+    if names.is_empty() {
+        return Some(path);
+    }
+    let mut push = |rank: usize| path.push(u32::try_from(rank).ok()?).ok();
+    let mut current = root;
+    let mut names = names.split('/');
+    while let Some(name) = names.next() {
+        // What adds no name is passed first.
+        let held = loop {
+            match (current.kind, current.value_kind) {
+                (TypeKind::Opaque, ValueKind::Optional) => current = current.item()?.type_desc(),
+                _ if current.is_wrapper() => {
+                    push(0)?;
+                    current = current.fields.first()?.type_desc();
+                }
+                _ => break current,
+            }
+        };
+        current = match (held.kind, held.value_kind) {
+            (TypeKind::Opaque, ValueKind::List { .. }) => {
+                push(name.parse().ok()?)?;
+                held.item()?.type_desc()
+            }
+            (TypeKind::Struct | TypeKind::Tuple, _) => {
+                let rank = held.field_rank(name)?;
+                push(rank)?;
+                held.fields.get(rank)?.type_desc()
+            }
+            (TypeKind::Enum, _) => {
+                let rank = held.variant_rank(name)?;
+                push(rank)?;
+                let variant = held.variants.get(rank)?;
+                let field = if variant.is_wrapper() {
+                    0
+                } else {
+                    match names.next() {
+                        Some(name) => variant.field_rank(name)?,
+                        // The variant as a whole.
+                        None => break,
+                    }
+                };
+                push(field)?;
+                variant.fields.get(field)?.type_desc()
+            }
+            (TypeKind::Opaque, _) => return None,
+        };
+    }
+    Some(path)
+}
+
 /// A declared type with a path to a field longer than a `FieldPath` holds, counting five
 /// bytes for the index of an item of a list of any count: the type and the path, cut where
 /// it stopped fitting.
