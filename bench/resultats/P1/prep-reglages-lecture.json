@@ -168,12 +168,12 @@
       ],
       "busiest_processes": [
         "80.3 com.apple.Virtualization.VirtualMachine",
-        "15.6 Docker.app",
+        "15.6 <another application>",
         "10.1 WindowServer",
         "7.6 WallpaperSonomaExtension",
-        "7.3 Warp.app",
-        "5.8 Docker Desktop Helper (Renderer).app",
-        "4.7 claude"
+        "7.3 <another application>",
+        "5.8 <another application>",
+        "4.7 <another tool>"
       ],
       "compilers_running": [],
       "benches_or_measured_programs_running": []
@@ -203,12 +203,12 @@
       ],
       "busiest_processes": [
         "25.6 com.apple.Virtualization.VirtualMachine",
-        "8.6 Docker.app",
+        "8.6 <another application>",
         "8.2 WindowServer",
-        "7.0 Warp.app",
-        "4.2 Docker.app",
+        "7.0 <another application>",
+        "4.2 <another application>",
         "4.2 WallpaperSonomaExtension",
-        "4.0 Docker.app"
+        "4.0 <another application>"
       ],
       "compilers_running": [],
       "benches_or_measured_programs_running": []
@@ -2461,11 +2461,11 @@
           ],
           "busiest_processes": [
             "48.3 mds",
-            "20.1 Warp.app",
+            "20.1 <another application>",
             "18.9 com.apple.Virtualization.VirtualMachine",
-            "14.9 claude",
+            "14.9 <another tool>",
             "10.8 WindowServer",
-            "7.8 com.macpaw.CleanMyMac5.HealthMonitor",
+            "7.8 <another application>",
             "6.0 WallpaperSonomaExtension"
           ],
           "compilers_running": [],
@@ -3451,8 +3451,8 @@
           ],
           "busiest_processes": [
             "98.1 corespotlightd",
-            "17.5 Warp.app",
-            "11.9 claude",
+            "17.5 <another application>",
+            "11.9 <another tool>",
             "8.3 com.apple.Virtualization.VirtualMachine",
             "7.6 WindowServer",
             "4.2 WallpaperSonomaExtension",
@@ -4569,12 +4569,12 @@
           ],
           "busiest_processes": [
             "25.6 com.apple.Virtualization.VirtualMachine",
-            "8.6 Docker.app",
+            "8.6 <another application>",
             "8.2 WindowServer",
-            "7.0 Warp.app",
+            "7.0 <another application>",
             "4.2 WallpaperSonomaExtension",
-            "4.2 Docker.app",
-            "4.0 Docker.app"
+            "4.2 <another application>",
+            "4.0 <another application>"
           ],
           "compilers_running": [],
           "benches_or_measured_programs_running": []

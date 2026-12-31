@@ -1,8 +1,8 @@
 # Banc — temps de build
 
 > **La machine n'était pas au repos pendant ces mesures.** D'autres programmes y
-> tournaient (machine virtuelle de Docker Desktop, outils `node` d'autres agents,
-> WebStorm, Spotlight), qui n'ont pas été fermés. Chaque série publiée a été laissée
+> tournaient (une machine virtuelle, des outils `node`,
+> un éditeur de code, Spotlight), qui n'ont pas été fermés. Chaque série publiée a été laissée
 > partir par une lecture de la charge sous la limite du banc, après une attente de 10 à
 > 170 s ; cette lecture est en retard sur la machine (voir « Protocole »), et la charge
 > était au-dessus de la limite avant, pendant ou après plusieurs séries : 417 % et 603 %
@@ -182,14 +182,14 @@ petite valeur est la plus petite des relevés où le programme figure) :
 | Programme | Étendue | Relevé du maximum | Séries où il figure |
 |-----------|---------|-------------------|--------------------:|
 | `node` (outils d'autres agents) | 2,8 – 387,2 % | avant `nightly-moteur-cold-threads8` | 40 |
-| WebStorm | 8,4 – 209,5 % | après `nightly-moteur-incremental-temoin` | 18 |
-| machine virtuelle de Docker Desktop | 8,6 – 178,4 % | après `nightly-moteur-cold-temoin-native` | 75 |
+| un éditeur de code | 8,4 – 209,5 % | après `nightly-moteur-incremental-temoin` | 18 |
+| une machine virtuelle | 8,6 – 178,4 % | après `nightly-moteur-cold-temoin-native` | 75 |
 | `fseventsd` | 8,2 – 149,7 % | après `moteur-cold-sdk26-temoin` | 75 |
 | Spotlight (`spotlightknowledged`, `corespotlightd`, `mds`) | 2,7 – 134,4 % | avant `moteur-cold-sdk26-temoin` | 50 |
-| terminal Warp | 3,9 – 134,0 % | après `nightly-moteur-incremental-threads8-final` | 71 |
+| le terminal | 3,9 – 134,0 % | après `nightly-moteur-incremental-threads8-final` | 71 |
 | `contactsd` (sans `contactsdonationagent`, qui figure dans `nightly-moteur-incremental-threads8-final-381df68` et deux autres) | 18,4 – 125,4 % | avant `nightly-moteur-cold-threads8-final-381df68` | 4 |
 | `grep` (lancé par un autre agent) | 36,6 – 99,2 % | avant `build-time-exemple-incremental-1703784` | 6 |
-| agents Claude | 3,0 – 65,3 % | avant `nightly-exemple-incremental-cranelift-native-reprise` | 52 |
+| d'autres outils | 3,0 – 65,3 % | avant `nightly-exemple-incremental-cranelift-native-reprise` | 52 |
 
 Un agent écrivait la documentation pendant ce temps, sans compiler. Une première série
 `nightly-exemple-cold-temoin-native` a été lancée juste après deux processus `node` très
@@ -699,7 +699,7 @@ froid de l'exemple, 10,6 % pour son incrémental, 21 à 34 % pour la charge « m
 | Cranelift | voir plus haut | −9,0 % à froid sur la configuration finale, une seule série : gain non établi ; en incrémental, rien de lisible sur l'exemple, une perte de 24,5 % sur la charge « moteur » (une seule paire) | | | |
 
 Sur la charge « moteur », la première paire de `-Zthreads=8` a tourné sans attente : un
-`node` à 387,2 % précédait la série à froid, WebStorm à 151,6 % la série incrémentale.
+`node` à 387,2 % précédait la série à froid, l'éditeur de code à 151,6 % la série incrémentale.
 Elle a été refaite deux fois, par la première version de `measure.sh` (`381df68`), puis
 par la version `2f6a5f7`, lancée sur le commit `25c918e`. Les six écarts vont dans le même sens, une perte de
 6 à 15 %, mais restent sous la dispersion de la charge « moteur » : **on n'en conclut
