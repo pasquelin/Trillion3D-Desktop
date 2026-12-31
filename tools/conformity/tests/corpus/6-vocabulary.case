@@ -140,3 +140,11 @@ workspace = true
 === tools/crates.tsv
 # name{tab}chantier{tab}couche{tab}design{tab}type{tab}description
 t3dd_{unit}{tab}P1{tab}1{tab}plans/a.md{tab}lib{tab}A crate.
+
+### case a-name-in-a-text-among-bytes | tool: 6
+=== fonts/a.otf
+made with {name}
+
+### case a-name-in-the-file-name-of-a-font | tool: 6
+=== fonts/{name}.otf
+x
