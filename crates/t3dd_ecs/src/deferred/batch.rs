@@ -323,6 +323,16 @@ impl Abandoned {
         }
     }
 
+    /// How many handles wait: the world gives their indexes back before it applies a batch.
+    pub(crate) fn count(&self) -> u32 {
+        let handles = self.take();
+        let count = t3dd_base::saturated_u32(handles.len());
+        if count > 0 {
+            self.give(handles);
+        }
+        count
+    }
+
     /// Every handle that waits, in the order of the handles, never that of the drops, which the
     /// threads decide: what the world gives out next is the same on every machine. Empty,
     /// nothing allocated, when none waits.

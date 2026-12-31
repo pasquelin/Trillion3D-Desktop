@@ -5,10 +5,9 @@
 //! takes the deaths the sinks held, and gives back at once the index of an entity it does not
 //! follow; and it raises the floor when something left the world whole: an entity followed
 //! destroyed whose rows the graveyard did not receive (moved into another world by `extract`),
-//! a link undone by the destruction of an entity followed, a link whose type destroys its
-//! source with its target made on an entity followed. Links are not photographed in this lot:
-//! any other link made or undone is not undone by a going back, and raises nothing. What a
-//! going back changes is not followed again.
+//! a link not predicted whose type destroys its source with its target made on an entity
+//! followed. The links themselves are kept by their stores of pairs (`links`). What a going back
+//! changes is not followed again.
 
 use core::mem;
 
@@ -134,6 +133,7 @@ impl World {
         {
             self.rollback.service_pending = Some(*owner);
         }
+        self.note_cell(from);
         let marked = self.rollback.scope == RollbackScope::Marked;
         // The deaths the sinks held: followed, kept with the archetype they left (their values
         // and switches are in the graveyard); otherwise given back at once, and their values
@@ -277,18 +277,20 @@ impl World {
                         self.rollback.left_whole_pending = true;
                     }
                 }
-                // Links are not photographed in this lot: no going back passes a step where a
-                // link of an entity followed was undone by its destruction, nor one where a link
-                // that destroys its source with its target touched an entity followed (a going
-                // back that undoes the birth of the target takes the target alone, never its
-                // sources).
+                // The stores of pairs keep the links (`links`); a link of a type not predicted that
+                // destroys its source with its target is passed by no going back once made on an
+                // entity followed: undoing the birth of the target takes the target alone, never
+                // its sources.
                 kind @ (StructureKind::Relate
                 | StructureKind::Unrelate
                 | StructureKind::LinkTarget) => {
                     if kind != StructureKind::LinkTarget {
                         link = Some(kind);
                     }
-                    if self.link_left_whole(record, link, index, followed) {
+                    if followed {
+                        self.note_followed_end(index);
+                    }
+                    if self.link_left_whole(record, link, followed) {
                         self.rollback.left_whole_pending = true;
                     }
                 }
@@ -301,26 +303,21 @@ impl World {
         self.rollback.followed_here = here;
     }
 
-    /// Whether the end `index` of a link made or undone (`link`) is one no going back passes: an
-    /// end that died followed in the window, for a link undone; an end `followed`, for a link
-    /// whose type destroys its source with its target.
+    /// Whether the end of a link (`link`) is one no going back passes: an end `followed` of a
+    /// link made, whose type destroys its source with its target and is not predicted.
     fn link_left_whole(
         &self,
         record: &StructureRecord,
         link: Option<StructureKind>,
-        index: usize,
         followed: bool,
     ) -> bool {
-        match link {
-            Some(StructureKind::Unrelate) => self.rollback.dead_open.contains(index),
-            Some(StructureKind::Relate) => {
-                record.key().is_some_and(|key| {
-                    self.cells.relation_rules.of(key)
-                        == crate::registry::decl::OnTargetDestroyed::DestroySource
-                }) && followed
-            }
-            _ => false,
-        }
+        followed
+            && link == Some(StructureKind::Relate)
+            && record.key().is_some_and(|key| {
+                self.cells.relation_rules.of(key)
+                    == crate::registry::decl::OnTargetDestroyed::DestroySource
+                    && self.cells.types.decl(key).is_ok_and(|decl| !decl.predicted)
+            })
     }
 
     /// Whether the type the record names is rebuilt from others by its keeper and not predicted.

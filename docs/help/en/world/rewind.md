@@ -40,6 +40,11 @@ Of a followed entity, the going back gives back:
   anything again); an entity destroyed after it comes back **with its handle**, with all its
   components, its stable identity back in its index; a component added is taken off, a
   component removed comes back;
+- its links whose type is declared `predicted` (`#[component(predicted, relation(…))]`, a `Copy`
+  type): a link made is undone, one undone comes back with its value and in its place among the
+  others, a value replaced comes back; a link counts as followed when one of its two ends is. An
+  entity brought back finds its links of every type again, `predicted` or not, with each end
+  that is still in the world;
 - the resources declared `predicted` (the seed of the world, the players, the cursor of a
   family);
 - in the scope `marked`, its switch `Predicted`: an entity marked at a step and taken back to an
@@ -62,14 +67,21 @@ The floor is the oldest step a world can still go back to. It rises:
 | the window: steps older than it are given back | `window` | `ecs.rollback_too_old`, with the floor |
 | the part of the bound of the memory of this world (`ecs.rollback.max_bytes`): its oldest steps are given back | `memory` | `ecs.rollback_too_old`, with the floor |
 | a batch of a service, such as a load of the scene or an edit of a running game, applied at that step | `service_batch` | `ecs.rollback_before_load`, with the step and the service |
-| something left the world whole at that step: a followed entity moved into another world, a link undone by the destruction of a followed entity, a link whose type destroys its source with its target made on a followed entity (a going back that undid the birth of the target takes the target alone, never its sources) | `left_whole` | `ecs.rollback_before_load`, with the step, the module `ecs` named |
+| something left the world whole at that step: a followed entity moved into another world, a link not `predicted` whose type destroys its source with its target made on a followed entity (a going back that undid the birth of the target takes the target alone, never its sources) | `left_whole` | `ecs.rollback_before_load`, with the step, the module `ecs` named |
 
-Links are not photographed yet: any other link made or undone is kept as it is by a going back,
-and raises no floor.
+Any other link that is not `predicted`, made or undone between entities that stay, is kept as it
+is by a going back, and raises no floor.
 
 A batch the game makes itself (`BatchOrigin::World`) and the content of a cell of an open world
 (`BatchOrigin::Cell`) never raise the floor: a going back takes them away, and playing the steps
 again makes them again. A game edited while it runs never goes back before its last edit.
+
+Playing the entry of a cell again needs its content again, the same. Give the world what says
+whether the service of the cells still has it (`World::set_cell_content`): a going back past the
+entry of a cell that was unloaded since, or whose content is of another version now, is refused
+before anything changes, `ecs.rollback_cell_unavailable`, with the cell named. Load that cell
+again, or go back to a step after its entry. Without it, the world supposes that every cell can
+be given again.
 
 ## The graveyard
 
@@ -168,6 +180,7 @@ step it went back to, and the changes it made.
 | `ecs.rollback.window_ticks` | the steps a world that predicts keeps, per track; `auto` is 0, a predicting track writes its own |
 | `ecs.rollback.max_bytes` | the bytes the photos of every predicting world of the process hold, shared in equal parts between them; by default a share of the memory allowed to the process between a floor and a cap (64 MiB for 16 GiB allowed) |
 | `ecs.rollback.memory_fraction` | that share: 1/256 |
+| `ecs.rollback.block_copy_margin` | the bias between the two forms of the photo of a block (below): 1 takes the one expected the cheaper, 0.25 keeps blocks whole sooner, 4 later; it never changes what a going back gives |
 | `ecs.rollback.derived_floor_bytes`, `ecs.rollback.derived_cap_bytes` | the floor and the cap of that rule: 1 MiB and 1 GiB |
 
 ## What it costs
@@ -181,6 +194,14 @@ born and dead in a step) leave the graveyard at the end of the change that took 
 costs what the steps it undoes changed. An event of presentation costs one read of a table for
 its rank; the other events pay nothing. Once the first steps have made room, neither the photo,
 nor the changes followed, nor a going back allocates.
+
+When most of the rows of a block changed, keeping every row of the block in one straight loop
+costs less than finding each changed row by its mark. The photo chooses block by block, by the
+costs of the two forms timed on your machine: `calibrate_photo` times them out of a frame, with
+the rows and the rounds of `ecs.spatial.calibration_*`, and `World::set_photo_costs` gives them to
+a world. Without them, the rows are kept one by one. The conductor does not call them yet: call
+them yourself until it does. A block kept whole takes more room in the bound of the memory; a
+type `replace_recorded` always keeps its rows one by one.
 
 Going back in a track — the clock, the actions played again, the effects — is described on the
 page of the frame.

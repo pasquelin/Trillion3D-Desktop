@@ -11,6 +11,7 @@ use t3dd_tasks::TaskFault;
 
 use crate::deferred::AuthorityCheck;
 use crate::entity::EntityHandle;
+use crate::identity::CellKey;
 use crate::registry::frozen::UI_MODULE;
 
 /// What `ecs.family_on_exclusive` says: the text the derivation says too.
@@ -172,6 +173,10 @@ pub mod codes {
         pub ROLLBACK_BEFORE_LOAD = "ecs.rollback_before_load";
         /// A going back asked of a world that keeps no window: it captures nothing.
         pub ROLLBACK_OFF = "ecs.rollback_off";
+        /// A going back past the entry of the content of a cell that its service can no longer
+        /// give again, the same (`EcsError::RollbackCellUnavailable`): the steps played again
+        /// would lack it.
+        pub ROLLBACK_CELL_UNAVAILABLE = "ecs.rollback_cell_unavailable";
         /// The window of the going back opened while a sink of removed rows of a host is
         /// plugged on a store: the graveyard would take its place; unplug it first.
         pub ROLLBACK_SINK_TAKEN = "ecs.rollback_sink_taken";
@@ -730,6 +735,12 @@ pub enum EcsError {
         /// extraction of entities it keeps no row of).
         owner: ModuleName,
     },
+    /// `ecs.rollback_cell_unavailable`: the cell whose content entered after the step asked for,
+    /// which its service no longer gives (unloaded, or of another version now).
+    RollbackCellUnavailable {
+        /// The cell.
+        cell: CellKey,
+    },
     /// `ecs.rollback_off`: the world keeps no window of steps to go back in.
     RollbackOff,
     /// `ecs.rollback_sink_taken`: a sink of a host is plugged on a store; the window of the
@@ -848,6 +859,7 @@ impl HasErrorCode for EcsError {
             Self::PairRunning => codes::PAIR_RUNNING,
             Self::RollbackTooOld { .. } => codes::ROLLBACK_TOO_OLD,
             Self::RollbackBeforeLoad { .. } => codes::ROLLBACK_BEFORE_LOAD,
+            Self::RollbackCellUnavailable { .. } => codes::ROLLBACK_CELL_UNAVAILABLE,
             Self::RollbackOff => codes::ROLLBACK_OFF,
             Self::RollbackSinkTaken => codes::ROLLBACK_SINK_TAKEN,
             Self::RollbackSinkWindowOpen => codes::ROLLBACK_SINK_WINDOW_OPEN,
@@ -1105,6 +1117,10 @@ impl fmt::Display for EcsError {
                 "the world never goes back past a batch the service `{}` applied at step {}: ask for a step at or after it",
                 owner.0, at.0
             ),
+            Self::RollbackCellUnavailable { cell } => write!(
+                f,
+                "the content of the cell {cell} entered after the step asked for, and its service no longer gives the same: load that cell again, or go back to a step after its entry"
+            ),
             Self::RollbackOff => f.write_str(
                 "this world keeps no window of steps to go back in: it captures nothing; turn its track predicting first",
             ),
@@ -1277,6 +1293,9 @@ mod tests {
                 owner: ModuleName("scene"),
             },
             EcsError::RollbackOff,
+            EcsError::RollbackCellUnavailable {
+                cell: CellKey::default(),
+            },
             EcsError::RollbackSinkTaken,
             EcsError::RollbackSinkWindowOpen,
             EcsError::RollbackScopeChanged,

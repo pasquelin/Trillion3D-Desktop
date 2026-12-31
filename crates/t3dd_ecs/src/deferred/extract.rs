@@ -393,7 +393,7 @@ impl World {
             return Err(EcsError::WrongType);
         }
         let mut report = ExtractReport::default();
-        let (chosen, closed) = self.selection(selection, mode)?;
+        let (chosen, closed) = self.cells.selection(selection, mode)?;
         // Nothing chosen: nothing to take out, no store borrowed, an empty report.
         if chosen.is_empty() {
             return Ok(report);
@@ -676,17 +676,19 @@ impl World {
         report.dangling_refs = dangling;
         Ok(report)
     }
+}
 
+impl WorldCells {
     /// The entities of `selection`, live, each once, closed by its types of link: the order
     /// of the list (or of the indices of the entities the filter matches), then the sources
     /// found, in order. In `Move`, the selection is closed by every link that destroys its
     /// source as well (`003-architecture-crates-identites-et-stockage.md` precision 23 point 5): the second value counts the entities it added.
-    fn selection(
+    pub(crate) fn selection(
         &self,
         selection: &ExtractSelection<'_>,
         mode: ExtractMode,
     ) -> Result<(Vec<EntityHandle>, u32), EcsError> {
-        let cells: &WorldCells = &self.cells;
+        let cells = self;
         let entities = cells.entities()?;
         let mut chosen: Vec<EntityHandle> = Vec::new();
         // The entities taken: a set of bits of the size of the world when a filter walks it,
@@ -1449,7 +1451,7 @@ mod tests {
             world.insert_now(entity, Note(1))?;
         }
         crate::thread_counts::take(&counts::ENTITIES_JUDGED);
-        let (chosen, _) = world.selection(
+        let (chosen, _) = world.cells.selection(
             &ExtractSelection::filter(&DENSE_ONLY, &[]),
             ExtractMode::Copy,
         )?;
@@ -1460,7 +1462,7 @@ mod tests {
             0,
             "types of archetypes only"
         );
-        let (chosen, _) = world.selection(
+        let (chosen, _) = world.cells.selection(
             &ExtractSelection::filter(&WITH_NOTE, &[]),
             ExtractMode::Copy,
         )?;
@@ -2088,7 +2090,7 @@ mod tests {
         let follow = [tie];
         let selection = ExtractSelection::entities(&entities, &follow);
         crate::thread_counts::take(&counts::CLOSING_LINKS_ASKED);
-        let (chosen, closed) = world.selection(&selection, ExtractMode::Move)?;
+        let (chosen, closed) = world.cells.selection(&selection, ExtractMode::Move)?;
         assert_eq!((chosen.len(), closed), (10, 0));
         assert_eq!(crate::thread_counts::take(&counts::CLOSING_LINKS_ASKED), 0);
         // A grip from outside fills its store: it is asked about each entity chosen, the one
@@ -2097,7 +2099,7 @@ mod tests {
         if let Some(&first) = entities.first() {
             world.relate_now(grip, holder, first, &Grip)?;
         }
-        let (chosen, closed) = world.selection(&selection, ExtractMode::Move)?;
+        let (chosen, closed) = world.cells.selection(&selection, ExtractMode::Move)?;
         assert_eq!((chosen.len(), closed), (11, 1));
         assert_eq!(crate::thread_counts::take(&counts::CLOSING_LINKS_ASKED), 11);
         Ok(())
@@ -2125,7 +2127,7 @@ mod tests {
             for entities in [&[][..], &one[..]] {
                 let selection = ExtractSelection::entities(entities, &not_a_link);
                 assert_eq!(
-                    world.selection(&selection, mode).err(),
+                    world.cells.selection(&selection, mode).err(),
                     Some(EcsError::NotRelation)
                 );
             }
@@ -2142,7 +2144,7 @@ mod tests {
         let selection = ExtractSelection::entities(&[], &follow);
         let arrival = types_of(&[&PASS_TYPES])?;
         for mode in [ExtractMode::Copy, ExtractMode::Move] {
-            assert_eq!(world.selection(&selection, mode)?, (Vec::new(), 0));
+            assert_eq!(world.cells.selection(&selection, mode)?, (Vec::new(), 0));
             // The whole passage of an empty selection borrows no store either: an empty
             // report, an empty batch.
             let mut batch = CreationBatch::new(&arrival);

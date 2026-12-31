@@ -8,16 +8,20 @@
 //! - `reads`: what the commands read of the cells of the world;
 //! - `observe`: the bodies of the reads and the plans of the writes;
 //! - `write`: the bodies of the writes;
+//! - `values`: the reads and the writes of a value whose type the call names, their plans;
+//! - `moving`: `entity.move`, between the worlds of two tracks;
 //! - `play`: the world a game action writes, which refuses in a world in `remote` the value
 //!   of an entity of another machine;
 //! - `declared`: the declarations.
 
 mod declared;
 mod forms;
+mod moving;
 mod observe;
 mod play;
 mod reach;
 mod reads;
+mod values;
 mod write;
 
 /// The set of the commands of the world (`SET`), and the marker of each: its name (`NAME`) and
@@ -25,13 +29,18 @@ mod write;
 pub use declared::*;
 pub use forms::{
     ArchetypeListArgs, ArchetypeListResult, ArchetypeRow, ChangeCursor, ChangeListArgs,
-    ChangeListResult, ChangeRow, ComponentDescribeArgs, ComponentDescribeResult, ComponentListArgs,
-    ComponentListResult, ComponentRow, EntityDestroyArgs, EntityDestroyResult, EntityListArgs,
-    EntityListResult, EntitySearchArgs, EntitySearchResult, EventListArgs, EventListResult,
-    EventReaderRow, EventRow, FieldRow, FingerprintArgs, FingerprintResult, FingerprintRow,
-    RandomSetArgs, RandomSetResult, RelationArgs, RelationListArgs, RelationListResult,
-    RelationResult, RelationRow, ResourceListArgs, ResourceListResult, ResourceRow, SetParentArgs,
-    SetParentResult, SwitchArgs, SwitchResult, TypesReloadOutcomeRow, TypesReloadResult,
+    ChangeListResult, ChangeRow, ComponentAddArgs, ComponentAddResult, ComponentDescribeArgs,
+    ComponentDescribeResult, ComponentGetArgs, ComponentGiven, ComponentListArgs,
+    ComponentListResult, ComponentRemoveArgs, ComponentRemoveResult, ComponentRow,
+    ComponentSetArgs, ComponentValueRow, EntityCreateArgs, EntityCreateResult, EntityDestroyArgs,
+    EntityDestroyResult, EntityGetArgs, EntityGetResult, EntityListArgs, EntityListResult,
+    EntityMoveArgs, EntityMoveResult, EntitySearchArgs, EntitySearchResult, EventAddArgs,
+    EventKept, EventListArgs, EventListResult, EventReadArgs, EventReadResult, EventReaderRow,
+    EventRow, FieldRow, FingerprintArgs, FingerprintResult, FingerprintRow, RandomSetArgs,
+    RandomSetResult, RelationAddArgs, RelationArgs, RelationListArgs, RelationListResult,
+    RelationResult, RelationRow, ResourceGetArgs, ResourceListArgs, ResourceListResult,
+    ResourceRow, ResourceSetArgs, SetParentArgs, SetParentResult, SwitchArgs, SwitchResult,
+    TypesReloadOutcomeRow, TypesReloadResult, ValueResult, ValueSetResult, VersionWindow,
     WorldStatusResult,
 };
 pub use play::PlayWorld;

@@ -35,7 +35,7 @@ use t3dd_alloc::{CacheAligned, TrimReport, TrimScope};
 use t3dd_base::TickIndex;
 use t3dd_command::{BoundaryReads, PlayerTable};
 use t3dd_math::draw;
-use t3dd_reflect::{Reflect, Reflected, TypeDesc, ValueKind};
+use t3dd_reflect::{Reflect, Reflected, TypeDesc, ValueKind, copy_value};
 use t3dd_tasks::NodeRank;
 
 use crate::change::step::{PerGraph, graph_rank};
@@ -131,12 +131,17 @@ pub struct ResourceDecl {
 /// A resource behind `Any` as a reflected value.
 type AsReflect = fn(&dyn Any) -> Option<&dyn Reflect>;
 
+/// The same, to write.
+type AsReflectMut = fn(&mut dyn Any) -> Option<&mut dyn Reflect>;
+
 /// The functions made for one type of resource.
 #[derive(Clone, Copy)]
 struct ResourceOps {
     type_id: fn() -> TypeId,
     /// The value through the reflection, for a reflected type.
     reflect: Option<AsReflect>,
+    /// The value to write through the reflection, for a reflected type.
+    reflect_mut: Option<AsReflectMut>,
     /// The copy into the reserve of the photo and back, for a resource `predicted`
     /// (`020-decoupage-en-lots.md` precision 75 point 13).
     #[cfg(feature = "rollback")]
@@ -154,6 +159,7 @@ impl ResourceDecl {
             ops: ResourceOps {
                 type_id: TypeId::of::<T>,
                 reflect: Some(reflect_of::<T>),
+                reflect_mut: Some(reflect_mut_of::<T>),
                 #[cfg(feature = "rollback")]
                 copy: None,
             },
@@ -170,6 +176,7 @@ impl ResourceDecl {
             ops: ResourceOps {
                 type_id: TypeId::of::<T>,
                 reflect: None,
+                reflect_mut: None,
                 #[cfg(feature = "rollback")]
                 copy: None,
             },
@@ -240,6 +247,13 @@ impl core::fmt::Debug for ResourceDecl {
 /// `T` behind `Any` as a reflected value.
 fn reflect_of<T: Reflected>(value: &dyn Any) -> Option<&dyn Reflect> {
     value.downcast_ref::<T>().map(|value| value as &dyn Reflect)
+}
+
+/// `T` behind `Any` as a reflected value, to write.
+fn reflect_mut_of<T: Reflected>(value: &mut dyn Any) -> Option<&mut dyn Reflect> {
+    value
+        .downcast_mut::<T>()
+        .map(|value| value as &mut dyn Reflect)
 }
 
 /// The resources and the events a module declares at its step `declare`, beside its types of
@@ -345,6 +359,11 @@ impl FrozenResources {
     /// The descriptions of the declarations, in order.
     pub(crate) fn descs(&self) -> impl Iterator<Item = &'static TypeDesc> + '_ {
         self.table.decls().map(Declared::desc)
+    }
+
+    /// The key of the resource named `name`, by its stable name or a former name.
+    pub(crate) fn key_by_name(&self, name: &str) -> Option<ResourceKey> {
+        self.table.rank_by_name(name).map(ResourceKey)
     }
 
     /// The declaration of the resource of `key`.
@@ -553,6 +572,27 @@ impl WorldCells {
         AtomicRef::filter_map(value, |value| value.as_deref()?.downcast_ref::<T>())
             .map(|value| ResourceRead { value })
             .ok_or_else(|| self.types.resources().missing::<T>(key))
+    }
+
+    /// Calls `f` with the resource of `key` through the reflection, borrowed in shared mode, on
+    /// the world and on a share alike: `NoComponent` when the world has none now, `NotCopyable`
+    /// for a type without reflection.
+    pub(crate) fn with_resource_reflected(
+        &self,
+        key: ResourceKey,
+        f: &mut dyn FnMut(&dyn Reflect),
+    ) -> Result<(), EcsError> {
+        let decl = self
+            .types
+            .resources()
+            .decl(key)
+            .ok_or(EcsError::UnknownType)?;
+        let reflect = decl.ops.reflect.ok_or(EcsError::NotCopyable)?;
+        let slot = self.resources.slot(key)?;
+        let held = slot.value.try_borrow().map_err(|_| EcsError::Busy)?;
+        let held = held.as_deref().ok_or(EcsError::NoComponent)?;
+        f(reflect(held).ok_or(EcsError::WrongType)?);
+        Ok(())
     }
 
     /// The resource `T` of the key `key`, borrowed in exclusive mode, without waiting, and its
@@ -782,30 +822,35 @@ impl World {
         key: ResourceKey,
         f: &mut dyn FnMut(&dyn Reflect),
     ) -> Result<bool, EcsError> {
-        let decl = self
-            .cells
-            .types
-            .resources()
-            .decl(key)
-            .ok_or(EcsError::UnknownType)?;
-        let Some(reflect) = decl.ops.reflect else {
-            return Ok(false);
-        };
-        let value = self
-            .cells
-            .resources
-            .slot(key)?
-            .value
-            .try_borrow()
-            .map_err(|_| EcsError::Busy)?;
-        let value: Option<&dyn Any> = value.as_deref().map(|value| value as &dyn Any);
-        match value.and_then(reflect) {
-            Some(value) => {
-                f(value);
-                Ok(true)
-            }
-            None => Ok(false),
+        match self.cells.with_resource_reflected(key, f) {
+            Ok(()) => Ok(true),
+            Err(EcsError::NoComponent | EcsError::NotCopyable) => Ok(false),
+            Err(error) => Err(error),
         }
+    }
+
+    /// Writes `value`, of the type of the resource of `key`, over the resource the world holds,
+    /// field by field through the reflection, at the current version, as `insert_resource`
+    /// writes: the seed of the world followed (`world.resource.set`). `NoComponent` when the
+    /// world has none now, `NotCopyable` for a type without reflection; its bounds are checked
+    /// by the caller.
+    pub(crate) fn set_resource_reflected(
+        &mut self,
+        key: ResourceKey,
+        value: &dyn Reflect,
+    ) -> Result<(), EcsError> {
+        let resources = self.cells.types.resources();
+        let decl = resources.decl(key).ok_or(EcsError::UnknownType)?;
+        let reflect = decl.ops.reflect_mut.ok_or(EcsError::NotCopyable)?;
+        let slot = self.cells.resources.slot(key)?;
+        {
+            let mut held = slot.value.try_borrow_mut().map_err(|_| EcsError::Busy)?;
+            let held = held.as_deref_mut().ok_or(EcsError::NoComponent)?;
+            let held = reflect(held).ok_or(EcsError::WrongType)?;
+            copy_value(held, value).map_err(EcsError::Reflect)?;
+        }
+        self.cells.note_write(key, slot, self.version);
+        Ok(())
     }
 
     /// Declares the resources the node of rank `node` of the graph 0 writes, for the step's

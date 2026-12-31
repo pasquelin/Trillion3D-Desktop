@@ -62,7 +62,7 @@ static FLOCK_RESOURCES: ResourceSet = ResourceSet {
 | `switched_off_at_birth` | with `toggle`: the switch of a row is off when the row is born, rather than on (a rare event); refused without `toggle` |
 | `role = "authored"`, `"runtime"` (default) or `"derived"` | an authored type is what a scene saves; it must be `Clone` |
 | `replicated` | the type is sent over the network, with the network options built in |
-| `predicted` | a client keeps its own copy and advances it alone, then corrects it from the server; a world that rewinds puts it back. It must be `Copy` and dense, and is never a link |
+| `predicted` | a client keeps its own copy and advances it alone, then corrects it from the server; a world that rewinds puts it back. It must be `Copy`, and either dense or a link: never `keyed` |
 | `derived` | the role `"derived"`: the type is computed from others (a world position from a local one) |
 | `cosmetic` | local to each machine, never rewound nor sent (the feet, the face, the cloth of a character): of the role `"runtime"`, never `predicted`, `replicated`, `authored` nor `derived` |
 | `group_key` | the rows of each archetype that has the type are grouped by its value, and a query can walk one group alone (`Query::group`); implement `GroupKey` on the type to say its value |

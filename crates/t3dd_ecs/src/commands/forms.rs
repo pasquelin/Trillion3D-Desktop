@@ -5,6 +5,7 @@
 //! gave an entity comes from data (`untrusted`).
 
 use t3dd_base::{NAME_MAX_BYTES, RAW_HANDLE_TEXT_BYTES, STABLE_ID_TEXT_BYTES};
+use t3dd_command::ValueText;
 use t3dd_command::settings::bounds::LIST_LIMIT_MAX_MOST;
 
 /// Read from `t3dd_base::RAW_HANDLE_TEXT_BYTES` and `STABLE_ID_TEXT_BYTES`: the longest text of
@@ -35,7 +36,104 @@ pub(crate) const ENTITIES_MAX: u32 = PAGE_MAX;
 /// Fixed (format): the digits of a seed of 128 bits written in hexadecimal.
 pub(crate) const SEED_TEXT_CHARS: u32 = 32;
 
+/// Fixed (format): the longest path of a field in an argument, a text.
+pub(crate) const FIELD_TEXT_MAX: u32 = 1024;
+
+/// Read from `t3dd_base::TrackId::NUMBERS`: the greatest number of a track.
+pub(crate) const TRACK_MAX: u32 = t3dd_base::exact_u32_of_usize(t3dd_base::TrackId::NUMBERS - 1);
+
 // ----- entities ------------------------------------------------------------------------------
+
+/// One component given to `entity.create`: its type and its value.
+#[t3dd_command::command_args]
+#[reflect(name = "entity.component_given", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComponentGiven {
+    /// The type, by stable name.
+    #[reflect(length(1..=TYPE_TEXT_MAX))]
+    pub r#type: String,
+    /// Its value, a JSON of that type: the fields it does not name keep the starting value of
+    /// the type; the whole starting value when absent.
+    pub value: ValueText,
+}
+
+/// The arguments of `entity.create`.
+#[t3dd_command::command_args]
+#[reflect(name = "entity.create_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EntityCreateArgs {
+    /// The components of each entity created, each type once; none makes an entity without a
+    /// component.
+    #[reflect(length(0..=PAGE_MAX))]
+    pub components: Vec<ComponentGiven>,
+    /// The parent of each entity created, its last child; none when absent.
+    #[reflect(length(1..=ENTITY_TEXT_MAX))]
+    pub parent: Option<String>,
+    /// The entities created, all the same; 1 when absent.
+    #[reflect(range(1..=ENTITIES_MAX), unit = "count(entities)")]
+    pub count: Option<u32>,
+}
+
+/// What `entity.create` made.
+#[t3dd_command::command_result]
+#[reflect(name = "entity.create_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EntityCreateResult {
+    /// The entities created, by their handles, in the order they were made.
+    #[reflect(trusted)]
+    pub entities: Vec<String>,
+    /// The stable identity given to the one entity created; absent when none was given.
+    #[reflect(trusted)]
+    pub stable_id: Option<String>,
+    /// The number of their archetype in this world.
+    pub archetype: u32,
+}
+
+/// The arguments of `entity.get`.
+#[t3dd_command::command_args]
+#[reflect(name = "entity.get_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EntityGetArgs {
+    /// The entity.
+    #[reflect(length(1..=ENTITY_TEXT_MAX))]
+    pub entity: String,
+    /// Only the components of these types, each held by the entity; every one when empty.
+    #[reflect(length(0..=PAGE_MAX))]
+    pub types: Vec<String>,
+}
+
+/// One component of an entity, with its value.
+#[t3dd_command::command_result]
+#[reflect(name = "entity.component_row", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComponentValueRow {
+    /// The stable name of its type.
+    #[reflect(trusted)]
+    pub r#type: String,
+    /// Its value; absent when it has no JSON (a number that is not finite, a marker without a
+    /// starting value).
+    pub value: ValueText,
+    /// Whether its switch is on; absent for a type without a switch.
+    pub enabled: Option<bool>,
+}
+
+/// What `entity.get` reads of an entity.
+#[t3dd_command::command_result]
+#[reflect(name = "entity.get_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EntityGetResult {
+    /// The handle of the entity.
+    #[reflect(trusted)]
+    pub entity: String,
+    /// Its stable identity; absent when it has none.
+    #[reflect(trusted)]
+    pub stable_id: Option<String>,
+    /// The number of its archetype in this world.
+    pub archetype: u32,
+    /// Its components, in the order of the stable names of their types; its links are read by
+    /// `entity.relation.list`.
+    pub components: Vec<ComponentValueRow>,
+}
 
 /// The arguments of `entity.list`.
 #[t3dd_command::command_args]
@@ -181,7 +279,26 @@ pub struct SetParentResult {
     pub sheared: bool,
 }
 
-/// The arguments of `entity.relation.add` and `entity.relation.remove`.
+/// The arguments of `entity.relation.add`.
+#[t3dd_command::command_args]
+#[reflect(name = "entity.relation_add_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RelationAddArgs {
+    /// The type of link, by stable name.
+    #[reflect(length(1..=TYPE_TEXT_MAX))]
+    pub r#type: String,
+    /// The source of the link.
+    #[reflect(length(1..=ENTITY_TEXT_MAX))]
+    pub source: String,
+    /// The target of the link.
+    #[reflect(length(1..=ENTITY_TEXT_MAX))]
+    pub target: String,
+    /// The payload of the pair, a JSON of the type of link: the starting value of the type for
+    /// a new pair when absent, and a pair already made is then left as it is.
+    pub payload: ValueText,
+}
+
+/// The arguments of `entity.relation.remove`.
 #[t3dd_command::command_args]
 #[reflect(name = "entity.relation_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -202,12 +319,17 @@ pub struct RelationArgs {
 #[reflect(name = "entity.relation_result", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RelationResult {
-    /// Whether a pair was made or undone.
+    /// Whether a pair was made or undone, or its payload replaced.
     pub changed: bool,
     /// For a type of one target, the target the source had before, whose pair was replaced:
-    /// `entity.relation.add` with it puts the pair back.
+    /// `entity.relation.add` with it and `payload_before` puts the pair back.
     #[reflect(trusted)]
     pub replaced_target: Option<String>,
+    /// The payload of the pair now; absent once the pair is undone, or when there was none.
+    pub payload: Option<ValueText>,
+    /// The payload of the pair undone or replaced, or the one the same pair had before its
+    /// payload was replaced; absent when nothing was.
+    pub payload_before: Option<ValueText>,
 }
 
 /// The arguments of `entity.relation.list`.
@@ -244,6 +366,8 @@ pub struct RelationRow {
     /// The entity on the other side.
     #[reflect(trusted)]
     pub other: String,
+    /// The payload of the pair; absent for the hierarchy, which carries none.
+    pub payload: Option<ValueText>,
 }
 
 /// A page of pairs.
@@ -256,6 +380,74 @@ pub struct RelationListResult {
     pub pairs: Vec<RelationRow>,
     /// The cursor of the next page; none on the last.
     pub next: Option<u64>,
+}
+
+/// The arguments of `entity.move`.
+#[t3dd_command::command_args]
+#[reflect(name = "entity.move_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EntityMoveArgs {
+    /// The entities, by their handles or their stable identities in the world of `from_track`;
+    /// empty to take those `with` and `without` keep.
+    #[reflect(length(0..=ENTITIES_MAX))]
+    pub entities: Vec<String>,
+    /// Without `entities`, the types every entity taken has, by stable name.
+    #[reflect(length(0..=FILTER_TYPES_MAX))]
+    pub with: Vec<String>,
+    /// Without `entities`, the types no entity taken has.
+    #[reflect(length(0..=FILTER_TYPES_MAX))]
+    pub without: Vec<String>,
+    /// The track whose world the entities leave, or are copied from.
+    #[reflect(range(0..=TRACK_MAX))]
+    pub from_track: u32,
+    /// The track whose world they join: another one.
+    #[reflect(range(0..=TRACK_MAX))]
+    pub to_track: u32,
+    /// `move` (they leave the first world) or `copy` (they stay there too).
+    #[reflect(pattern = "^(move|copy)$")]
+    pub mode: String,
+    /// The types of link followed: the sources of such a link to an entity taken come with it;
+    /// `spatial.parent` takes the descendants of the entities named or kept by the filter.
+    #[reflect(length(0..=FILTER_TYPES_MAX))]
+    pub follow: Vec<String>,
+}
+
+/// A window of versions of the world of a track.
+#[t3dd_command::command_result]
+#[reflect(name = "entity.version_window", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VersionWindow {
+    /// The version before the window: what `world.change.list` takes as `after`.
+    pub from: u64,
+    /// The last version of the window.
+    pub to: u64,
+}
+
+/// What `entity.move` did.
+#[t3dd_command::command_result]
+#[reflect(name = "entity.move_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EntityMoveResult {
+    /// The entities arrived.
+    pub count: u32,
+    /// Their new handles in the world of `to_track`, a page of `command.list_limit` at most.
+    #[reflect(trusted)]
+    pub entities: Vec<String>,
+    /// Whether more arrived than `entities` lists.
+    pub more: bool,
+    /// The window of the log of the world of arrival they landed in: `world.change.list` on
+    /// `to_track`, with `after` its `from` and `kinds` `["create"]`, gives every creation of it.
+    pub arrived: VersionWindow,
+    /// Where the rest starts in that log: the `cursor` of `world.change.list` that goes on from
+    /// `entities`; absent when nothing follows.
+    pub next: Option<ChangeCursor>,
+    /// The entities arrived with their stable identity.
+    pub identities_kept: u32,
+    /// The references to an entity left behind, which name nothing in the world of arrival.
+    pub dangling_refs: u32,
+    /// The types the world of arrival does not have, their values left out.
+    #[reflect(trusted)]
+    pub types_absent: Vec<String>,
 }
 
 // ----- components ----------------------------------------------------------------------------
@@ -374,6 +566,128 @@ pub struct ComponentDescribeResult {
     /// The variants of an enumeration, in their order.
     #[reflect(trusted)]
     pub variants: Vec<String>,
+    /// The value it starts from, which a value given fills; absent for a type without
+    /// one, or whose starting value has no JSON (a number that is not finite).
+    pub default_value: Option<ValueText>,
+}
+
+/// The arguments of `component.get`.
+#[t3dd_command::command_args]
+#[reflect(name = "component.get_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComponentGetArgs {
+    /// The entity.
+    #[reflect(length(1..=ENTITY_TEXT_MAX))]
+    pub entity: String,
+    /// The type, by stable name.
+    #[reflect(length(1..=TYPE_TEXT_MAX))]
+    pub r#type: String,
+    /// The path of one field inside the value (`/spawn/count`, `/items/3/count`,
+    /// `/shape/sphere/radius`), as a refusal writes it; the whole value when absent.
+    #[reflect(length(1..=FIELD_TEXT_MAX))]
+    pub field: Option<String>,
+}
+
+/// A value read.
+#[t3dd_command::command_result]
+#[reflect(name = "component.value_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ValueResult {
+    /// The value, or that of the field asked.
+    pub value: ValueText,
+}
+
+/// The arguments of `component.set`.
+#[t3dd_command::command_args]
+#[reflect(name = "component.set_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComponentSetArgs {
+    /// The entity.
+    #[reflect(length(1..=ENTITY_TEXT_MAX))]
+    pub entity: String,
+    /// The type, by stable name: a component the entity has.
+    #[reflect(length(1..=TYPE_TEXT_MAX))]
+    pub r#type: String,
+    /// The path of the one field written (`/spawn/count`), the others kept; the whole value
+    /// when absent.
+    #[reflect(length(1..=FIELD_TEXT_MAX))]
+    pub field: Option<String>,
+    /// The value, a JSON of the type or of the field. A whole value takes the starting value of
+    /// the type for the fields it does not name, and keeps those a command may not write.
+    pub value: ValueText,
+}
+
+/// A value written, and the value it replaced: the same command with `value_before` puts it
+/// back.
+#[t3dd_command::command_result]
+#[reflect(name = "component.set_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ValueSetResult {
+    /// The value held now, read again after the write: whole, or that of the field.
+    pub value: ValueText,
+    /// The value held before: whole, or that of the field; absent when it has no JSON (a number
+    /// that is not finite).
+    pub value_before: ValueText,
+}
+
+/// The arguments of `component.add`.
+#[t3dd_command::command_args]
+#[reflect(name = "component.add_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComponentAddArgs {
+    /// The entity.
+    #[reflect(length(1..=ENTITY_TEXT_MAX))]
+    pub entity: String,
+    /// The type, by stable name.
+    #[reflect(length(1..=TYPE_TEXT_MAX))]
+    pub r#type: String,
+    /// The value, a JSON of the type: the starting value of the type when absent, and for each
+    /// field it does not name.
+    pub value: ValueText,
+}
+
+/// What `component.add` did.
+#[t3dd_command::command_result]
+#[reflect(name = "component.add_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComponentAddResult {
+    /// Whether the entity had the component already, its value then replaced.
+    pub replaced: bool,
+    /// The value held now, read again after the write.
+    pub value: ValueText,
+    /// The value replaced: `component.set` with it puts it back; absent when the component was
+    /// added.
+    pub value_before: Option<ValueText>,
+    /// The number of the archetype of the entity now.
+    pub archetype: u32,
+}
+
+/// The arguments of `component.remove`.
+#[t3dd_command::command_args]
+#[reflect(name = "component.remove_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComponentRemoveArgs {
+    /// The entity.
+    #[reflect(length(1..=ENTITY_TEXT_MAX))]
+    pub entity: String,
+    /// The type, by stable name: a component the entity has.
+    #[reflect(length(1..=TYPE_TEXT_MAX))]
+    pub r#type: String,
+}
+
+/// What `component.remove` did.
+#[t3dd_command::command_result]
+#[reflect(name = "component.remove_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ComponentRemoveResult {
+    /// The value removed: `component.add` with it puts the component back; absent when it has no
+    /// JSON (a number that is not finite, a marker without a starting value).
+    pub value_before: ValueText,
+    /// Whether it was switched on, for a type with a switch: `component.enable` or
+    /// `component.disable` puts that back, since a component added is as at a birth.
+    pub enabled_before: Option<bool>,
+    /// The number of the archetype of the entity now.
+    pub archetype: u32,
 }
 
 /// The arguments of `component.enable` and `component.disable`.
@@ -485,6 +799,36 @@ pub struct ResourceRow {
 pub struct ResourceListResult {
     /// The resources, in the order of their declarations.
     pub resources: Vec<ResourceRow>,
+}
+
+/// The arguments of `world.resource.get`.
+#[t3dd_command::command_args]
+#[reflect(name = "world.resource_get_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResourceGetArgs {
+    /// The resource, by stable name.
+    #[reflect(length(1..=TYPE_TEXT_MAX))]
+    pub r#type: String,
+    /// The path of one field inside the value (`/spawn/count`); the whole value when absent.
+    #[reflect(length(1..=FIELD_TEXT_MAX))]
+    pub field: Option<String>,
+}
+
+/// The arguments of `world.resource.set`.
+#[t3dd_command::command_args]
+#[reflect(name = "world.resource_set_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResourceSetArgs {
+    /// The resource, by stable name: one the world holds.
+    #[reflect(length(1..=TYPE_TEXT_MAX))]
+    pub r#type: String,
+    /// The path of the one field written (`/spawn/count`), the others kept; the whole value
+    /// when absent.
+    #[reflect(length(1..=FIELD_TEXT_MAX))]
+    pub field: Option<String>,
+    /// The value, a JSON of the type or of the field. A whole value takes the starting value of
+    /// the type for the fields it does not name, and keeps those a command may not write.
+    pub value: ValueText,
 }
 
 /// The arguments of `world.change.list`.
@@ -806,4 +1150,62 @@ pub struct EventListResult {
     pub events: Vec<EventRow>,
     /// Where the next page starts: the cursor of the next call; none on the last.
     pub next: Option<u32>,
+}
+
+/// The arguments of `world.event.read`.
+#[t3dd_command::command_args]
+#[reflect(name = "world.event_read_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EventReadArgs {
+    /// The type of event, by stable name.
+    #[reflect(length(1..=TYPE_TEXT_MAX))]
+    pub r#type: String,
+    /// The number of the first event wanted: the `next` of the call before; the oldest kept
+    /// when absent.
+    pub cursor: Option<u64>,
+    /// The events at most; `command.list_limit` when 0 or absent, at most
+    /// `command.list_limit_max`.
+    #[reflect(range(0..=PAGE_MAX), unit = "count(events)")]
+    pub limit: u32,
+}
+
+/// One event kept by the world.
+#[t3dd_command::command_result]
+#[reflect(name = "world.event_kept", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EventKept {
+    /// Its number among the events of its type, since the world was made.
+    pub number: u64,
+    /// The step of the track it is of.
+    pub step: u64,
+    /// Its rank among the events of its type of that step, from zero.
+    pub rank: u64,
+    /// Its value; absent when it has no JSON (a number that is not finite).
+    pub value: ValueText,
+}
+
+/// The events read, nothing taken from the systems that read them.
+#[t3dd_command::command_result]
+#[reflect(name = "world.event_read_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EventReadResult {
+    /// The events, from the oldest.
+    pub events: Vec<EventKept>,
+    /// The `cursor` of the next call: the number after the last event read.
+    pub next: u64,
+    /// The events from `cursor` on the world no longer keeps; 0 without a cursor.
+    pub lost: u64,
+}
+
+/// The arguments of `world.event.add`.
+#[t3dd_command::command_args]
+#[reflect(name = "world.event_add_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EventAddArgs {
+    /// The type of event, by stable name.
+    #[reflect(length(1..=TYPE_TEXT_MAX))]
+    pub r#type: String,
+    /// The value, a JSON of the type: the starting value of the type when absent, and for each
+    /// field it does not name.
+    pub value: ValueText,
 }
