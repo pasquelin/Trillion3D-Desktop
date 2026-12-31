@@ -193,7 +193,7 @@ mod apple {
     type Body = fn(MainThreadMarker) -> Ran;
 
     /// Every test of the binary.
-    const TESTS: [Test<Body>; 62] = [
+    const TESTS: [Test<Body>; 63] = [
         Test {
             name: "a_child_run_again_ends_with_its_parent",
             allocation: false,
@@ -363,6 +363,11 @@ mod apple {
             name: "compose_presents_the_drawn_image_without_a_copy",
             allocation: false,
             body: compose_presents_the_drawn_image_without_a_copy,
+        },
+        Test {
+            name: "the_layer_holds_the_image_presented_byte_for_byte",
+            allocation: false,
+            body: the_layer_holds_the_image_presented_byte_for_byte,
         },
         Test {
             name: "a_texture_that_comes_back_is_not_inscribed_again",
@@ -1987,6 +1992,122 @@ mod apple {
         must(
             compose_present(device, &mut drawn, &mut presenter, image)?,
             "a composition without an output",
+        )?;
+        Ok(None)
+    }
+
+    /// `the_layer_holds_the_image_presented_byte_for_byte` (P1.19 of the presentation): on a layer
+    /// of the path `copy`, never shown, the image the layer gives to the screen holds, once
+    /// presented, every byte of the output image, a pattern no clear writes. On each path. Fault
+    /// to see failing: the copy into the image of the layer left out.
+    #[cfg(all(feature = "test-support", debug_assertions))]
+    fn the_layer_holds_the_image_presented_byte_for_byte(main: MainThreadMarker) -> Ran {
+        each_path(main, layer_holds_on)
+    }
+
+    #[cfg(not(all(feature = "test-support", debug_assertions)))]
+    fn the_layer_holds_the_image_presented_byte_for_byte(_: MainThreadMarker) -> Ran {
+        Ok(Some("asks the feature `test-support`"))
+    }
+
+    #[cfg(all(feature = "test-support", debug_assertions))]
+    fn layer_holds_on(main: MainThreadMarker, api: ApiPath) -> Ran {
+        use t3dd_metal_bridge::{
+            BufferDesc, BufferToTexture, BufferUsage, ReadOutcome, ReadSource,
+        };
+        /// Fixed (test): the bytes of the pattern before it starts again: a prime, so that no two
+        /// rows of the image are the same.
+        const PATTERN_TURN: usize = 251;
+        let row = u64::from(PIXELS) * COPY_LAYER.format.texel_bytes();
+        let bytes = row * u64::from(PIXELS);
+        let options = OpenOptions {
+            readback_slot_bytes: bytes,
+            ..options(api)
+        };
+        let Some(mut opened) = device_with(api, &options)? else {
+            return Ok(Some(NO_ADAPTER_AT_THE_FLOOR));
+        };
+        let ring = must(
+            opened.device.create_upload_ring(
+                &BufferDesc {
+                    bytes,
+                    kind: MemoryKind::Upload,
+                    usage: BufferUsage::COPY_SOURCE,
+                    upload_ring: true,
+                },
+                NonZeroUsize::MIN,
+            ),
+            "the upload ring",
+        )?;
+        let output = must(
+            opened.device.create_texture(&TextureDesc {
+                width: PIXELS,
+                height: PIXELS,
+                format: COPY_LAYER.format,
+                usage: TextureUsage::COPY_SOURCE.with(TextureUsage::COPY_DESTINATION),
+                kind: MemoryKind::Device,
+            }),
+            "the output image",
+        )?;
+        let mut presenter = Presenter::new(&mut opened, COPY_LAYER.format, EXTENT)?;
+        let device = &opened.device;
+        let (_parent, mut surface) =
+            surface_on(main, device, &COPY_LAYER, TIMES, "the surface is made")?;
+        let pattern: Vec<u8> = (0..PATTERN_TURN)
+            .filter_map(|byte| u8::try_from(byte).ok())
+            .cycle()
+            .take(must(usize::try_from(bytes), "the bytes of the image")?)
+            .collect();
+        let mut slice = must(ring.upload_slice(0, pattern.len()), "the bytes sent")?;
+        for (cell, byte) in slice.bytes().iter_mut().zip(&pattern) {
+            cell.write(*byte);
+        }
+        let source_offset = slice.offset();
+        drop(slice);
+        let image = some(surface.acquire(), "an image")?;
+        let held = must(
+            t3dd_metal_bridge::test_kit::texture_of(device, &image, COPY_LAYER.format),
+            "the texture of the image",
+        )?;
+        let mut batch = open_in(device, &mut presenter.pool)?;
+        let sent = BufferToTexture {
+            source: ring.slot(),
+            source_offset,
+            bytes_per_row: row,
+            destination: output,
+            origin: [0, 0],
+            extent: [PIXELS, PIXELS],
+        };
+        must(
+            batch.copy_buffer_to_texture(device, &sent),
+            "the output written",
+        )?;
+        let cut = Cut {
+            before: PassKinds::COPY,
+            after: PassKinds::COPY,
+        };
+        must(batch.cut(device, &cut), "the cut")?;
+        must(
+            batch.present(device, &mut surface, Some(output), image, None),
+            "the presentation",
+        )?;
+        presenter.submit(device, batch)?;
+        let slot = must(device.readback_slot(0), "a slot to read back in")?;
+        let mut batch = open_in(device, &mut presenter.pool)?;
+        let whole = ReadSource::Texture {
+            texture: held,
+            origin: [0, 0],
+            extent: [PIXELS, PIXELS],
+            bytes_per_row: row,
+        };
+        must(batch.read_back(device, whole, slot), "the reading back")?;
+        presenter.submit(device, batch)?;
+        let ReadOutcome::Ready(read) = must(device.try_take(slot), "the bytes read")? else {
+            return Err("the bytes read back are there once the card ended".to_owned());
+        };
+        check!(
+            read.bytes() == pattern,
+            "the image of the layer holds the bytes of the output"
         )?;
         Ok(None)
     }

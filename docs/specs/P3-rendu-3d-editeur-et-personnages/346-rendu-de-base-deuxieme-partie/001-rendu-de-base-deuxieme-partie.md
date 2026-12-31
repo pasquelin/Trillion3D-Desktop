@@ -17,13 +17,12 @@
 | la répartition des paquets par somme préfixe (§3.10) | absente : un groupe de fils par instance | fait, essayé sur la carte |
 | le cône de faces arrière, la taille des paquets (§3.10) | absents | fait, essayé sur la carte ; un réglage chacun |
 | la table `RenderPolicy` | en partie : le mot `unmeasured` dans `render.status` | fait : quatre lignes, `unmeasured` |
-| neuf commandes (§9) | absentes | fait ; deux ont changé de nom, et quatre réponses sont incomplètes (liste ci-dessous) |
+| neuf commandes (§9) | absentes | fait ; deux ont changé de nom, et trois réponses sont incomplètes (liste ci-dessous) |
 | le banc `bench/rendu-1m-instances` | absent | écrit, essai court passé ; mesure complète à faire |
 
 - Les deux noms : `render.mesh.create` et `render.mesh.destroy`. La partie 008 dit pourquoi.
-- Les quatre réponses incomplètes, chacune reprise dans « Ce qui reste » :
+- Les trois réponses incomplètes, chacune reprise dans « Ce qui reste » :
   - `render.policy.list` : la date de mesure ;
-  - `render.stats.read` : les temps de la carte ;
   - `render.instance.get` : la visibilité mesurée par vue, le niveau de détail et la mobilité ;
   - `render.instance.list` : le filtre par mobilité.
 - La page d'aide `docs/help/en/rendering/render.md` décrit les commandes et les deux réglages.
@@ -42,6 +41,7 @@
   ligne de la relecture compte aussi un essai de l'exemple et quatre essais complétés.
 - Le lot ajoute neuf essais sur la carte : sept au rendu et deux aux noyaux. Les neuf passent sur un Mac à Metal 4.
   Chacun a été vu rouge avec sa faute (tableau ci-dessous).
+- Le banc donne aussi la durée de la compilation du graphe (`graph_compile_ns`), que la spec 345 demande.
 - Le banc a onze essais à lui. La relecture a vu rouge celui des images perdues, pas les dix autres.
 
 | Essais sans carte vus rouges | Nombre | Passage |
@@ -118,7 +118,9 @@ La ligne 240 du plan garde les deux premiers points : elle reste tant qu'ils ne 
 - Une passe du banc et sa ligne de base : la mesure complète reste à faire, sur un Mac calme. Le critère de fin de
   la partie 011 les demande.
 - Aucune mesure prise avant la correction du compte des images perdues ne vaut : le banc doit repartir de zéro.
-- Le coût d'une scène simple n'est pas mesuré au calme. Jusqu'à 1 024 emplacements, toutes vues ensemble, une
+- Le coût d'une scène simple n'est pas mesuré au calme. Une mesure bruyante du 2026-12-28 donnait environ 50 µs
+  de carte en plus ; elle date d'avant la somme préfixe d'un seul lancement et l'encodage sans
+  coupure. La mesure courte de la fiche du banc donne le temps de chaque passe. Jusqu'à 1 024 emplacements, toutes vues ensemble, une
   image dessinée ajoute trois lancements de calcul, deux coupures et un dessin indirect au premier lot. Une vue
   immobile n'enregistre aucune passe. Le cône et la taille retirent des triangles.
 - Une piste reste pour une scène d'un seul groupe : `cull_meshlets` écrirait tout de suite la liste rangée, et le
@@ -145,8 +147,7 @@ Les autres ont une issue :
 
 - Corrigé le 2026-12-29 (demande 319) : `render.stats.read`, `render.view.get` et le banc `rendu-1m-instances`
   rendent les temps de la carte par passe, reliés à leur image et à leur sortie.
-- Sous une API qui garde la disposition des images (Vulkan, Direct3D 12) : une passe qui lit l'image d'une vue
-  éteinte part d'une disposition fausse (`t3dd_render_graph`, `compile/cuts.rs`, demande 153). Metal n'est pas touché. Le
-  rendu l'évite dans ses passes ; la passe finale de `present` le demandera au graphe.
+- Corrigé le 2026-12-28 (demande 153) : une passe facultative sautée laisse chaque image dans la bonne
+  disposition, sous une API qui la garde (Vulkan, Direct3D 12). Metal n'était pas touché.
 - Corrigé le 2026-12-29 (demande 387) : une vue a sa propre capacité par sa règle `visible_capacity` ; sans elle,
   elle suit `render.cull.visible_capacity`.
