@@ -27,6 +27,10 @@ const CODE_EXTENSIONS: &[&str] = &[
     crate::layout::TOML_EXTENSION,
 ];
 
+/// The extensions of the fonts shipped: bytes, not a text. Any short word can come up by chance in
+/// them, so that only their path is read.
+const FONT_EXTENSIONS: &[&str] = &["ttf", "otf"];
+
 /// The user documentation, part of the engine.
 const MANUAL: &str = "docs/help";
 
@@ -50,6 +54,12 @@ pub fn file(file: &File, text: Option<&str>, found: &mut Found, words: &mut Word
             0,
             format!("{REFUSED_NAME} (in the path, column {column})"),
         );
+    }
+    if file
+        .extension()
+        .is_some_and(|extension| FONT_EXTENSIONS.contains(&extension))
+    {
+        return;
     }
     let text = text.unwrap_or_default();
     // The names of the other lists are refused below, in the text of the manifest or of the table.
