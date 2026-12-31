@@ -31,6 +31,8 @@ pub const ROOT: &str = "root";
 pub const WAYS: &str = "ways";
 /// The field: the name of a way.
 pub const WAY: &str = "way";
+/// The field: whether the engine takes the way by default.
+pub const BY_DEFAULT: &str = "by_default";
 /// The field: why each shader refused by a way is, by shader.
 pub const REFUSED: &str = "refused";
 /// The field: the samples of each shader, in nanoseconds per computation.

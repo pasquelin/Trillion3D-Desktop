@@ -17,6 +17,12 @@ eval "$(cargo xtask call dev.test_shaders.generate --result-text shell_exports)"
 cargo run --locked --manifest-path bench/shaders-chaines-metal/Cargo.toml --target-dir target/bench/shaders-chaines-metal -- [--trial] [--output <fichier>]
 ```
 
+Forme courte, la même mesure par l'outil du dépôt :
+
+```sh
+eval "$(cargo xtask call dev.test_shaders.generate --result-text shell_exports)" && cargo xtask call dev.bench.run --arg bench shaders-chaines-metal
+```
+
 La première ligne donne la clé publique de la machine. Sans elle, la carte refuse chaque paquet :
 le banc s'arrête avant de compiler.
 
@@ -27,7 +33,7 @@ la carte (`t3dd_gpu`, `t3dd_gpu_metal`). Il n'appelle aucun outil lui-même.
 
 | Chaîne | Outils lancés |
 |--------|---------------|
-| `direct` | `slangc` |
+| `direct` | `slangc`, qui lance lui-même `metal` |
 | `metal_text` | `slangc`, puis `metal` |
 | `through_spirv` | `slangc`, `spirv-cross`, puis `metal` |
 
@@ -52,7 +58,8 @@ et les shaders passent par tours, dans un ordre tiré à chaque tour.
 3. Pour chaque shader, la part d'une chaîne est sa médiane divisée par la plus basse médiane.
    La part vaut 1 quand la règle du bruit (DEC-103) ne sépare pas les deux.
 4. La chaîne choisie a le plus petit produit de ses parts.
-5. À produit égal, la chaîne qui lance le moins d'outils gagne.
+5. À produit égal, la chaîne par défaut du moteur gagne. Elle redonne les mêmes octets des mêmes
+   sources (EX-4) ; `direct` ne le fait pas (demande 324).
 
 Après le choix, les chaînes perdantes quittent `crates/t3dd_shader_build/src/metal_chain.rs`, et ce
 banc quitte le dépôt avec elles : il ne compare plus rien.
@@ -61,7 +68,8 @@ banc quitte le dépôt avec elles : il ne compare plus rien.
 
 - La chaîne par DXIL et le convertisseur d'Apple : elle attend la question 7.
 - Le temps d'une lecture de texture : c'est le même appel de Metal par chaque chaîne.
-- L'horloge de la carte : la couche ne rend pas encore les instants de Metal.
+- L'horloge de la carte : un échantillon se lit par le processeur, du dépôt d'une soumission à sa
+  fin vue. La soumission presque vide donne le coût du dépôt.
 
 ## Réglages
 
