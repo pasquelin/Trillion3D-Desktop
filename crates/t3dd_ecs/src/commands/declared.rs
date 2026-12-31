@@ -88,8 +88,9 @@ mod set {
     ///
     /// Each component starts from the starting value of its type, filled by the fields `value`
     /// names, its bounds checked; an entity asked under a `parent` becomes its last child. Every
-    /// entity asked is created, or none. `entity.destroy` with the handles given undoes it. A link
-    /// is made by `entity.relation.add`, never here.
+    /// entity asked is created, or none. `entity.destroy` with the handles given undoes it. A stable
+    /// identity (`identity.stable_identity`) is given to one entity at a time, its `value` said
+    /// whole. A link is made by `entity.relation.add`, never here.
     #[command(
         name = "entity.create",
         effect = control,

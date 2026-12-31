@@ -32,7 +32,8 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 - Le parent s'écrit seulement par `entity.set_parent`, un lien seulement par `entity.relation.*`. Les commandes de composant les refusent et nomment la bonne commande.
 - Une valeur écrite entière garde les champs en lecture seule. Un champ en lecture seule nommé par `field` est refusé.
 - `component.set` sur un composant absent est refusé (`ecs.no_component`).
-- `entity.create` avec `count` plus grand que 1 refuse une identité stable. Un refus tardif détruit ce qui a été créé.
+- `entity.create` donne une identité stable à une seule entité, et la rend dans `stable_id`. Sa valeur est obligatoire : ce type n'a pas de valeur de départ. Avec `count` plus grand que 1, la commande la refuse.
+- Un refus tardif d'`entity.create` détruit ce qui a été créé.
 - `entity.move` refuse une identité déjà tenue avant tout départ. `follow` avec `spatial.parent` emmène les descendants.
 - `lost` vaut 0 dans `world.event.read` sans curseur.
 

@@ -148,6 +148,9 @@ field is emptied by `null`.
 - A field marked `read_only` is never changed: a whole value keeps the one held, and `field`
   refuses it.
 - The result gives the value the world holds after the write, read again.
+- A stable identity (`identity.stable_identity`) has no starting value: give its `value`, a text, to
+  one entity at a time. `entity.create` says it back in `stable_id`, and refuses one another
+  entity holds.
 - The hierarchy is not written as a value: use `entity.set_parent`, or the `parent` of
   `entity.create`. A link is not either: use `entity.relation.add` and its `payload`.
 
@@ -297,7 +300,7 @@ worlds belongs to a running pair (`world.pair_running`).
 | `world.pair_running` | the world belongs to a running pair |
 | `ecs.not_toggle` | the type has no switch |
 | `ecs.not_relation` | the type is not a link between entities; the hierarchy (`spatial.parent`) is changed by `entity.set_parent` |
-| `ecs.not_copyable` | the type has no starting value, or the reflection does not describe the resource: no command makes a value of it |
+| `ecs.not_copyable` | the type has no starting value (a stable identity apart), or the reflection does not describe the resource: no command makes a value of it |
 | `ecs.parent_refused` | the parent is not alive, is the entity itself, one of its descendants, or makes a tree too deep |
 | `command.busy` | a part of the world is in use by a node of the step: call again |
 | `ecs.rekey_refused`, `ecs.binding_open`, `ecs.step_open` | the types cannot take new keys now |

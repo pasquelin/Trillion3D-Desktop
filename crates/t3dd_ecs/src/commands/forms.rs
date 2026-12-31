@@ -82,6 +82,9 @@ pub struct EntityCreateResult {
     /// The entities created, by their handles, in the order they were made.
     #[reflect(trusted)]
     pub entities: Vec<String>,
+    /// The stable identity given to the one entity created; absent when none was given.
+    #[reflect(trusted)]
+    pub stable_id: Option<String>,
     /// The number of their archetype in this world.
     pub archetype: u32,
 }
@@ -563,7 +566,8 @@ pub struct ComponentDescribeResult {
     /// The variants of an enumeration, in their order.
     #[reflect(trusted)]
     pub variants: Vec<String>,
-    /// The value it starts from, which a value given fills; absent for a type without one.
+    /// The value it starts from, which a value given fills; absent for a type without
+    /// one, or whose starting value has no JSON (a number that is not finite).
     pub default_value: Option<ValueText>,
 }
 

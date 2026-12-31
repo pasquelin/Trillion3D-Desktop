@@ -4,12 +4,12 @@
 //! anything is written; a value given back is written by the reflection while it is borrowed.
 //! Each write reads what it left again, and gives what it replaced (precision 32 point 1).
 
-use t3dd_base::{FieldPath, HasErrorCode, message};
+use t3dd_base::{FieldPath, HasErrorCode, StableId, message};
 use t3dd_command::{CommandError, Plan, ValueText, codes, read_value_json, write_value_json};
 use t3dd_reflect::{
     FieldDesc, FieldFlags, Reflect, ReflectError, TypeDesc, TypeKind, ValueKind,
     check_reached_bounds_keeping_infinities, copy_value, fields_of, read_path_names, resolve,
-    resolve_field, resolve_mut,
+    resolve_field, resolve_mut, value_as,
 };
 
 use crate::ReflectedValues;
@@ -26,7 +26,7 @@ use crate::entity::world::{World, WorldCells, identity_at};
 use crate::event::EventKey;
 use crate::identity::StableIdentity;
 use crate::registry::ComponentKey;
-use crate::registry::decl::ComponentDecl;
+use crate::registry::decl::{Component, ComponentDecl};
 use crate::registry::error::EcsError;
 use crate::resource::ResourceKey;
 use crate::spatial::{ChildPlace, ParentLink};
@@ -34,7 +34,7 @@ use crate::spatial::{ChildPlace, ParentLink};
 // ----- values --------------------------------------------------------------------------------
 
 /// The JSON of `value`.
-pub(crate) fn json_of(value: &dyn Reflect) -> Result<ValueText, CommandError> {
+fn json_of(value: &dyn Reflect) -> Result<ValueText, CommandError> {
     let mut out = ValueText::default();
     write_value_json(value, &mut out)?;
     Ok(out)
@@ -128,12 +128,21 @@ fn bound_text(field: &FieldDesc, error: ReflectError) -> String {
 }
 
 /// A new value of `desc` made of the starting value filled by `given`, whole; the starting
-/// value itself for an absent value.
+/// value itself for an absent value. A stable identity has no starting value, since no two
+/// entities share one: `given` says it whole, over a blank that never leaves this function.
 pub(crate) fn filled(
     desc: &'static TypeDesc,
     given: &ValueText,
 ) -> Result<Box<dyn Reflect>, CommandError> {
-    let mut made = started(desc)?;
+    let mut made: Box<dyn Reflect> = if desc.stable_name != StableIdentity::DECL.desc.stable_name {
+        started(desc)?
+    } else if given.json().is_some() {
+        Box::new(StableIdentity(StableId::from_parts(0, 0)))
+    } else {
+        return Err(invalid(
+            "a stable identity has no starting value: give it as the `value`",
+        ));
+    };
     read_value_json(&mut *made, given)?;
     Ok(made)
 }
@@ -290,6 +299,22 @@ fn read_component<R>(
     made.unwrap_or_else(|| Err(refused(EcsError::NoComponent)))
 }
 
+/// Refuses `made` when it is a stable identity that another entity than `entity` holds: the
+/// plan says what the write would.
+fn check_identity(
+    cells: &WorldCells,
+    made: &dyn Reflect,
+    entity: EntityHandle,
+) -> Result<(), CommandError> {
+    let Some(identity) = value_as::<StableIdentity>(made) else {
+        return Ok(());
+    };
+    cells
+        .index()
+        .and_then(|index| index.check_free(identity.0, entity))
+        .map_err(refused)
+}
+
 /// The number of the archetype of `entity`.
 fn archetype_of(cells: &WorldCells, entity: EntityHandle) -> Result<u32, CommandError> {
     let entities = cells.entities().map_err(refused)?;
@@ -343,6 +368,7 @@ fn component_edit(
     let edit = read_component(cells, entity, key, |held| {
         edit_of(held, path, args, &args.value)
     })?;
+    check_identity(cells, &*edit.made, entity)?;
     Ok((entity, key, edit))
 }
 
@@ -396,6 +422,7 @@ fn component_added(
     let desc = cells.types.decl(key).map_err(refused)?.desc;
     let mut made =
         filled(desc, &args.value).map_err(|error| error.at_field(place_of(args, "value")))?;
+    check_identity(cells, &*made, entity)?;
     let mut before = None;
     let held = cells.with_component(entity, key, &mut |held| {
         let kept = keep_read_only(&mut *made, held).map_err(field_refused);
@@ -545,6 +572,8 @@ fn creation(cells: &WorldCells, args: &EntityCreateArgs) -> Result<Creation, Com
             }
             error.at_field(place)
         })?;
+        // No entity has this handle yet: any that holds the identity refuses it.
+        check_identity(cells, &*made, EntityHandle::DANGLING)?;
         values.push((decl, made));
     }
     let parent = args
@@ -606,6 +635,11 @@ pub(crate) fn entity_create(
     };
     Ok(EntityCreateResult {
         entities: made.into_iter().map(entity_text).collect(),
+        stable_id: decided
+            .values
+            .iter()
+            .find_map(|(_, value)| value_as::<StableIdentity>(&**value))
+            .map(|identity| identity.0.to_string()),
         archetype,
     })
 }

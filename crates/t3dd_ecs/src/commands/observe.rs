@@ -23,9 +23,7 @@ use crate::commands::forms::{
 };
 use crate::commands::reach::{entity_of, entity_text, invalid, refused, type_of};
 use crate::commands::reads::{EntityFilter, KINDS, Page, Side, kind_text};
-use crate::commands::values::{
-    filled, json_of, keep_read_only, place_of, plain, refuse_parent_link, said,
-};
+use crate::commands::values::{filled, keep_read_only, place_of, plain, refuse_parent_link, said};
 use crate::commands::write::{seed_of, seed_text};
 use crate::entity::EntityHandle;
 use crate::entity::observer::StructureKind;
@@ -818,8 +816,8 @@ pub(crate) fn component_describe(
             .collect(),
         default_value: desc
             .default_value
-            .map(|made| json_of(&*made()))
-            .transpose()?,
+            .map(|made| said(&*made()))
+            .filter(|value| value.json().is_some()),
     })
 }
 

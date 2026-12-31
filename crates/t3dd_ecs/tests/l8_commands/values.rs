@@ -9,7 +9,7 @@ use t3dd_ecs::commands::*;
 use t3dd_ecs::test_support::test_rules;
 use t3dd_ecs::{
     Component, ComponentSet, EntityHandle, Event, FingerprintForm, ReflectedValues, Resource,
-    ResourceSet, SameBits, StableIdentity, TypeRegistry, World, component_set,
+    ResourceSet, SameBits, TypeRegistry, World, component_set,
 };
 use t3dd_reflect::Reflect;
 
@@ -88,6 +88,21 @@ pub struct Lamp {
     pub reach: f64,
 }
 
+/// A beam that starts from a number without a JSON.
+#[derive(Clone, Copy, PartialEq, Debug, Reflect, Component)]
+#[reflect(name = "fleet.beam", default)]
+pub struct Beam {
+    pub reach: f64,
+}
+
+impl Default for Beam {
+    fn default() -> Self {
+        Self {
+            reach: f64::INFINITY,
+        }
+    }
+}
+
 /// A marker that declares no starting value.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Reflect, Component)]
 #[reflect(name = "fleet.seal")]
@@ -106,7 +121,7 @@ pub struct Tow {
 /// The entities a small world holds: the least `ecs.entity.max` admits.
 pub const ENTITIES: u32 = 1024;
 
-static FLEET: ComponentSet = component_set!(fleet: Craft, Note, Lamp, Seal, Tow);
+static FLEET: ComponentSet = component_set!(fleet: Craft, Note, Lamp, Beam, Seal, Tow);
 
 static FLEET_RESOURCES: ResourceSet = ResourceSet {
     module: "fleet",
@@ -214,19 +229,51 @@ fn entities_are_created_with_their_values_and_read_back() -> Outcome {
 }
 
 #[test]
-fn an_entity_read_says_its_stable_identity() -> Outcome {
+fn an_entity_takes_the_stable_identity_given() -> Outcome {
     let mut bench = fleet()?;
-    let id = StableId::from_parts(1, 2);
-    let held = StableIdentity(id);
-    let entity = bench
-        .world
-        .create_now(&mut ReflectedValues(&[(StableIdentity::DECL, &held)]))?;
-    let entity = text(entity);
-    let got: EntityGetResult = bench.call(
-        EntityGetCommand::NAME,
-        &format!(r#"{{"entity":"{entity}"}}"#),
+    let id = StableId::from_parts(1, 2).to_string();
+    let given = format!(r#""type":"identity.stable_identity","value":"{id}""#);
+    let args = format!(r#"{{"components":[{{{given}}}]}}"#);
+    let live = bench.world.fingerprint(FingerprintForm::Layout)?;
+    let _ = bench.plan(EntityCreateCommand::NAME, &args)?;
+    assert_eq!(bench.world.fingerprint(FingerprintForm::Layout)?, live);
+    let created: EntityCreateResult = bench.call(EntityCreateCommand::NAME, &args)?;
+    assert_eq!(created.stable_id.as_ref(), Some(&id));
+    let entity = &created.entities[0];
+    let read = |bench: &mut Bench| -> Outcome<Option<String>> {
+        let got: EntityGetResult = bench.call(
+            EntityGetCommand::NAME,
+            &format!(r#"{{"entity":"{entity}"}}"#),
+        )?;
+        Ok(got.stable_id)
+    };
+    assert_eq!(read(&mut bench)?.as_ref(), Some(&id));
+    // Held already: refused for another entity, by the dry run as by the call, nothing made.
+    let live = bench.world.fingerprint(FingerprintForm::Layout)?;
+    assert_eq!(
+        bench.plan_refusal(EntityCreateCommand::NAME, &args)?,
+        "ecs.identity_taken"
+    );
+    assert_eq!(
+        bench.refusal(EntityCreateCommand::NAME, &args)?,
+        "ecs.identity_taken"
+    );
+    assert_eq!(bench.world.fingerprint(FingerprintForm::Layout)?, live);
+    // Taken off, it comes back with the value given by the removal.
+    let named = format!(r#""entity":"{entity}","type":"identity.stable_identity""#);
+    let gone: ComponentRemoveResult =
+        bench.call(ComponentRemoveCommand::NAME, &format!("{{{named}}}"))?;
+    assert_eq!(read(&mut bench)?, None);
+    let back = format!(r#"{{{named},"value":{}}}"#, json(&gone.value_before)?);
+    let _: ComponentAddResult = bench.call(ComponentAddCommand::NAME, &back)?;
+    assert_eq!(read(&mut bench)?.as_ref(), Some(&id));
+    // It starts from nothing: never made up.
+    let (code, said) = bench.refusal_text(
+        EntityCreateCommand::NAME,
+        r#"{"components":[{"type":"identity.stable_identity"}]}"#,
     )?;
-    assert_eq!(got.stable_id, Some(id.to_string()));
+    assert_eq!(code, "command.invalid_arguments");
+    assert!(said.contains("value"), "{said}");
     Ok(())
 }
 
@@ -496,6 +543,10 @@ fn a_type_says_the_value_it_starts_from() -> Outcome {
         json(craft.default_value.as_ref().ok_or("a starting value")?)?,
         r#"{"fuel":10,"hull":7,"origin":{"dock":0,"serial":0},"drift":null}"#
     );
+    // One without a JSON never keeps the type from being described.
+    let beam: ComponentDescribeResult =
+        bench.call(ComponentDescribeCommand::NAME, r#"{"type":"fleet.beam"}"#)?;
+    assert_eq!((beam.fields.len(), beam.default_value), (1, None));
     Ok(())
 }
 
