@@ -2791,7 +2791,8 @@ mod tests {
             assert_eq!(size.0 - act.right(), margin, "the picker at {scale}");
             assert_eq!(size.1 - act.bottom(), room.bottom() - last.bottom());
             assert_eq!((act.h, cancel.y, cancel.h), (last.h, act.y, last.h));
-            let between = last.x - settings.button(FootRole::Cancel).right();
+            // The settings have a button between the two: the space is that of two neighbours.
+            let between = last.x - settings.button(FootRole::Apply).right();
             assert_eq!(act.x - cancel.right(), between, "the picker at {scale}");
         }
     }
