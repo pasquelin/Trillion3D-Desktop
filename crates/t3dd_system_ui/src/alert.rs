@@ -17,8 +17,9 @@ use crate::asked::{AnswerOrigin, Asked, AskedShared, Kept, says_nothing};
 use crate::codes;
 use crate::state::SystemUi;
 
-/// Fixed (structure): the most buttons of an alert: past three, a person no longer reads them.
-pub(crate) const BUTTONS_MOST: u32 = 3;
+/// Fixed (structure): the most buttons of an alert: three choices and the one that gives up; past them,
+/// a person no longer reads them.
+pub(crate) const BUTTONS_MOST: u32 = 4;
 
 /// How grave an alert is: the system shows it by its picture.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -104,8 +105,8 @@ pub struct AlertRequest {
     pub title: String,
     /// The rest; may be empty.
     pub message: String,
-    /// Its buttons, three at most; none for the one button of the system (OK, in its language).
-    /// From two on, one is `Cancel`.
+    /// Its buttons, four at most; none for the one button of the system (OK, in its language).
+    /// From two on, one is `Cancel`. Windows shows three at most: past them, the alert is absent there.
     pub buttons: Vec<AlertButton>,
     /// Whether a person alone may answer it: a choice made by a command is never taken.
     pub person_only: bool,
@@ -497,6 +498,7 @@ pub(crate) mod tests {
             ("the button of the system", vec![]),
             ("one button", vec![action()]),
             ("three", vec![action(), action(), cancel()]),
+            ("four", vec![action(), action(), action(), cancel()]),
         ] {
             assert!(with(right).checked().is_ok(), "{what}");
         }
@@ -512,7 +514,10 @@ pub(crate) mod tests {
                 vec![button("Delete", AlertRole::Destructive)],
             ),
             ("no words", vec![button("", AlertRole::Action)]),
-            ("four", vec![action(), action(), action(), cancel()]),
+            (
+                "five",
+                vec![action(), action(), action(), action(), cancel()],
+            ),
             (
                 "Enter on two",
                 vec![entered.clone(), entered.clone(), cancel()],

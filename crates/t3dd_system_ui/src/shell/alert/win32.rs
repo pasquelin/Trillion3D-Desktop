@@ -10,10 +10,14 @@ use crate::asked::AnswerOrigin;
 use crate::settings::OsDialogSettings;
 use crate::shell::win32::{Shows, Win32Box};
 
+/// Fixed (standard): the most buttons of a message box of the system: Yes, No and Cancel.
+const MESSAGE_BUTTONS_MOST: usize = 3;
+
 impl Win32Box for AlertRequest {
     fn shows(&self, limits: &OsDialogSettings, caption: &Arc<str>) -> Option<Shows<Self>> {
-        // Its buttons say the words of the system: too little for what a person alone may choose.
-        if self.person_only {
+        // Its buttons say the words of the system, three at most: too little for what a person alone
+        // may choose, and for a fourth choice.
+        if self.person_only || self.buttons.len() > MESSAGE_BUTTONS_MOST {
             return None;
         }
         let picture = match self.level {
