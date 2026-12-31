@@ -71,7 +71,9 @@ impl LentWorlds for Lent {
         Self::rank(track).is_ok()
     }
 
-    fn want(&mut self, _track: TrackId) {}
+    fn want(&mut self, _track: TrackId) -> Result<(), LendRefusal> {
+        Ok(())
+    }
 
     fn world(&mut self, track: TrackId) -> Result<&mut dyn WorldAccess, LendRefusal> {
         Ok(&mut self.worlds[Self::rank(track)?])

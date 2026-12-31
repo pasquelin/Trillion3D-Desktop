@@ -1,7 +1,7 @@
 //! The worlds a call needs besides the world of its track (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md
 //! §3.15): a global control command that declares `lends_tracks`, its tracks checked at its
-//! acceptance, served at node S2 once the lot lends their worlds, waiting at the head of the
-//! global queue until then, and nothing read for any other call.
+//! acceptance, served at node S2 once the lot lends their worlds, waiting apart from the global
+//! queue until then, never ahead of the stop of the host, and nothing read for any other call.
 
 use super::*;
 use crate::codes;
@@ -120,6 +120,24 @@ static LT_NOTE: CommandDecl = CommandDecl::new(
 .plan(plan)
 .global();
 
+/// Notes the stop of the host in the world of the main track.
+fn lt_stop(_raw: &dyn Reflect, _out: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+    lent_set(ctx.world()?)?.order.push("stop");
+    Ok(Applied::Done)
+}
+
+/// What stands for the stop of the host.
+static LT_STOP: CommandDecl = CommandDecl::new(
+    "lt.stop",
+    "Stop the host of the tests.",
+    desc!(crate::commands::NoArgs),
+    desc!(crate::commands::NoResult),
+    crate::decl::Entry::Control(lt_stop),
+)
+.examples(ONE)
+.plan(plan)
+.global();
+
 const ONE_MOVE: &[Example] = &[Example {
     args: r#"{"from_track": 0, "to_track": 1}"#,
     result: None,
@@ -127,7 +145,7 @@ const ONE_MOVE: &[Example] = &[Example {
 
 static LT_SET: CommandSet = CommandSet {
     module: Some(ModuleName("lt")),
-    commands: &[&LT_MOVE, &LT_NOTE],
+    commands: &[&LT_MOVE, &LT_NOTE, &LT_STOP],
     topics: &[],
 };
 
@@ -137,6 +155,8 @@ struct LentSet {
     main: TestWorld,
     others: Vec<(TrackId, TestWorld)>,
     wanted: Vec<TrackId>,
+    /// A track it says it will never lend.
+    never: Option<TrackId>,
     looks: u32,
     order: Vec<&'static str>,
 }
@@ -147,6 +167,7 @@ impl LentSet {
             main: TestWorld::lent(limits),
             others: Vec::new(),
             wanted: Vec::new(),
+            never: None,
             looks: 0,
             order: Vec::new(),
         }
@@ -201,10 +222,14 @@ impl LentWorlds for LentSet {
         track == TrackId::MAIN || self.other(track).is_some()
     }
 
-    fn want(&mut self, track: TrackId) {
+    fn want(&mut self, track: TrackId) -> Result<(), LendRefusal> {
+        if self.never == Some(track) {
+            return Err(LendRefusal::NotLent);
+        }
         if !self.wanted.contains(&track) {
             self.wanted.push(track);
         }
+        Ok(())
     }
 
     fn world(&mut self, track: TrackId) -> Result<&mut dyn WorldAccess, LendRefusal> {
@@ -265,7 +290,9 @@ impl LentReads for LentSet {
 /// A registry of the foundation, `demo` and `lt`.
 fn lt_registry() -> Outcome<Registry> {
     Ok(registry_with(&settings(), host(true), |builder| {
-        builder.add_set(&LT_SET)
+        builder.add_set(&LT_SET)?;
+        builder.stop_command(&LT_STOP);
+        Ok(())
     })?)
 }
 
@@ -480,29 +507,194 @@ fn a_call_whose_worlds_are_not_lent_waits_and_says_its_tracks() -> Outcome {
     Ok(())
 }
 
+/// Queues a move of the value of the track `from` to the track `to`.
+fn queue_move(
+    registry: &Registry,
+    source: &mut CallSource,
+    from: TrackId,
+    to: TrackId,
+) -> Outcome<crate::ids::InvocationId> {
+    let args = format!(
+        r#"{{"from_track": {}, "to_track": {}}}"#,
+        from.to_raw(),
+        to.to_raw()
+    );
+    queued(registry.call(source, CallRequest::json("lt.move", &args)))
+}
+
+/// The third and the fourth track.
+const THIRD: TrackId = TrackId::from_raw(2);
+const FOURTH: TrackId = TrackId::from_raw(3);
+
 #[test]
-fn global_calls_behind_a_waiting_move_keep_their_order() -> Outcome {
+fn a_waiting_move_does_not_hold_back_the_calls_that_need_none_of_its_worlds() -> Outcome {
     let (registry, mut main, _second, mut lent, mut global) = lt_service()?;
     let mut source = interface();
-    let before = queued(registry.call(&mut source, CallRequest::json("lt.add", "{}")))?;
-    let moved = queued(registry.call(
-        &mut source,
-        CallRequest::json("lt.move", r#"{"from_track": 0, "to_track": 1}"#),
-    ))?;
+    let moved = queue_move(&registry, &mut source, TrackId::MAIN, SECOND)?;
     let after = queued(registry.call(&mut source, CallRequest::json("lt.add", "{}")))?;
-    service(&registry, &mut main, &mut lent, &mut global);
-    // The note before it applied; the one after it waits behind it.
+    let report = service(&registry, &mut main, &mut lent, &mut global);
+    // The note after it applied, the move still waiting: nothing deferred, no lot asked.
     assert_eq!(lent.order, ["note"]);
+    assert_eq!(report.deferred_by_budget, 0);
+    assert!(registry.lends_waiting());
+    assert!(!registry.global_work(), "a wait is no work of a lot");
     let out = drain(&registry);
-    assert_eq!(answer_of(&out, before)?.status, Status::Done);
-    assert!(answer_of(&out, after).is_err());
+    assert_eq!(answer_of(&out, after)?.status, Status::Done);
+    assert!(answer_of(&out, moved).is_err());
     lent.lend(&main.limits, SECOND, 0);
     service(&registry, &mut main, &mut lent, &mut global);
-    assert_eq!(lent.order, ["note", "move", "note"]);
+    assert_eq!(lent.order, ["note", "move"]);
+    assert_eq!(answer_of(&drain(&registry), moved)?.status, Status::Done);
+    assert!(!registry.lends_waiting());
+    Ok(())
+}
+
+#[test]
+fn moves_that_share_a_world_keep_their_order_and_the_others_go_on() -> Outcome {
+    let (registry, mut main, _second, mut lent, mut global) = lt_service()?;
+    let _third = Track::open(&registry, THIRD)?;
+    let _fourth = Track::open(&registry, FOURTH)?;
+    let mut source = interface();
+    lent.main.value = 1;
+    lent.lend(&main.limits, THIRD, 10);
+    lent.lend(&main.limits, FOURTH, 100);
+    // The first waits for the second track. The second call needs the third track, which the
+    // first needs too: it waits behind it, its worlds lent. The third shares no world.
+    let first = queue_move(&registry, &mut source, SECOND, THIRD)?;
+    let behind = queue_move(&registry, &mut source, THIRD, FOURTH)?;
+    service(&registry, &mut main, &mut lent, &mut global);
+    assert!(lent.order.is_empty());
     let out = drain(&registry);
-    for invocation in [moved, after] {
+    assert!(answer_of(&out, first).is_err() && answer_of(&out, behind).is_err());
+    // A move that shares a world with one that waits behind waits too, at a later pass.
+    let last = queue_move(&registry, &mut source, FOURTH, TrackId::MAIN)?;
+    service(&registry, &mut main, &mut lent, &mut global);
+    assert!(lent.order.is_empty());
+    lent.lend(&main.limits, SECOND, 1000);
+    service(&registry, &mut main, &mut lent, &mut global);
+    let out = drain(&registry);
+    for invocation in [first, behind, last] {
         assert_eq!(answer_of(&out, invocation)?.status, Status::Done);
     }
+    // In their order: the value of the second track went through the third and the fourth.
+    assert_eq!(lent.main.value, 1111);
+    Ok(())
+}
+
+#[test]
+fn a_move_that_shares_no_world_passes_one_that_waits() -> Outcome {
+    let (registry, mut main, _second, mut lent, mut global) = lt_service()?;
+    let _third = Track::open(&registry, THIRD)?;
+    let _fourth = Track::open(&registry, FOURTH)?;
+    lent.lend(&main.limits, THIRD, 10);
+    lent.lend(&main.limits, FOURTH, 100);
+    let mut source = interface();
+    let waits = queue_move(&registry, &mut source, TrackId::MAIN, SECOND)?;
+    let passes = queue_move(&registry, &mut source, THIRD, FOURTH)?;
+    service(&registry, &mut main, &mut lent, &mut global);
+    let out = drain(&registry);
+    assert_eq!(answer_of(&out, passes)?.status, Status::Done);
+    assert!(answer_of(&out, waits).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_stop_during_a_wait_ends_the_move_with_its_error() -> Outcome {
+    let (registry, mut main, _second, mut lent, mut global) = lt_service()?;
+    let mut source = interface();
+    let moved = queue_move(&registry, &mut source, TrackId::MAIN, SECOND)?;
+    service(&registry, &mut main, &mut lent, &mut global);
+    let stop = queued(registry.call(&mut source, CallRequest::json("lt.stop", "{}")))?;
+    // A pass of the boundary that releases the stop, then node S2: no lot more.
+    service(&registry, &mut main, &mut lent, &mut global);
+    assert_eq!(lent.order, ["stop"]);
+    let out = drain(&registry);
+    assert_eq!(answer_of(&out, stop)?.status, Status::Done);
+    assert_eq!(answer_of(&out, moved)?.error_code(), Some(codes::CANCELLED));
+    // The move is told ended before the stop.
+    let rank = |invocation| out.iter().position(|end| end.invocation == invocation);
+    assert!(rank(moved) < rank(stop));
+    assert!(!registry.lends_waiting());
+    Ok(())
+}
+
+#[test]
+fn a_dry_run_of_the_stop_leaves_the_move_waiting() -> Outcome {
+    let (registry, mut main, _second, mut lent, mut global) = lt_service()?;
+    let mut source = interface();
+    let moved = queue_move(&registry, &mut source, TrackId::MAIN, SECOND)?;
+    let dry = queued(registry.call(&mut source, CallRequest::json("lt.stop", "{}").dry_run()))?;
+    service(&registry, &mut main, &mut lent, &mut global);
+    let out = drain(&registry);
+    assert_eq!(answer_of(&out, dry)?.status, Status::Done);
+    assert!(answer_of(&out, moved).is_err());
+    assert!(registry.lends_waiting());
+    Ok(())
+}
+
+#[test]
+fn a_track_that_will_never_be_lent_ends_the_move_with_its_error() -> Outcome {
+    let (registry, mut main, _second, mut lent, mut global) = lt_service()?;
+    let mut source = interface();
+    let waited = queue_move(&registry, &mut source, TrackId::MAIN, SECOND)?;
+    service(&registry, &mut main, &mut lent, &mut global);
+    assert!(answer_of(&drain(&registry), waited).is_err());
+    lent.never = Some(SECOND);
+    // The one that waited, and one that comes after: both end, neither waits.
+    let fresh = queue_move(&registry, &mut source, SECOND, TrackId::MAIN)?;
+    service(&registry, &mut main, &mut lent, &mut global);
+    let out = drain(&registry);
+    for invocation in [waited, fresh] {
+        assert_eq!(
+            answer_of(&out, invocation)?.error_code(),
+            Some(codes::UNAVAILABLE)
+        );
+    }
+    assert!(!registry.lends_waiting() && lent.order.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_move_ready_that_the_budget_cuts_is_served_at_the_next_pass() -> Outcome {
+    let (registry, mut main, _second, mut lent, mut global) = lt_service()?;
+    let mut source = interface();
+    let first = queue_move(&registry, &mut source, TrackId::MAIN, SECOND)?;
+    let next = queue_move(&registry, &mut source, SECOND, TrackId::MAIN)?;
+    service(&registry, &mut main, &mut lent, &mut global);
+    lent.lend(&main.limits, SECOND, 0);
+    let mut pass = |main: &mut Track, lent: &mut LentSet| {
+        crate::boundary::apply_global_writes(
+            &registry,
+            global.input(lent, &mut main.history, TickIndex(1), None, Some(Nanos(0))),
+        )
+    };
+    // The budget spent: one element begins, the other is told cut and asked for again.
+    assert_eq!(pass(&mut main, &mut lent).deferred_by_budget, 1);
+    assert_eq!(lent.order, ["move"]);
+    assert!(registry.global_work());
+    assert_eq!(pass(&mut main, &mut lent).deferred_by_budget, 0);
+    assert_eq!(lent.order, ["move", "move"]);
+    assert!(!registry.global_work());
+    let out = drain(&registry);
+    for invocation in [first, next] {
+        assert_eq!(answer_of(&out, invocation)?.status, Status::Done);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_wait_allocates_nothing_from_a_pass_to_the_next() -> Outcome {
+    let (registry, mut main, _second, mut lent, mut global) = lt_service()?;
+    queue_move(&registry, &mut interface(), TrackId::MAIN, SECOND)?;
+    service(&registry, &mut main, &mut lent, &mut global);
+    let counted = t3dd_base::test_support::allocations_of!(|| {
+        crate::boundary::apply_global_writes(
+            &registry,
+            global.input(&mut lent, &mut main.history, TickIndex(1), None, None),
+        );
+    });
+    assert_eq!(counted, 0);
+    assert!(registry.lends_waiting());
     Ok(())
 }
 

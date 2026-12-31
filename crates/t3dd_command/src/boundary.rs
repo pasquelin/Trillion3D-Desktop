@@ -19,8 +19,8 @@ use t3dd_reflect::{Reflect, Reflected};
 
 use crate::codes;
 use crate::context::{
-    CallSite, ControlCtx, DestroyCtx, EditCtx, ExternalCtx, ObserveCtx, PlayCtx, WorldAccess,
-    WorldRead,
+    CallSite, ControlCtx, DestroyCtx, EditCtx, ExternalCtx, LendRefusal, ObserveCtx, PlayCtx,
+    WorldAccess, WorldRead,
 };
 use crate::decl::{
     CommandDecl, CommandId, Effect, Entry, PlayArgs, PlayKind, Scope, SystemSendable,
@@ -1697,6 +1697,9 @@ pub struct BoundaryReport {
     /// Envelopes left waiting given to the outbound queue, and starts held whose `pending`
     /// went out: work for a client that waited, though no call is applied.
     pub passed_on: u32,
+    /// Calls that need the worlds of tracks (`CommandDecl::lends_tracks`) served by a pass of node
+    /// S2, those worlds lent.
+    pub lends: u32,
     /// The instant the budget of the boundary ends, from the instant it began: the deadline
     /// of the reads it ranged for node 2; `Nanos(u64::MAX)` for a budget without limit. Zero
     /// for a pass of node S2, which ranges no read.
@@ -1961,6 +1964,7 @@ impl Registry {
         self.forget_room(inbound);
         // Its histories leave with it: the total of the process no longer counts them.
         inbound.history_bytes.store(0, Ordering::Release);
+        self.closed_track_wakes_the_lends();
         true
     }
 
@@ -3925,6 +3929,7 @@ pub struct GlobalInput<'w> {
 pub struct GlobalCommands {
     waiting: VecDeque<Box<Envelope>>,
     ids: IdSource,
+    lent_tracks_most: usize,
 }
 
 impl Registry {
@@ -3938,11 +3943,22 @@ impl Registry {
         Some(GlobalCommands {
             waiting: VecDeque::with_capacity(self.global_waiting_reserve()),
             ids,
+            lent_tracks_most: self
+                .global_queue
+                .capacity()
+                .saturating_mul(crate::decl::LENT_TRACKS_MOST),
         })
     }
 }
 
 impl GlobalCommands {
+    /// The most tracks the calls that wait for worlds ask for: `LENT_TRACKS_MOST` for each of as
+    /// many calls as the global queue holds (`command.inbound_capacity`). What a host that lends
+    /// worlds reserves its list of tracks asked for with.
+    pub fn lent_tracks_most(&self) -> usize {
+        self.lent_tracks_most
+    }
+
     /// What one pass of node S2 receives: what the lot lends, the history, the step, the
     /// record and the budget given; the waiting table and the identities, its own.
     pub fn input<'w>(
@@ -4052,6 +4068,8 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
     }
     // The starts held for room, before any newer call.
     pass.restart_held();
+    // The calls that wait for the worlds of tracks, older than those of the queue.
+    pass.serve_lends();
     // Each envelope of the queue is taken once per pass, while the budget lasts: the others
     // stay at its head, in their order; its head first, a newer prepared command held back by
     // a cut retry or for want of a place for its answer.
@@ -4088,19 +4106,23 @@ pub fn apply_global_writes(registry: &Registry, input: GlobalInput<'_>) -> Bound
             continue;
         }
         // A call that needs the worlds of tracks the lot does not lend yet asks for them and
-        // waits at the head, the pass stopped there: never applied nor refused for that, the
-        // calls behind it kept in their order.
+        // waits apart, behind the ones that wait already: never applied nor refused for that,
+        // and the calls behind it that need none of its worlds go on.
         let envelope = if decl.lends_tracks.is_empty() {
             envelope
         } else {
-            match pass.worlds_for(envelope) {
-                Lending::Ready(envelope) => envelope,
-                Lending::Ended => continue,
-                Lending::Waits(envelope) => {
-                    pass.global_taken -= 1;
-                    pass.leave(LEFT_GLOBAL, left + 1);
-                    pass.hold_at_head(envelope);
-                    break;
+            match pass.lending_of(&envelope) {
+                Lending::Ready => {
+                    pass.report.lends += 1;
+                    envelope
+                }
+                Lending::Waits(tracks) => {
+                    pass.wait_for_worlds(envelope, &tracks);
+                    continue;
+                }
+                Lending::Refused(error) => {
+                    pass.refuse_lend(envelope, error);
+                    continue;
                 }
             }
         };
@@ -4195,12 +4217,45 @@ pub(crate) const LEFT_LISTS: usize = 4;
 
 /// What node S2 does with a call that needs the worlds of tracks.
 enum Lending {
-    /// Every world it needs is lent: it is served now.
-    Ready(Box<Envelope>),
-    /// A world it needs is not lent yet: it waits at the head of the global queue.
-    Waits(Box<Envelope>),
-    /// It ended (a track closed since its acceptance): its answer is out.
-    Ended,
+    /// Every world it needs is lent, and no call before it waits for one of them: it is served
+    /// now.
+    Ready,
+    /// A world it needs, of these tracks, is not lent yet, or a call before it waits for one of
+    /// them: it waits.
+    Waits([Option<TrackId>; crate::decl::LENT_TRACKS_MOST]),
+    /// It ends: a track closed since its acceptance, or a world that will never be lent.
+    Refused(CommandError),
+}
+
+/// The refusal of a call whose world of `track` will never be lent.
+fn never_lent(track: TrackId, refusal: LendRefusal) -> CommandError {
+    let track = u64::from(track.to_raw());
+    match refusal {
+        LendRefusal::NotLent => CommandError::new(
+            codes::UNAVAILABLE,
+            t3dd_base::message!(
+                "the world of track {track} will not be lent: the track leaves or the engine stops",
+                track = track
+            ),
+        ),
+        LendRefusal::PairRunning => CommandError::new(
+            codes::UNAVAILABLE,
+            t3dd_base::message!(
+                "the world of track {track} is one of a pair in motion: no world leaves or enters it",
+                track = track
+            ),
+        ),
+    }
+}
+
+/// The end of a call that waited for the worlds of tracks when the stop of the host came.
+fn stopped_waiting() -> CommandError {
+    CommandError::new(
+        codes::CANCELLED,
+        t3dd_base::message!(
+            "the engine stops: the worlds this call waited for were not lent, nothing changed"
+        ),
+    )
 }
 
 /// What a list of node S2 alone could not take back (its places full, which no pass ever
@@ -4317,6 +4372,11 @@ pub(crate) struct ServicePass<'w> {
     /// Whether the global queue was left for want of a place for the answers, not by the
     /// budget: what the stop of the host waits for, as said once the loop over the queue ends.
     global_held_by_room: bool,
+    /// How many calls whose worlds are lent the budget or the room left waiting, how many of
+    /// them no pass before had cut, and whether it was for want of room.
+    lends_cut: usize,
+    lends_cut_newly: u64,
+    lends_cut_by_room: bool,
 }
 
 impl<'w> ServicePass<'w> {
@@ -4359,6 +4419,9 @@ impl<'w> ServicePass<'w> {
             global_taken: 0,
             refused_by_room: false,
             global_held_by_room: false,
+            lends_cut: 0,
+            lends_cut_newly: 0,
+            lends_cut_by_room: false,
         }
     }
 
@@ -4481,6 +4544,9 @@ impl<'w> ServicePass<'w> {
         // The step of the main track the stop is applied after, as a call that went through its
         // boundary carries it.
         envelope.applied_at_tick = Some(self.tick);
+        if !envelope.dry_run {
+            self.end_the_lends();
+        }
         match envelope.command.and_then(|id| registry.decl(id)) {
             Some(decl) => self.run(envelope, decl),
             None => self.lost(envelope),
@@ -4592,6 +4658,11 @@ impl<'w> ServicePass<'w> {
         self.leave_held_whole();
         let (mut newly_budget, mut newly_room) = (0_u64, 0_u64);
         let (mut budget_now, mut room_now) = (0_usize, 0_usize);
+        if self.lends_cut_by_room {
+            (newly_room, room_now) = (self.lends_cut_newly, self.lends_cut);
+        } else {
+            (newly_budget, budget_now) = (self.lends_cut_newly, self.lends_cut);
+        }
         for list in 0..LEFT_LISTS {
             let newly = if list == LEFT_GLOBAL {
                 self.count_places()
@@ -5063,9 +5134,17 @@ impl<'w> ServicePass<'w> {
     /// What a call of a command that declares `lends_tracks` finds at node S2: it reads again
     /// the tracks its arguments name; a track closed since its acceptance ends it `not_found`;
     /// a world the lot does not lend is asked for (`LentWorlds::want`), and the call waits for
-    /// the next pass. A lot that lends no world besides its own lets the call run, and its
-    /// handler meets `LendRefusal::NotLent`.
-    fn worlds_for(&mut self, mut envelope: Box<Envelope>) -> Lending {
+    /// the next pass, unless the host says it will never lend it. A lot that lends no world
+    /// besides its own lets the call run, and its handler meets `LendRefusal::NotLent`.
+    ///
+    /// Two calls that need a world in common are served in their order; two that need none in
+    /// common do not hold each other back. It is the order of
+    /// behaviour-oriented concurrency (https://dl.acm.org/doi/10.1145/3622852), each call
+    /// taking all its worlds at once, so that no two calls ever hold one and wait for the
+    /// other; and the state of the wait is kept with the resource itself
+    /// (`TrackInbound::lend_awaited_at`), as in https://doi.org/10.1007/s00778-014-0377-7,
+    /// so that no table of locks is read.
+    fn lending_of(&mut self, envelope: &Envelope) -> Lending {
         let registry = self.registry;
         let read = match (
             envelope
@@ -5074,30 +5153,143 @@ impl<'w> ServicePass<'w> {
             envelope.args.as_deref(),
         ) {
             (Some(command), Some(args)) => registry.open_lent_tracks(command, args),
-            _ => return Lending::Ready(envelope),
+            _ => return Lending::Ready,
         };
         let tracks = match read {
             Ok(tracks) => tracks,
-            Err(error) => {
-                finish(&mut envelope, Err(error));
-                self.out(envelope);
-                return Lending::Ended;
-            }
+            Err(error) => return Lending::Refused(error),
         };
         let Some(lent) = self.lent.lent_worlds() else {
-            return Lending::Ready(envelope);
+            return Lending::Ready;
         };
         let mut waits = false;
         for &track in tracks.iter().flatten() {
+            waits |= registry
+                .tracks
+                .get(usize::from(track.to_raw()))
+                .is_some_and(|inbound| {
+                    inbound.lend_awaited_at.load(Ordering::Relaxed) == self.number
+                });
             if !lent.has(track) {
-                lent.want(track);
+                if let Err(refusal) = lent.want(track) {
+                    return Lending::Refused(never_lent(track, refusal));
+                }
                 waits = true;
             }
         }
         if waits {
-            Lending::Waits(envelope)
+            Lending::Waits(tracks)
         } else {
-            Lending::Ready(envelope)
+            Lending::Ready
+        }
+    }
+
+    /// `envelope` waits for the worlds of `tracks`, behind the calls that wait already: a later
+    /// call of the pass that needs one of them waits behind it. As many wait as the global queue
+    /// holds calls; one more is refused as a full queue refuses it.
+    fn wait_for_worlds(
+        &mut self,
+        envelope: Box<Envelope>,
+        tracks: &[Option<TrackId>; crate::decl::LENT_TRACKS_MOST],
+    ) {
+        let registry = self.registry;
+        if let Err(mut back) = registry.lend_waits.push(envelope) {
+            back.fail(registry.busy(TrackId::MAIN));
+            self.out(back);
+            return;
+        }
+        for track in tracks.iter().flatten() {
+            if let Some(inbound) = registry.tracks.get(usize::from(track.to_raw())) {
+                inbound
+                    .lend_awaited_at
+                    .store(self.number, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Ends `envelope`, which needs a world it will not have, with `error`.
+    fn refuse_lend(&mut self, mut envelope: Box<Envelope>, error: CommandError) {
+        finish(&mut envelope, Err(error));
+        self.out(envelope);
+    }
+
+    /// The calls that wait for worlds, before any newer call: each looked at once, in its order,
+    /// and served when its worlds are lent and no call before it waits for one of them. A look
+    /// that finds a world away spends nothing of the budget, so that a wait never keeps the
+    /// global queue from moving. One ready that the budget or the room cuts keeps its place, and
+    /// the next pass is asked for it. None waits: one atomic read.
+    fn serve_lends(&mut self) {
+        let registry = self.registry;
+        if registry.lend_waits.is_empty() {
+            return;
+        }
+        registry.lends_carried.store(false, Ordering::Relaxed);
+        for _ in 0..registry.lend_waits.len() {
+            let Some(mut envelope) = registry.lend_waits.pop() else {
+                break;
+            };
+            let Some(decl) = envelope.command.and_then(|id| registry.decl(id)) else {
+                self.lost(envelope);
+                continue;
+            };
+            let lending = self.lending_of(&envelope);
+            if let Lending::Waits(tracks) = lending {
+                self.wait_for_worlds(envelope, &tracks);
+                continue;
+            }
+            if self.lends_cut > 0 || !self.may_begin() {
+                self.lends_cut += 1;
+                self.lends_cut_by_room = self.refused_by_room;
+                if !core::mem::replace(&mut envelope.counted, true) {
+                    self.lends_cut_newly += 1;
+                }
+                // Asked for again, though lent now: the next pass has them.
+                let tracks = self.lent_tracks_of(&envelope);
+                if let Some(lent) = self.lent.lent_worlds() {
+                    for &track in tracks.iter().flatten() {
+                        // Refused, the next pass finds it so, and ends the call.
+                        let _asked = lent.want(track);
+                    }
+                }
+                self.wait_for_worlds(envelope, &tracks);
+                continue;
+            }
+            match lending {
+                Lending::Refused(error) => self.refuse_lend(envelope, error),
+                Lending::Ready | Lending::Waits(_) => {
+                    self.report.lends += 1;
+                    self.run(envelope, decl);
+                }
+            }
+        }
+        if self.lends_cut > 0 {
+            registry.lends_carried.store(true, Ordering::Release);
+        }
+    }
+
+    /// The tracks a call cut needs the worlds of, those of a call refused included.
+    fn lent_tracks_of(
+        &self,
+        envelope: &Envelope,
+    ) -> [Option<TrackId>; crate::decl::LENT_TRACKS_MOST] {
+        envelope
+            .command
+            .and_then(|id| self.registry.commands.get(id.index()))
+            .zip(envelope.args.as_deref())
+            .and_then(|(command, args)| command.lent_tracks(args).ok())
+            .unwrap_or_default()
+    }
+
+    /// The stop of the host runs: the calls that still wait for worlds end before it, each with
+    /// its error, for no lot will lend them. Those whose answers find no room are left to the
+    /// pass that closes the host, which lends nothing and ends them.
+    fn end_the_lends(&mut self) {
+        let registry = self.registry;
+        while !registry.lend_waits.is_empty() && self.has_room() {
+            let Some(envelope) = registry.lend_waits.pop() else {
+                return;
+            };
+            self.refuse_lend(envelope, stopped_waiting());
         }
     }
 

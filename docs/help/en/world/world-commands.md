@@ -263,9 +263,14 @@ A command that moves entities from the world of one track to the world of anothe
 in its order, and the service of the main track plays it, once both worlds are lent to it.
 
 - At its acceptance, each track it names must be open, and the two must differ.
-- When a world is not lent yet, the call waits at the head of the global commands, never
-  refused for that. The global calls after it keep their order behind it.
-- A track closed while the call waits ends it with `command.not_found`.
+- When a world is not lent yet, the call waits, never refused for that. The global calls that
+  need none of its worlds go on; those that need one of them keep their order behind it. As many
+  calls may wait as the global queue holds (`command.inbound_capacity`); past that, the call
+  answers `command.busy`.
+- A track closed while the call waits ends it with `command.not_found`; a track the host will
+  never lend, with `command.unavailable`.
+- The stop of the host never waits for a world: it ends each call that waits, with
+  `command.cancelled`, or `command.unavailable` once the loop has ended.
 - Its dry run reads both worlds and changes nothing.
 
 Name the entities, or let `with` and `without` choose them. `follow` names the types of link
