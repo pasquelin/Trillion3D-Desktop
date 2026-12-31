@@ -68,6 +68,8 @@ const SETTING_DOMAIN: &str = "setting";
 /// Fixed (format): the command that opens another project in an editor, whose link is cut while its
 /// engine starts, and the one that reads where the change is: the tool follows it to its end.
 const PROJECT_OPEN: &str = "editor.project.open";
+/// Fixed (format): the command that makes a project, then opens it as [`PROJECT_OPEN`] does.
+const PROJECT_CREATE: &str = "editor.project.create";
 /// Fixed (format): see [`PROJECT_OPEN`].
 const PROJECT_CHANGE: &str = "editor.project.get_change";
 /// Fixed (format): the fields of the result of [`PROJECT_CHANGE`] the tool reads: where the change
@@ -78,8 +80,9 @@ const REMEDY_UNSAID: &str = "correct what it says";
 /// Fixed (format): the number of the call that asked a change, in what the answer of that call gives
 /// its reader and in what [`PROJECT_CHANGE`] answers.
 const INVOCATION_FIELD: &str = "invocation";
-/// Fixed (format): the states of [`PROJECT_CHANGE`] that end a change: the project open, or not.
-const CHANGE_ENDS: (&str, &str) = ("ready", "failed");
+/// Fixed (format): the states of [`PROJECT_CHANGE`] that end a change: the project open here; opened
+/// in another editor, none being open here; not open.
+const CHANGE_ENDS: (&str, &str, &str) = ("ready", "closed", "failed");
 /// Fixed (format): the fields of an envelope the end of a change writes again: its status, and what
 /// told the caller to read that end.
 const STATUS_FIELD: &str = "status";
@@ -816,7 +819,7 @@ impl ToolHost {
             answer = remote.call_waiting(&sent, read, call.cancelled);
         }
         match answer {
-            Ok(envelope) if called == PROJECT_OPEN => self.change_followed(remote, call, envelope),
+            Ok(envelope) if changes_project(called) => self.change_followed(remote, call, envelope),
             Ok(envelope) => envelope,
             Err(error) => self.link_failed(called, error),
         }
@@ -930,7 +933,7 @@ impl ToolHost {
     fn link_failed(&self, command: &str, error: LinkError) -> Vec<u8> {
         let command = command.to_owned();
         let error = match error {
-            LinkError::Interrupted if command == PROJECT_OPEN => change_cut(command),
+            LinkError::Interrupted if changes_project(&command) => change_cut(command),
             LinkError::Interrupted => return self.interrupted(),
             LinkError::TimedOut => {
                 refusal_of(codes::TIMEOUT, &NO_ANSWER, vec![("command", command)])
@@ -1018,19 +1021,24 @@ fn number_of(value: &Value) -> Option<u64> {
         .map_or_else(|| value.as_u64(), |digits| digits.parse::<u64>().ok())
 }
 
+/// Whether the command `name` changes the project of an editor: its link is cut meanwhile.
+fn changes_project(name: &str) -> bool {
+    [PROJECT_OPEN, PROJECT_CREATE].contains(&name)
+}
+
 /// How the change of project the call `asked` began ended, as `read` ([`PROJECT_CHANGE`]) says it;
 /// nothing while it goes on, or for an answer that does not say.
 fn change_end(read: &[u8], asked: Option<u64>) -> Option<ChangeEnd> {
     let read = serde_json::from_slice::<Value>(read).ok()?;
     let result = &read["result"];
     let (state, error, remedy) = CHANGE_FIELDS;
-    let (ready, failed) = CHANGE_ENDS;
+    let (ready, closed, failed) = CHANGE_ENDS;
     let state = result[state].as_str()?;
     if number_of(&result[INVOCATION_FIELD]) != asked {
         return Some(ChangeEnd::Replaced);
     }
     match state {
-        end if end == ready => Some(ChangeEnd::Open),
+        end if end == ready || end == closed => Some(ChangeEnd::Open),
         end if end == failed => {
             let why = result[error].as_str().unwrap_or_default().to_owned();
             let said = result[remedy].as_str().filter(|remedy| !remedy.is_empty());
@@ -1516,6 +1524,7 @@ mod tests {
             read["error"].clone()
         };
         let (change, other) = (cut(PROJECT_OPEN), cut("frame.step"));
+        assert_eq!(cut(PROJECT_CREATE)["hint"], change["hint"]);
         for error in [&change, &other] {
             assert_eq!(error["code"], "link.interrupted", "{error}");
         }
@@ -1588,6 +1597,11 @@ mod tests {
             assert_eq!(read(going_on, ""), None, "{going_on}");
         }
         assert_eq!(read("ready", ""), Some(ChangeEnd::Open));
+        assert_eq!(
+            read("closed", ""),
+            Some(ChangeEnd::Open),
+            "opened in another"
+        );
         let failed = |remedy: &str| ChangeEnd::Failed {
             why: "no disk".to_owned(),
             remedy: remedy.to_owned(),
