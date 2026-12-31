@@ -166,6 +166,33 @@ impl Turns {
         }
     }
 
+    /// The project runs another way from now on: the images before count no more.
+    fn runs_anew(&mut self) {
+        (self.last, self.owed) = (None, 0.0);
+    }
+
+    /// Whether what moves asks an image at `now`, its project running as `runs`, and when it asks the
+    /// next one at the latest ([`Running::live_turn`]); `making`, a world is being made; `showing`, the
+    /// window shows something; `period`, the time between two images without the focus.
+    fn image(
+        &self,
+        runs: Runs,
+        (making, showing): (bool, bool),
+        (period, now): (Duration, Instant),
+    ) -> (bool, Option<Instant>) {
+        match runs {
+            // A work asked goes to its end, the project paused or not.
+            _ if making => (showing, None),
+            Runs::Whole => (showing, None),
+            Runs::PausedElsewhere => (false, Some(self.due.max(now))),
+            Runs::PausedUnseen => (false, None),
+            Runs::Limited => {
+                let next = self.next_after(period, now);
+                (next.is_none(), next)
+            }
+        }
+    }
+
     /// When the next image comes, `period` after the last one; none when it is due at `now`.
     fn next_after(&self, period: Duration, now: Instant) -> Option<Instant> {
         let next = self.last.map(|last| last + period);
@@ -254,7 +281,7 @@ impl Running {
             return;
         }
         self.session.editor.runs = runs;
-        (self.turns.last, self.turns.owed) = (None, 0.0);
+        self.turns.runs_anew();
         self.say_title();
         self.say_paused(runs == Runs::PausedElsewhere);
         self.session.debug.draw_less(runs == Runs::Limited);
@@ -281,21 +308,14 @@ impl Running {
     /// Whether what moves asks an image now, and when it asks the next one at the latest: at once at
     /// the whole rate; never for a project paused; at the rate without the focus otherwise.
     pub(super) fn live_turn(&self, now: Instant) -> (bool, Option<Instant>) {
-        let looks = self.turns.due.max(now);
         if self.live_reason().is_none() {
             return (false, None);
         }
-        match self.session.editor.runs {
-            // A work asked goes to its end, the project paused or not.
-            _ if self.making.is_some() => (self.showing(), None),
-            Runs::Whole => (self.showing(), None),
-            Runs::PausedElsewhere => (false, Some(looks)),
-            Runs::PausedUnseen => (false, None),
-            Runs::Limited => {
-                let next = self.turns.next_after(self.unfocused_period(), now);
-                (next.is_none(), next)
-            }
-        }
+        self.turns.image(
+            self.session.editor.runs,
+            (self.making.is_some(), self.showing()),
+            (self.unfocused_period(), now),
+        )
     }
 
     /// The time between two images without the focus.
@@ -363,8 +383,142 @@ const MOST_CAUGHT_UP: Duration = Duration::from_secs(1);
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Weak;
+
+    use t3dd_command::Registry;
+
+    use super::super::engine_change::tests::{Told, in_a_loop, serves};
     use super::*;
     use crate::test_kit::until;
+
+    /// Fixed (test): the rate of the screen the images are counted on.
+    const SCREEN_HZ: u32 = 120;
+
+    /// The images the window of `turns` asks in the second after `start`, its project running as
+    /// `runs`, limited to `limit` a second without the focus.
+    fn images_of(turns: &mut Turns, runs: Runs, limit: u32, start: Instant) -> u32 {
+        let (step, period) = (
+            Duration::from_secs(1) / SCREEN_HZ,
+            Duration::from_secs(1) / limit,
+        );
+        turns.runs_anew();
+        let mut images = 0;
+        for turn in 0..SCREEN_HZ {
+            let now = start + Duration::from_secs(1) * turn / SCREEN_HZ;
+            if turns.image(runs, (false, true), (period, now)).0 {
+                images += 1;
+                turns.steps(now, step, (1, MOST_CAUGHT_UP));
+            }
+        }
+        images
+    }
+
+    /// The focus given back, the very next image is due at once, then one at each image of the screen:
+    /// none is lost to the wait of the limit. Fault posed: the rule of the limit read whatever the
+    /// focus → the images go on at the limit under the hand of the person.
+    #[test]
+    fn the_focus_given_back_asks_an_image_at_once_at_the_whole_rate() {
+        const LIMIT: u32 = 30;
+        let seen = |active| {
+            runs(Seen {
+                active,
+                showing: true,
+                elsewhere: false,
+                pauses: true,
+                limited: true,
+            })
+        };
+        let (screen, start) = (Duration::from_secs(1) / SCREEN_HZ, Instant::now());
+        let period = Duration::from_secs(1) / LIMIT;
+        let mut turns = Turns::of(None, 1);
+        let _played = turns.steps(start, screen, (1, MOST_CAUGHT_UP));
+        let at =
+            |turns: &Turns, active, now| turns.image(seen(active), (false, true), (period, now));
+        let next = start + screen;
+        assert_eq!(
+            at(&turns, false, next),
+            (false, Some(start + period)),
+            "it waits"
+        );
+        turns.runs_anew();
+        assert_eq!(
+            at(&turns, true, next),
+            (true, None),
+            "the next image, at once"
+        );
+        assert_eq!(images_of(&mut turns, seen(true), LIMIT, next), SCREEN_HZ);
+        assert_eq!(images_of(&mut turns, seen(false), LIMIT, next), LIMIT);
+    }
+
+    /// Two projects in the tabs of a window, a third and a fourth each in a window of its own: whatever
+    /// window is chosen, and whatever tab it shows, one project alone asks images, as many as if it
+    /// were open alone; the window with tabs has one engine, that of the tab shown. The window with
+    /// tabs is the loop of the editor with its engines; the others, processes of their own in the
+    /// editor, are here their turn alone. Faults posed: the turn of another window not looked at → two
+    /// projects draw; the engine of the tab left kept → two engines in one window.
+    #[test]
+    fn projects_in_tabs_and_in_windows_have_one_engine_that_draws() {
+        const LIMIT: u32 = 30;
+        let folder = t3dd_base::test_support::TestFolder::new("turns-mixed");
+        let file = folder.path().join(TURN_FILE);
+        let mut windows = [1, 2, 3].map(|own| Turns::of(Some(file.clone()), own));
+        // The images each window asks in a second, the one of the rank `chosen` chosen last, a window
+        // of the editor having the focus or not.
+        let mut images = |chosen: usize, focus: bool| {
+            let settled = until(|| {
+                for (rank, turns) in windows.iter_mut().enumerate() {
+                    let bounds = (Duration::ZERO, crate::test_kit::lock_tries());
+                    turns.follow((focus && rank == chosen, true), bounds, Instant::now());
+                }
+                let mut ranks = windows.iter().enumerate();
+                turn_of(&file) == Some(windows[chosen].own)
+                    && ranks.all(|(rank, turns)| turns.elsewhere == (rank != chosen))
+            });
+            assert!(settled, "each window knows the one chosen");
+            let mut rank = 0;
+            windows.each_mut().map(|turns| {
+                let runs = runs(Seen {
+                    active: focus && rank == chosen,
+                    showing: true,
+                    elsewhere: turns.elsewhere,
+                    pauses: true,
+                    limited: true,
+                });
+                rank += 1;
+                images_of(turns, runs, LIMIT, Instant::now())
+            })
+        };
+
+        let mut host = crate::test_kit::host_turn();
+        let tabs = [host.alone(), host.alone()];
+        let (kept, _) = in_a_loop(|tell, said| {
+            let mut before: Option<Weak<Registry>> = None;
+            let mut shows = |tab: usize| {
+                let (project, facts) = (tabs[tab].project(), tabs[tab].facts_with_runtime());
+                let _told = tell.send(Told::Tab(project, facts, true));
+                if let Some(left) = before.replace(serves(said)) {
+                    assert!(
+                        until(|| left.strong_count() == 0),
+                        "one engine in the window"
+                    );
+                }
+            };
+            shows(0);
+            assert_eq!(images(0, true), [SCREEN_HZ, 0, 0]);
+            shows(1);
+            assert_eq!(images(0, true), [SCREEN_HZ, 0, 0], "the other tab");
+            assert_eq!(images(1, true), [0, SCREEN_HZ, 0]);
+            assert_eq!(
+                images(1, false),
+                [0, LIMIT, 0],
+                "another program has the focus"
+            );
+            assert_eq!(images(2, true), [0, 0, SCREEN_HZ]);
+            shows(0);
+            assert_eq!(images(0, true), [SCREEN_HZ, 0, 0], "chosen again");
+        });
+        assert!(kept, "the first project as it was left");
+    }
 
     /// The project chosen last runs whole; the others pause, seen or not; one nobody sees pauses,
     /// one seen without the focus is limited, unless its settings say otherwise. Faults posed: the
@@ -516,7 +670,6 @@ mod tests {
     /// last image not looked at → every image drawn; the steps left out not played → a slow world.
     #[test]
     fn without_the_focus_the_card_gets_the_images_of_the_limit_and_the_world_every_step() {
-        const SCREEN_HZ: u32 = 120;
         let start = Instant::now();
         let step = Duration::from_secs(1) / SCREEN_HZ;
         for limit in [30, 24, 10] {

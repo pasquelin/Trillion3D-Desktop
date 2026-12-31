@@ -517,7 +517,7 @@ impl Running {
     /// (`editor.project.after_last_close`); never at the launch, which nothing closed.
     fn project_closed(&mut self) {
         let followed = self.session.settings.followed().project.now();
-        let quits = followed.after_last_close == crate::settings::AfterLastClose::Quit;
+        let next = ways_out::after_last_close(followed.after_last_close, self.opens_on_none);
         let why = Label::RefusedNoProject.text(self.language).to_owned();
         self.session.settings.leave_host(why);
         self.first_scene_due = false;
@@ -525,8 +525,8 @@ impl Running {
         self.project = Project::named(std::path::Path::new(""));
         self.stale_panel(PanelId::Files);
         self.go_on_without_engine();
-        if quits && !self.opens_on_none {
-            self.call(Action::Quit, Source::Window);
+        if let Some(quits) = next {
+            self.call(quits, Source::Window);
         }
         self.opens_on_none = false;
     }
@@ -1192,6 +1192,55 @@ pub(super) mod tests {
             // The loop closes on the project its entity was made in.
             shows(&folders[0]);
         });
+    }
+
+    /// The threads of this program, as the system counts them.
+    #[cfg(target_os = "macos")]
+    fn threads() -> usize {
+        let own = std::process::id().to_string();
+        let listed = std::process::Command::new("/bin/ps")
+            .args(["-M", "-p", &own])
+            .output();
+        let listed = listed.unwrap_or_else(|why| panic!("the threads are listed: {why}"));
+        // Its first line names the columns.
+        let count = String::from_utf8_lossy(&listed.stdout).lines().count();
+        assert!(count > 1, "this program has a thread");
+        count - 1
+    }
+
+    /// A project opened and closed ten times leaves no thread and no memory: no more of each than
+    /// after the first times. Fault posed: a thread left waiting at each close of the entry point
+    /// the editor opens itself → a thread more each time.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn ten_projects_opened_and_closed_leave_no_thread_and_no_memory() {
+        const TIMES: usize = 10;
+        /// Fixed (test): the times after which what is made once is made.
+        const WARM: usize = 3;
+        let mut turn = host_turn();
+        let folder = turn.alone();
+        let (kept, _) = in_a_loop(|tell, said| {
+            let mut held = Vec::new();
+            for _ in 0..TIMES {
+                let _told = tell.send(Told::Open(folder.project(), folder.facts_with_runtime()));
+                let engine = serves(said);
+                let _told = tell.send(Told::CloseProject);
+                assert!(matches!(
+                    said.recv_timeout(TEST_WAIT_LIMIT),
+                    Ok(Said::Closed)
+                ));
+                assert!(let_go(&engine), "the engine is over");
+                held.push((threads(), t3dd_alloc::tagged_bytes()));
+            }
+            println!("threads and bytes after each close: {held:?}");
+            let most = held[..WARM].iter().map(|(threads, _)| *threads).max();
+            // A thread asked to stop ends a moment after.
+            assert!(until(|| Some(threads()) <= most), "threads rise: {held:?}");
+            let most = held[..WARM].iter().map(|(_, bytes)| *bytes).max();
+            let last = held.last().map(|(_, bytes)| *bytes);
+            assert!(last <= most, "the memory rises: {held:?}");
+        });
+        assert!(kept, "the session as it was");
     }
 
     /// A project closed, as many times as another opens: its engine is over, its registry let go of,

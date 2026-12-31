@@ -3795,17 +3795,7 @@ impl Running {
     /// The system's button closed the window of the editor at `index`.
     fn close_window_by_system(&mut self, index: usize) {
         if let Some(kind) = self.windows.get(index).map(|window| window.kind()) {
-            self.call(self.closing_of(kind), Source::Button);
-        }
-    }
-
-    /// The command that closes the window `kind`: that of the projects quits an editor without a
-    /// project, which has no other.
-    fn closing_of(&self, kind: WindowKind) -> Action {
-        if kind == WindowKind::Projects && self.alone {
-            Action::Quit
-        } else {
-            Action::Window(kind, false)
+            self.call(ways_out::closing_of(kind, self.alone), Source::Button);
         }
     }
 
@@ -3872,7 +3862,7 @@ impl Running {
                 closing_action(route, |index| self.windows.get(index).map(|one| one.kind()))
             {
                 let action = match action {
-                    Action::Window(kind, false) => self.closing_of(kind),
+                    Action::Window(kind, false) => ways_out::closing_of(kind, self.alone),
                     action => action,
                 };
                 self.call(action, Source::Window);
@@ -4728,15 +4718,8 @@ impl Running {
     /// (`editor.project.confirm_quit`): whether it did.
     fn asks_to_quit(&mut self) -> bool {
         let asks = self.session.settings.followed().project.now().confirm_quit;
-        if !asks || self.quiet {
+        let Some(question) = ways_out::quit_question(asks, self.quiet, self.language) else {
             return false;
-        }
-        let words = |label: Label| label.text(self.language);
-        let question = Question {
-            title: words(Label::QuitTitle).to_owned(),
-            message: words(Label::QuitMessage).to_owned(),
-            confirm: words(Label::Quit),
-            cancel: words(Label::SetCancel),
         };
         self.asked = Some((question, Asker::Quit));
         self.woken = true;
@@ -7687,7 +7670,7 @@ impl Running {
                         Err(message) => {
                             t3dd_base::say_error!("t3dd-editor: {message}");
                             // Not open: what is kept says so, by the command that closes it.
-                            self.call(self.closing_of(kind), Source::Button);
+                            self.call(ways_out::closing_of(kind, self.alone), Source::Button);
                         }
                     }
                 }
@@ -14494,13 +14477,14 @@ impl App {
             running.woken = true;
         }
         match event {
-            PlatformEvent::CloseRequested { .. } => match self.running.as_mut() {
-                // The project closes, the editor stays: it shows its projects again.
-                Some(running) if !running.quiet => {
-                    running.call(Action::ProjectClose, Source::Window);
+            PlatformEvent::CloseRequested { .. } => {
+                let quiet = self.running.as_ref().map(|running| running.quiet);
+                let asked = self.running.as_mut().zip(ways_out::closing_main(quiet));
+                match asked {
+                    Some((running, action)) => running.call(action, Source::Window),
+                    None => turn.exit(),
                 }
-                _ => turn.exit(),
-            },
+            }
             PlatformEvent::Modifiers { held, .. } => {
                 if let Some(running) = self.running.as_mut() {
                     running.modifiers = *held;
@@ -15893,6 +15877,7 @@ mod system_stop;
 mod system_tip;
 mod turns;
 mod view_notice;
+mod ways_out;
 
 use engine_window::{EngineWindow, WindowAsk};
 pub(crate) use hosted::WINDOW;

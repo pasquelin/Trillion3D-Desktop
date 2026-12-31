@@ -265,6 +265,19 @@ Chaque essai de ce tableau a été vu rouge sous sa faute, sur une branche suppr
 | Le menu de l'en-tête change de projet | `the_menu_of_the_project_lists_the_projects_then_closing_then_making_opening_and_managing` |
 | Une ligne grisée se voit et ne montre pas la main | `a_table_greys_a_row_and_draws_the_glyph_of_another`, `a_line_of_a_list_greyed_shows_no_hand` |
 
+Les essais du tableau suivant n'ont pas encore été vus rouges sous leur faute.
+
+| Règle | Essai |
+|---|---|
+| Fermer la fenêtre principale ferme le projet et montre la fenêtre des projets ; fermer celle-ci quitte | `the_main_window_closed_leads_to_the_projects_and_these_closed_quit` |
+| `editor.project.after_last_close` et `editor.project.confirm_quit` agissent comme ils sont écrits | `the_settings_of_the_way_out_quit_or_ask_as_they_are_written` |
+| Un fichier hors du projet s'ouvre seul, ou avec son dossier, selon le bouton pressé | `the_person_opens_a_file_out_of_the_project_alone_or_with_its_folder` |
+| Des projets en onglets et en fenêtres : un seul demande des images, autant que s'il était seul | `projects_in_tabs_and_in_windows_have_one_engine_that_draws` |
+| Le focus rendu : l'image suivante vient tout de suite, puis à pleine cadence | `the_focus_given_back_asks_an_image_at_once_at_the_whole_rate` |
+| Dix ouvertures et fermetures : ni les fils ni la mémoire comptée ne montent (macOS) | `ten_projects_opened_and_closed_leave_no_thread_and_no_memory` |
+
+Limites de ces essais : aucune fenêtre du système n'est ouverte. Les essais jouent les règles et les commandes que la fenêtre emploie. Dans l'essai des onglets et des fenêtres, seule la fenêtre à onglets a de vrais moteurs. Les autres fenêtres y sont leur tour de passage.
+
 Pas essayé : l'éditeur ouvert à la main. Aucune fenêtre n'a été ouverte. La cadence sans le focus, l'aspect de la bande des onglets et deux éditeurs côte à côte restent à voir.
 
 ### Mesures

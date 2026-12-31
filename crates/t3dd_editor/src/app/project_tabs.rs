@@ -471,6 +471,14 @@ impl Running {
         }
     }
 
+    /// Opens the file `file`, out of the project, as the person chose.
+    fn open_outside(&mut self, file: PathBuf, chosen: OutsideOpens) {
+        match chosen {
+            OutsideOpens::Alone => self.open_alone(file),
+            OutsideOpens::ItsFolder => self.open_its_folder(file),
+        }
+    }
+
     /// Opens the file `file`, out of the project, alone: the person agreed to it.
     fn open_alone(&mut self, file: PathBuf) {
         self.session.editor.scene.alone = Some(file.clone());
@@ -485,10 +493,8 @@ impl Running {
         }
         if let Some((answer, file)) = answered(&mut self.tab_asks.outside_ask) {
             self.woken = true;
-            match answer {
-                asks::Keep::Save => self.open_alone(file),
-                asks::Keep::Discard => self.open_its_folder(file),
-                asks::Keep::Stay => {}
+            if let Some(chosen) = outside_answered(answer) {
+                self.open_outside(file, chosen);
             }
         }
         if self.tab_asks.outside_due.is_none() || self.system_box_open() {
@@ -498,16 +504,14 @@ impl Running {
             return;
         };
         let kept = self.session.settings.followed().project.now().outside_file;
-        match how_outside(kept, called) {
-            _ if self.session.editor.change.closed() => self.open_its_folder(file),
-            OutsideFile::Alone => self.open_alone(file),
-            OutsideFile::ItsFolder => self.open_its_folder(file),
+        match how_outside(kept, called, self.session.editor.change.closed()) {
+            Some(chosen) => self.open_outside(file, chosen),
             // Nobody is there to say it.
-            OutsideFile::Ask if self.quiet => {
+            None if self.quiet => {
                 let why = Label::RefusedOutsideProject.text(self.language);
                 self.log_scene_refused(Label::MenuOpenFile, why);
             }
-            OutsideFile::Ask => {
+            None => {
                 let language = self.language;
                 let name = file.file_name().unwrap_or_default().to_string_lossy();
                 let title = labels::filled(Label::OutsideTitle.text(language), &[&name]);
@@ -522,7 +526,7 @@ impl Running {
 
     /// Opens the folder of the file `file` as a project, then the file.
     fn open_its_folder(&mut self, file: PathBuf) {
-        if let Some(folder) = file.parent().map(Path::to_path_buf) {
+        if let Some(folder) = its_folder(&file) {
             self.open_with_folder(file, folder);
         }
     }
@@ -552,10 +556,42 @@ impl Running {
     }
 }
 
-/// How a file out of the project opens, `kept` the choice kept (`editor.project.outside_file`): the
-/// person is always asked about one a command names (`called`), which she did not choose herself.
-fn how_outside(kept: OutsideFile, called: bool) -> OutsideFile {
-    if called { OutsideFile::Ask } else { kept }
+/// How a file out of the project opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OutsideOpens {
+    /// Alone, the project shown staying.
+    Alone,
+    /// With its folder, as the project.
+    ItsFolder,
+}
+
+/// How a file out of the project opens, `kept` the choice kept (`editor.project.outside_file`); none,
+/// the person is asked: always about one a command names (`called`), which she did not choose herself.
+/// Without a project open (`closed`), its folder is the project.
+fn how_outside(kept: OutsideFile, called: bool, closed: bool) -> Option<OutsideOpens> {
+    if closed {
+        return Some(OutsideOpens::ItsFolder);
+    }
+    match kept {
+        OutsideFile::Alone if !called => Some(OutsideOpens::Alone),
+        OutsideFile::ItsFolder if !called => Some(OutsideOpens::ItsFolder),
+        OutsideFile::Ask | OutsideFile::Alone | OutsideFile::ItsFolder => None,
+    }
+}
+
+/// How the file asked about opens, by the button the person pressed ([`asks::choose`]): alone the
+/// first, with its folder the second; none, it stays closed.
+fn outside_answered(answer: asks::Keep) -> Option<OutsideOpens> {
+    match answer {
+        asks::Keep::Save => Some(OutsideOpens::Alone),
+        asks::Keep::Discard => Some(OutsideOpens::ItsFolder),
+        asks::Keep::Stay => None,
+    }
+}
+
+/// The folder the file `file` opens with as a project.
+fn its_folder(file: &Path) -> Option<PathBuf> {
+    file.parent().map(Path::to_path_buf)
 }
 
 /// Whether a switch at `before` the last time, none known yet, was turned off since.
@@ -590,10 +626,39 @@ mod tests {
     /// any scene of the disk without a word.
     #[test]
     fn a_file_out_of_the_project_that_a_command_names_is_always_asked_about() {
-        for kept in [OutsideFile::Ask, OutsideFile::Alone, OutsideFile::ItsFolder] {
-            assert_eq!(how_outside(kept, true), OutsideFile::Ask);
-            assert_eq!(how_outside(kept, false), kept);
+        let (alone, folder) = (Some(OutsideOpens::Alone), Some(OutsideOpens::ItsFolder));
+        for (kept, opens) in [
+            (OutsideFile::Ask, None),
+            (OutsideFile::Alone, alone),
+            (OutsideFile::ItsFolder, folder),
+        ] {
+            assert_eq!(how_outside(kept, true, false), None);
+            assert_eq!(how_outside(kept, false, false), opens);
+            assert_eq!(how_outside(kept, true, true), folder, "no project open");
         }
+    }
+
+    /// The person asked about a file out of the project opens it alone, or with its folder, by the
+    /// button that says so, and closed by other means the question opens nothing. Alone, that file is
+    /// admitted out of the project shown, and no other. Faults posed: the two buttons exchanged → the
+    /// project shown leaves for a file; every file admitted once one is → a program reads the disk.
+    #[test]
+    fn the_person_opens_a_file_out_of_the_project_alone_or_with_its_folder() {
+        let (file, beside) = (Path::new("/kept/Hall.scene.toml"), Path::new("/kept/b"));
+        let answers = [asks::Keep::Save, asks::Keep::Discard, asks::Keep::Stay];
+        let (alone, folder) = (Some(OutsideOpens::Alone), Some(OutsideOpens::ItsFolder));
+        assert_eq!(answers.map(outside_answered), [alone, folder, None]);
+
+        let (_host, mut session) = crate::test_kit::opened(0);
+        let scene = &mut session.editor.scene;
+        let castle = PathBuf::from("/work/Castle");
+        scene.in_project(castle.clone());
+        assert_eq!(scene.bounds_of(Some(file)), Some(castle.clone()));
+        scene.alone = Some(file.to_path_buf());
+        assert_eq!(scene.bounds_of(Some(file)), None, "agreed to");
+        assert_eq!(scene.bounds_of(Some(beside)), Some(castle.clone()));
+        assert_eq!(scene.in_a_project(), Some(castle), "the project stays");
+        assert_eq!(its_folder(file), Some(PathBuf::from("/kept")));
     }
 
     /// The warning comes when the setting goes off, never at the launch nor twice. Fault posed: the
