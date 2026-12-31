@@ -160,6 +160,9 @@ mod tried {
     const WORDS: &str = "Save the level";
     /// Fixed (test): how often the words of the bubble change, well under the delay of the system.
     const WORDS_EVERY: Duration = Duration::from_millis(250);
+    /// Fixed (test): how many times a bubble comes back as soon as it went. The system loses one in five
+    /// of those given once.
+    const COMES_BACK: usize = 15;
     /// Past every edge of the window: the pointer is on it wherever it is.
     const ALL: Rect = Rect::of([-1.0e4, -1.0e4, 3.0e4, 3.0e4]);
 
@@ -210,21 +213,21 @@ mod tried {
         eprintln!("{}", hosted.call("system_ui.tooltip.list", "{}"));
 
         // Its part becomes the first pixel, the pointer in the middle: the system lets the bubble go, and its
-        // text. Fault seen failing: the text left on the view.
+        // text. Fault seen failing: the text left on the view. Asked again as soon as it went, the pointer
+        // still, it comes back each time. Fault seen failing: the text given once to AppKit.
         let corner = ",\"rect_px\":[0.0,0.0,1.0,1.0],\"text\":\"Save the level\"";
-        eprintln!(
-            "{}",
-            hosted.call("system_ui.tooltip.set", &args(window, corner))
-        );
-        until("the bubble goes as its part leaves the pointer", || {
-            state(&ui) == Some(TipState::Waiting)
-                && words_kept(None).is_ok()
-                && bubble() == Ok(false)
-        })?;
+        for _ in 0..COMES_BACK {
+            hosted.call("system_ui.tooltip.set", &args(window, corner));
+            until("the bubble goes as its part leaves the pointer", || {
+                state(&ui) == Some(TipState::Waiting)
+                    && words_kept(None).is_ok()
+                    && bubble() == Ok(false)
+            })?;
+            given(&ui, window)?;
+            until("the system shows the bubble again", || bubble() == Ok(true))?;
+        }
 
         // Shown as its window goes.
-        given(&ui, window)?;
-        until("the system shows the bubble again", || bubble() == Ok(true))?;
         client
             .request_destroy(window)
             .map_err(|error| format!("{error:?}"))?;

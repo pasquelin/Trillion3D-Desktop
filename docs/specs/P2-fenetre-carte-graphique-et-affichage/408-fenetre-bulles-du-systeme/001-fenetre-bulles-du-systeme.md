@@ -46,6 +46,7 @@ Le texte est celui des parties 14.6, 14.8, 14.10, 14.12, 14.16 et 14.18 de la pr
 8. **Le défaut de `editor.tooltip.host` est `system` là où le moteur le sert** : macOS et Windows.
 9. **Module `system_ui` éteint : l'éditeur dessine sa bulle**, même avec `system`. Un débutant garde ses bulles sans rien régler. Il la dessine aussi dans une exécution sans personne (essai automatique, image demandée) : le système ne montre ses bulles que dans l'application au premier plan. Il la dessine enfin sur une fenêtre que le module `window` ne tient pas : chaque fenêtre garde ses bulles.
 10. **Commandes** : `system_ui.tooltip.set`, `.clear` et `.list`. La liste dit le texte et l'état de chaque bulle : `waiting`, `given`, `put_away` ou `refused`.
+11. **Une bulle redemandée dès que l'ancienne part** (2026-12-31). AppKit perd parfois un texte posé quelques millisecondes après le retrait du précédent. Ni un mouvement du pointeur ni d'autres mots ne ramènent cette bulle. Mesure sur une machine de GitHub, 30 essais par délai : 22 bulles perdues au tour suivant, 6 après 2 ms, 1 après 5 ms, 0 dès 10 ms. Le pont pose donc le texte, le retire et le repose dans le même tour : aucune perte sur 30 essais après 2 ms. Aucun délai n'est ajouté. L'essai `window_tip` redemande la bulle quinze fois de suite.
 
 ## Ce qui reste
 
@@ -109,5 +110,6 @@ Source :
 ## Rapport
 
 - **Part Windows**, essayée avec une vraie fenêtre : `window_tip` lit la bulle montrée, change son texte et la reprend. La faute posée (le contrôle n'écoute pas la fenêtre) la rend rouge : 52967588136, branche de mesure jamais fusionnée.
+- **Part macOS** : `window_tip` était rouge, « the system shows the bubble again ». Cause et correction : précision 11.
 - **Non prouvé** : ce que voit une personne, sous macOS et sous Windows.
 - **Relecture complète et conformité** : (à écrire à la fusion)
