@@ -164,10 +164,10 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 
 ## Suite du 2026-12-31
 
-- **50. La voie `zenity` des alertes de Linux.** Le réglage est `system_ui.os_dialog.linux_alert`, et non `system_ui.alert.linux` : il est à côté de `linux_file_box`. Il vaut `absent` par défaut, ou `zenity`. Une alerte `person_only` ne va jamais au programme. Entrée presse le bouton que dit la demande. Échap et la fermeture donnent le bouton qui ne perd rien. Un programme absent, ou qui ne montre rien, laisse l'alerte à l'interface (`absent`).
-- **51. `system_ui.notification.clear` sous Windows** retire les notifications, puis le nom du registre. Il rend l'identité et le nom. Il ôte la clé seulement si rien d'autre n'y est. La notification suivante inscrit le programme de nouveau. Ailleurs, la commande refuse.
-- **52. `system_ui.notification.list`** dit aussi les dernières notifications finies (`over`), et si une personne les a touchées (`by_person`).
-- **53. `.while_in_front` éteint sous Windows** compte aussi une boîte du programme qui a le clavier.
+- **53. La voie `zenity` des alertes de Linux.** Le réglage est `system_ui.os_dialog.linux_alert`, et non `system_ui.alert.linux` : il est à côté de `linux_file_box`. Il vaut `absent` par défaut, ou `zenity`. Une alerte `person_only` ne va jamais au programme. Entrée presse le bouton que dit la demande. Échap et la fermeture donnent le bouton qui ne perd rien. Un programme absent, ou qui ne montre rien, laisse l'alerte à l'interface (`absent`).
+- **54. `system_ui.notification.clear` sous Windows** retire les notifications, puis le nom du registre. Il rend l'identité et le nom. Il ôte la clé seulement si rien d'autre n'y est. La notification suivante inscrit le programme de nouveau. Ailleurs, la commande refuse.
+- **55. `system_ui.notification.list`** dit aussi les dernières notifications finies (`over`), et si une personne les a touchées (`by_person`).
+- **56. `.while_in_front` éteint sous Windows** compte aussi une boîte du programme qui a le clavier.
 
 ## Dossier de l'`unsafe` des alertes de Windows
 
@@ -285,7 +285,7 @@ Sources de la part Linux (lues le 2026-12-26) :
   - Les boutons à nos mots, et l'alerte `person_only` : ils attendent le manifeste (14.13, livraison).
   - L'icône du programme sur ses notifications : elle attend l'icône du programme.
 - **Linux** : la part des notifications est écrite. Restent dus :
-  - Alertes : le dialogue de l'interface, dans sa propre fenêtre (choix 4). Le service répond déjà `absent`. La voie `zenity` est écrite (précision 50).
+  - Alertes : le dialogue de l'interface, dans sa propre fenêtre (choix 4). Le service répond déjà `absent`. La voie `zenity` est écrite (précision 53).
   - L'essai sur un vrai bureau (GNOME, KDE Plasma), devant une personne : la notification à l'écran, le clic sur elle et sur son bouton, le son, et `.while_in_front` éteint.
   - L'essai dans un vrai bac à sable (Flatpak) : l'essai de GitHub choisit le portail par le réglage.
 

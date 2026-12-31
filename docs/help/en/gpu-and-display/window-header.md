@@ -238,7 +238,7 @@ system until you ask a new row.
 
 ## Cost
 
-Nothing at rest: no timer, no thread; under Linux, from the first window with your header, one thread
+Nothing at rest: no timer, no thread; under Linux, from the first turn of the loop, one thread
 that sleeps until the desktop says a change. A move of the pointer and a publication allocate nothing
 once warm. The loop of the windows wakes for the header only while a full screen settles, or an entry or an exit
 waits for its answer.

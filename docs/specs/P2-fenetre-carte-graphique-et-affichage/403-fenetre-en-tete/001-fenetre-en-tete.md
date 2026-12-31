@@ -113,7 +113,7 @@ Choix du mainteneur (question 19) : « Les nôtres (Recommandé) ». Nous dessin
 6. **Zone neuve `window_menu`** : un appui y ouvre le menu de la fenêtre. Les boutons et les bords ne sont pas des zones publiées : le module les calcule, et l'interface ne peut pas se tromper de place.
 7. **Double-clic.** winit ne compte pas les clics. Le module les compte, par deux réglages : temps et distance. La distance se mesure sur l'écran : un programme peut déplacer la fenêtre entre les deux appuis. Un appui qui a déplacé la fenêtre n'est pas le premier d'un double-clic. Le temps du bureau n'est pas lu.
 8. **Clé lue d'abord** : `button-placement` du portail, commune aux bureaux (source 7). Ensuite `button-layout`. Un réglage de la personne passe avant les deux. Sans réponse, `system_ui.buttons.fallback_layout` vaut. Un portail qui vient plus tard est lu dès son arrivée sur le bus. S'il laisse une clé sans réponse, les choix déjà connus restent, et le module relit tout au message suivant du bureau.
-9. **Un fil de service**, `system_ui.desktop`. L'ordonnanceur le crée à la première fenêtre `own`. Il dort sur le bus de la session et finit avec le module.
+9. **Un fil de service**, `system_ui.desktop`. L'ordonnanceur le crée au premier tour de la boucle, même sans fenêtre `own` : le bureau dit aussi comment se cachent les barres de défilement. Il dort sur le bus de la session et finit avec le module.
 10. **`zbus` seul, sans `ashpd`** : `ashpd` dépend de `zbus`, et nous lisons un seul portail. La spec 406 prend `ashpd` pour les boîtes de fichiers.
 11. **Menu de la fenêtre.** Sous Wayland, winit le demande au compositeur. Sous X11, winit n'a pas cet appel : le module envoie `_GTK_SHOW_WINDOW_MENU` par `x11rb`, au relâcher. Si le gestionnaire n'annonce pas ce message, le refus est `window.menu_unavailable`. `system_ui.status` le compte et le nomme.
 12. **`system_ui.status.available`** dit maintenant qu'une fenêtre `own` est possible. Le champ `buttons` dit qui dessine : `system`, `interface` ou `absent`. Les alertes, les boîtes et les surfaces gardent leurs champs.
@@ -125,7 +125,7 @@ Choix du mainteneur (question 19) : « Les nôtres (Recommandé) ». Nous dessin
 
 ### Les réglages, la commande et les champs neufs
 
-Les dix réglages ont la portée utilisateur, sauf `system_ui.header.desktop_answer_ms`, global. Seule l'interface qui dessine les boutons les emploie : sous Linux, et sous Windows quand les nôtres servent.
+Les douze réglages ont la portée utilisateur, sauf `system_ui.header.desktop_answer_ms`, global. Seule l'interface qui dessine les boutons les emploie : sous Linux, et sous Windows quand les nôtres servent.
 
 | Réglage | Type | Défaut | Bornes ou choix | Prise d'effet |
 |---------|------|--------|-----------------|---------------|
@@ -144,7 +144,7 @@ Les dix réglages ont la portée utilisateur, sauf `system_ui.header.desktop_ans
 
 La présentation 14.8 dit pour `resize_border_pt` : « `auto` ou entier », 1 à 32. **Précision (2026-12-31)** : `system_ui.header.follow_system` porte ce choix `auto`, pour les bords et pour le temps du double-clic. Allumé, Windows donne les deux valeurs. Éteint, les réglages servent. Linux ne dit pas ces valeurs : les réglages y servent toujours.
 
-- **Commande** `system_ui.desktop.get` : elle dit la source (`not_asked`, `followed`, `refused`) et la raison d'un refus. Elle dit aussi l'ordre lu et employé, le double-clic et le clic droit employés, et le thème sombre.
+- **Commande** `system_ui.desktop.get` : elle dit la source (`not_asked`, `followed`, `refused`) et la raison d'un refus. Elle dit aussi l'ordre lu et employé, le double-clic, le clic du milieu et le clic droit employés, le thème sombre, et si les barres de défilement se cachent.
 - **Événement** `system_ui.desktop.changed` : il dit que le choix du bureau a changé.
 - **Champs de `system_ui.status`** : `header_presses_refused` compte les appuis refusés par le système. `header_press_refusal` donne le code du dernier refus.
 
