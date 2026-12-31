@@ -6,7 +6,8 @@
 
 use t3dd_base::{TickIndex, TrackId, message};
 use t3dd_command::{
-    COMMAND_DESCRIBE, CommandError, InvocationId, LendRefusal, Plan, Registry, WorldAccess, codes,
+    COMMAND_DESCRIBE, CommandError, InvocationId, LENT_TRACKS_MOST, LendRefusal, Plan, Registry,
+    WorldAccess, codes,
 };
 
 use crate::change::WorldVersion;
@@ -239,7 +240,7 @@ fn log_rank(cells: &WorldCells, version: WorldVersion) -> Result<u32, CommandErr
 /// `entity.move` between two worlds lent, `from` then `to`: at most `limit` of the new handles
 /// in the result, the log of the world of arrival giving every one.
 pub(crate) fn entity_move(
-    [from, to]: [&mut dyn WorldAccess; 2],
+    [from, to]: [&mut dyn WorldAccess; LENT_TRACKS_MOST],
     args: &EntityMoveArgs,
     limit: usize,
 ) -> Result<EntityMoveResult, CommandError> {

@@ -1292,10 +1292,10 @@ mod tests {
                 at: TickIndex(5),
                 owner: ModuleName("scene"),
             },
+            EcsError::RollbackOff,
             EcsError::RollbackCellUnavailable {
                 cell: CellKey::default(),
             },
-            EcsError::RollbackOff,
             EcsError::RollbackSinkTaken,
             EcsError::RollbackSinkWindowOpen,
             EcsError::RollbackScopeChanged,

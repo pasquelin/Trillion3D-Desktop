@@ -299,6 +299,11 @@ pub fn read_path_names(root: &'static TypeDesc, text: &str) -> Option<FieldPath>
             (TypeKind::Opaque, _) => return None,
         };
     }
+    // A wrapper at the end is passed too: the path is that of the value it holds.
+    while current.is_wrapper() {
+        push(0)?;
+        current = current.fields.first()?.type_desc();
+    }
     Some(path)
 }
 

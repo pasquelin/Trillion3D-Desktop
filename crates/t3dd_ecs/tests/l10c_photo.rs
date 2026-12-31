@@ -115,6 +115,19 @@ fn links_of<T: Component + Copy>(world: &World, entities: &[EntityHandle]) -> Ou
     Ok(all)
 }
 
+/// The links `links` with the index of each entity in place of its handle.
+fn by_index(links: &LinksOf<Tied>) -> Vec<[Vec<(u32, Tied)>; 2]> {
+    let indexed = |ends: &Vec<(EntityHandle, Tied)>| {
+        ends.iter()
+            .map(|(entity, payload)| (entity.raw().index(), *payload))
+            .collect()
+    };
+    links
+        .iter()
+        .map(|(targets, sources)| [indexed(targets), indexed(sources)])
+        .collect()
+}
+
 /// Every link of the predicted types of `entities`.
 type EveryLink = (LinksOf<Rank>, LinksOf<Aims>, LinksOf<Tied>);
 
@@ -204,7 +217,10 @@ fn relation_rollback_exact() -> Outcome {
     }
     for (at, play) in steps.iter().enumerate() {
         step(&mut world, u64::try_from(at)? + 1, play)?;
-        assert_eq!(Some(&every_link(&world, &all)?), seen.get(at + 1));
+        let (now, before) = (every_link(&world, &all)?, seen.get(at + 1).ok_or("a step")?);
+        assert_eq!((&now.0, &now.1), (&before.0, &before.1));
+        // The entity born again has its index, never its handle: the one undone names nothing.
+        assert_eq!(by_index(&now.2), by_index(&before.2));
     }
     world.rollback_to(TickIndex(0))?;
     assert_eq!(Some(&every_link(&world, &all)?), seen.first());
@@ -324,8 +340,10 @@ fn the_photo_of_the_links_allocates_nothing_once_warm() -> Outcome {
     Ok(())
 }
 
-/// A world whose rows of a speed change by a tenth, a half, then all, at `costs`: what each
-/// step back gives, and the rows the photos kept.
+/// A world whose rows of a speed change by a tenth, a half, all, then twice by the same tenth,
+/// at `costs`: what each step back gives, and the rows the photos kept. The first photo after
+/// the opening of the window, or after a larger change, may read the rows of before too: the
+/// last step alone is sure to see a tenth.
 fn played(costs: Option<PhotoCosts>, margin: Option<f64>) -> Outcome<(Vec<ContentHash>, u64)> {
     let mut world = photo_world()?;
     let all = speeds(&mut world, 1_000)?;
@@ -344,7 +362,7 @@ fn played(costs: Option<PhotoCosts>, margin: Option<f64>) -> Outcome<(Vec<Conten
     if let Some(costs) = costs {
         world.set_photo_costs(costs)?;
     }
-    for (tick, every) in [(1_u64, 10), (2, 2), (3, 1)] {
+    for (tick, every) in [(1_u64, 10), (2, 2), (3, 1), (4, 10), (5, 10)] {
         step(&mut world, tick, |world| {
             for (at, &entity) in all.iter().enumerate() {
                 if at % every == 0 {
@@ -356,7 +374,7 @@ fn played(costs: Option<PhotoCosts>, margin: Option<f64>) -> Outcome<(Vec<Conten
     }
     let mut kept = 0_u64;
     let mut given = Vec::new();
-    for tick in (0..3_u64).rev() {
+    for tick in (0..5_u64).rev() {
         kept += u64::from(world.rollback_to(TickIndex(tick))?.rows);
         given.push(world.fingerprint(FingerprintForm::Layout)?);
         let mut sum = 0;

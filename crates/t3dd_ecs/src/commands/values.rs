@@ -7,7 +7,7 @@
 use t3dd_base::{FieldPath, HasErrorCode, message};
 use t3dd_command::{CommandError, Plan, ValueText, codes, read_value_json, write_value_json};
 use t3dd_reflect::{
-    FieldDesc, FieldFlags, Reflect, TypeDesc, TypeKind, ValueKind,
+    FieldDesc, FieldFlags, Reflect, ReflectError, TypeDesc, TypeKind, ValueKind,
     check_reached_bounds_keeping_infinities, copy_value, fields_of, read_path_names, resolve,
     resolve_field, resolve_mut,
 };
@@ -94,7 +94,7 @@ fn path_of(desc: &'static TypeDesc, field: Option<&str>) -> Result<FieldPath, Co
 }
 
 /// The refusal of the path of a field in the value held.
-fn field_refused(error: t3dd_reflect::ReflectError) -> CommandError {
+fn field_refused(error: ReflectError) -> CommandError {
     CommandError::new(
         codes::INVALID_ARGUMENTS,
         message!("the field is refused: {reason}", reason = error.reason(); hint_command = super::ComponentDescribeCommand::NAME),
@@ -114,13 +114,16 @@ fn started(desc: &'static TypeDesc) -> Result<Box<dyn Reflect>, CommandError> {
     desc.default_value.map(|made| made()).ok_or_else(no_start)
 }
 
-/// What `field` admits, in a text that follows the reason of a refusal; empty when it bears no
-/// range nor length.
-fn admitted_text(field: &FieldDesc) -> String {
-    match (field.range, field.length) {
-        (Some(range), _) => format!(" (`{}`)", range_text(range)),
-        (None, Some(length)) => format!(" (`{}..={}`)", length.min, length.max),
-        (None, None) => String::new(),
+/// Why the value of `field` is refused with `error`: the range or the length it is outside of,
+/// or the reason of the error. One or the other: the room of the values of a message does not
+/// hold both.
+fn bound_text(field: &FieldDesc, error: ReflectError) -> String {
+    match (error, field.range, field.length) {
+        (ReflectError::OutOfRange, Some(range), _) => format!("outside `{}`", range_text(range)),
+        (ReflectError::TooLong | ReflectError::TooShort, _, Some(length)) => {
+            format!("length outside `{}..={}`", length.min, length.max)
+        }
+        _ => error.reason().to_owned(),
     }
 }
 
@@ -174,10 +177,9 @@ fn edited(
             CommandError::new(
                 codes::INVALID_ARGUMENTS,
                 message!(
-                    "the value of `{field}` is refused: {reason}{admitted}",
+                    "the value of `{field}` is refused: {reason}",
                     field = reached.field.name,
-                    reason = error.reason(),
-                    admitted = admitted_text(reached.field);
+                    reason = bound_text(reached.field, error);
                     hint_command = super::ComponentDescribeCommand::NAME
                 ),
             )
@@ -191,7 +193,7 @@ fn edited(
 pub(crate) fn keep_read_only(
     made: &mut dyn Reflect,
     held: &dyn Reflect,
-) -> Result<(), t3dd_reflect::ReflectError> {
+) -> Result<(), ReflectError> {
     if made.type_desc().kind == TypeKind::Opaque || made.variant_rank() != held.variant_rank() {
         return Ok(());
     }

@@ -18,7 +18,7 @@ use t3dd_ecs::{Component, EntityHandle, FingerprintForm, ReflectedValues, Stable
 use t3dd_reflect::Reflect;
 
 use crate::support::{Follows, Health, Tethered, declared, text};
-use crate::values::fleet_types;
+use crate::values::{ENTITIES, fleet_types};
 
 /// The track of the second world.
 const SECOND: TrackId = TrackId::from_raw(1);
@@ -395,8 +395,11 @@ fn entity_move_refused_in_a_running_pair() -> Outcome {
 fn entity_move_into_a_full_world_takes_nothing_away() -> Outcome {
     let mut service = Service::new()?;
     let mut rules = test_rules();
-    rules.entity_max = 2;
+    rules.entity_max = ENTITIES;
     let mut small = World::new(&declared().freeze()?, &rules)?;
+    for _ in 2..ENTITIES {
+        small.create_now(&mut ReflectedValues(&[]))?;
+    }
     let first = spawn(&mut small, 1, 1, None)?;
     spawn(&mut small, 2, 2, None)?;
     // One index freed: the table is at its end, its free list holds one place.

@@ -7,8 +7,8 @@ use t3dd_command::ValueText;
 use t3dd_ecs::commands::*;
 use t3dd_ecs::test_support::test_rules;
 use t3dd_ecs::{
-    Component, ComponentSet, EntityHandle, Event, FingerprintForm, Resource, ResourceSet, SameBits,
-    TypeRegistry, World, component_set,
+    Component, ComponentSet, EntityHandle, Event, FingerprintForm, ReflectedValues, Resource,
+    ResourceSet, SameBits, TypeRegistry, World, component_set,
 };
 use t3dd_reflect::Reflect;
 
@@ -101,6 +101,9 @@ pub struct Tow {
     #[reflect(read_only)]
     pub serial: u32,
 }
+
+/// The entities a small world holds: the least `ecs.entity.max` admits.
+pub const ENTITIES: u32 = 1024;
 
 static FLEET: ComponentSet = component_set!(fleet: Craft, Note, Lamp, Seal, Tow);
 
@@ -242,7 +245,7 @@ fn a_creation_refused_makes_nothing_and_says_where() -> Outcome {
         ),
         (r#"{"parent":"900v1"}"#, "command.stale_reference"),
         (
-            r#"{"components":[{"type":"core.stable_id","value":"0000000000000001-0000000000000002"}],"count":2}"#,
+            r#"{"components":[{"type":"identity.stable_identity","value":"0000000000000001-0000000000000002"}],"count":2}"#,
             "command.invalid_arguments",
         ),
     ] {
@@ -260,13 +263,17 @@ fn a_creation_refused_makes_nothing_and_says_where() -> Outcome {
 fn a_creation_the_world_cannot_hold_whole_leaves_no_entity() -> Outcome {
     let mut bench = fleet()?;
     let mut rules = test_rules();
-    rules.entity_max = 2;
+    rules.entity_max = ENTITIES;
     bench.world = World::new(&fleet_types().freeze()?, &rules)?;
+    // Room is left for two.
+    for _ in 2..ENTITIES {
+        bench.world.create_now(&mut ReflectedValues(&[]))?;
+    }
     assert_eq!(
         bench.refusal(EntityCreateCommand::NAME, r#"{"count":3}"#)?,
         "ecs.full"
     );
-    assert_eq!(bench.world.status()?.entities, 0);
+    assert_eq!(bench.world.status()?.entities, ENTITIES - 2);
     let made: EntityCreateResult = bench.call(EntityCreateCommand::NAME, r#"{"count":2}"#)?;
     assert_eq!(made.entities.len(), 2);
     Ok(())
