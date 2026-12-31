@@ -267,6 +267,31 @@ fn an_entity_takes_the_stable_identity_given() -> Outcome {
     let back = format!(r#"{{{named},"value":{}}}"#, json(&gone.value_before)?);
     let _: ComponentAddResult = bench.call(ComponentAddCommand::NAME, &back)?;
     assert_eq!(read(&mut bench)?.as_ref(), Some(&id));
+    // Held already: neither given to another entity, nor written over the one of another.
+    let bare: EntityCreateResult = bench.call(EntityCreateCommand::NAME, r#"{"components":[]}"#)?;
+    let other = StableId::from_parts(3, 4).to_string();
+    let named_other: EntityCreateResult = bench.call(
+        EntityCreateCommand::NAME,
+        &args.replace(id.as_str(), &other),
+    )?;
+    let live = bench.world.fingerprint(FingerprintForm::Layout)?;
+    for (command, holder) in [
+        (ComponentAddCommand::NAME, &bare.entities[0]),
+        (ComponentSetCommand::NAME, &named_other.entities[0]),
+    ] {
+        let taken = format!(r#"{{"entity":"{holder}",{given}}}"#);
+        assert_eq!(
+            bench.plan_refusal(command, &taken)?,
+            "ecs.identity_taken",
+            "{command}"
+        );
+        assert_eq!(
+            bench.refusal(command, &taken)?,
+            "ecs.identity_taken",
+            "{command}"
+        );
+    }
+    assert_eq!(bench.world.fingerprint(FingerprintForm::Layout)?, live);
     // It starts from nothing: never made up.
     let (code, said) = bench.refusal_text(
         EntityCreateCommand::NAME,
