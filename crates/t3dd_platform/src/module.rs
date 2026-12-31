@@ -290,6 +290,7 @@ impl WindowModule {
         };
         if first_life {
             let given = PumpLoop {
+                left: LeftForGood(Arc::clone(&link)),
                 life,
                 clock: context.clock(),
                 make_backend: self.make_backend,
@@ -317,6 +318,8 @@ impl WindowModule {
 /// refuse at once, and the loop leaves on it (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/001-mires-sommaire-et-validation.md`). A
 /// loop that leaves drops the lives left in its link.
 struct PumpLoop {
+    /// Made with the loop: one that never runs leaves for good as it drops.
+    left: LeftForGood,
     life: LifeState,
     clock: MonotonicClock,
     make_backend: BackendMaker,
@@ -325,13 +328,13 @@ struct PumpLoop {
 impl MainThreadLoop for PumpLoop {
     fn run(self: Box<Self>, end: &dyn EngineEnd) -> Result<(), EngineError> {
         let Self {
+            left: _left,
             life,
             clock,
             make_backend,
         } = *self;
         // Asked to leave before it started: it leaves at once, attaching nothing.
         let link = Arc::clone(&life.client.shared.link);
-        let _left = LivesDropped(Arc::clone(&link));
         if link.leave.load(Ordering::SeqCst) {
             return Ok(());
         }
@@ -360,8 +363,8 @@ impl MainThreadLoop for PumpLoop {
 /// system.
 pub struct ServedPump {
     core: PumpCore,
-    /// Falls after `core`: the lives left in the link dropped, whatever path the service ends by.
-    _left: LivesDropped,
+    /// Falls after `core`: what is left in the link dropped, whatever path the service ends by.
+    _left: LeftForGood,
 }
 
 impl ServedPump {
@@ -387,9 +390,10 @@ impl ServedPump {
                 ),
             ));
         };
-        let PumpLoop { life, clock, .. } = *given;
+        let PumpLoop {
+            left, life, clock, ..
+        } = *given;
         let link = Arc::clone(&life.client.shared.link);
-        let left = LivesDropped(Arc::clone(&link));
         if link.leave.load(Ordering::SeqCst) {
             return Ok(None);
         }
@@ -443,10 +447,10 @@ impl ServedPump {
     }
 }
 
-/// Drops the lives left in the link as the loop leaves, whatever path it leaves by.
-struct LivesDropped(Arc<LoopLink>);
+/// Drops what is left in the link as the loop leaves, whatever path it leaves by.
+struct LeftForGood(Arc<LoopLink>);
 
-impl Drop for LivesDropped {
+impl Drop for LeftForGood {
     fn drop(&mut self) {
         self.0.leave_for_good();
     }
@@ -592,7 +596,7 @@ mod hosted_module;
 
 #[cfg(test)]
 mod tests {
-    use core::sync::atomic::{AtomicBool, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::Arc;
 
     use t3dd_base::sync::MutexThroughPoison;
@@ -616,9 +620,9 @@ mod tests {
     use crate::backend::{
         NativeWindowId, NativeWindows, PlatformEvent, PumpHost, WindowBackend, WindowError,
     };
-    use crate::client::WindowSpec;
+    use crate::client::{WindowClient, WindowSpec};
     use crate::commands::WindowState;
-    use crate::conformance::{NativeLog, ReferenceBackend};
+    use crate::conformance::{NativeLog, ReferenceBackend, ReferenceNatives};
 
     /// The name of the module of the windows, as the board and the switches give it.
     const WINDOW: &str = super::MODULE_NAME.0;
@@ -958,6 +962,103 @@ mod tests {
         );
         assert!(link.next.pop().is_none(), "no life kept in the link");
         stop(&mut host, &mut ctx, scheduler);
+        Ok(())
+    }
+
+    /// What a module hands the loop — a line, or what makes one —, a client of the loop in it, as
+    /// the interface of the system holds: counted as it falls.
+    struct Handed {
+        fell: Arc<AtomicUsize>,
+        _client: WindowClient,
+    }
+
+    impl Drop for Handed {
+        fn drop(&mut self) {
+            self.fell.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    impl crate::line::SurfaceLine for Handed {
+        fn serve(&mut self, _windows: &mut dyn crate::line::LineWindows) {}
+        fn notice(
+            &mut self,
+            _notice: crate::line::WindowNotice,
+            _windows: &mut dyn crate::line::LineWindows,
+        ) {
+        }
+        fn displays_changed(&mut self, _windows: &mut dyn crate::line::LineWindows) {}
+        fn release(
+            &mut self,
+            _window: crate::WindowId,
+            _windows: &mut dyn crate::line::LineWindows,
+            _wait: crate::line::ReleaseWait,
+        ) -> bool {
+            true
+        }
+        fn ended(&self) -> bool {
+            false
+        }
+    }
+
+    /// Hands the loop of `client` one of each: a line, what makes the line of the headers, what
+    /// makes that of the events. How many there are.
+    fn one_of_each(client: &WindowClient, fell: &Arc<AtomicUsize>) -> usize {
+        let handed = || Handed {
+            fell: Arc::clone(fell),
+            _client: client.clone(),
+        };
+        let (headers, events) = (handed(), handed());
+        let taken = [
+            client.register_line(Box::new(handed())),
+            client.serve_headers(Box::new(move || {
+                drop(headers);
+                unreachable!("the loop serves no turn")
+            })),
+            client.serve_events(Box::new(move || {
+                drop(events);
+                unreachable!("the loop serves no turn")
+            })),
+        ];
+        assert!(taken.iter().all(Result::is_ok), "the loop left no fault");
+        taken.len()
+    }
+
+    /// An engine stopped before its loop served a turn: what its modules handed the loop falls as
+    /// the loop leaves, and what they hand it after falls at once — whether the loop began or never
+    /// ran. Each holds a client of the loop, whose link holds it: kept, it would hold the registry of
+    /// the engine for ever. Faults posed: one of the queues not emptied (`leave_for_good`), or not
+    /// read after a push → one of each never falls; the guard made as the loop runs, not with it →
+    /// nothing falls of a loop never run.
+    #[test]
+    fn what_a_loop_did_not_take_falls_as_it_leaves() -> Outcome {
+        for begins in [true, false] {
+            let (mut host, given, asker, scheduler) = prepared(true, true)?;
+            let mut world = test_world(types_of(&host))?;
+            let mut ctx = ServiceContext::main(&mut world);
+            assert!(serve_until(&mut host, &mut ctx, WINDOW, ModuleState::On));
+            let client = ctx.world.resource::<WindowState>()?.client.clone();
+            let (before, after) = (Arc::default(), Arc::default());
+            let backend = ReferenceBackend::new(NativeLog::default(), Vec::new()).0;
+            let mut windows = ReferenceNatives::new(NativeLog::default(), Vec::new());
+            let loop_given = given_loop(&given)?;
+            let pump = if begins {
+                ServedPump::begin(loop_given, &LoopTraits::of(&backend))?
+            } else {
+                drop(loop_given);
+                None
+            };
+            assert_eq!(pump.is_some(), begins);
+            let handed = one_of_each(&client, &before);
+            ask_leave(asker)?;
+            if let Some(pump) = pump {
+                assert_eq!(before.load(Ordering::SeqCst), 0, "they wait for a turn");
+                pump.leave(&mut windows)?;
+            }
+            assert_eq!(before.load(Ordering::SeqCst), handed, "begins: {begins}");
+            let handed = one_of_each(&client, &after);
+            assert_eq!(after.load(Ordering::SeqCst), handed, "begins: {begins}");
+            stop(&mut host, &mut ctx, scheduler);
+        }
         Ok(())
     }
 

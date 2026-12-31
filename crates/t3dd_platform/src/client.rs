@@ -490,7 +490,7 @@ pub(crate) struct LoopLink {
     /// The state of the next life of the module, waiting for the loop to take it at its next turn:
     /// one place, a newer life replacing an older one not taken yet.
     pub(crate) next: BoundedQueue<Box<LifeState>>,
-    /// The loop has left for good: a life handed is dropped (`leave_for_good`).
+    /// The loop has left for good: what is handed to it is dropped (`leave_for_good`).
     gone: AtomicBool,
     /// What the loop knows of the displays (`DisplaysSeen`).
     displays_seen: AtomicU8,
@@ -688,29 +688,42 @@ impl LoopLink {
         self.wake();
     }
 
-    /// The loop leaves for good: the state of a next life not taken is dropped, and every life
-    /// handed from now on, so that none keeps the link, which would keep it, alive for ever. The
-    /// flag, a fence, then the queue emptied; `hand_next` pushes, fences, then reads the flag:
-    /// one of the two sides sees the other.
+    /// The loop leaves for good: all it was handed and did not take is dropped — a next life, a
+    /// line, what makes one —, and all it is handed from now on, so that none keeps the link,
+    /// which would keep it, alive for ever: each may hold a client of the loop, and the registry
+    /// of the commands with it. The flag, a fence, then the queues emptied; who hands pushes, then
+    /// `drop_if_gone` fences and reads the flag: one of the two sides sees the other.
     pub(crate) fn leave_for_good(&self) {
         self.gone.store(true, Ordering::SeqCst);
+        self.drop_if_gone(&self.next);
+        self.drop_if_gone(&self.lines);
+        self.drop_if_gone(&self.header_makers);
+        self.drop_if_gone(&self.event_makers);
+    }
+
+    /// Drops what waits in `handed` once the loop left for good: read after each push there.
+    fn drop_if_gone<T>(&self, handed: &BoundedQueue<T>) {
         fence(Ordering::SeqCst);
-        while self.next.pop().is_some() {}
+        if self.gone.load(Ordering::SeqCst) {
+            while handed.pop().is_some() {}
+        }
+    }
+
+    /// Hands the loop `given` in `handed`: an older one not taken yet is dropped for it, and
+    /// `given` itself once the loop left for good. The caller wakes the loop.
+    fn hand<T>(&self, handed: &BoundedQueue<T>, given: T) {
+        let mut given = given;
+        while let Err(back) = handed.push(given) {
+            drop(handed.pop());
+            given = back;
+        }
+        self.drop_if_gone(handed);
     }
 
     /// Hands the loop the state of a next life of the module, and wakes it: an older one not
     /// taken yet is dropped.
     pub(crate) fn hand_next(&self, life: Box<LifeState>) {
-        let mut life = life;
-        while let Err(back) = self.next.push(life) {
-            drop(self.next.pop());
-            life = back;
-        }
-        fence(Ordering::SeqCst);
-        if self.gone.load(Ordering::SeqCst) {
-            while self.next.pop().is_some() {}
-            return;
-        }
+        self.hand(&self.next, life);
         self.wake();
     }
 }
@@ -1176,13 +1189,10 @@ impl WindowClient {
     /// # Errors
     ///
     /// `window.loop_failed`.
-    pub fn serve_events(&self, mut maker: EventLineMaker) -> Result<(), WindowError> {
+    pub fn serve_events(&self, maker: EventLineMaker) -> Result<(), WindowError> {
         self.shared.serving()?;
-        let makers = &self.shared.link.event_makers;
-        while let Err(back) = makers.push(maker) {
-            drop(makers.pop());
-            maker = back;
-        }
+        let link = &self.shared.link;
+        link.hand(&link.event_makers, maker);
         self.shared.wake();
         Ok(())
     }
@@ -1199,9 +1209,11 @@ impl WindowClient {
     /// `window.loop_failed`; `window.busy` (`retryable`) when two lines wait already.
     pub fn register_line(&self, line: Box<dyn SurfaceLine>) -> Result<(), WindowError> {
         self.shared.serving()?;
-        if self.shared.link.lines.push(line).is_err() {
+        let link = &self.shared.link;
+        if link.lines.push(line).is_err() {
             return Err(busy());
         }
+        link.drop_if_gone(&link.lines);
         self.shared.wake();
         Ok(())
     }
@@ -1214,13 +1226,10 @@ impl WindowClient {
     /// # Errors
     ///
     /// `window.loop_failed`.
-    pub fn serve_headers(&self, mut maker: HeaderLineMaker) -> Result<(), WindowError> {
+    pub fn serve_headers(&self, maker: HeaderLineMaker) -> Result<(), WindowError> {
         self.shared.serving()?;
         let link = &self.shared.link;
-        while let Err(back) = link.header_makers.push(maker) {
-            drop(link.header_makers.pop());
-            maker = back;
-        }
+        link.hand(&link.header_makers, maker);
         self.note_headers(HeaderService::Served);
         self.shared.wake();
         Ok(())
