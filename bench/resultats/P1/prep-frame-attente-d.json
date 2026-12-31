@@ -244,7 +244,7 @@
         "83.5 node",
         "82.5 node",
         "78.5 node",
-        "77.2 com.macpaw.CleanMyMac5.HealthMonitor"
+        "77.2 <another application>"
       ],
       "compilers_running": [],
       "benches_or_measured_programs_running": []
@@ -277,9 +277,9 @@
         "71.1 corespotlightd",
         "32.2 com.apple.Virtualization.VirtualMachine",
         "9.1 WindowServer",
-        "8.1 Docker.app",
-        "7.8 claude",
-        "6.1 Warp.app"
+        "8.1 <another application>",
+        "7.8 <another tool>",
+        "6.1 <another application>"
       ],
       "compilers_running": [],
       "benches_or_measured_programs_running": []
@@ -4174,9 +4174,9 @@
           "71.1 corespotlightd",
           "32.2 com.apple.Virtualization.VirtualMachine",
           "9.1 WindowServer",
-          "8.1 Docker.app",
-          "7.8 claude",
-          "6.1 Warp.app"
+          "8.1 <another application>",
+          "7.8 <another tool>",
+          "6.1 <another application>"
         ],
         "compilers_running": [],
         "benches_or_measured_programs_running": []
