@@ -85,7 +85,7 @@ avance), et l'appel est refait pour ce qui reste. Le retard se mesure toujours d
 façon : `Instant::now()` au retour de la forme, moins l'échéance. Pour W3, l'instant demandé
 au sommeil est `échéance − marge` ; la boucle active qui suit ne revient jamais en avance.
 W2 et W4 ne reviennent jamais en avance d'après leur source ; elles passent par la même règle.
-W6 aussi. W5 aussi : son délai, écrit par la bibliothèque en temps absolu de la machine, peut tomber un pas
+W6 passe aussi par cette règle. W5 aussi : son délai, écrit par la bibliothèque en temps absolu de la machine, peut tomber un pas
 d'horloge avant l'échéance lue par `Instant` ; le retour est alors compté en avance et refait.
 Personne ne signale le sémaphore pendant la mesure : chaque attente finit à son délai, comme W1
 quand personne ne la réveille.

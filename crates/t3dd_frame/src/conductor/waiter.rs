@@ -71,10 +71,11 @@ pub struct WaitPrecision {
 /// The handle that wakes the conductor: lock-free, it never allocates. A wake sets the flag
 /// of the conductor, then moves only what the wait in force sleeps on: under Linux and Android,
 /// the futex word while a futex wait is in force, under the systems of Apple, the queue of events
-/// while a strict wait is (a system call only when the conductor sleeps on it); otherwise, it unparks its thread. One store, one read of the method, one action.
+/// while a strict wait is (a system call only when the conductor sleeps on it); otherwise, it
+/// unparks its thread. One store, one read of the method, one action.
 ///
 /// Every wake of the conductor goes through its handle: the waits of the engine sleep on a
-/// flag of their own, or on the word, which only a handle moves, so that an unpark of the
+/// flag of their own, on the word or on the queue, which only a handle moves, so that an unpark of the
 /// conductor's thread from anywhere else ends no wait. Every wait of a conductor is made over
 /// one handle, whatever its method (`FrameWaitSettings::make_waiter_over`): a wait that replaces
 /// another at a boundary keeps the handles already given out, and a wake not yet taken.
@@ -111,11 +112,12 @@ struct WakeTarget {
 
 impl WakeTarget {
     /// Wakes the wait in force: the flag first, then the method of the wait read, then only
-    /// what that wait sleeps on — the word of a futex wait, or the thread.
+    /// what that wait sleeps on — the word of a futex wait, the queue of a strict wait, or the
+    /// thread.
     ///
     /// No wake is lost while a new wait replaces the one in force: the new wait writes its
-    /// method, then reads what it sleeps on — the flag before a park, the count then the flag
-    /// for a futex wait (`FutexDeadlineWaiter::over`) —, all in the one order of `SeqCst`. A
+    /// method, then reads what it sleeps on — the flag before a park or a sleep on the queue, the
+    /// count then the flag for a futex wait (`FutexDeadlineWaiter::over`) —, all in the one order of `SeqCst`. A
     /// wake that read the old method stored its flag before that read, so before the method
     /// was written, so before the new wait reads the flag: the new wait sees the flag and
     /// returns at once. A wake that read the new method moves what the new wait sleeps on.

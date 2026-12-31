@@ -8,7 +8,8 @@ name: wake delay
 
 on:
   push:
-    # The lot of this bench only: a later lot of the wait (spec 381) changes the engine, not it.
+    # The lots of this bench only. Another lot that changes it asks this check by hand, or runs its
+    # commands: the check of a lot (lot.yml) does not build a bench.
     branches: ["lot/frame-attente-mesure**"]
   workflow_dispatch:
 

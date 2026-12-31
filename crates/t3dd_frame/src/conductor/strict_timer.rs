@@ -5,6 +5,10 @@
 //! the system gives itself to group the wakes (`NOTE_CRITICAL`), and an event a wake triggers. Safe
 //! functions of `nix` only; no thread more, no spin.
 //!
+//! The delay of the timer and the clock of the engine both stand still while the machine sleeps
+//! (`NOTE_MACH_CONTINUOUS_TIME`, not asked, would make the timer go on): after a sleep of the
+//! machine, a wait still ends at its deadline on that clock.
+//!
 //! Every other timed wait of these systems (a park, a sleep, a semaphore) is late by a part of the
 //! wait that the class of the thread sets: up to an eighth of it, a millisecond at most, in the
 //! highest class (`sysctl kern.timer_coalesce_tier0_scale`, `kern.timer_coalesce_tier0_ns_max`).
@@ -28,8 +32,8 @@ const DEADLINE_EVENT: usize = 0;
 const WAKE_EVENT: usize = 1;
 
 /// Not a setting: how long the wait rests before it asks the system again, when the system refused
-/// the call that sleeps, or its timer (no memory left): a wake is then seen that late, never lost, and the
-/// conductor does not spin.
+/// the call that sleeps, or its timer (no memory left): a wake is then seen that late, never lost,
+/// and the conductor does not spin.
 const REFUSED_REST: Duration = Duration::from_millis(1);
 
 /// The queue a strict wait sleeps on, and whether the conductor sleeps on it, so that a wake costs

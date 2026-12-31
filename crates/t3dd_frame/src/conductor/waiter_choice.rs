@@ -21,16 +21,15 @@ impl FrameWaitSettings {
     /// over `spin_margin_us` (`park_then_spin`), helpers that sleep to the deadline
     /// (`helper_sleep`, which takes `helpers` and the threads of `scheduler`), a futex with an
     /// absolute deadline (`futex_deadline`), a timer of the kernel without a margin
-    /// (`strict_timer`). The wait reads `scheduler.clock()`, the clock the
-    /// conductor reads its deadlines on: no caller can give it another origin. The precision of
-    /// the wait is measured over `precision_window` wakes. Called on the conductor's thread,
-    /// whose park the wait wakes.
+    /// (`strict_timer`). The wait reads `scheduler.clock()`, the clock the conductor reads its
+    /// deadlines on: no caller can give it another origin. The precision of the wait is measured
+    /// over `precision_window` wakes. Called on the conductor's thread, whose park the wait wakes.
     ///
     /// # Errors
     ///
     /// A method the target does not carry, or whose queue of events the system refused
-    /// (`frame.wait_method_unavailable`, the method and the system named); a window, a margin, a count of helpers or a slice outside their bounds
-    /// (`setting.out_of_range`); the scheduler refused a helper thread
+    /// (`frame.wait_method_unavailable`, the method and the system named); a window, a margin, a
+    /// count of helpers or a slice outside their bounds (`setting.out_of_range`); the scheduler refused a helper thread
     /// (`task.too_many_threads`, `task.thread_spawn_failed`).
     pub fn make_waiter(
         &self,
