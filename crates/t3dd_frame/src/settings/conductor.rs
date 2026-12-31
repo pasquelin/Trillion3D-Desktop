@@ -496,10 +496,10 @@ pub struct FrameWaitSettings {
               takes_effect = next_boundary)]
     pub play_slice_us: u32,
 
-    /// How the conductor waits for its next deadline: `park`, `park_then_spin`, `helper_sleep`
-    /// or `futex_deadline` (Linux and Android). By default, the rule of the system: helpers
-    /// under Windows and Xbox, a park elsewhere. A method the system does not carry is refused
-    /// when the host builds the wait (`frame.wait_method_unavailable`).
+    /// How the conductor waits for its next deadline: `park`, `park_then_spin`, `helper_sleep`,
+    /// `futex_deadline` (Linux and Android) or `strict_timer` (the systems of Apple). By default, the rule
+    /// of the system: helpers under Windows and Xbox, a park elsewhere. A method the system does
+    /// not carry is refused when the host builds the wait (`frame.wait_method_unavailable`).
     #[setting(default = derived(wait_method_rule, reads = [fact_names::OS]),
               origin = "to_measure: bench/prep-frame-attente (Q-W1)",
               sources = "platform", writer = author,

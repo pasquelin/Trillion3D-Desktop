@@ -30,6 +30,8 @@ mod peak;
 mod port;
 mod request;
 mod service;
+#[cfg(target_vendor = "apple")]
+mod strict_timer;
 mod waiter;
 mod waiter_choice;
 
@@ -69,6 +71,8 @@ pub use request::ImageRequestHandle;
 pub use service::{
     LotTrim, NoServices, RunOwner, ServiceBundle, ServiceDemand, ServiceSource, TrackRemoval,
 };
+#[cfg(target_vendor = "apple")]
+pub use strict_timer::StrictTimerWaiter;
 pub use waiter::{
     ConductorWaiter, LatenessReader, LatenessWindow, ParkWaiter, WaitMethod, WaitPrecision,
     WakeCause, WakeHandle,
@@ -102,8 +106,9 @@ pub mod codes {
         /// stage was added: a slot of graph, an installation, the port, a thread.
         pub SCHEDULER_REFUSED = "frame.scheduler_refused";
         /// `frame.wait.method` names a wait the system of this build does not carry
-        /// (`futex_deadline` outside Linux and Android): the start fails, never another wait
-        /// taken in its place.
+        /// (`futex_deadline` outside Linux and Android, `strict_timer` outside the systems of
+        /// Apple), or the system refused what that wait sleeps on: the start fails, never another
+        /// wait taken in its place.
         pub WAIT_METHOD_UNAVAILABLE = "frame.wait_method_unavailable";
         /// Every one of the 65 536 places of an output stage is held: the stage a module asked is
         /// refused, nothing of it kept.

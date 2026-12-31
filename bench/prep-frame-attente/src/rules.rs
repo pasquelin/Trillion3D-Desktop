@@ -5,6 +5,7 @@
 
 use crate::drift::{DELAYS_GROW, DELAYS_SHRINK};
 use crate::fields;
+use crate::second_pass::Way;
 use crate::settings::{CONDUCTOR_STATES, Settings, WAKER_STATES};
 use bench_runner::{
     BELOW_THE_CLOCK, Gap, NANOS_PER_MILLI, NANOS_PER_SECOND, ONE_STEP_FACTOR, noise_gap,
@@ -23,14 +24,18 @@ const COST_AWAKE_HELD: &str = "cost_awake_at_most_50_ns";
 const WINDOW_NS: (u64, u64) = (1_000_000, 33_333_334);
 /// Q-W1: the relative deadlines of the demand in that window, each of which the rule needs.
 const RULE_RELATIVE_NS: [u64; 5] = [1_000_000, 4_000_000, 8_333_333, 16_666_667, 33_333_333];
-/// Q-W1: the grids of the demand, each of which the rule needs (their steps, 16.7 to 4.2 ms,
-/// fall in the window).
-const RULE_GRID_HZ: [u64; 4] = [60, 120, 144, 240];
+/// Q-W1: the grids each of which the rule needs (their steps, 33.3 to 4.2 ms, fall in the
+/// window): the demand's, and 30 Hz, the longest wait of the window and with 60 Hz the worst case
+/// (`002-boucle-d-image` A22.6).
+const RULE_GRID_HZ: [u64; 5] = [30, 60, 120, 144, 240];
 /// Q-W1: the margins of W3 the demand asks for, in microseconds: a margin of the rule that did
 /// not run, under the smallest one that meets it, leaves that smallest margin not measured.
 const RULE_MARGINS_US: [u64; 5] = [25, 50, 100, 200, 500];
 /// Q-W1: the loads the rule reads.
 const Q_W1_LOADS: [&str; 2] = ["A-repos", "A-charge"];
+/// The loads the budget of each form reads: those of Q-W1 and the saturated cores
+/// (`002-boucle-d-image` A22.7, A22.8: under the loads of the bench).
+const BUDGET_LOADS: [&str; 3] = ["A-repos", "A-charge", "A-charge-12"];
 const W1_P99_NS: f64 = 250_000.0;
 const W1_P99_9_NS: f64 = 1_000_000.0;
 const W3_P99_NS: f64 = 50_000.0;
@@ -95,7 +100,13 @@ fn deadline_ns(s: &Value) -> Option<u64> {
 }
 
 fn in_window(s: &Value) -> bool {
-    deadline_ns(s).is_some_and(|d| (WINDOW_NS.0..=WINDOW_NS.1).contains(&d))
+    deadline_ns(s).is_some_and(reads_the_deadline)
+}
+
+/// Whether Q-W1 reads a wait of `deadline_ns`, a relative deadline or the step of a grid: in its
+/// window, 1 to 33 ms.
+pub fn reads_the_deadline(deadline_ns: u64) -> bool {
+    (WINDOW_NS.0..=WINDOW_NS.1).contains(&deadline_ns)
 }
 
 /// The worst of a percentile over series, with the series that gave it.
@@ -122,14 +133,14 @@ fn all_known(items: impl IntoIterator<Item = Option<bool>>) -> Option<bool> {
     (!unknown).then_some(true)
 }
 
-/// The deadlines and grids of the rule that `form` lacks on a load of the rule.
-fn missing(all: &[(&str, &Value)], form: &str) -> Vec<Value> {
+/// The deadlines and grids of the rule that `form` lacks on one of `loads`.
+fn missing(all: &[(&str, &Value)], form: &str, loads: &[&str]) -> Vec<Value> {
     let has = |load: &str, test: &dyn Fn(&Value) -> bool| {
         all.iter()
             .any(|(l, s)| *l == load && s[fields::FORM] == form && test(s))
     };
     let mut out = Vec::new();
-    for load in Q_W1_LOADS {
+    for &load in loads {
         for d in RULE_RELATIVE_NS {
             if !has(load, &|s| {
                 s[fields::KIND] == fields::RELATIVE && s[fields::DEADLINE_NS] == d
@@ -161,6 +172,76 @@ fn no_accumulation(s: &Value) -> Option<bool> {
         .map(|v| v != DELAYS_GROW)
 }
 
+/// The budget of Q-W1 read on every form (`002-boucle-d-image` A22.6 and A22.7), as published.
+const BUDGET_RULE: &str = "the budget of Q-W1 read on every form of the class (002-boucle-d-image A22.6, A22.7, A22.8): on A-repos, A-charge and A-charge-12 (the saturated cores), p99 <= 250 us and p99.9 <= 1 ms for every deadline of 1 to 33 ms (relative and grid), no accumulation on the grids, and at most 2 % of a core at the step rate (the grid at that rate, the highest of the three loads); every deadline and grid of the rule needed, else not measured unless a known figure misses; the form that holds it at the least cost becomes the default (lot frame-attente-precise); none: the question goes to the maintainer";
+
+/// A percentile of the lateness of a series at most `limit`; unknown when the figure is.
+fn at_most(s: &Value, key: &str, limit: f64) -> Option<bool> {
+    f(&s[fields::LATENESS_NS][key]).map(|v| v <= limit)
+}
+
+/// `test` on every series, with what the form lacks (`lacks`): not measured while it lacks one.
+fn on_every_series(
+    series: &[(&str, &Value)],
+    lacks: &[Value],
+    test: impl Fn(&Value) -> Option<bool>,
+) -> Option<bool> {
+    all_known(
+        series
+            .iter()
+            .map(|(_, s)| test(s))
+            .chain([lacks.is_empty().then_some(true)]),
+    )
+}
+
+/// The share of a core of form `id` on the grid at the step rate, the highest of `loads`; unknown
+/// when that grid was not run on one.
+fn cost_at_step_rate(
+    all: &[(&str, &Value)],
+    id: &str,
+    step_rate: u64,
+    loads: &[&str],
+) -> Option<f64> {
+    loads
+        .iter()
+        .map(|load| {
+            all.iter()
+                .find(|(l, x)| {
+                    l == load
+                        && x[fields::FORM] == id
+                        && x[fields::GRID_HZ].as_u64() == Some(step_rate)
+                })
+                .and_then(|(_, x)| f(&x[fields::CPU_SHARE_OF_A_CORE]))
+        })
+        .collect::<Option<Vec<f64>>>()
+        .and_then(|c| c.into_iter().reduce(f64::max))
+}
+
+/// The budget of Q-W1 on the series `series` of form `id` (in the window, on [`BUDGET_LOADS`]),
+/// `all` the series of every load: its worst 95th, 99th and 99.9th percentiles, what it lacks,
+/// each gate, and whether it holds.
+fn budget(all: &[(&str, &Value)], series: &[(&str, &Value)], id: &str, step_rate: u64) -> Value {
+    let lacks = missing(all, id, &BUDGET_LOADS);
+    let p99 = on_every_series(series, &lacks, |s| at_most(s, fields::P99, W1_P99_NS));
+    let p99_9 = on_every_series(series, &lacks, |s| at_most(s, fields::P99_9, W1_P99_9_NS));
+    let drift = on_every_series(series, &lacks, no_accumulation);
+    let cost = cost_at_step_rate(all, id, step_rate, &BUDGET_LOADS);
+    let cost_holds = cost.map(|c| c <= W3_CPU_SHARE);
+    json!({
+        fields::FORM: id,
+        "worst_p95": worst(series, fields::P95),
+        "worst_p99": worst(series, fields::P99),
+        "worst_p99_9": worst(series, fields::P99_9),
+        "missing": lacks,
+        "p99_at_most_250_us": p99,
+        "p99_9_at_most_1_ms": p99_9,
+        "no_accumulation": drift,
+        "cpu_share_of_a_core_at_step_rate": cost,
+        "cpu_at_most_2_percent": cost_holds,
+        "holds": all_known([p99, p99_9, drift, cost_holds]),
+    })
+}
+
 fn q_w1(s: &Settings, a: &[Value]) -> Value {
     let all = a_series(a);
     let read: Vec<(&str, &Value)> = all
@@ -174,23 +255,17 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
             .copied()
             .collect()
     };
-    let at_most =
-        |s: &Value, key: &str, limit: f64| f(&s[fields::LATENESS_NS][key]).map(|v| v <= limit);
     let w1 = of(fields::W1);
-    let w1_missing = missing(&all, fields::W1);
+    let w1_missing = missing(&all, fields::W1, &Q_W1_LOADS);
     // A load, a deadline or a grid missing, or a figure unknown (a 99.9th percentile under a
     // thousand waits, a grid with no drift verdict): not measured, unless a figure misses.
-    let w1_holds = all_known(
-        w1.iter()
-            .flat_map(|(_, s)| {
-                [
-                    at_most(s, fields::P99, W1_P99_NS),
-                    at_most(s, fields::P99_9, W1_P99_9_NS),
-                    no_accumulation(s),
-                ]
-            })
-            .chain([w1_missing.is_empty().then_some(true)]),
-    );
+    let w1_holds = on_every_series(&w1, &w1_missing, |s| {
+        all_known([
+            at_most(s, fields::P99, W1_P99_NS),
+            at_most(s, fields::P99_9, W1_P99_9_NS),
+            no_accumulation(s),
+        ])
+    });
     let grids_by = |verdict: Option<&str>| {
         w1.iter()
             .filter(|(_, s)| {
@@ -214,27 +289,10 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
         .iter()
         .map(|(margin, id)| {
             let series = of(id);
-            let lacks = missing(&all, id);
-            let p99_holds = all_known(
-                series
-                    .iter()
-                    .map(|(_, s)| at_most(s, fields::P99, W3_P99_NS))
-                    .chain([lacks.is_empty().then_some(true)]),
-            );
-            // The grid at the step rate, on both loads; unknown when it was not run on one.
-            let cost_max = Q_W1_LOADS
-                .iter()
-                .map(|load| {
-                    all.iter()
-                        .find(|(l, x)| {
-                            l == load
-                                && x[fields::FORM] == id.as_str()
-                                && x[fields::GRID_HZ].as_u64() == Some(s.steps_per_second)
-                        })
-                        .and_then(|(_, x)| f(&x[fields::CPU_SHARE_OF_A_CORE]))
-                })
-                .collect::<Option<Vec<f64>>>()
-                .and_then(|c| c.into_iter().reduce(f64::max));
+            let lacks = missing(&all, id, &Q_W1_LOADS);
+            let p99_holds =
+                on_every_series(&series, &lacks, |s| at_most(s, fields::P99, W3_P99_NS));
+            let cost_max = cost_at_step_rate(&all, id, s.steps_per_second, &Q_W1_LOADS);
             let cost_holds = cost_max.map(|c| c <= W3_CPU_SHARE);
             let holds = all_known([p99_holds, cost_holds]);
             let row = json!({
@@ -248,6 +306,28 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
                 "holds": holds,
             });
             (holds, row)
+        })
+        .collect();
+    let budget_read: Vec<(&str, &Value)> = all
+        .iter()
+        .filter(|(load, s)| BUDGET_LOADS.contains(load) && in_window(s))
+        .copied()
+        .collect();
+    let mut ids: Vec<&str> = budget_read
+        .iter()
+        .filter_map(|(_, s)| s[fields::FORM].as_str())
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let budget_by_form: Vec<Value> = ids
+        .into_iter()
+        .map(|id| {
+            let series: Vec<(&str, &Value)> = budget_read
+                .iter()
+                .filter(|(_, s)| s[fields::FORM] == id)
+                .copied()
+                .collect();
+            budget(&all, &series, id, s.steps_per_second)
         })
         .collect();
     // The smallest margin that meets the rule, once every smaller one is known to miss it;
@@ -292,11 +372,11 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
             "W1 misses the rule; whether a W3 margin meets it is not measured (a deadline, the grid at the step rate or a figure is missing for a margin)".to_owned()
         }
         (Some(false), Some(None)) => {
-            "W1 misses the rule and no W3 margin meets it: W1 all the same, its precision written as a limit".to_owned()
+            "W1 misses the rule and no W3 margin meets it: an open defect, not a limit (002-boucle-d-image A22.6); budget_by_form says which form of this class holds the budget; none: the question goes to the maintainer, with the figures".to_owned()
         }
     };
     json!({
-        "rule": "W1 if, on A-repos and A-charge, p99 <= 250 us and p99.9 <= 1 ms for every deadline of 1 to 33 ms (relative and grid), and no accumulation on the grids; otherwise W3 with the smallest margin giving p99 <= 50 us, if its CPU cost at the step rate stays <= 2 % of a core; otherwise W1 all the same",
+        "rule": "W1 if, on A-repos and A-charge, p99 <= 250 us and p99.9 <= 1 ms for every deadline of 1 to 33 ms (relative and grid), and no accumulation on the grids; otherwise W3 with the smallest margin giving p99 <= 50 us, if its CPU cost at the step rate stays <= 2 % of a core; otherwise an open defect, not a limit: every form is read against the budget (budget_by_form), the one that holds it at the least cost becomes the default, and with none the question goes to the maintainer",
         "deadlines_of_the_rule": { "relative_ns": RULE_RELATIVE_NS, fields::GRID_HZ: RULE_GRID_HZ },
         "loads_read": Q_W1_LOADS
             .iter()
@@ -313,6 +393,8 @@ fn q_w1(s: &Settings, a: &[Value]) -> Value {
             "holds": w1_holds,
         },
         "w3": w3.into_iter().map(|(_, row)| row).collect::<Vec<_>>(),
+        "budget_rule": BUDGET_RULE,
+        "budget_by_form": budget_by_form,
         "w3_margins_of_the_rule_us": RULE_MARGINS_US,
         "w3_margins_of_the_rule_not_run": not_run,
         "smallest_w3_meeting_the_rule": smallest.flatten(),
@@ -854,39 +936,70 @@ fn of_class(a: &[Value], class: &str) -> Vec<Value> {
         .collect()
 }
 
-/// Q-W1, Q-W2 and Q-W6, each read for each class of the waiting threads of part A, on the series
-/// of that class only (the launches cut once per class).
+/// `read` on the launches of part A for each class of `classes`, on the series of that class only;
+/// a class that is not read says why ([`not_read`]).
+fn by_class(classes: &[&str], a: &[Value], read: impl Fn(&[Value]) -> Value) -> Value {
+    classes
+        .iter()
+        .map(|&class| {
+            let said = not_read(a, class).unwrap_or_else(|| read(&of_class(a, class)));
+            (class.to_owned(), said)
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// Q-W1, Q-W2 and Q-W6, each read for each class of the waiting threads of part A.
 fn part_a_by_class(s: &Settings, a: &[Value]) -> [Value; 3] {
-    let (mut w1, mut w2, mut w6) = (
-        serde_json::Map::new(),
-        serde_json::Map::new(),
-        serde_json::Map::new(),
-    );
-    for class in &s.conductor_classes {
-        // A pose the system degraded in one launch: the class asked was not the one measured.
-        if degraded_in_a_launch(a, class) {
-            let said = json!(format!("not measured: the pose of {class} was degraded"));
-            for question in [&mut w1, &mut w2, &mut w6] {
-                question.insert((*class).to_owned(), said.clone());
-            }
-            continue;
-        }
-        let launches = of_class(a, class);
-        w1.insert((*class).to_owned(), q_w1(s, &launches));
-        w2.insert((*class).to_owned(), q_w2(&launches));
-        w6.insert((*class).to_owned(), q_w6(&launches));
+    let classes = &s.conductor_classes;
+    [
+        q_w1_by_class(s, classes, a),
+        by_class(classes, a, q_w2),
+        by_class(classes, a, q_w6),
+    ]
+}
+
+/// Why the questions of part A are not read for `class`, as the result says it; `None` when they
+/// are. A pose the system degraded in one launch: the class asked was not the one measured; on a
+/// load thread, the load was not the one asked, for every class.
+fn not_read(a: &[Value], class: &str) -> Option<Value> {
+    if load_degraded_in_a_launch(a) {
+        Some(json!(
+            "not measured: the pose of a load thread was degraded"
+        ))
+    } else if degraded_in_a_launch(a, class) {
+        Some(json!(format!(
+            "not measured: the pose of {class} was degraded"
+        )))
+    } else {
+        None
     }
-    [w1.into(), w2.into(), w6.into()]
+}
+
+/// Q-W1 read for each class of `classes` ([`by_class`]): what picks the ways of the second pass, and
+/// what reads it.
+pub fn q_w1_by_class(s: &Settings, classes: &[&str], a: &[Value]) -> Value {
+    by_class(classes, a, |launches| q_w1(s, launches))
+}
+
+/// Whether the system degraded the pose of a load thread of a launch of part A, whatever its class.
+fn load_degraded_in_a_launch(a: &[Value]) -> bool {
+    pose_degraded_in_a_launch(a, fields::LOAD_CLASSES, |_| true)
 }
 
 /// Whether the system degraded the pose of `class` on the waiting thread of a launch of part A.
 fn degraded_in_a_launch(a: &[Value], class: &str) -> bool {
+    pose_degraded_in_a_launch(a, fields::CONDUCTOR_CLASSES, |c| c[fields::CLASS] == class)
+}
+
+/// Whether the system degraded a pose of the list `poses` that `kept` keeps, in a launch of part A.
+fn pose_degraded_in_a_launch(a: &[Value], poses: &str, kept: impl Fn(&Value) -> bool) -> bool {
     a.iter().any(|l| {
-        l["result"][fields::CONDUCTOR_CLASSES]
+        l["result"][poses]
             .as_array()
             .into_iter()
             .flatten()
-            .any(|c| c[fields::CLASS] == class && c[fields::BORN][fields::DEGRADED] == true)
+            .any(|c| kept(c) && c[fields::BORN][fields::DEGRADED] == true)
     })
 }
 
@@ -935,6 +1048,10 @@ pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
         json!("not read: the classes critical and unset are not both measured")
     } else if degraded {
         json!("not read: the system degraded the pose of the class critical in a launch (see born)")
+    } else if load_degraded_in_a_launch(a) {
+        json!(
+            "not read: the system degraded the pose of a load thread in a launch (see load_classes)"
+        )
     } else {
         let (mut counts, mut w1_counts) = (serde_json::Map::new(), serde_json::Map::new());
         let mut pairs = Vec::new();
@@ -993,6 +1110,72 @@ pub fn conductor_class(s: &Settings, a: &[Value]) -> Value {
     })
 }
 
+/// The ways that hold the budget of Q-W1 on the first pass (spec 380): in each class of
+/// `classes`, in that order, the forms whose budget holds (`q_w1`, read by class as
+/// [`q_w1_by_class`] gives it), each with its cost and its worst delays. A budget not measured or
+/// missed is not a way; nor is a class the first pass could not read (a degraded pose).
+pub fn ways_holding_the_budget(q_w1: &Value, classes: &[&str]) -> Vec<Way> {
+    classes
+        .iter()
+        .flat_map(|&class| {
+            q_w1[class]["budget_by_form"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| row["holds"] == true)
+                .filter_map(move |row| {
+                    Some(Way {
+                        class: class.to_owned(),
+                        form: row[fields::FORM].as_str()?.to_owned(),
+                        cost: f(&row["cpu_share_of_a_core_at_step_rate"])?,
+                        worst_p99_9_ns: f(&row["worst_p99_9"]["ns"])?,
+                        worst_p99_ns: f(&row["worst_p99"]["ns"])?,
+                    })
+                })
+        })
+        .collect()
+}
+
+/// Whether `way` wins over `kept` by DEC-130: the lower cost beyond the noise; costs in the noise,
+/// the lower worst 99.9th percentile beyond the noise, then the lower worst 99th. Each figure is
+/// one value with no spread published (the share of a core of one grid, the worst of several
+/// series), so the noise rule reads its ranges as zero: two figures are in the noise only when
+/// equal. All in the noise: `kept`, the earlier in the order of the classes and the forms asked.
+fn wins_over(way: &Way, kept: &Way) -> bool {
+    [
+        (way.cost, kept.cost),
+        (way.worst_p99_9_ns, kept.worst_p99_9_ns),
+        (way.worst_p99_ns, kept.worst_p99_ns),
+    ]
+    .into_iter()
+    .find_map(
+        |(mine, theirs)| match noise_gap_of_means((mine, 0.0), (theirs, 0.0)) {
+            Gap::FirstLower => Some(true),
+            Gap::SecondLower | Gap::NotMeasured => Some(false),
+            Gap::InTheNoise | Gap::BelowTheClock => None,
+        },
+    )
+    .unwrap_or(false)
+}
+
+/// The forms measured as witnesses only: no other thread can wake them, so the conductor of the
+/// engine cannot wait by them, whatever their budget.
+const WITNESS_FORMS: [&str; 3] = [fields::W2, fields::W4_DEFAULT, fields::W4_SPIN_HINT];
+
+/// The way that becomes the default (spec 380, `002-boucle-d-image` TM-R1), the one the second
+/// pass runs: among `ways`, the least cost, ties read by DEC-130 ([`wins_over`]), the witnesses
+/// left out: the forms of [`WITNESS_FORMS`], and the class of a new thread ([`UNPOSED_CLASS`]), which
+/// the conductor of the engine does not keep. None holds: none.
+pub fn chosen_way(ways: &[Way]) -> Option<&Way> {
+    let engine_ways = ways
+        .iter()
+        .filter(|way| way.class != UNPOSED_CLASS && !WITNESS_FORMS.contains(&way.form.as_str()));
+    engine_ways.fold(None, |kept, way| match kept {
+        Some(kept) if !wins_over(way, kept) => Some(kept),
+        _ => Some(way),
+    })
+}
+
 /// Every question, from the parts that ran (a question whose part did not run reads nothing).
 /// The questions of part A are read for each class of its waiting threads.
 pub fn read(s: &Settings, a: &[Value], b: &Value, c: &[Value], d: &Value) -> Value {
@@ -1017,10 +1200,13 @@ mod tests {
         Settings {
             parts: vec![],
             conductor_classes: vec!["unset"],
+            load_classes: vec!["unset"],
             seed: 0,
             steps_per_second: 120,
             images_per_second: 120,
             a: Value::Null,
+            a_second_pass_waits: 100_000,
+            a_resume: None,
             loads: vec![],
             b: Value::Null,
             c_periods_ns: vec![],
@@ -1065,6 +1251,13 @@ mod tests {
 
     fn both_loads(series: impl Fn() -> Vec<Value>) -> Vec<Value> {
         Q_W1_LOADS.map(|l| load(l, series())).to_vec()
+    }
+
+    /// The loads of Q-W1 and the saturated cores, the loads the budget reads.
+    fn every_load(series: impl Fn() -> Vec<Value>) -> Vec<Value> {
+        let mut out = both_loads(&series);
+        out.push(load("A-charge-12", series()));
+        out
     }
 
     /// A series of part B: its mean of every call and its mean of the lowest share, each less
@@ -1309,7 +1502,7 @@ mod tests {
         let shrink = both_loads(|| every("W1", 1.0, 1.0, 0.001, DELAYS_SHRINK));
         let read = q_w1(&settings(), &shrink);
         assert_eq!(read["w1"]["holds"], json!(true));
-        assert_eq!(read["w1"]["grids_with_shrinking_delays"], json!(8));
+        assert_eq!(read["w1"]["grids_with_shrinking_delays"], json!(10));
         let grow = both_loads(|| every("W1", 1.0, 1.0, 0.001, "delays grow"));
         assert_eq!(q_w1(&settings(), &grow)["w1"]["holds"], json!(false));
     }
@@ -1613,7 +1806,7 @@ mod tests {
                 .as_str()
                 .is_some_and(|r| r.starts_with("published"))
         );
-        assert_eq!(read["comparisons"].as_array().map(Vec::len), Some(18));
+        assert_eq!(read["comparisons"].as_array().map(Vec::len), Some(20));
     }
 
     #[test]
@@ -1625,6 +1818,270 @@ mod tests {
             read["reading"]
                 .as_str()
                 .is_some_and(|r| r.contains("no W3 margin was run"))
+        );
+    }
+
+    /// The budget of Q-W1 is read on every form of the class: W1 misses it, W5 holds it, a W3
+    /// margin that costs too much misses it, a form that lacks a grid is not measured; when no
+    /// margin meets the rule, the reading says an open defect, never a limit.
+    #[test]
+    fn the_budget_is_read_on_every_form() {
+        let a = every_load(|| {
+            let mut s = every("W1", 300_000.0, 1.0, 0.001, "no accumulation");
+            s.extend(every("W5", 100_000.0, 900_000.0, 0.001, "no accumulation"));
+            s.extend(every(
+                "W3-25",
+                100_000.0,
+                900_000.0,
+                0.05,
+                "no accumulation",
+            ));
+            for p in RULE_MARGINS_US.into_iter().skip(1) {
+                s.extend(every(
+                    &format!("W3-{p}"),
+                    60_000.0,
+                    900_000.0,
+                    0.001,
+                    "no accumulation",
+                ));
+            }
+            s.extend(
+                every("W2", 100_000.0, 900_000.0, 0.001, "no accumulation")
+                    .into_iter()
+                    .skip(1),
+            );
+            s
+        });
+        let read = q_w1(&settings(), &a);
+        let of = |form: &str| {
+            read["budget_by_form"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|r| r["form"] == form))
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
+        assert_eq!(of("W1")["holds"], json!(false), "{read}");
+        assert_eq!(of("W1")["p99_at_most_250_us"], json!(false));
+        assert_eq!(of("W5")["holds"], json!(true), "{}", of("W5"));
+        assert_eq!(of("W5")["worst_p99"]["ns"], json!(100_000.0));
+        assert_eq!(of("W3-25")["cpu_at_most_2_percent"], json!(false));
+        assert_eq!(of("W3-25")["holds"], json!(false));
+        assert_eq!(of("W2")["holds"], json!(null), "{}", of("W2"));
+        assert!(
+            read["budget_rule"]
+                .as_str()
+                .is_some_and(|r| r.contains("maintainer"))
+        );
+        let none = q_w1(
+            &settings(),
+            &both_loads(|| {
+                let mut s = every("W1", 300_000.0, 1.0, 0.001, "no accumulation");
+                for p in RULE_MARGINS_US {
+                    s.extend(every(
+                        &format!("W3-{p}"),
+                        60_000.0,
+                        1.0,
+                        0.001,
+                        "no accumulation",
+                    ));
+                }
+                s
+            }),
+        );
+        let reading = none["reading"].as_str().unwrap_or("");
+        assert!(reading.contains("an open defect, not a limit"), "{reading}");
+        assert!(!reading.contains("written as a limit"), "{reading}");
+    }
+
+    /// The budget of a form reads the saturated cores too (002-boucle-d-image A22.7, A22.8): a
+    /// miss there misses the budget, and a form not run there is not measured.
+    #[test]
+    fn the_budget_reads_the_saturated_cores() {
+        let budget_of_w5 = |a: &[Value]| {
+            q_w1(&settings(), a)["budget_by_form"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|r| r["form"] == "W5"))
+                .cloned()
+                .unwrap_or(Value::Null)
+        };
+        let holding = || every("W5", 100_000.0, 900_000.0, 0.001, "no accumulation");
+        let mut missed = both_loads(holding);
+        missed.push(load(
+            "A-charge-12",
+            every("W5", 100_000_000.0, 100_000_000.0, 0.001, "no accumulation"),
+        ));
+        let read = budget_of_w5(&missed);
+        assert_eq!(read["holds"], json!(false), "{read}");
+        assert_eq!(read["worst_p99"]["load"], json!("A-charge-12"));
+        let not_run = budget_of_w5(&both_loads(holding));
+        assert_eq!(not_run["holds"], Value::Null, "{not_run}");
+        assert!(
+            not_run["missing"]
+                .as_array()
+                .is_some_and(|m| m.iter().all(|x| x["load"] == "A-charge-12") && !m.is_empty())
+        );
+        assert_eq!(budget_of_w5(&every_load(holding))["holds"], json!(true));
+    }
+
+    /// The second pass takes, class by class in the order asked, the forms whose budget holds on
+    /// the first pass: not a form that misses it, nor one not measured, nor a class not read.
+    #[test]
+    fn the_second_pass_takes_the_forms_that_hold_the_budget() {
+        let in_classes = |series: Vec<Value>| -> Vec<Value> {
+            ["unset", "critical", "fifo"]
+                .into_iter()
+                .flat_map(|class| {
+                    series.iter().cloned().map(move |mut s| {
+                        s["class"] = json!(class);
+                        s
+                    })
+                })
+                .collect()
+        };
+        let a = every_load(|| {
+            let mut s = every("W5", 100_000.0, 900_000.0, 0.001, "no accumulation");
+            s.extend(every(
+                "W3-25",
+                100_000.0,
+                900_000.0,
+                0.001,
+                "no accumulation",
+            ));
+            // Misses the 99th percentile.
+            s.extend(every("W1", 300_000.0, 900_000.0, 0.001, "no accumulation"));
+            // Lacks a deadline of the rule: not measured.
+            s.extend(
+                every("W3-50", 1.0, 1.0, 0.001, "no accumulation")
+                    .into_iter()
+                    .skip(1),
+            );
+            in_classes(s)
+        });
+        let mut s = settings();
+        s.conductor_classes = vec!["fifo", "unset", "critical"];
+        let mut read = q_w1_by_class(&s, &s.conductor_classes, &a);
+        let held = |ways: &[Way]| -> Vec<(String, String)> {
+            ways.iter()
+                .map(|w| (w.class.clone(), w.form.clone()))
+                .collect()
+        };
+        let pairs = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+            list.iter()
+                .map(|(c, f)| ((*c).to_owned(), (*f).to_owned()))
+                .collect()
+        };
+        let ways = ways_holding_the_budget(&read, &s.conductor_classes);
+        assert_eq!(
+            held(&ways),
+            pairs(&[
+                ("fifo", "W3-25"),
+                ("fifo", "W5"),
+                ("unset", "W3-25"),
+                ("unset", "W5"),
+                ("critical", "W3-25"),
+                ("critical", "W5"),
+            ])
+        );
+        assert!(ways.iter().all(|w| w.cost == 0.001), "{ways:?}");
+        // A class not read (a degraded pose) gives no way; nor does a class whose every form
+        // misses the budget.
+        read["unset"] = json!("not measured: the pose of unset was degraded");
+        if let Some(rows) = read["critical"]["budget_by_form"].as_array_mut() {
+            for row in rows {
+                row["holds"] = json!(false);
+            }
+        }
+        assert_eq!(
+            held(&ways_holding_the_budget(&read, &s.conductor_classes)),
+            pairs(&[("fifo", "W3-25"), ("fifo", "W5")])
+        );
+        assert!(ways_holding_the_budget(&json!({}), &s.conductor_classes).is_empty());
+    }
+
+    /// The way chosen is the least cost among those that hold (DEC-130 on the costs); equal
+    /// costs, the lower worst 99.9th percentile, then the lower worst 99th; all equal, the earlier
+    /// in the order asked. No way: none.
+    #[test]
+    fn the_chosen_way_is_the_least_cost_that_holds() {
+        let way = |class: &str, form: &str, cost: f64, p99_9: f64, p99: f64| Way {
+            class: class.to_owned(),
+            form: form.to_owned(),
+            cost,
+            worst_p99_9_ns: p99_9,
+            worst_p99_ns: p99,
+        };
+        let chosen = |ways: &[Way]| chosen_way(ways).map(|w| (w.class.clone(), w.form.clone()));
+        let named = |c: &str, f: &str| Some((c.to_owned(), f.to_owned()));
+        let cheap = [
+            way("critical", "W5", 0.004, 500_000.0, 90_000.0),
+            way("critical", "W3-25", 0.019, 100_000.0, 20_000.0),
+            way("fifo", "W1", 0.002, 800_000.0, 200_000.0),
+        ];
+        assert_eq!(chosen(&cheap), named("fifo", "W1"));
+        let equal_costs = [
+            way("critical", "W5", 0.002, 500_000.0, 90_000.0),
+            way("fifo", "W1", 0.002, 400_000.0, 200_000.0),
+        ];
+        assert_eq!(chosen(&equal_costs), named("fifo", "W1"));
+        let equal_p99_9 = [
+            way("critical", "W5", 0.002, 400_000.0, 90_000.0),
+            way("fifo", "W1", 0.002, 400_000.0, 200_000.0),
+        ];
+        assert_eq!(chosen(&equal_p99_9), named("critical", "W5"));
+        let all_equal = [
+            way("critical", "W5", 0.002, 400_000.0, 90_000.0),
+            way("fifo", "W1", 0.002, 400_000.0, 90_000.0),
+        ];
+        assert_eq!(chosen(&all_equal), named("critical", "W5"));
+        // No thread can wake a plain sleep: a witness, never the way, even the cheapest.
+        let witness = way("critical", "W2", 0.0001, 1_000.0, 1_000.0);
+        assert_eq!(chosen(std::slice::from_ref(&witness)), None);
+        let w5 = way("critical", "W5", 0.004, 500_000.0, 90_000.0);
+        // No class posed: a witness too.
+        let unposed = way("unset", "W1", 0.0001, 1_000.0, 1_000.0);
+        assert_eq!(chosen(&[unposed, witness, w5]), named("critical", "W5"));
+        assert_eq!(chosen(&[]), None);
+    }
+
+    /// The ways read from Q-W1 carry the cost and the worst delays the budget publishes, so that
+    /// the choice reads them.
+    #[test]
+    fn a_way_carries_the_figures_of_its_budget() {
+        let mut a = every_load(|| every("W5", 100_000.0, 900_000.0, 0.001, "no accumulation"));
+        for launch in &mut a {
+            if let Some(series) = launch["result"]["series"].as_array_mut() {
+                for s in series {
+                    s["class"] = json!("critical");
+                }
+            }
+        }
+        let mut s = settings();
+        s.conductor_classes = vec!["critical"];
+        let read = q_w1_by_class(&s, &s.conductor_classes, &a);
+        let ways = ways_holding_the_budget(&read, &s.conductor_classes);
+        assert_eq!(ways.len(), 1, "{read}");
+        assert_eq!(ways[0].cost, 0.001);
+        assert_eq!(ways[0].worst_p99_9_ns, 900_000.0);
+        assert_eq!(ways[0].worst_p99_ns, 100_000.0);
+    }
+
+    /// The rule needs the grid at 30 Hz, the longest wait of the window and with 60 Hz its worst
+    /// case (002-boucle-d-image A22.6): W1 run without it is not measured.
+    #[test]
+    fn the_rule_needs_the_grid_at_30_hz() {
+        let without_30 = both_loads(|| {
+            RULE_RELATIVE_NS
+                .map(|d| series("W1", d, 1.0, 1.0))
+                .into_iter()
+                .chain([60, 120, 144, 240].map(|hz| grid("W1", hz, 1.0, 0.001, "no accumulation")))
+                .collect()
+        });
+        let read = q_w1(&settings(), &without_30);
+        assert_eq!(read["w1"]["holds"], Value::Null, "{read}");
+        assert!(
+            read["w1"]["missing"]
+                .as_array()
+                .is_some_and(|m| m.iter().any(|x| x["grid_hz"] == 30))
         );
     }
 
@@ -1698,6 +2155,23 @@ mod tests {
                 "not measured: the pose of critical was degraded"
             );
             assert!(question["unset"].is_object());
+        }
+        // A load thread whose pose was degraded: no class is measured, the load not being the
+        // one asked.
+        let mut load_degraded = launch_in(series.clone(), false);
+        load_degraded["result"]["load_classes"] =
+            json!([{ "class": "critical", "born": { "degraded": true } }]);
+        assert!(
+            conductor_class(&s, &[load_degraded.clone()])["critical_against_unset"].is_string()
+        );
+        let [w1, w2, w6] = part_a_by_class(&s, &[load_degraded]);
+        for question in [&w1, &w2, &w6] {
+            for class in ["unset", "critical"] {
+                assert_eq!(
+                    question[class],
+                    "not measured: the pose of a load thread was degraded"
+                );
+            }
         }
         // Two grids under another thermal pressure: no verdict for the pair.
         let grid = |class: &str, after: u64| {
