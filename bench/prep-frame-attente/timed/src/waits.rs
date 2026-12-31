@@ -11,6 +11,7 @@
 //! hotter machine shows it.
 
 use crate::drift::{DELAYS_GROW, DELAYS_SHRINK};
+use crate::energy;
 use crate::fields;
 use crate::stats;
 use crate::{class, load, thread_cpu};
@@ -36,9 +37,18 @@ enum Form {
     ParkThenSpin { margin: Duration },
     /// W4: `spin_sleep`, with the default sleeper or another spin strategy.
     SpinSleep(SpinSleeper),
+    /// W5: a wait on a semaphore of the dispatch library of Apple, with what is left as its
+    /// deadline (`002-boucle-d-image` A22.7, way A2'). The primitive wakes by `signal`; the bench
+    /// does not wake it.
+    Semaphore,
+    /// W6: a wait on a queue of events of the kernel (`kqueue`) whose timer is asked without the
+    /// margin the system gives itself (`NOTE_CRITICAL`), with what is left as its delay
+    /// (`002-boucle-d-image` A22.7, way A3 without `unsafe`). The primitive wakes by an event of
+    /// the user; the bench does not wake it.
+    StrictTimer,
 }
 
-/// A form by its name: `W1`, `W2`, `W3-<margin in µs>`, `W4-default`, `W4-spin-hint`.
+/// A form by its name: `W1`, `W2`, `W3-<margin in µs>`, `W4-default`, `W4-spin-hint`, `W5`, `W6`.
 fn form(id: &str) -> Result<Form, String> {
     match id {
         fields::W1 => Ok(Form::Park),
@@ -46,6 +56,16 @@ fn form(id: &str) -> Result<Form, String> {
         fields::W4_DEFAULT => Ok(Form::SpinSleep(SpinSleeper::default())),
         fields::W4_SPIN_HINT => Ok(Form::SpinSleep(
             SpinSleeper::default().with_spin_strategy(SpinStrategy::SpinLoopHint),
+        )),
+        fields::W5 if semaphore::EXISTS => Ok(Form::Semaphore),
+        fields::W5 => Err(format!(
+            "the form {} waits on the dispatch library of Apple: not on this system",
+            fields::W5
+        )),
+        fields::W6 if strict_timer::EXISTS => Ok(Form::StrictTimer),
+        fields::W6 => Err(format!(
+            "the form {} waits on a strict timer of Apple's kernel: not on this system",
+            fields::W6
         )),
         _ => {
             let margin_us: u64 = id
@@ -66,23 +86,28 @@ struct Tally {
     calls: u64,
     /// Calls that came back before the instant they were asked for.
     early: u64,
-    /// How early, for each of them, in ns.
+    /// How early, in ns, the first of them in each wait: one entry per wait at most, so the
+    /// capacity of a series holds and no wait allocates.
     earliness: Vec<u64>,
     /// Time spent spinning (W3).
     spin: Duration,
 }
 
 /// Calls `call(target, left)` until the clock reaches `target`, counting the calls that come
-/// back early; the instant read after the last one.
+/// back early and keeping how early the first one was; the instant read after the last one.
 fn until(target: Instant, tally: &mut Tally, mut call: impl FnMut(Instant, Duration)) -> Instant {
     let mut now = Instant::now();
+    let mut first_early = true;
     while now < target {
         call(target, target - now);
         tally.calls += 1;
         now = Instant::now();
         if now < target {
             tally.early += 1;
-            tally.earliness.push(whole_nanos(target - now));
+            if first_early {
+                tally.earliness.push(whole_nanos(target - now));
+                first_early = false;
+            }
         }
     }
     now
@@ -96,6 +121,8 @@ fn wait(form: Form, deadline: Instant, woken: &AtomicBool, tally: &mut Tally) ->
         Form::SpinSleep(sleeper) => until(deadline, tally, |target, _| {
             sleeper.sleep_until(target);
         }),
+        Form::Semaphore => until(deadline, tally, |_, left| semaphore::wait(left)),
+        Form::StrictTimer => until(deadline, tally, |_, left| strict_timer::wait(left)),
         Form::ParkThenSpin { margin } => {
             let parked_until = deadline.checked_sub(margin).unwrap_or(deadline);
             let start = until(parked_until, tally, |_, left| thread::park_timeout(left));
@@ -110,12 +137,145 @@ fn wait(form: Form, deadline: Instant, woken: &AtomicBool, tally: &mut Tally) ->
     }
 }
 
+/// W5: the semaphore of the calling thread, made by [`semaphore::make`] when its waiting thread is
+/// born, before any wait is timed, even with no warm-up wait; never signalled here: each wait ends
+/// at its deadline, as W1 does when nobody wakes it. A time left that the library cannot write
+/// (past `i64::MAX` ns) waits for no time, and the rule of the early returns waits again.
+#[cfg(target_vendor = "apple")]
+mod semaphore {
+    use dispatch2::{DispatchRetained, DispatchSemaphore, DispatchTime};
+    use std::cell::OnceCell;
+    use std::time::Duration;
+
+    /// The form exists on this system.
+    pub const EXISTS: bool = true;
+
+    thread_local! {
+        static SEMAPHORE: OnceCell<DispatchRetained<DispatchSemaphore>> = const { OnceCell::new() };
+    }
+
+    /// A new semaphore, at 0.
+    fn new() -> DispatchRetained<DispatchSemaphore> {
+        DispatchSemaphore::new(0)
+    }
+
+    /// Makes the semaphore of the calling thread if it has none yet.
+    pub fn make() {
+        SEMAPHORE.with(|cell| {
+            cell.get_or_init(new);
+        });
+    }
+
+    /// Whether the calling thread has its semaphore.
+    #[cfg(test)]
+    pub fn made() -> bool {
+        SEMAPHORE.with(|cell| cell.get().is_some())
+    }
+
+    /// Waits on the semaphore of the calling thread for at most `left`; one made before a timed
+    /// wait is only read here.
+    pub fn wait(left: Duration) {
+        let deadline = DispatchTime::try_from(left).unwrap_or(DispatchTime::NOW);
+        // The plain wait of the library: a signal, which nobody sends here, would be taken and
+        // kept, as a wake is; its answer (zero for a signal) is not read, the clock is.
+        SEMAPHORE.with(|cell| {
+            cell.get_or_init(new).wait(deadline);
+        });
+    }
+}
+
+/// W5 outside Apple's systems: the form is refused when the settings are read.
+#[cfg(not(target_vendor = "apple"))]
+mod semaphore {
+    use std::time::Duration;
+
+    /// The form does not exist on this system.
+    pub const EXISTS: bool = false;
+
+    /// Never called with W5 asked: the form is refused first.
+    pub fn make() {}
+
+    /// Never called: the form is refused first.
+    pub fn wait(_left: Duration) {}
+}
+
+/// W6: the queue of events of the calling thread, made by [`strict_timer::make`] when its waiting
+/// thread is born, before any wait is timed; each wait arms its one timer again, for once, and
+/// sleeps until it fires. A time left past `isize::MAX` ns waits that long, and the rule of the
+/// early returns waits again.
+#[cfg(target_vendor = "apple")]
+mod strict_timer {
+    use nix::sys::event::{EvFlags, EventFilter, FilterFlag, KEvent, Kqueue};
+    use std::cell::OnceCell;
+    use std::time::Duration;
+
+    /// The form exists on this system.
+    pub const EXISTS: bool = true;
+
+    /// The one timer of the queue.
+    const TIMER: usize = 1;
+
+    thread_local! {
+        static QUEUE: OnceCell<Kqueue> = const { OnceCell::new() };
+    }
+
+    /// Makes the queue of the calling thread, just born, or says why the system refused it.
+    pub fn make() -> Result<(), String> {
+        let queue = Kqueue::new().map_err(|e| format!("the queue of events of W6: {e}"))?;
+        QUEUE.with(|cell| {
+            cell.set(queue)
+                .map_err(|_| "the queue of events of W6 is made twice".to_owned())
+        })
+    }
+
+    /// Sleeps on the queue of the calling thread for `left`. A thread without a queue, or a call
+    /// the system refuses, comes back at once: the rule of the early returns counts it.
+    pub fn wait(left: Duration) {
+        let armed = KEvent::new(
+            TIMER,
+            EventFilter::EVFILT_TIMER,
+            EvFlags::EV_ADD | EvFlags::EV_ONESHOT,
+            // `nix` does not name `NOTE_CRITICAL`: its bit is the one `libc` gives.
+            FilterFlag::NOTE_NSECONDS | FilterFlag::from_bits_retain(nix::libc::NOTE_CRITICAL),
+            isize::try_from(left.as_nanos()).unwrap_or(isize::MAX),
+            0,
+        );
+        let mut fired = [armed];
+        QUEUE.with(|cell| {
+            if let Some(queue) = cell.get() {
+                // Said by the clock, read after.
+                let _ = queue.kevent(&[armed], &mut fired, None);
+            }
+        });
+    }
+}
+
+/// W6 outside Apple's systems: the form is refused when the settings are read.
+#[cfg(not(target_vendor = "apple"))]
+mod strict_timer {
+    use std::time::Duration;
+
+    /// The form does not exist on this system.
+    pub const EXISTS: bool = false;
+
+    /// Never called with W6 asked: the form is refused first.
+    pub fn make() -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Never called: the form is refused first.
+    pub fn wait(_left: Duration) {}
+}
+
 /// One form's series at one deadline.
 struct Series {
     lateness: Vec<u64>,
     tally: Tally,
     cpu: Duration,
     wall: Duration,
+    /// The energy of the process over the runs of the series' waits, in nanojoules (B8); none as
+    /// soon as one reading is missing (`energy.rs`).
+    energy_nj: Option<u64>,
 }
 
 impl Series {
@@ -128,7 +288,21 @@ impl Series {
             },
             cpu: Duration::ZERO,
             wall: Duration::ZERO,
+            energy_nj: Some(0),
         }
+    }
+
+    /// Runs `waits`, given the instant it starts, on the calling thread (a waiting thread), and adds
+    /// the elapsed time, the CPU time of the thread and the energy of the process around it.
+    fn metered(mut self, waits: impl FnOnce(&mut Self, Instant)) -> Result<Self, String> {
+        let energy_before = energy::process_nj();
+        let cpu = thread_cpu()?;
+        let start = Instant::now();
+        waits(&mut self, start);
+        self.wall += start.elapsed();
+        self.cpu += thread_cpu()?.saturating_sub(cpu);
+        self.energy_nj = energy::added(self.energy_nj, energy_before, energy::process_nj());
+        Ok(self)
     }
 
     /// The summary, the raw delays taken out for the raw file. Below `least` waits, the 99.9th
@@ -153,6 +327,9 @@ impl Series {
             "thread_cpu_ns": whole_nanos(self.cpu),
             "wall_ns": whole_nanos(self.wall),
             fields::CPU_SHARE_OF_A_CORE: if wall > 0.0 { self.cpu.as_secs_f64() / wall } else { 0.0 },
+            "process_energy_nj": self.energy_nj,
+            "energy_nj_per_frame": energy::per_frame(self.energy_nj, self.lateness.len()),
+            "energy_not_measured": if self.energy_nj.is_some() { Value::Null } else { json!(energy::NOT_MEASURED) },
             "spin_share": if spins && wall > 0.0 { json!(self.tally.spin.as_secs_f64() / wall) } else { Value::Null },
         });
         if let (Some(out), Value::Object(more)) = (out.as_object_mut(), more) {
@@ -166,6 +343,10 @@ impl Series {
 struct Params {
     load: String,
     load_threads: u64,
+    /// The classes of the load threads, taken in turn: load thread k takes the class k modulo
+    /// their count (`unset` alone by default; `critical`, the class of the conductor of the
+    /// engine; several, a mixed load).
+    load_classes: Vec<String>,
     /// The classes of the waiting threads, one thread each: `unset` (none posed), `critical`.
     conductor_classes: Vec<String>,
     forms: Vec<(String, Form)>,
@@ -174,6 +355,9 @@ struct Params {
     series_limit_ns: u64,
     round_waits: u64,
     grid_hz: Vec<u64>,
+    /// The rates of the measure that ran in launches before this one: a grid run in a launch of
+    /// its own keeps the orders and the first classes of a launch of every rate.
+    grid_rates_before: usize,
     grid_seconds: u64,
     warmup_waits: u64,
     settle_ms: u64,
@@ -193,6 +377,7 @@ fn params(r: &ParamsReader) -> Result<Params, String> {
     let p = Params {
         load: r.text(fields::LOAD)?.to_owned(),
         load_threads: r.whole(fields::LOAD_THREADS)?,
+        load_classes: r.texts(fields::LOAD_CLASSES)?,
         conductor_classes: r.texts(fields::CONDUCTOR_CLASSES)?,
         forms,
         deadlines_ns: r.wholes(fields::DEADLINES_NS)?,
@@ -200,6 +385,7 @@ fn params(r: &ParamsReader) -> Result<Params, String> {
         series_limit_ns: r.whole(fields::SERIES_LIMIT_NS)?,
         round_waits: r.whole(fields::ROUND_WAITS)?,
         grid_hz: r.wholes(fields::GRID_HZ)?,
+        grid_rates_before: r.count(fields::GRID_RATES_BEFORE)?,
         grid_seconds: r.whole(fields::GRID_SECONDS)?,
         warmup_waits: r.whole(fields::WARMUP_WAITS)?,
         settle_ms: r.whole(fields::SETTLE_MS)?,
@@ -207,8 +393,13 @@ fn params(r: &ParamsReader) -> Result<Params, String> {
         tick_changes: r.whole(fields::TICK_CHANGES)?,
         seed: r.whole(fields::SEED)?,
     };
-    if p.forms.is_empty() || p.round_waits == 0 || p.waits == 0 || p.conductor_classes.is_empty() {
-        return Err("part A needs forms, classes, waits and round waits".into());
+    if p.forms.is_empty()
+        || p.round_waits == 0
+        || p.waits == 0
+        || p.conductor_classes.is_empty()
+        || p.load_classes.is_empty()
+    {
+        return Err("part A needs forms, classes, load classes, waits and round waits".into());
     }
     if p.deadlines_ns.contains(&0) || p.grid_hz.contains(&0) {
         return Err("a deadline or a grid rate of zero".into());
@@ -221,8 +412,9 @@ type Task<'a> = Box<dyn FnOnce() -> Result<Series, String> + Send + 'a>;
 
 /// A waiting thread, made for part A in one class, which runs every wait of that class: the
 /// conductor of the engine is a thread it makes, not a main thread. It poses its class at its
-/// birth, then runs the tasks it is given, one at a time, and gives each series back; it ends
-/// when it is given no more.
+/// birth, makes what W5 and W6 sleep on when those forms are asked (before any wait, timed or not), then
+/// runs the tasks it is given, one at a time, and gives each series back; it ends when it is given
+/// no more.
 struct Waiter<'a> {
     class: String,
     /// What the thread read and posed at its birth (`class::pose_at_birth`).
@@ -232,13 +424,32 @@ struct Waiter<'a> {
 }
 
 impl<'a> Waiter<'a> {
-    fn start<'env>(scope: &'a thread::Scope<'a, 'env>, class: &str) -> Result<Self, String> {
+    fn start<'env>(
+        scope: &'a thread::Scope<'a, 'env>,
+        class: &str,
+        asked_forms: &[(String, Form)],
+    ) -> Result<Self, String> {
         let (tasks, to_run) = mpsc::channel::<Task<'a>>();
         let (give_back, done) = mpsc::channel();
         let (say_born, born) = mpsc::channel();
         let asked = class.to_owned();
+        let semaphore_asked = asked_forms
+            .iter()
+            .any(|(_, f)| matches!(f, Form::Semaphore));
+        let strict_timer_asked = asked_forms
+            .iter()
+            .any(|(_, f)| matches!(f, Form::StrictTimer));
         scope.spawn(move || {
-            if say_born.send(class::pose_at_birth(&asked)).is_err() {
+            let posed = class::pose_at_birth(&asked);
+            if semaphore_asked {
+                semaphore::make();
+            }
+            let queue = if strict_timer_asked {
+                strict_timer::make()
+            } else {
+                Ok(())
+            };
+            if say_born.send(queue.and(posed)).is_err() {
                 return;
             }
             for task in to_run {
@@ -270,8 +481,15 @@ impl<'a> Waiter<'a> {
     }
 }
 
-/// Part A under one load: the waiting threads of the classes, born before the load threads;
-/// the relative deadlines, then the grids.
+/// The class of load thread `k` among `classes`, taken in turn; `None` when there is none.
+fn load_class(k: u64, classes: &[String]) -> Option<&str> {
+    let count = u64::try_from(classes.len()).ok().filter(|&n| n > 0)?;
+    // Under the count of `classes`, a usize: the remainder fits.
+    classes.get((k % count) as usize).map(String::as_str)
+}
+
+/// Part A under one load: the waiting threads of the classes, born before the load threads, each
+/// load thread in its class (`load_class`); the relative deadlines, then the grids.
 pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     let p = params(r)?;
     let tick = bench_runner::clock_step_ns(p.tick_changes);
@@ -279,20 +497,46 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
     let stop = AtomicBool::new(false);
     let mut rng = SplitMix64::new(p.seed);
     let (mut series, mut raw, mut born) = (Vec::new(), Vec::new(), Vec::new());
+    let mut load_classes_born = Vec::new();
     let outcome = thread::scope(|scope| {
         let waiters = p
             .conductor_classes
             .iter()
-            .map(|c| Waiter::start(scope, c))
+            .map(|c| Waiter::start(scope, c, &p.forms))
             .collect::<Result<Vec<_>, _>>()?;
         born = waiters
             .iter()
             .map(|w| json!({ fields::CLASS: w.class, fields::BORN: w.born }))
             .collect();
+        let (say_born, load_born) = mpsc::channel();
         for k in 0..p.load_threads {
-            let stop = &stop;
-            scope.spawn(move || load::until(stop, p.seed.wrapping_add(k)));
+            let (stop, say_born) = (&stop, say_born.clone());
+            let class = load_class(k, &p.load_classes).ok_or("a load thread with no class")?;
+            scope.spawn(move || {
+                let posed = class::pose_at_birth(class);
+                let refused = posed.is_err();
+                // The launch stops on a refusal: this thread computes nothing then.
+                if say_born
+                    .send(posed.map(|b| json!({ fields::CLASS: class, fields::BORN: b })))
+                    .is_err()
+                    || refused
+                {
+                    return 0;
+                }
+                // The launch waits until every sender is gone before it measures, and stops the load
+                // only after: a sender kept while computing would block both for ever.
+                drop(say_born);
+                load::until(stop, p.seed.wrapping_add(k))
+            });
         }
+        drop(say_born);
+        load_classes_born = match load_born.iter().collect::<Result<Vec<_>, _>>() {
+            Ok(born) => born,
+            Err(e) => {
+                stop.store(true, Ordering::Relaxed);
+                return Err(e);
+            }
+        };
         thread::sleep(Duration::from_millis(p.settle_ms));
         let measured = measure(&p, &waiters, &woken, tick, &mut rng, &mut series, &mut raw);
         stop.store(true, Ordering::Relaxed);
@@ -305,6 +549,7 @@ pub fn run(r: &ParamsReader) -> Result<(Value, Value), String> {
         json!({
             fields::LOAD: p.load,
             fields::LOAD_THREADS: p.load_threads,
+            fields::LOAD_CLASSES: load_classes_born,
             fields::CONDUCTOR_CLASSES: born,
             "class_alternation": "relative deadlines: each form runs a round in each class in turn, the class that goes first turning at every round (A-B, B-A, A-B...), from a first class drawn from the seed for the series (first_class); grids: each form runs its whole grid in each class in turn, the class that goes first drawn from the seed once for the launch, then moved on by the index of the form (in the setting, not in the shuffled order it runs in) and by the rate, so that every form alternates from one rate to the next (first_class); a pair of grids not run under the same thermal pressure is given no verdict",
             fields::CLOCK_TICK_NS: tick,
@@ -337,26 +582,39 @@ fn first_class(rng: &mut SplitMix64, classes: usize) -> usize {
     rng.below(classes as u64) as usize
 }
 
+/// The first class of the grids of a launch, drawn from the seed, `rng` then moved past the orders
+/// of the `rates_before` rates that ran in launches before this one: with no relative deadline, the
+/// launches of one rate each draw what one launch of every rate draws.
+fn first_grid_draw(
+    rng: &mut SplitMix64,
+    forms: usize,
+    classes: usize,
+    rates_before: usize,
+) -> usize {
+    let drawn = first_class(rng, classes);
+    for _ in 0..rates_before {
+        rng.order(forms);
+    }
+    drawn
+}
+
 /// Runs `waits` waits of `form` until `deadline` after each start, on the calling thread (a
-/// waiting thread), into `s`, with the CPU time and the elapsed time around them.
+/// waiting thread), into `s`, metered ([`Series::metered`]).
 fn relative_chunk(
-    mut s: Series,
+    s: Series,
     form: Form,
     d: Duration,
     waits: usize,
     woken: &AtomicBool,
 ) -> Result<Series, String> {
-    let cpu = thread_cpu()?;
-    let start = Instant::now();
-    for _ in 0..waits {
-        let deadline = Instant::now() + d;
-        let back = wait(form, deadline, woken, &mut s.tally);
-        s.lateness
-            .push(whole_nanos(back.saturating_duration_since(deadline)));
-    }
-    s.wall += start.elapsed();
-    s.cpu += thread_cpu()?.saturating_sub(cpu);
-    Ok(s)
+    s.metered(|s, _| {
+        for _ in 0..waits {
+            let deadline = Instant::now() + d;
+            let back = wait(form, deadline, woken, &mut s.tally);
+            s.lateness
+                .push(whole_nanos(back.saturating_duration_since(deadline)));
+        }
+    })
 }
 
 /// Warms `form` up on the calling thread: `waits` waits of `d`, not kept.
@@ -379,18 +637,14 @@ fn grid_series(
     let capacity = usize::try_from(steps).map_err(|e| e.to_string())?;
     let step = Duration::from_nanos(grid_offset_ns(1, hz));
     warm_up(form, step, warmup_waits, woken)?;
-    let mut s = Series::new(capacity);
-    let cpu = thread_cpu()?;
-    let t0 = Instant::now();
-    for n in 1..=steps {
-        let deadline = t0 + Duration::from_nanos(grid_offset_ns(n, hz));
-        let back = wait(form, deadline, woken, &mut s.tally);
-        s.lateness
-            .push(whole_nanos(back.saturating_duration_since(deadline)));
-    }
-    s.wall = t0.elapsed();
-    s.cpu = thread_cpu()?.saturating_sub(cpu);
-    Ok(s)
+    Series::new(capacity).metered(|s, t0| {
+        for n in 1..=steps {
+            let deadline = t0 + Duration::from_nanos(grid_offset_ns(n, hz));
+            let back = wait(form, deadline, woken, &mut s.tally);
+            s.lateness
+                .push(whole_nanos(back.saturating_duration_since(deadline)));
+        }
+    })
 }
 
 fn measure<'a>(
@@ -471,8 +725,8 @@ fn measure<'a>(
     // in each class at every other rate. The thermal
     // pressure around each grid is published: a pair whose two grids did not run under the same
     // pressure is given no verdict (`rules.rs`).
-    let drawn = first_class(rng, classes);
-    for (rate_index, &hz) in p.grid_hz.iter().enumerate() {
+    let drawn = first_grid_draw(rng, p.forms.len(), classes, p.grid_rates_before);
+    for (rate_index, &hz) in (p.grid_rates_before..).zip(&p.grid_hz) {
         let steps = p.grid_seconds * hz;
         let step_ns = grid_offset_ns(1, hz);
         for (position, k) in rng.order(p.forms.len()).into_iter().enumerate() {
@@ -586,7 +840,133 @@ mod tests {
             matches!(form("W4-spin-hint"), Ok(Form::SpinSleep(s)) if s.spin_strategy() == SpinStrategy::SpinLoopHint)
         );
         assert!(form("W3-").is_err());
-        assert!(form("W5").is_err());
+        assert_eq!(
+            matches!(form("W5"), Ok(Form::Semaphore)),
+            cfg!(target_vendor = "apple")
+        );
+        assert_eq!(
+            matches!(form("W6"), Ok(Form::StrictTimer)),
+            cfg!(target_vendor = "apple")
+        );
+        assert!(form("W7").is_err());
+    }
+
+    /// W5 sleeps on its semaphore until its deadline, never before it, in a call or two.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn the_semaphore_waits_until_its_deadline() {
+        let woken = AtomicBool::new(false);
+        let mut tally = Tally::default();
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(2);
+        let back = wait(Form::Semaphore, deadline, &woken, &mut tally);
+        assert!(back >= deadline);
+        // It sleeps: a call or two (one more when it comes back a tick early), never a spin.
+        assert!((1..=3).contains(&tally.calls), "{} calls", tally.calls);
+        // A second wait on the same thread reuses its semaphore, and waits again.
+        let again = back + Duration::from_millis(1);
+        assert!(wait(Form::Semaphore, again, &woken, &mut tally) >= again);
+    }
+
+    /// The waiting thread of W5 has its semaphore before its first task, so that no timed wait
+    /// makes it, even with no warm-up wait; without W5 it makes none.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn the_semaphore_is_made_before_any_timed_wait() {
+        let made = |forms: &[(String, Form)]| {
+            let seen = AtomicBool::new(false);
+            thread::scope(|scope| {
+                let waiter = Waiter::start(scope, fields::UNSET, forms)?;
+                let seen = &seen;
+                waiter.run(Box::new(move || {
+                    seen.store(semaphore::made(), Ordering::Relaxed);
+                    Ok(Series::new(0))
+                }))?;
+                Ok::<(), String>(())
+            })
+            .map(|()| seen.load(Ordering::Relaxed))
+        };
+        assert_eq!(made(&[(fields::W5.to_owned(), Form::Semaphore)]), Ok(true));
+        assert_eq!(made(&[(fields::W1.to_owned(), Form::Park)]), Ok(false));
+    }
+
+    /// W6 sleeps on its queue until its deadline, never before it, in a call or two: a queue that
+    /// was not made, or a timer the system refuses, would come back at once and spin.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn the_strict_timer_waits_until_its_deadline() {
+        let calls = thread::scope(|scope| {
+            let forms = [(fields::W6.to_owned(), Form::StrictTimer)];
+            let waiter = Waiter::start(scope, fields::UNSET, &forms)?;
+            waiter.run(Box::new(|| {
+                let woken = AtomicBool::new(false);
+                let mut series = Series::new(0);
+                // The second wait arms again the timer the first one spent.
+                for _ in 0..2 {
+                    let deadline = Instant::now() + Duration::from_millis(2);
+                    if wait(Form::StrictTimer, deadline, &woken, &mut series.tally) < deadline {
+                        return Err("back before its deadline".to_owned());
+                    }
+                }
+                Ok(series)
+            }))
+        })
+        .map(|series| series.tally.calls);
+        assert!(
+            calls.as_ref().is_ok_and(|calls| (2..=6).contains(calls)),
+            "{calls:?}"
+        );
+    }
+
+    /// A whole launch under a load: it measures, then its load threads stop. On a thread of its own,
+    /// so that a launch that never ends fails the test and does not block it.
+    #[test]
+    fn a_launch_under_load_ends() {
+        let (say, ended) = mpsc::channel();
+        thread::spawn(move || {
+            let params = json!({
+                fields::LOAD: "A-charge",
+                fields::LOAD_THREADS: 2,
+                fields::LOAD_CLASSES: ["unset"],
+                fields::CONDUCTOR_CLASSES: ["unset"],
+                fields::FORMS: ["W1"],
+                fields::DEADLINES_NS: [1_000_000],
+                fields::WAITS: 2,
+                fields::SERIES_LIMIT_NS: 1_000_000_000,
+                fields::ROUND_WAITS: 1,
+                fields::GRID_HZ: [1000],
+                fields::GRID_RATES_BEFORE: 0,
+                fields::GRID_SECONDS: 1,
+                fields::WARMUP_WAITS: 1,
+                fields::SETTLE_MS: 1,
+                fields::P99_9_LEAST_WAITS: 1000,
+                fields::TICK_CHANGES: 10,
+                fields::SEED: 1,
+            });
+            // Nobody listens any more once the test has failed.
+            let _ = say.send(run(&ParamsReader::new(&params)).map(|_| ()));
+        });
+        assert_eq!(ended.recv_timeout(Duration::from_secs(60)), Ok(Ok(())));
+    }
+
+    /// The load threads take the classes in turn: one class for all, or a mixed load.
+    #[test]
+    fn the_load_threads_take_their_classes_in_turn() {
+        let classes = |names: &[&str]| names.iter().map(|&n| n.to_owned()).collect::<Vec<_>>();
+        let one = classes(&["critical"]);
+        assert!((0..4).all(|k| load_class(k, &one) == Some("critical")));
+        let mixed = classes(&["unset", "critical"]);
+        let taken: Vec<_> = (0..4).map(|k| load_class(k, &mixed)).collect();
+        assert_eq!(
+            taken,
+            [
+                Some("unset"),
+                Some("critical"),
+                Some("unset"),
+                Some("critical")
+            ]
+        );
+        assert_eq!(load_class(0, &[]), None);
     }
 
     /// The class that goes first turns at every round: A-B, B-A, A-B.
@@ -612,6 +992,21 @@ mod tests {
         }
     }
 
+    /// A launch of the third rate alone draws the first class and the order of the forms that a
+    /// launch of every rate draws for its third rate.
+    #[test]
+    fn a_grid_in_its_own_launch_keeps_the_draws_of_a_whole_one() {
+        let (forms, classes) = (7, 3);
+        for seed in 0..8 {
+            let mut whole = SplitMix64::new(seed);
+            let drawn = first_grid_draw(&mut whole, forms, classes, 0);
+            let orders: Vec<_> = (0..3).map(|_| whole.order(forms)).collect();
+            let mut alone = SplitMix64::new(seed);
+            assert_eq!(first_grid_draw(&mut alone, forms, classes, 2), drawn);
+            assert_eq!(alone.order(forms), orders[2]);
+        }
+    }
+
     #[test]
     fn the_grid_is_whole_nanoseconds_from_its_start() {
         assert_eq!(grid_offset_ns(1, 60), 16_666_666);
@@ -631,6 +1026,47 @@ mod tests {
             let back = wait(f, deadline, &woken, &mut tally);
             assert!(back >= deadline, "{id}");
         }
+    }
+
+    /// A series publishes the energy of the process over its waits and its energy per frame (B8):
+    /// read on macOS when the machine counts it, said not measured otherwise.
+    #[test]
+    fn a_series_publishes_its_energy_per_frame() {
+        let woken = AtomicBool::new(false);
+        let waits = 4;
+        let s = relative_chunk(
+            Series::new(waits),
+            Form::Park,
+            Duration::from_micros(200),
+            waits,
+            &woken,
+        );
+        let Ok(s) = s else {
+            panic!("the waits run: {s:?}", s = s.err());
+        };
+        let (out, _) = s.finish("W1", Form::Park, 1, json!({}));
+        // Read on macOS when the machine counts the energy; said not measured otherwise (another
+        // system, or a machine that does not count it, a virtual one for example).
+        if energy::process_nj().is_some() {
+            assert!(out["process_energy_nj"].is_u64(), "{out}");
+            assert!(out["energy_nj_per_frame"].is_f64(), "{out}");
+            assert_eq!(out["energy_not_measured"], Value::Null, "{out}");
+        } else {
+            assert_eq!(out["energy_nj_per_frame"], Value::Null, "{out}");
+            assert_eq!(out["energy_not_measured"], json!(energy::NOT_MEASURED));
+        }
+    }
+
+    /// A primitive that comes back early many times in one wait: every call counted, one
+    /// earliness kept, so a series never grows past its capacity during a wait.
+    #[test]
+    fn a_wait_keeps_one_earliness_however_often_it_comes_back_early() {
+        let mut tally = Tally::default();
+        let deadline = Instant::now() + Duration::from_micros(200);
+        let back = until(deadline, &mut tally, |_, _| std::hint::spin_loop());
+        assert!(back >= deadline);
+        assert!(tally.early > 1, "{} early returns", tally.early);
+        assert_eq!(tally.earliness.len(), 1);
     }
 
     #[test]
