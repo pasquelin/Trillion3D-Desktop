@@ -9,8 +9,9 @@ pub const RULE: &str = "A way is admitted when it compiles every shader, the one
     texture with them, and when the values it computes are those of the first way within the \
     gap set. Among the admitted ways, each shader gives a way its median over the lowest median \
     of that shader, or 1 when the noise rule does not tell the two apart. The way whose product \
-    of those shares is the lowest is chosen; at the same product, the first in the order of the \
-    ways, which is that of the programs a way launches, the fewest first.";
+    of those shares is the lowest is chosen; at the same product, the way the engine takes by \
+    default, which gives the same bytes from the same sources (EX-4), then the first in the order \
+    of the ways.";
 
 /// The median and the interquartile range of the samples `samples`; `None` when there is none.
 fn figure(samples: &Value) -> Option<(f64, f64)> {
@@ -77,10 +78,15 @@ pub fn read(ways: &[Value], gap_permille: f64) -> Value {
             products[rank] *= share;
         }
     }
-    // `min_by` keeps the first of two equal products.
+    // `min_by` keeps the first of two equal keys, and `false` comes before `true`.
+    let not_by_default = |rank: usize| ways[rank][fields::BY_DEFAULT] != json!(true);
     let chosen = (0..ways.len())
         .filter(|rank| reasons[*rank].is_empty())
-        .min_by(|a, b| products[*a].total_cmp(&products[*b]));
+        .min_by(|a, b| {
+            products[*a]
+                .total_cmp(&products[*b])
+                .then_with(|| not_by_default(*a).cmp(&not_by_default(*b)))
+        });
     let read: Vec<Value> = ways
         .iter()
         .enumerate()
@@ -135,6 +141,20 @@ mod tests {
         };
         assert_eq!(chosen(1.5), json!("two"));
         assert_eq!(chosen(1.01), json!("one"));
+    }
+
+    /// At the same product, the way of the engine by default is chosen, and a faster one passes
+    /// before it. Faults: the first way chosen, whose bytes change from one build to the next; the
+    /// way by default kept against a faster one.
+    #[test]
+    fn at_the_same_speed_the_way_by_default_is_chosen() {
+        let chosen = |second: f64| {
+            let mut by_default = way("two", "alu", second);
+            by_default[fields::BY_DEFAULT] = json!(true);
+            read(&[way("one", "alu", 1.0), by_default], 10.0)["chosen"].clone()
+        };
+        assert_eq!(chosen(1.0), json!("two"));
+        assert_eq!(chosen(1.5), json!("one"));
     }
 
     /// A way that refuses the texture, or whose values are others, is not chosen, however fast.
