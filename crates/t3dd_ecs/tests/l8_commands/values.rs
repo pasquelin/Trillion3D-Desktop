@@ -2,13 +2,14 @@
 //! precision 52 point 1): a component, a resource, an event, the payload of a link, given and
 //! read back as JSON; each write says what it replaced, and that puts it back.
 
+use t3dd_base::StableId;
 use t3dd_base::test_support::Outcome;
 use t3dd_command::ValueText;
 use t3dd_ecs::commands::*;
 use t3dd_ecs::test_support::test_rules;
 use t3dd_ecs::{
     Component, ComponentSet, EntityHandle, Event, FingerprintForm, ReflectedValues, Resource,
-    ResourceSet, SameBits, TypeRegistry, World, component_set,
+    ResourceSet, SameBits, StableIdentity, TypeRegistry, World, component_set,
 };
 use t3dd_reflect::Reflect;
 
@@ -209,6 +210,23 @@ fn entities_are_created_with_their_values_and_read_back() -> Outcome {
         )?,
         "ecs.no_component"
     );
+    Ok(())
+}
+
+#[test]
+fn an_entity_read_says_its_stable_identity() -> Outcome {
+    let mut bench = fleet()?;
+    let id = StableId::from_parts(1, 2);
+    let held = StableIdentity(id);
+    let entity = bench
+        .world
+        .create_now(&mut ReflectedValues(&[(StableIdentity::DECL, &held)]))?;
+    let entity = text(entity);
+    let got: EntityGetResult = bench.call(
+        EntityGetCommand::NAME,
+        &format!(r#"{{"entity":"{entity}"}}"#),
+    )?;
+    assert_eq!(got.stable_id, Some(id.to_string()));
     Ok(())
 }
 

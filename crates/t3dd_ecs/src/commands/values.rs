@@ -518,12 +518,18 @@ struct Creation {
 /// `entity.create` with `args`, decided.
 fn creation(cells: &WorldCells, args: &EntityCreateArgs) -> Result<Creation, CommandError> {
     let count = args.count.unwrap_or(1);
+    let identity = cells.types.key_of::<StableIdentity>();
     let mut keys = Vec::with_capacity(args.components.len());
     let mut values = Vec::with_capacity(args.components.len());
     for (index, given) in args.components.iter().enumerate() {
         let key = written_of(cells, &given.r#type)?;
         if keys.contains(&key) {
             return Err(refused(EcsError::DuplicateComponent));
+        }
+        if count > 1 && Some(key) == identity {
+            return Err(invalid(
+                "a stable identity names one entity: create one at a time with it",
+            ));
         }
         keys.push(key);
         let decl = cells.types.decl(key).map_err(refused)?;
@@ -540,12 +546,6 @@ fn creation(cells: &WorldCells, args: &EntityCreateArgs) -> Result<Creation, Com
             error.at_field(place)
         })?;
         values.push((decl, made));
-    }
-    let identity = cells.types.key_of::<StableIdentity>();
-    if count > 1 && identity.is_some_and(|identity| keys.contains(&identity)) {
-        return Err(invalid(
-            "a stable identity names one entity: create one at a time with it",
-        ));
     }
     let parent = args
         .parent

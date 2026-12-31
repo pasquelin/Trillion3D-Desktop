@@ -355,6 +355,24 @@ fn entity_move_copy_keeps_the_source() -> Outcome {
 }
 
 #[test]
+fn entity_move_brings_the_descendants_by_the_hierarchy_alone() -> Outcome {
+    let mut service = Service::new()?;
+    let world = &mut service.lent.worlds[0];
+    let root = spawn(world, 6, 6, None)?;
+    let child = spawn(world, 7, 7, Some(root))?;
+    let args = from(
+        0,
+        &format!(
+            r#""entities":["{}"],"mode":"move","follow":["spatial.parent"]"#,
+            text(root)
+        ),
+    );
+    assert_eq!(service.call(&args)?.count, 2);
+    assert!(!service.lent.worlds[0].contains(child));
+    Ok(())
+}
+
+#[test]
 fn entity_move_refused_in_a_running_pair() -> Outcome {
     let mut service = Service::new()?;
     let entity = spawn(&mut service.lent.worlds[0], 1, 1, None)?;
