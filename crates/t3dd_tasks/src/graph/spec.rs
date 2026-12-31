@@ -254,8 +254,9 @@ pub trait ExclusiveTask: Send + Sync + 'static {
     }
 }
 
-/// The input of a run, moved in and given back through the port (§3.8).
-pub trait RunInput: Send + 'static {
+/// The input of a run, moved in and given back through the port (§3.8). An `Any` above all: its
+/// owner finds its own type to read through `&dyn Any`, and to write through `as_any_mut`.
+pub trait RunInput: Any + Send {
     /// The input as `Any`, for its owner to find its own type.
     fn as_any_mut(&mut self) -> &mut dyn Any;
     /// An opaque mark the owner gives each run (its step): what a system suspended after a
