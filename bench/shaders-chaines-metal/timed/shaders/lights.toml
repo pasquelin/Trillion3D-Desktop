@@ -1,0 +1,12 @@
+[[structure]]
+name = "WorkPush"
+source = "lights.slang"
+push = true
+indices = ["source", "target", "lights"]
+
+[[recipe]]
+name = "chains.lights"
+sort = "compute"
+group = [64, 1, 1]
+push = "WorkPush"
+entries = [{ stage = "compute", source = "lights.slang", name = "lights" }]

@@ -1,0 +1,81 @@
+[package]
+name = "t3dd_topology"
+description = "CPU topology detection and placement of critical threads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 0
+design = "docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md"
+# Part of the foundation (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md §3.2): every thread the engine makes
+# is placed by what this crate reads.
+kind = "socle"
+# t3dd_base is public: the probe reads a `MonotonicClock` and gives `NanoDuration`s, a
+# level is labelled by a `NameKey` it wraps, and every error gives its `ErrorCode`.
+public-deps = ["t3dd_base"]
+
+[features]
+# The machines the tests of other crates are given (`CpuTopology::given_levels`, `given_one_level`;
+# `docs/regles/07-conventions-rust.md`). Asked only by a `[dev-dependencies]`. Exception (1) of the
+# rule of the aids of tests (docs/regles/07-conventions-rust.md): under `cfg(any(test, feature =
+# "test-support"))` alone, because the tests of `t3dd_gpu_metal` call it under the profile
+# `bridge-alloc`; the cores of the machine given to the tests (`TEST_CORES`,
+# `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`),
+# under the two barriers of the rule, `cfg(any(test, all(feature = "test-support",
+# debug_assertions)))`.
+test-support = []
+
+# Each lot of docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md adds the lines of the dependencies its code
+# starts to use, with their targets from §10 (DEC-234, `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`), and names in
+# `public-deps` those its interface shows. Lot L1: the foundation types, and the readings
+# of each system below, none of them seen through the interface. The foundation's types and its
+# noise rule (DEC-103); the logarithm of the cut of the durations from the engine's maths.
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_math = { path = "../t3dd_math" }
+# The readings of the system the foundation shares: the kernel keys of the levels of cores and their
+# caches on the systems of Apple, and the control groups of the process under Linux and Android,
+# found as the memory finds them.
+t3dd_alloc = { path = "../t3dd_alloc" }
+# The set of bits a set of units rests on: one writing of a set of small numbers in the foundation;
+# private to the crate.
+t3dd_collections = { path = "../t3dd_collections" }
+
+# The classes of threads posed through `gdt-cpus` (§3.4, §10), and under Windows the
+# processors, their kinds, their caches and their memory nodes (§3.3,
+# `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`):
+# only on the three systems where the library acts; elsewhere it would only answer "unsupported",
+# which this crate says itself.
+[target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
+gdt-cpus = { workspace = true }
+
+# Every Apple system (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`): the class of a thread read back, the low power mode and
+# the thermal state (`NSThread`, `NSProcessInfo`), each reading in its own pool of released
+# objects (`objc2::rc::autoreleasepool`).
+[target.'cfg(target_vendor = "apple")'.dependencies]
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true }
+
+# Linux and Android: the mask of the process (`thread::sched_getaffinity` of the process's id) and,
+# under Android, the class of a thread posed and read back by its niceness (`thread::gettid`,
+# `process::setpriority_process`, `process::getpriority_process`).
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
+# For the tests only, never in what the crate ships: counts the allocations of one thread,
+# for the tests that prove the speed probe allocates nothing and that the read back of a class
+# after the first pose of a thread allocates nothing (`system/posing.rs`).
+[dev-dependencies]
+# The generator of numbers of the tests (`test_support::Draws`).
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+# Its own aids of tests, for its integration tests (`CpuTopology::given_levels`).
+t3dd_topology = { path = ".", features = ["test-support"] }
+allocation-counter = { workspace = true }
+
+[lints]
+workspace = true

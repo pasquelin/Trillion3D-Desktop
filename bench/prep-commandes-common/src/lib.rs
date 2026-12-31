@@ -1,0 +1,1111 @@
+//! What the commands of the four preparatory benches of `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` share: the builds of
+//! their measured programs (release profile restated, CPU level of the machine, checked), the
+//! folder of their temporary files, the run of a measured program, the merge of its runs and
+//! the statistics. The machine side is `bench-runner`'s (`bench/shared/`).
+
+#[path = "../probe/src/classes.rs"]
+mod classes;
+// What the tests of the benches of commands share (`Ground::for_tests`), behind two barriers: the
+// option `test-support`, which only a `[dev-dependencies]` asks, and the debug assertions, which no
+// build of a measure has.
+#[cfg(any(test, all(feature = "test-support", debug_assertions)))]
+mod test_support;
+// The names both sides write, one file for both.
+#[path = "../probe/src/fields.rs"]
+mod fields;
+
+use bench_runner::{
+    CheckedBuild, Context, CpuLevel, Gap, PINNED_RELEASE, Stop, machine_cpu, mean,
+    noise_rule_text_with_the_clock, quantile, setting_text,
+};
+pub use classes::CLASSES;
+use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// The folder of the echo server, relative to the root: a copy of the leaves of
+/// `prep-commandes-compilation` takes it, at its place beside them.
+pub const ECHO_FOLDER: &str = bench_runner::timed_folder!("echo");
+
+/// The name of [`CPU_SETTING`] as a literal, which [`GIVEN_LEVEL_READ_WITH`], made at compile
+/// time (`concat!`), takes too.
+macro_rules! cpu_setting {
+    () => {
+        "T3DD_PREP_COMMANDES_CPU"
+    };
+}
+
+/// The setting of the CPU level at which every measured program is built in release; unset or
+/// empty, the level of the machine, read by `bench_runner::machine_cpu` (DEC-105, DEC-148:
+/// nothing of a machine is written in a bench).
+pub const CPU_SETTING: &str = cpu_setting!();
+
+/// How a level given by [`CPU_SETTING`] is read, written in a result in place of how the
+/// machine's name is.
+const GIVEN_LEVEL_READ_WITH: &str = concat!(
+    cpu_setting!(),
+    ", checked against rustc --print target-cpus and what rustc says of it"
+);
+/// How the features a build is checked against are read for a level given by [`CPU_SETTING`],
+/// written in a result in place of how native's are: the given level's own, with no gap.
+const GIVEN_FEATURES_READ_WITH: &str =
+    "rustc --print cfg -C target-cpu=<the level given> (no gap: native is not built)";
+/// Where the level is read, written in the result with it (`CpuLevel::written`).
+const LEVEL_READ_IN: &str = "the root of the repository (its toolchain)";
+
+/// The CPU level of the release builds, read once with the settings, before any build. Read on
+/// the machine (`bench_runner::machine_cpu`), it is `native`: its name, and the gap of features
+/// by which `native` differs from that name, both given by `CpuLevel::rustflags_config`; the
+/// build is checked against the features of `native`. Given by [`CPU_SETTING`], it is that
+/// level on the same host, with its own features and no gap; the build is checked against them.
+/// The level is given by `--config`, after the floor of `.cargo/config.toml` of the repository,
+/// and the last one wins.
+#[derive(Debug)]
+pub struct Level {
+    /// The host, the level, its architecture, the features a build is checked against
+    /// (`features`), and those of the name alone (`level_features`).
+    pub cpu: CpuLevel,
+    /// Whether the level was given by [`CPU_SETTING`] rather than read on the machine.
+    given: bool,
+}
+
+impl Level {
+    /// Reads the level with the toolchain of the repository at `root`: the machine's by
+    /// `bench_runner::machine_cpu`; a level given by [`CPU_SETTING`], by `CpuLevel::named`, the
+    /// one read of a level a bench names: refused when `rustc` does not know it or when it is
+    /// `native`, its features those `rustc --print cfg` gives it, refused when one of them is not
+    /// on this machine.
+    pub fn read(root: &Path) -> Result<Self, Stop> {
+        let machine = machine_cpu(root).map_err(Stop::Failed)?;
+        let Some(given) = setting_text(CPU_SETTING)?.filter(|c| !c.is_empty()) else {
+            return Ok(Self {
+                cpu: machine,
+                given: false,
+            });
+        };
+        let cpu = machine
+            .named_by_setting(CPU_SETTING, &given)
+            .map_err(given_level_stop)?;
+        Ok(Self { cpu, given: true })
+    }
+
+    /// The level as the result writes it: `bench_runner`'s writing (read in the root of the
+    /// repository), and, for a level given by [`CPU_SETTING`], how its name and its features
+    /// were read.
+    pub fn written(&self) -> Value {
+        if self.given {
+            self.cpu.written_given(
+                LEVEL_READ_IN,
+                GIVEN_LEVEL_READ_WITH,
+                GIVEN_FEATURES_READ_WITH,
+            )
+        } else {
+            self.cpu.written(LEVEL_READ_IN)
+        }
+    }
+}
+
+/// The stop of a level given by [`CPU_SETTING`] that `CpuLevel::named_by_setting` does not
+/// take, the setting named there: a refusal, one of usage, says the way out.
+fn given_level_stop(stop: Stop) -> Stop {
+    match stop {
+        Stop::Usage(_) => stop.told(&format!(
+            "or unset {CPU_SETTING} to build at the level read on this machine"
+        )),
+        other => other,
+    }
+}
+
+/// The `--config` value that builds for `target` at the CPU level `cpu` (none: the target's
+/// default), with `more` flags of `rustc` after the level. Cargo joins this list after the
+/// `rustflags` of `.cargo/config.toml`, whose flags stay (its floor for the target, when it has
+/// one): `rustc` reads every `target-cpu` and keeps the last one, `cpu`. The measured programs
+/// take `CpuLevel::rustflags_config` (the level and its gap, no other flag); the compilation
+/// bench, which adds one (`--remap-path-prefix`) and builds `dev` at the floor, takes this, on
+/// the host read.
+pub fn target_flags_config(target: &str, cpu: Option<&str>, more: &[&str]) -> String {
+    let mut flags = Vec::new();
+    if let Some(cpu) = cpu {
+        flags.extend(["\"-C\"".to_owned(), format!("\"target-cpu={cpu}\"")]);
+    }
+    flags.extend(more.iter().map(|f| format!("\"{f}\"")));
+    // The host quoted, as `CpuLevel::rustflags_config` writes it: a host with a dot in its name
+    // stays one key.
+    format!(
+        "target.\"{target}\".rustflags=[{}]",
+        flags.join(bench_runner::LIST_SEPARATOR)
+    )
+}
+
+/// The feature of a measured program that counts its allocations (`prep-commandes-probe`).
+pub const COUNT_ALLOCATIONS: &str = "count-allocations";
+
+/// Where a run of a bench of commands puts its temporary files, and the environment its builds
+/// see: read once with the settings, written once in them.
+pub struct Ground {
+    /// The folder of the run's temporary files ([`temporary_folder`]).
+    pub temporary: PathBuf,
+    /// The environment of the builds: refused when it would change a build, recorded otherwise.
+    pub recorded: Map<String, Value>,
+}
+
+impl Ground {
+    /// The folder of the temporary files under `root`'s rules, then the environment of the builds.
+    pub fn read(root: &Path) -> Result<Self, Stop> {
+        Self::with_environment(temporary_folder(root)?)
+    }
+
+    /// The folder of the temporary files `temporary`, read before ([`temporary_folder`]), then
+    /// the environment of the builds, read here: for a bench that reads other settings between
+    /// the two, in that order.
+    pub fn with_environment(temporary: PathBuf) -> Result<Self, Stop> {
+        Ok(Self {
+            temporary,
+            recorded: bench_runner::rust_build_environment_or_stop()?,
+        })
+    }
+
+    /// Writes both in the settings of a result, `written`, after its own fields.
+    pub fn write_into(&self, written: &mut Value) {
+        written["temporary_folder"] = json!(self.temporary.display().to_string());
+        written["build_environment"] = json!(self.recorded);
+    }
+}
+
+/// The build `name` (a text written in the source) of the measured program of the bench whose
+/// crate writes the macro, named by its package (`env!("CARGO_PKG_NAME")`, the bench's name), with
+/// the features `features`: its manifest `bench/<bench>/timed/Cargo.toml`, its build folder
+/// `target/bench/<bench>-<name>`, its program `<bench>-timed`. The one writing of these names from
+/// the bench's, in a constant (`concat!`); a test holds them to `bench_runner::BENCH_FOLDER` and
+/// `bench_runner::BENCH_TARGET`.
+#[macro_export]
+macro_rules! timed_build {
+    ($name:literal, $features:expr $(,)?) => {
+        $crate::Build {
+            name: $name,
+            manifest: concat!(::bench_runner::timed_folder!("timed"), "/Cargo.toml"),
+            folder: ::bench_runner::timed_build_folder!($name),
+            features: $features,
+            program: ::bench_runner::timed_program_name!("timed"),
+        }
+    };
+}
+
+/// One release build of a measured program.
+pub struct Build {
+    /// Name of the build, in the result and in its log.
+    pub name: &'static str,
+    /// Its manifest, relative to the root of the repository.
+    pub manifest: &'static str,
+    /// Its build folder, relative to the root.
+    pub folder: &'static str,
+    /// Its features, separated by commas; empty for none.
+    pub features: &'static str,
+    /// Its program, as `ps` names it.
+    pub program: &'static str,
+}
+
+impl Build {
+    /// The arguments of `cargo` for this build at `level`, run from the root.
+    pub fn args(&self, level: &Level) -> Vec<String> {
+        let mut args: Vec<String> = [
+            "build",
+            "--release",
+            "--locked",
+            "--manifest-path",
+            self.manifest,
+            "--target-dir",
+            self.folder,
+            "--config",
+        ]
+        .map(str::to_owned)
+        .into();
+        args.push(level.cpu.rustflags_config());
+        args.extend(bench_runner::config_args(&PINNED_RELEASE));
+        if !self.features.is_empty() {
+            args.extend(["--features".to_owned(), self.features.to_owned()]);
+        }
+        args
+    }
+
+    /// The program this build makes.
+    pub fn program_path(&self, root: &Path) -> PathBuf {
+        bench_runner::released_program(&root.join(self.folder), self.program)
+    }
+
+    /// Whether this build counts the allocations: its features name `count-allocations`.
+    fn counts_allocations(&self) -> bool {
+        bench_runner::list_items(self.features).any(|f| f == COUNT_ALLOCATIONS)
+    }
+
+    /// Builds, its log in the raw folder; then checks, from what the program says of itself
+    /// (`describe`), that it has the target features of `level`, no debug assertions, and counts
+    /// the allocations when its features say so.
+    pub fn run(&self, context: &Context, level: &Level) -> Result<Value, Stop> {
+        let counts = self.counts_allocations();
+        eprintln!("building {}", self.name);
+        let built = CheckedBuild {
+            folder: &context.root,
+            from_root: None,
+            args: &self.args(level),
+            log: &context.raw.join(format!("build-{}.log", self.name)),
+            what: &level.cpu.build_named(&format!("the build {}", self.name)),
+            program: &self.program_path(&context.root),
+            describe: &["describe"],
+        }
+        .run(&|described| built_as_asked(described, &level.cpu, counts))?;
+        Ok(json!({ "name": self.name, "build": built.replay, "described": built.compiled }))
+    }
+}
+
+/// Whether a program says it was built as asked, or why not: the check every bench shares
+/// (`CpuLevel::check_described`: the architecture of the level; each target feature it
+/// describes, `neon`, `bf16`, `i8mm`, `sse2`, `sse4.2`, `avx2`, `fma`, `avx512f`, on exactly
+/// when it is among the level's features, those of `native` for the level read on the machine,
+/// those of the level for one given by [`CPU_SETTING`]; one of them at least on); then, its
+/// own: no debug assertions; the allocations counted as asked.
+fn built_as_asked(described: &Value, cpu: &CpuLevel, counts: bool) -> Result<(), String> {
+    cpu.check_release_with(described, &json!({ fields::COUNTS_ALLOCATIONS: counts }))
+}
+
+/// The resolved version and licence of the packages named, in the graph of `manifest` with
+/// `features` (separated by commas; empty for the default ones alone).
+pub fn resolved_versions(
+    root: &Path,
+    manifest: &str,
+    features: &str,
+    names: &[&str],
+) -> Result<Value, Stop> {
+    let mut more = vec!["--manifest-path", manifest];
+    if !features.is_empty() {
+        more.extend(["--features", features]);
+    }
+    Ok(json!(bench_runner::recorded_versions_with(
+        root, &more, names
+    )?))
+}
+
+/// The setting of the folder of the temporary files (sockets, copies of projects, build
+/// folders of the compilation bench).
+const TEMPORARY_FOLDER_SETTING: &str = "T3DD_PREP_COMMANDES_TMPDIR";
+
+/// The folder `T3DD_PREP_COMMANDES_TMPDIR` names, or `$TMPDIR`, or `/tmp`: absolute, existing,
+/// and outside the repository at `root`.
+pub fn temporary_folder(root: &Path) -> Result<PathBuf, Stop> {
+    // Set but empty, it is left out, as `TMPDIR` is.
+    let given = match setting_text(TEMPORARY_FOLDER_SETTING)?.filter(|p| !p.is_empty()) {
+        Some(path) => PathBuf::from(path),
+        None => std::env::var_os("TMPDIR")
+            .filter(|t| !t.is_empty())
+            .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from),
+    };
+    let folder = given.canonicalize().map_err(|e| {
+        Stop::Usage(format!(
+            "{TEMPORARY_FOLDER_SETTING}: {} ({e})",
+            given.display()
+        ))
+    })?;
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    if folder.starts_with(&root) {
+        return Err(Stop::Usage(format!(
+            "{TEMPORARY_FOLDER_SETTING}: {} is inside the repository; the temporary files live \
+             outside it",
+            folder.display()
+        )));
+    }
+    Ok(folder)
+}
+
+/// A folder of this run's temporary files, inside the temporary folder, removed with all it
+/// holds when dropped.
+pub struct Scratch {
+    path: PathBuf,
+}
+
+impl Scratch {
+    /// Creates `t3dd-<bench>-<process>` in `folder`, refused if it exists, after removing those
+    /// an interrupted run of the bench left: a folder of that name that holds the mark of the
+    /// bench, never another. The bench holds the machine's lock, so no other run of it goes on.
+    pub fn create(folder: &Path, bench: &str) -> Result<Self, Stop> {
+        let mark = format!(".{}-run", bench_runner::own_folder_name(bench));
+        bench_runner::remove_marked_runs(folder, &scratch_prefix(bench), &mark)?;
+        let path = folder.join(scratch_name(bench));
+        std::fs::create_dir(&path).map_err(bench_runner::failed_on(&path))?;
+        // Held from here: a mark that cannot be written removes the folder.
+        let scratch = Self { path };
+        let mark = scratch.path.join(mark);
+        std::fs::write(&mark, "").map_err(bench_runner::failed_on(&mark))?;
+        Ok(scratch)
+    }
+
+    /// Where it is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// The name of the folder of this run's temporary files for `bench`: one place, for
+/// [`Scratch::create`] and [`socket_room`].
+fn scratch_name(bench: &str) -> String {
+    format!("{}{}", scratch_prefix(bench), std::process::id())
+}
+
+/// What starts the name of every folder of temporary files of `bench`, the number of the process
+/// following.
+fn scratch_prefix(bench: &str) -> String {
+    format!("{}-", bench_runner::own_folder_name(bench))
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// The longest path of a socket of the Unix domain under macOS (`sun_path`, 104 bytes with its
+/// final zero, `sys/un.h` of the SDK).
+const UNIX_SOCKET_PATH_BYTES: usize = 103;
+
+/// Refuses a temporary folder where a socket named with `longest_name` bytes, in the folder
+/// [`Scratch::create`] makes there for `bench`, would not fit.
+pub fn socket_room(folder: &Path, bench: &str, longest_name: usize) -> Result<(), Stop> {
+    let length = socket_path_bytes(folder, bench, longest_name);
+    if length > UNIX_SOCKET_PATH_BYTES {
+        return Err(Stop::Usage(format!(
+            "the sockets in {} would be {length} bytes long, past {UNIX_SOCKET_PATH_BYTES}; set \
+             {TEMPORARY_FOLDER_SETTING} to a shorter folder",
+            folder.join(scratch_name(bench)).display()
+        )));
+    }
+    Ok(())
+}
+
+/// The bytes of the path of a socket named with `longest_name` bytes in the scratch folder of
+/// `bench` inside `folder`.
+fn socket_path_bytes(folder: &Path, bench: &str, longest_name: usize) -> usize {
+    folder.join(scratch_name(bench)).as_os_str().len() + 1 + longest_name
+}
+
+/// Runs a measured program with `args`, its output and errors in `log`; reads the JSON it
+/// writes to `output`.
+fn run_program(program: &Path, args: &[String], output: &Path, log: &Path) -> Result<Value, Stop> {
+    let log_file = std::fs::File::create(log).map_err(bench_runner::failed_on(log))?;
+    let errors = log_file.try_clone().map_err(bench_runner::failed_on(log))?;
+    let status = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(log_file)
+        .stderr(errors)
+        .status()
+        .map_err(bench_runner::failed_on(program))?;
+    if !status.success() {
+        return Err(Stop::Failed(format!(
+            "{} failed ({status}); its log: {}",
+            program.display(),
+            log.display()
+        )));
+    }
+    bench_runner::read_json(output).map_err(Stop::Failed)
+}
+
+/// What the runs of one build gave: the series merged (their samples kept), what the program
+/// said of itself in its first run, and a line per run (its duration, the conditions after).
+pub struct Runs {
+    /// The merged series.
+    pub merged: Vec<Value>,
+    /// What the first run said of its build.
+    pub describe: Value,
+    /// One entry per run.
+    pub log: Vec<Value>,
+}
+
+impl Runs {
+    /// The series with their statistics in place of their samples.
+    pub fn summarised(&self) -> Vec<Value> {
+        self.merged.iter().map(summarised).collect()
+    }
+}
+
+/// The arguments of one run of the measured program: `args_of(run, output)`.
+pub type ArgsOf<'a> = &'a dyn Fn(u64, &Path) -> Vec<String>;
+
+/// Runs `program` `runs` times, the arguments of each run given by `args_of(run, output)`, its
+/// output and log in the raw folder under `label`; reads the conditions of the machine after
+/// each run; merges the series, and keeps them whole in the raw folder (`<label>-merged.json`).
+pub fn run_and_merge(
+    context: &Context,
+    label: &str,
+    program: &Path,
+    runs: u64,
+    args_of: ArgsOf,
+) -> Result<Runs, Stop> {
+    let mut outputs = Vec::new();
+    let mut log = Vec::new();
+    for run in 0..runs {
+        let (output, line) = launch(context, label, program, (run, runs), args_of)?;
+        outputs.push(output);
+        log.push(line);
+    }
+    merged(context, label, outputs, log)
+}
+
+/// Two settings of `program`, each run `runs` times as [`run_and_merge`] runs one, in turn:
+/// run `r` puts the first before the second when `r` is even, after it when `r` is odd (A-B,
+/// B-A, A-B…), so that a drift of the machine falls on both. `runs` must be even, above zero: an
+/// odd count would put one of them first once more than the other. Each keeps its label,
+/// outputs and logs, and is merged apart.
+pub fn run_and_merge_paired(
+    context: &Context,
+    labels: [&str; 2],
+    program: &Path,
+    runs: u64,
+    args_of: [ArgsOf; 2],
+) -> Result<[Runs; 2], Stop> {
+    if runs == 0 || runs % 2 == 1 {
+        return Err(Stop::Failed(format!(
+            "{} and {}: {runs} launches; paired runs take an even number, so that each goes first \
+             as often as the other",
+            labels[0], labels[1]
+        )));
+    }
+    let (mut outputs, mut logs) = ([Vec::new(), Vec::new()], [Vec::new(), Vec::new()]);
+    for run in 0..runs {
+        let order: [usize; 2] = if run % 2 == 0 { [0, 1] } else { [1, 0] };
+        for k in order {
+            let (output, line) = launch(context, labels[k], program, (run, runs), args_of[k])?;
+            outputs[k].push(output);
+            logs[k].push(line);
+        }
+    }
+    let [first_outputs, second_outputs] = outputs;
+    let [first_log, second_log] = logs;
+    Ok([
+        merged(context, labels[0], first_outputs, first_log)?,
+        merged(context, labels[1], second_outputs, second_log)?,
+    ])
+}
+
+/// Run `run` of `runs` of `program` under `label`: its output, and its line of the log (its
+/// duration, the conditions of the machine after it).
+fn launch(
+    context: &Context,
+    label: &str,
+    program: &Path,
+    (run, runs): (u64, u64),
+    args_of: ArgsOf,
+) -> Result<(Value, Value), Stop> {
+    let output = context.raw.join(format!("{label}-run{run}.json"));
+    let log_file = context.raw.join(format!("{label}-run{run}.log"));
+    eprintln!("{label}: run {} of {runs}", run + 1);
+    let started = std::time::Instant::now();
+    let read = run_program(program, &args_of(run, &output), &output, &log_file)?;
+    Ok((
+        read,
+        json!({
+            "label": label,
+            "run": run,
+            "seconds": started.elapsed().as_secs_f64(),
+            "conditions_after": context.machine.conditions(),
+        }),
+    ))
+}
+
+/// The runs of `label` merged, kept whole in the raw folder (`<label>-merged.json`).
+fn merged(
+    context: &Context,
+    label: &str,
+    mut outputs: Vec<Value>,
+    log: Vec<Value>,
+) -> Result<Runs, Stop> {
+    let describe = outputs
+        .first_mut()
+        .and_then(|o| o.get_mut("describe"))
+        .map_or(Value::Null, Value::take);
+    let merged = merge_runs(outputs).map_err(Stop::Failed)?;
+    let whole = context.raw.join(format!("{label}-merged.json"));
+    let text = serde_json::to_string(&merged).map_err(|e| Stop::Failed(e.to_string()))?;
+    std::fs::write(&whole, text).map_err(bench_runner::failed_on(&whole))?;
+    Ok(Runs {
+        merged,
+        describe,
+        log,
+    })
+}
+
+/// A value that is absent.
+static ABSENT: Value = Value::Null;
+
+/// The series of identifier `id` in `series`, `null` when absent.
+pub fn series_of<'a>(series: &'a [Value], id: &str) -> &'a Value {
+    series
+        .iter()
+        .find(|s| s[fields::ID] == id)
+        .unwrap_or(&ABSENT)
+}
+
+/// The statistics of `metric` in the series `id` of `series`, `null` when absent.
+pub fn metric<'a>(series: &'a [Value], id: &str, metric: &str) -> &'a Value {
+    &series_of(series, id)["metrics"][metric]
+}
+
+/// The series of several runs merged by their identifier: samples put end to end, counters
+/// summed, the description of the first run kept, the number of runs counted. When a run
+/// describes a series otherwise than the first (its `info`: the classes a run applied, say), the
+/// merge says so: `info_by_run` holds the `info` of each run that has the series, in the order
+/// of the runs. The runs are taken whole: their samples move into the merge instead of being
+/// copied.
+fn merge_runs(runs: Vec<Value>) -> Result<Vec<Value>, String> {
+    let mut merged: Vec<Value> = Vec::new();
+    for mut run in runs {
+        let Some(Value::Array(all)) = run.get_mut("series").map(Value::take) else {
+            return Err("a run has no series".to_owned());
+        };
+        for mut series in all {
+            let id = series[fields::ID]
+                .as_str()
+                .ok_or("a series has no identifier")?
+                .to_owned();
+            match merged.iter_mut().find(|m| m[fields::ID] == id) {
+                None => {
+                    series["runs"] = json!(1);
+                    merged.push(series);
+                }
+                Some(base) => {
+                    let merged_runs = base["runs"].as_u64().unwrap_or(0);
+                    base["runs"] = json!(merged_runs + 1);
+                    let info = series[fields::INFO].take();
+                    if base.get("info_by_run").is_none() && info != base[fields::INFO] {
+                        let first = vec![base[fields::INFO].clone(); merged_runs as usize];
+                        base["info_by_run"] = Value::Array(first);
+                    }
+                    // Looked up, not indexed: indexing would insert the key.
+                    if let Some(by_run) = base.get_mut("info_by_run").and_then(Value::as_array_mut)
+                    {
+                        by_run.push(info);
+                    }
+                    let samples = match series[fields::SAMPLES].take() {
+                        Value::Object(samples) => samples,
+                        _ => Map::new(),
+                    };
+                    for (metric, values) in samples {
+                        let more = match values {
+                            Value::Array(more) => more,
+                            _ => Vec::new(),
+                        };
+                        match base[fields::SAMPLES][&metric].as_array_mut() {
+                            Some(list) => list.extend(more),
+                            None => return Err(format!("{id}: a run lacks {metric}")),
+                        }
+                    }
+                    for (name, value) in series[fields::COUNTERS].as_object().into_iter().flatten()
+                    {
+                        let sum = base[fields::COUNTERS][name].as_u64().unwrap_or(0)
+                            + value.as_u64().unwrap_or(0);
+                        base[fields::COUNTERS][name] = json!(sum);
+                    }
+                }
+            }
+        }
+    }
+    Ok(merged)
+}
+
+/// A merged series with its samples replaced by their statistics, metric by metric. The
+/// samples are read, never copied: only the other fields are.
+pub fn summarised(series: &Value) -> Value {
+    let Some(fields) = series.as_object() else {
+        return series.clone();
+    };
+    let mut out: Map<String, Value> = fields
+        .iter()
+        .filter(|(name, _)| name.as_str() != fields::SAMPLES)
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    let mut metrics = Map::new();
+    for (metric, values) in series[fields::SAMPLES].as_object().into_iter().flatten() {
+        let mut numbers: Vec<f64> = bench_runner::written_numbers(values);
+        metrics.insert(metric.clone(), summary(&mut numbers));
+    }
+    out.insert("metrics".into(), Value::Object(metrics));
+    Value::Object(out)
+}
+
+/// Count, extremes, mean, quartiles, interquartile range, 99th and 99.9th percentiles; the
+/// count alone (0) for no value.
+pub fn summary(values: &mut [f64]) -> Value {
+    if values.is_empty() {
+        return json!({ "count": 0 });
+    }
+    values.sort_by(f64::total_cmp);
+    let (q1, p50, q3) = bench_runner::quartiles(values);
+    json!({
+        "count": values.len(),
+        "min": values[0],
+        "p50": p50,
+        "q1": q1,
+        "q3": q3,
+        "iqr": q3 - q1,
+        "p99": quantile(values, bench_runner::P99),
+        "p999": quantile(values, bench_runner::P999),
+        "max": values[values.len() - 1],
+        "mean": mean(values),
+    })
+}
+
+/// The rule of noise of DEC-103 as a result writes it (`noise_rule`), in the common words of
+/// `bench_runner`: the clock's case only where a verdict reads the step of the clock.
+pub fn noise_rule() -> String {
+    format!(
+        "{}; the step is describe.clock_resolution_ns, read, among the verdicts, only by those \
+         of the control series of prep-commandes-reveil (the dec_130 of each rate, by \
+         class_beyond_noise), and by its share_of_blocks_under_one_clock_step; the verdicts of \
+         noise_verdict and noise_gap_of read no step of the clock: no clock's case",
+        noise_rule_text_with_the_clock()
+    )
+}
+
+/// `a faster`, `b faster` or `in the noise`, by [`noise_rule`] (`bench_runner::noise_gap`, the
+/// one rule of the benches, without the step of the clock); `not measured` when a median or an
+/// interquartile range is missing.
+pub fn noise_verdict(a: &Value, b: &Value) -> &'static str {
+    verdict_words(noise_gap_of(a, b))
+}
+
+/// A verdict of [`noise_gap_of`] in the words of [`noise_verdict`], `a` first: `not measured`
+/// for `None`.
+pub fn verdict_words(gap: Option<Gap>) -> &'static str {
+    named_verdict(gap, "a faster", "b faster")
+}
+
+/// A verdict of [`noise_gap_of`] in words, the faster named by the caller (`first_lower`,
+/// `second_lower`): `not measured` for `None`.
+pub fn named_verdict(
+    gap: Option<Gap>,
+    first_lower: &'static str,
+    second_lower: &'static str,
+) -> &'static str {
+    gap.map_or(bench_runner::NOT_MEASURED, |g| {
+        g.words(first_lower, second_lower)
+    })
+}
+
+/// The verdict of [`noise_verdict`], typed: the rule between the medians of the summaries `a`
+/// and `b` (`a` first), without the step of the clock; `None` when a median or an interquartile
+/// range is missing.
+pub fn noise_gap_of(a: &Value, b: &Value) -> Option<Gap> {
+    let (ma, mb) = (a["p50"].as_f64()?, b["p50"].as_f64()?);
+    let (ia, ib) = (a["iqr"].as_f64()?, b["iqr"].as_f64()?);
+    Some(bench_runner::noise_gap((ma, ia), (mb, ib), None))
+}
+
+/// The setting of the default rate of the simulation (`frame.sim.rate_hz`, DEC-116): the length
+/// of one step is the threshold of the « saturated cores » variants.
+pub const SIM_RATE_SETTING: &str = "T3DD_PREP_COMMANDES_SIM_RATE_HZ";
+/// Its default: 120 steps a second (DEC-116).
+pub const DEFAULT_SIM_RATE_HZ: u64 = 120;
+
+/// The length of one step at `rate_hz`, in ns.
+pub fn step_ns(rate_hz: u64) -> f64 {
+    1e9 / rate_hz.max(1) as f64
+}
+
+/// Whether a list setting may be empty (set to `""`): what turns a part of a bench off.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum EmptyList {
+    /// An empty list is refused.
+    Refused,
+    /// An empty list is read as no value.
+    Allowed,
+}
+
+/// The values of a list setting set to `text`, or the error that refuses it, when empty.
+fn empty_list<T>(name: &str, text: &str, empty: EmptyList) -> Option<Result<Vec<T>, Stop>> {
+    if !text.trim().is_empty() {
+        return None;
+    }
+    Some(match empty {
+        EmptyList::Allowed => Ok(Vec::new()),
+        EmptyList::Refused => Err(Stop::Usage(format!("{name}: an empty list is refused"))),
+    })
+}
+
+/// A list setting: values separated by commas, each one of `allowed` (when not empty), none
+/// repeated, in the order given; empty when `empty` allows it.
+pub fn list_setting(
+    name: &str,
+    default: &str,
+    allowed: &[&str],
+    empty: EmptyList,
+) -> Result<Vec<String>, Stop> {
+    let text = setting_text(name)?.unwrap_or_else(|| default.to_owned());
+    list_from(name, &text, allowed, empty)
+}
+
+/// [`list_setting`], read from `text`: names among `allowed` read as every list of names of the
+/// benches (`bench_runner::names_given_in`, an unknown one refused); with no `allowed`, free
+/// names, cut the same way (`bench_runner::list_items`), none empty.
+fn list_from(
+    name: &str,
+    text: &str,
+    allowed: &[&str],
+    empty: EmptyList,
+) -> Result<Vec<String>, Stop> {
+    if let Some(values) = empty_list(name, text, empty) {
+        return values;
+    }
+    if !allowed.is_empty() {
+        let given = |_: &str| Ok(Some(text.to_owned()));
+        let names = bench_runner::names_given_in(&given, name, &[], allowed)?;
+        return Ok(names.into_iter().map(str::to_owned).collect());
+    }
+    let mut values: Vec<String> = Vec::new();
+    for value in bench_runner::list_items(text) {
+        if value.is_empty() {
+            return Err(Stop::Usage(format!("{name}: an empty name in '{text}'")));
+        }
+        if !values.iter().any(|v| v == value) {
+            values.push(value.to_owned());
+        }
+    }
+    Ok(values)
+}
+
+/// A setting of whole numbers separated by commas, each at least `least`, sorted, none
+/// repeated; empty when `empty` allows it.
+pub fn numbers_setting(
+    name: &str,
+    default: &str,
+    least: u64,
+    empty: EmptyList,
+) -> Result<Vec<u64>, Stop> {
+    let text = bench_runner::list_text(name, setting_text(name)?, default);
+    numbers_from(name, &text, least, empty)
+}
+
+/// [`numbers_setting`], read from `text`.
+fn numbers_from(name: &str, text: &str, least: u64, empty: EmptyList) -> Result<Vec<u64>, Stop> {
+    if let Some(values) = empty_list(name, text, empty) {
+        return values;
+    }
+    bench_runner::sorted_wholes_from(name, text, least)
+}
+
+/// A choice among `allowed`.
+pub fn choice_setting(name: &str, default: &str, allowed: &[&str]) -> Result<String, Stop> {
+    let value = setting_text(name)?.unwrap_or_else(|| default.to_owned());
+    if !allowed.contains(&value.as_str()) {
+        return Err(Stop::Usage(format!(
+            "{name}: '{value}' is not one of {}",
+            allowed.join(", ")
+        )));
+    }
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bench_runner::test_support;
+
+    /// What an interrupted run left is removed, marked; a folder of the same name without the mark,
+    /// or of another bench, stays.
+    #[test]
+    fn a_new_run_removes_the_folder_an_interrupted_one_left() {
+        let folder = test_support::TestFolder::new("scratch");
+        let made = |name: &str, mark: Option<&str>| {
+            let path = folder.join(name);
+            assert!(std::fs::create_dir(&path).is_ok());
+            if let Some(mark) = mark {
+                assert!(std::fs::write(path.join(mark), "").is_ok());
+            }
+            path
+        };
+        let left = made("t3dd-echo-0", Some(".t3dd-echo-run"));
+        let unmarked = made("t3dd-echo-00", None);
+        let other = made("t3dd-echo-other-0", Some(".t3dd-echo-other-run"));
+        let scratch = Scratch::create(&folder, "echo");
+        assert!(scratch.as_ref().is_ok_and(|s| s.path().is_dir()));
+        assert!(!left.exists() && unmarked.is_dir() && other.is_dir());
+        let path = scratch.map(|s| s.path().to_path_buf());
+        assert!(path.is_ok_and(|path| !path.exists()));
+    }
+
+    #[test]
+    fn a_summary_sorts_its_values_and_is_the_count_alone_when_empty() {
+        let mut values = vec![3.0, 1.0, 2.0];
+        let s = summary(&mut values);
+        assert_eq!(s["p50"], json!(2.0));
+        assert_eq!(s["max"], json!(3.0));
+        assert_eq!(summary(&mut [])["count"], json!(0));
+    }
+
+    #[test]
+    fn runs_merge_by_identifier() {
+        let run = |samples: Value, count: u64| {
+            json!({ "series": [{ "id": "s", "info": { "k": 1 },
+                "samples": { "rt_ns": samples }, "counters": { "c": count } }] })
+        };
+        let merged = merge_runs(vec![run(json!([1, 2]), 3), run(json!([3]), 4)]);
+        assert!(merged.is_ok());
+        let merged = merged.unwrap_or_default();
+        assert_eq!(merged[0]["samples"]["rt_ns"], json!([1, 2, 3]));
+        assert_eq!(merged[0]["counters"]["c"], json!(7));
+        assert_eq!(merged[0]["runs"], json!(2));
+        let s = summarised(&merged[0]);
+        assert_eq!(s["metrics"]["rt_ns"]["p50"], json!(2.0));
+        assert!(s.get("samples").is_none());
+        assert!(merged[0].get("info_by_run").is_none());
+        // A run that describes the series otherwise: every run's description kept, in order.
+        let classed = |class: &str| {
+            json!({ "series": [{ "id": "s", "info": { "class": class },
+                "samples": { "rt_ns": [1] }, "counters": {} }] })
+        };
+        let runs = vec![classed("economy"), classed("economy"), classed("standard")];
+        let differing = merge_runs(runs).unwrap_or_default();
+        assert_eq!(differing[0]["info"]["class"], "economy");
+        assert_eq!(
+            differing[0]["info_by_run"],
+            json!([{ "class": "economy" }, { "class": "economy" }, { "class": "standard" }])
+        );
+        let lacking = json!({ "series": [{ "id": "s", "samples": {}, "counters": {} }] });
+        let other = json!({ "series": [{ "id": "s", "samples": { "x": [1] }, "counters": {} }] });
+        assert!(merge_runs(vec![lacking, other]).is_err());
+    }
+
+    #[test]
+    fn the_noise_rule_reads_the_common_threshold() {
+        let s = |p50: f64, iqr: f64| json!({ "p50": p50, "iqr": iqr });
+        assert_eq!(noise_verdict(&s(10.0, 1.0), &s(12.0, 0.5)), "in the noise");
+        assert_eq!(noise_verdict(&s(10.0, 1.0), &s(12.5, 0.5)), "a faster");
+        assert_eq!(noise_verdict(&s(12.5, 1.0), &s(10.0, 0.5)), "b faster");
+        assert_eq!(
+            noise_verdict(&json!({}), &s(1.0, 0.0)),
+            bench_runner::NOT_MEASURED
+        );
+        // The rule as the result writes it: the common words, then where the step is read.
+        assert!(noise_rule().starts_with(&noise_rule_text_with_the_clock()));
+    }
+
+    /// The level of the machine of measure, as `Level::read` gives it there.
+    fn m2() -> Level {
+        Level {
+            cpu: test_support::aarch64_level("apple-m2", &test_support::M2_FEATURES),
+            given: false,
+        }
+    }
+
+    /// The extensions the probe describes: those of the description every measured program
+    /// gives (`bench_runner::build_description`), on which the probe builds its own; the probe's
+    /// test `the_probe_keeps_the_common_description_and_adds_its_own_fields` holds them equal.
+    fn probe_features() -> Vec<String> {
+        let described = bench_runner::build_description();
+        let listed: Vec<String> = described["target_features"]
+            .as_object()
+            .map(|features| features.keys().cloned().collect())
+            .unwrap_or_default();
+        assert!(
+            !listed.is_empty(),
+            "the common description names no extension"
+        );
+        listed
+    }
+
+    /// What the probe says of a build: the extensions it describes, those named on.
+    fn described(arch: &str, on: &[&str], debug: bool, counts: bool) -> Value {
+        let features = probe_features();
+        let names: Vec<&str> = features.iter().map(String::as_str).collect();
+        let mut described = test_support::described(arch, &names, on, debug);
+        described["counts_allocations"] = json!(counts);
+        described
+    }
+
+    /// A level given by the setting and refused says the way out, and keeps its status; that it
+    /// names the setting is `CpuLevel::named_by_setting`'s, tested in `bench/shared`.
+    #[test]
+    fn a_given_level_refused_says_the_way_out() {
+        let refused = given_level_stop(Stop::Usage(format!("{CPU_SETTING}: 'x' is no level")));
+        assert_eq!(refused.code(), bench_runner::EXIT_USAGE);
+        assert!(refused.message().contains(&format!("unset {CPU_SETTING}")));
+        let unread = given_level_stop(Stop::Failed("rustc: no".to_owned()));
+        assert_eq!(unread.code(), bench_runner::EXIT_FAILED);
+        assert_eq!(unread.message(), "rustc: no");
+    }
+
+    /// The level read on the machine is written as `bench_runner` writes it, read in the root;
+    /// a level given by the setting says how its name and its features were read. Its read, its
+    /// refusals and its features are `CpuLevel::named`'s, tested in `bench/shared`.
+    #[test]
+    fn a_level_is_written_with_how_it_was_read() {
+        let read = m2().written();
+        assert_eq!(read["level"], "apple-m2");
+        assert_eq!(read["read_in"], LEVEL_READ_IN);
+        assert_ne!(read["level_read_with"], GIVEN_LEVEL_READ_WITH);
+        let written = Level {
+            cpu: test_support::aarch64_level("apple-m1", &["neon"]),
+            given: true,
+        }
+        .written();
+        assert_eq!(written["level"], "apple-m1");
+        assert_eq!(written["level_read_with"], GIVEN_LEVEL_READ_WITH);
+        assert_eq!(
+            written["native_features_read_with"],
+            GIVEN_FEATURES_READ_WITH
+        );
+        assert_eq!(written["feature_gap"], json!([]));
+    }
+
+    /// The build is checked by the common check (`CpuLevel::check_described`, whose cases
+    /// `bench/shared` tests), then by these benches' own: no debug assertions, and the
+    /// allocations counted as asked.
+    #[test]
+    fn a_build_is_checked_by_the_common_check_then_its_own() {
+        let m2_build = test_support::M2_FEATURES;
+        let at = m2().cpu;
+        let not_counting = described("aarch64", &m2_build, false, false);
+        let counting = described("aarch64", &m2_build, false, true);
+        assert!(built_as_asked(&not_counting, &at, false).is_ok());
+        assert!(built_as_asked(&counting, &at, true).is_ok());
+        // An extension of the level missing: the common check's refusal, word for word.
+        let missing = described("aarch64", &["neon"], false, false);
+        let refused = built_as_asked(&missing, &at, false);
+        assert!(refused.is_err());
+        assert_eq!(refused, at.check_described(&missing));
+        // Its own, refused though the common check passes: debug assertions, allocations not
+        // counted as asked (either way).
+        let debug = described("aarch64", &m2_build, true, false);
+        assert!(at.check_described(&debug).is_ok());
+        assert_eq!(
+            built_as_asked(&debug, &at, false),
+            Err("built with debug assertions".to_owned())
+        );
+        assert!(built_as_asked(&counting, &at, false).is_err());
+        assert!(built_as_asked(&not_counting, &at, true).is_err());
+    }
+
+    /// On this machine, the level read by `bench/shared/`: one of the features the probe
+    /// describes at least is on at it, so that the check checks something here. Nothing of a
+    /// machine is written.
+    #[test]
+    fn the_probe_describes_a_feature_of_the_level_read_here() {
+        let read = machine_cpu(Path::new(env!("CARGO_MANIFEST_DIR")));
+        assert!(read.is_ok(), "{read:?}");
+        let Ok(cpu) = read else { return };
+        let features = probe_features();
+        let on: Vec<&str> = features
+            .iter()
+            .map(String::as_str)
+            .filter(|n| cpu.features.iter().any(|f| f == n))
+            .collect();
+        assert!(
+            !on.is_empty(),
+            "no described feature is on at {}",
+            cpu.level
+        );
+    }
+
+    /// The names of a build are those of its bench, under the folders of the tooling.
+    #[test]
+    fn a_build_is_named_after_its_bench() {
+        let build = crate::timed_build!("counting", COUNT_ALLOCATIONS);
+        let bench = env!("CARGO_PKG_NAME");
+        assert_eq!(
+            build.manifest,
+            format!("{}/{bench}/timed/Cargo.toml", bench_runner::BENCH_FOLDER)
+        );
+        assert_eq!(
+            build.folder,
+            format!("{}/{bench}-counting", bench_runner::BENCH_TARGET)
+        );
+        assert_eq!(build.name, "counting");
+        assert_eq!(build.program, format!("{bench}-timed"));
+        assert!(build.counts_allocations());
+    }
+
+    #[test]
+    fn a_build_replays_from_the_root() {
+        let build = Build {
+            name: "x",
+            manifest: "bench/x/Cargo.toml",
+            folder: "target/bench/x",
+            features: "count-allocations",
+            program: "x",
+        };
+        let level = m2();
+        let line = bench_runner::cargo_line(build.args(&level));
+        assert!(
+            line.starts_with("cargo build --release --locked --manifest-path bench/x/Cargo.toml")
+        );
+        assert!(line.contains(
+            "target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]"
+        ));
+        assert_eq!(
+            target_flags_config(
+                "x86_64-unknown-linux-gnu",
+                Some("znver4"),
+                &["--remap-path-prefix=/a=/b"]
+            ),
+            "target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=znver4\",\"--remap-path-prefix=/a=/b\"]"
+        );
+        assert_eq!(
+            target_flags_config("aarch64-apple-darwin", None, &["--remap-path-prefix=/a=/b"]),
+            "target.\"aarch64-apple-darwin\".rustflags=[\"--remap-path-prefix=/a=/b\"]"
+        );
+        assert!(line.ends_with("--features count-allocations"));
+        assert!(build.counts_allocations());
+        let plain = Build {
+            features: "",
+            ..build
+        };
+        assert!(!plain.counts_allocations());
+        assert_eq!(
+            build
+                .args(&level)
+                .iter()
+                .filter(|a| *a == "--config")
+                .count(),
+            1 + PINNED_RELEASE.len()
+        );
+    }
+
+    #[test]
+    fn a_socket_path_counts_the_folder_of_the_run() {
+        let folder = Path::new("/tmp");
+        let run_folder = format!("t3dd-socket-{}", std::process::id());
+        assert_eq!(
+            socket_path_bytes(folder, "socket", 17),
+            "/tmp/".len() + run_folder.len() + 1 + 17
+        );
+        assert!(socket_room(folder, "socket", 17).is_ok());
+        assert!(socket_room(folder, "socket", UNIX_SOCKET_PATH_BYTES).is_err());
+    }
+
+    /// A list read from the environment, shorter than its default, is kept from the name of the
+    /// whole result. The variable is one Cargo sets for every test: the version, 0, of the package.
+    #[test]
+    fn a_shorter_list_is_kept_from_the_whole_name() {
+        let variable = "CARGO_PKG_VERSION_MAJOR";
+        let read = numbers_setting(variable, "0,1", 0, EmptyList::Refused);
+        assert_eq!(read.ok(), Some(vec![0]));
+        assert!(bench_runner::short_lists().contains(&variable.to_owned()));
+    }
+
+    #[test]
+    fn an_empty_list_is_read_where_it_is_allowed() {
+        assert_eq!(
+            numbers_from("N", "", 1, EmptyList::Allowed).ok(),
+            Some(Vec::new())
+        );
+        assert!(numbers_from("N", " ", 1, EmptyList::Refused).is_err());
+        assert_eq!(
+            numbers_from("N", "4, 1,4", 1, EmptyList::Refused).ok(),
+            Some(vec![1, 4])
+        );
+        assert!(numbers_from("N", "1,", 1, EmptyList::Allowed).is_err());
+        assert_eq!(
+            list_from("L", "", &["a"], EmptyList::Allowed).ok(),
+            Some(Vec::new())
+        );
+        assert!(list_from("L", "", &["a"], EmptyList::Refused).is_err());
+        assert!(list_from("L", "a,b", &["a"], EmptyList::Allowed).is_err());
+    }
+}

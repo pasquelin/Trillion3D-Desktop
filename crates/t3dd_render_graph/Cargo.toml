@@ -1,0 +1,80 @@
+[package]
+name = "t3dd_render_graph"
+description = "Render graph: passes declared once, compiled off the image, recorded only when they change; aliasing, tile fusion, cuts and async by measured policy."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P2"
+couche = 2
+design = "docs/specs/P3-rendu-3d-editeur-et-personnages/012-graphe-de-rendu/001-render-graph-sommaire-et-validation.md"
+# t3dd_base through the names, codes and handles of its API; t3dd_gpu through the cuts, the
+# recorder, the handles and the formats its declarations and its forms name.
+public-deps = ["t3dd_base", "t3dd_gpu", "t3dd_tasks", "t3dd_module", "t3dd_settings", "t3dd_reflect", "t3dd_ecs"]
+# A module a project chooses (§3.2): a host without a graphics card does not take it.
+kind = "module"
+
+# The module `render_graph` (§3.2): it requires `gpu`, lives in the game and the editor, and a new
+# project takes it, switched on.
+[package.metadata.t3dd.module]
+name = "render_graph"
+hosts = ["game", "editor"]
+requires = ["gpu"]
+active-by-default = true
+initial-state = { development = "on", shipped = "on" }
+
+[dependencies]
+# The account of the memory of the objects the graph makes.
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_base = { path = "../t3dd_base" }
+# The commands of the domain `render_graph`, the world of the state they read.
+t3dd_command = { path = "../t3dd_command" }
+t3dd_ecs = { path = "../t3dd_ecs" }
+# The crate of the module `gpu`, the dependency `requires` asks.
+t3dd_gpu_module = { path = "../t3dd_gpu_module" }
+# The contract of the modules.
+t3dd_module = { path = "../t3dd_module" }
+# The settings `render_graph.*`.
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings" }
+# The channel `render_graph` of the journal: the outputs whose images are lost for want of room.
+t3dd_journal = { path = "../t3dd_journal" }
+# The queue of one place the exclusive nodes share their tables through.
+t3dd_collections = { path = "../t3dd_collections" }
+# The input of an image of the conductor.
+t3dd_frame = { path = "../t3dd_frame" }
+t3dd_gpu = { path = "../t3dd_gpu" }
+# The zones of the nodes of the graph.
+t3dd_profiling = { path = "../t3dd_profiling" }
+# The nodes, the output ranged by block, the compiler of the graph of an image.
+t3dd_tasks = { path = "../t3dd_tasks" }
+
+# The aids of the tests of the crates that own outputs (`OutputImage::lose_tapes_for_tests`), asked
+# only by the dependency of their tests.
+[features]
+test-support = []
+
+[dev-dependencies]
+# The gate of the commands of the tests, its world lent.
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+# The reference backend of the card, its device watched on a scheduler of a test machine.
+t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "reference-backend", "test-support"] }
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
+# The tickets the fake poster of the compilations of the tests gives (`test_support::ticket`).
+t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
+# The counter of the allocations of one thread, for the tests that prove an image allocates nothing.
+allocation-counter = { workspace = true }
+
+# The realization of Metal, for the form with a transient depth played on the card
+# (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/016-gpu-api-publique.md` G6.12).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+t3dd_gpu_metal = { path = "../t3dd_gpu_metal" }
+
+[lints]
+workspace = true

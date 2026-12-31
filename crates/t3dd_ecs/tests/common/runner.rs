@@ -1,0 +1,438 @@
+//! A scheduler of real workers, and the graph of a step of a world played on it, as the
+//! template of the step makes it
+//! (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/011-api-publique.md
+//! precision 24 points 3 and 4,
+//! `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` A10.36):
+//! the node that opens the step; the systems of the phase that simulates, one node per pass of
+//! each, the passes one after the other with the edge of order from each node of a pass to each
+//! node of the next; the nodes of its point of application; the systems that react and their own
+//! point when there are some; and the node that closes the step. The world is prepared for the
+//! systems of the graph (`World::prepare_systems`), then bound, as the binder of a track does. A
+//! graph built by hand is installed and run by the same scheduler (`Runner::install_in`,
+//! `Runner::lot`), the order of its tasks mixed or not. One bench, read by the tests of the
+//! deferred changes, of the systems and of the placement.
+
+use core::num::NonZeroUsize;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use t3dd_base::test_support::TEST_MODULE;
+use t3dd_base::test_support::{Outcome, TEST_RUN_LIMIT};
+
+use t3dd_base::HasErrorCode;
+use t3dd_ecs::change::NodeSet;
+use t3dd_ecs::{
+    ApplyPoint, AuthorityCheck, EcsError, GraphSlot, GraphSystems, SystemDecl, SystemSetup, World,
+    apply_nodes,
+};
+use t3dd_tasks::{
+    AttachedRole, AttachedThread, Band, BindRefused, BoundGraph, CompiledGraph, CoreOccupancy,
+    ExclusiveOutcome, GraphSpec, NodeRank, NodeSpec, OrderConstraint, PortId, RunInput, RunOutcome,
+    Scheduler, SchedulerConfig, TaskContext, TaskFault, VersionBase,
+};
+
+/// The settings of a scheduler of `workers` workers of frame (zero: the calling thread does
+/// everything, no worker of service either), the probe off, small stacks so that 64 workers
+/// fit, the order of the tasks ready together mixed by `seed`.
+fn config(workers: u32, seed: Option<u64>) -> SchedulerConfig {
+    let mut config = SchedulerConfig::for_tests(workers, u32::from(workers > 0));
+    config.graph.shuffle_seed = seed;
+    config
+}
+
+pub use t3dd_tasks::test_support::Back;
+use t3dd_tasks::test_support::KeptRuns;
+
+/// The fault of an error of the world.
+pub fn fault(error: EcsError) -> TaskFault {
+    TaskFault { code: error.code() }
+}
+
+/// The world of the input of a run.
+pub fn world_of(input: &mut dyn RunInput) -> Result<&mut World, TaskFault> {
+    input.as_any_mut().downcast_mut::<World>().ok_or(TaskFault {
+        code: t3dd_ecs::codes::NODE_INPUT_NOT_WORLD,
+    })
+}
+
+/// The world a lot gave back, read where it is.
+pub fn world_back(input: &mut dyn RunInput) -> Result<&mut World, &'static str> {
+    world_of(input).map_err(|_| "the world")
+}
+
+/// `graph` bound to the storage of `world`, the binding given back once bound.
+pub fn bound_to(world: &World, graph: CompiledGraph) -> Outcome<BoundGraph> {
+    let mut binding = world.storage_binding()?;
+    Ok(graph
+        .bind(&mut binding)
+        .map_err(|refused| format!("not bound: {}: {}", refused.node, refused.error.code))?)
+}
+
+/// The refusal of `graph` by the storage of `world`, the binding given back once refused;
+/// `why` if the graph binds.
+pub fn refused_by(world: &World, graph: CompiledGraph, why: &'static str) -> Outcome<BindRefused> {
+    let mut binding = world.storage_binding()?;
+    Ok(graph.bind(&mut binding).err().ok_or(why)?)
+}
+
+/// The exclusive node `name` of the tests, which runs `run`.
+pub fn exclusive_node(
+    name: &'static str,
+    run: impl Fn(&TaskContext<'_>, &mut dyn RunInput) -> Result<ExclusiveOutcome, TaskFault>
+    + Send
+    + Sync
+    + 'static,
+) -> NodeSpec {
+    t3dd_tasks::test_support::exclusive_node(name, TEST_MODULE, run)
+}
+
+/// A scheduler and the test thread attached to it as a participant, with its port of end.
+pub struct Runner {
+    pub scheduler: Scheduler,
+    pub me: AttachedThread,
+    port: PortId,
+    keep: Arc<KeptRuns>,
+    /// Its workers of frame and the mix of the order of its tasks.
+    workers: u32,
+    seed: Option<u64>,
+}
+
+impl Runner {
+    /// A scheduler of `workers` workers of frame.
+    pub fn start(workers: u32) -> Outcome<Self> {
+        Self::mixed(workers, None)
+    }
+
+    /// A scheduler of `workers` workers of frame, the order of its tasks mixed by `seed`.
+    pub fn mixed(workers: u32, seed: Option<u64>) -> Outcome<Self> {
+        let scheduler = Scheduler::start(
+            &config(workers, seed),
+            &t3dd_topology::test_support::one_level_machine(8),
+        )?;
+        let me = scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)?;
+        let keep = Arc::new(KeptRuns::new(NonZeroUsize::MIN.saturating_add(3)));
+        let port = scheduler.register_port(keep.clone())?;
+        Ok(Self {
+            scheduler,
+            me,
+            port,
+            keep,
+            workers,
+            seed,
+        })
+    }
+
+    /// Its workers of frame and the mix of the order of its tasks.
+    pub fn machine(&self) -> (u32, Option<u64>) {
+        (self.workers, self.seed)
+    }
+
+    /// The places of participants: the lanes a world needs.
+    pub fn lanes(&self) -> Outcome<u32> {
+        Ok(u32::try_from(self.scheduler.participant_slots())?)
+    }
+
+    /// Compiles `spec`, binds it to the storage of `world`, and installs it in `slot`: a graph
+    /// of systems (`install`), or one built by hand.
+    pub fn install_in(
+        &self,
+        slot: t3dd_tasks::GraphSlot,
+        spec: GraphSpec,
+        world: &World,
+    ) -> Outcome {
+        let bound = bound_to(world, self.scheduler.compile_graph(spec)?)?;
+        self.scheduler
+            .install_graph(slot, bound)
+            .map_err(|refused| format!("not installed: {}", refused.error))?;
+        Ok(())
+    }
+
+    /// Gives back the slot of a graph whose lots are over: the runner serves another world.
+    pub fn release(&self, slot: t3dd_tasks::GraphSlot) -> Outcome {
+        Ok(self.scheduler.release_graph_slot(slot)?)
+    }
+
+    /// Runs one lot of `slot` from the base of versions `base` with `input`, waited for from
+    /// the test thread, which takes part in it.
+    pub fn lot(
+        &mut self,
+        slot: t3dd_tasks::GraphSlot,
+        base: u64,
+        input: Box<dyn RunInput>,
+    ) -> Outcome<Back> {
+        let played = t3dd_tasks::test_support::played_lot(
+            &mut self.me,
+            (self.port, &self.keep),
+            (slot, Band::Frame, VersionBase(base)),
+            input,
+            TEST_RUN_LIMIT,
+        );
+        let (workers, seed) = self.machine();
+        Ok(played.map_err(|said| format!("{said}, on {workers} workers, mix {seed:?}"))?)
+    }
+}
+
+/// The node that opens the step: its versions run from its own to the node `last`; `opened`
+/// is called once the step is open.
+pub fn open_node(last: u32, opened: impl Fn() + Send + Sync + 'static) -> NodeSpec {
+    exclusive_node("test.open", move |ctx, input| {
+        let world = world_of(input)?;
+        let time = crate::track::next(world);
+        world
+            .open_step(
+                t3dd_ecs::test_support::step_versions(ctx.version(), u64::from(last)),
+                time,
+            )
+            .map_err(fault)?;
+        opened();
+        Ok(ExclusiveOutcome::Continue)
+    })
+}
+
+/// The node of rank `last` that closes the step opened `last` nodes before: the step's write
+/// summary of every node of the graph, then one more step played, the step repeated until
+/// `until` are played.
+pub fn close_node(last: u32, played: Arc<AtomicU64>, until: Arc<AtomicU64>) -> NodeSpec {
+    let mut ran = NodeSet::for_graph(GraphSlot(0), last + 1);
+    for rank in 0..=last {
+        ran.insert(NodeRank(rank));
+    }
+    exclusive_node("test.close", move |ctx, input| {
+        let world = world_of(input)?;
+        let start = ctx.version() - u64::from(last);
+        world.written_in(
+            t3dd_ecs::test_support::step_versions(start, u64::from(last)),
+            &ran,
+        );
+        let played = played.fetch_add(1, Ordering::AcqRel) + 1;
+        Ok(if played < until.load(Ordering::Acquire) {
+            ExclusiveOutcome::RepeatStep
+        } else {
+            ExclusiveOutcome::Finish
+        })
+    })
+}
+
+/// What the graph of a step holds, and what its systems are built for.
+#[derive(Clone, Copy)]
+pub struct Shape<'a> {
+    /// The systems of the phase that simulates.
+    pub simulate: &'a [&'static SystemDecl],
+    /// The passes of the phase that simulates in a step: one node of each of its systems per
+    /// pass, built for it (`SystemSetup::pass`).
+    pub passes: u32,
+    /// The systems that react, after the point of application of the phase that simulates,
+    /// with their own point after them when there are some.
+    pub react: &'a [&'static SystemDecl],
+    /// Whether the graph is the resimulation of a track in the scope `marked`.
+    pub resim: bool,
+}
+
+impl<'a> Shape<'a> {
+    /// The systems of `simulate` in one pass, out of a resimulation.
+    pub fn of(simulate: &'a [&'static SystemDecl]) -> Self {
+        Self {
+            simulate,
+            passes: 1,
+            react: &[],
+            resim: false,
+        }
+    }
+}
+
+/// The systems and the graph of a world compiled: the nodes, the systems gathered for the
+/// preparation of the world, and the counts of the steps it plays.
+pub struct Compiled {
+    pub spec: GraphSpec,
+    pub systems: GraphSystems,
+    played: Arc<AtomicU64>,
+    until: Arc<AtomicU64>,
+}
+
+/// The graph of a step of the world `world` (its identity and its types) of the systems
+/// `decls`, in this order (`Shape::of`), for a world that is its own authority.
+pub fn compile(
+    world: t3dd_ecs::WorldId,
+    types: &t3dd_ecs::FrozenTypes,
+    decls: &[&'static SystemDecl],
+) -> Result<Compiled, EcsError> {
+    compile_shape(world, types, AuthorityCheck::Off, Shape::of(decls))
+}
+
+/// The graph of a step of the world `world` of the shape `shape`, its systems built for the
+/// mode of authority `authority`: the node that opens the step; the systems of the phase that
+/// simulates, pass after pass, each node of a pass after each node of the pass before; the
+/// nodes of its point of application; the systems that react and their own point; the node
+/// that closes the step and repeats it until the steps of the lot are played. Each node's rank
+/// is its place in the graph. A system the world leaves out (`BuiltSystem::left_out`, the rule
+/// a `TestWorld` reads too) takes no place: it is listed (`GraphSystems::left_out`), and the
+/// next system is built at its rank. Its systems checked as one graph.
+pub fn compile_shape(
+    world: t3dd_ecs::WorldId,
+    types: &t3dd_ecs::FrozenTypes,
+    authority: AuthorityCheck,
+    shape: Shape<'_>,
+) -> Result<Compiled, EcsError> {
+    let to_u32 = |count: usize| u32::try_from(count).map_err(|_| EcsError::Full);
+    // Each phase: its systems, its passes, then the nodes of its point of application;
+    // `react` only when it has systems.
+    let mut phases = vec![(shape.simulate, shape.passes, ApplyPoint::AfterSimulate)];
+    if !shape.react.is_empty() {
+        phases.push((shape.react, 1, ApplyPoint::AfterReact));
+    }
+    // The nodes of the phases first, each at its rank (one plus its place, after the node that
+    // opens the step, so that its rank is its place in the graph); the node that opens is put
+    // before them once their count is known.
+    let mut spec = GraphSpec::new("test.step", Vec::new());
+    let mut systems = GraphSystems::new(world, types);
+    for (decls, passes, point) in phases {
+        let mut before: Vec<usize> = Vec::new();
+        for pass in 0..passes {
+            let mut this = Vec::with_capacity(decls.len());
+            for decl in decls {
+                let place = spec.nodes.len() + 1;
+                let rank = NodeRank(to_u32(place)?);
+                let setup = SystemSetup::new(world, types, rank)
+                    .with_pass(pass)
+                    .with_passes(passes)
+                    .with_resim(shape.resim)
+                    .with_authority(authority);
+                let built = decl.build_for(&setup)?;
+                systems.add(rank, decl, &built)?;
+                if built.left_out() {
+                    continue;
+                }
+                let mut node = built.into_node_spec();
+                // The edge of the template from a pass to the next.
+                node.order
+                    .extend(before.iter().map(|&at| OrderConstraint::After(at)));
+                spec.nodes.push(node);
+                this.push(place);
+            }
+            before = this;
+        }
+        apply_nodes(world, types, point, authority).append_to(&mut spec);
+    }
+    systems.check()?;
+    // The rank of the node that closes the step: after the one that opens it and the phases.
+    let last = to_u32(spec.nodes.len())? + 1;
+    spec.nodes.insert(0, open_node(last, || {}));
+    let played = Arc::new(AtomicU64::new(0));
+    let until = Arc::new(AtomicU64::new(0));
+    spec.nodes
+        .push(close_node(last, Arc::clone(&played), Arc::clone(&until)));
+    Ok(Compiled {
+        spec,
+        systems,
+        played,
+        until,
+    })
+}
+
+/// Compiles the graph of `shape` for `world` (`compile_shape`), its systems built for the mode
+/// of authority the world is in, prepares the world for it, binds it and installs it in
+/// `slot`; the counts of the steps it plays.
+pub fn install(
+    runner: &Runner,
+    slot: t3dd_tasks::GraphSlot,
+    world: &mut World,
+    shape: Shape<'_>,
+) -> Outcome<(Arc<AtomicU64>, Arc<AtomicU64>)> {
+    let types = world.types().clone();
+    let compiled = compile_shape(world.id(), &types, world.authority_check(), shape)?;
+    world.prepare_systems(GraphSlot(0), &compiled.systems)?;
+    runner.install_in(slot, compiled.spec, world)?;
+    Ok((compiled.played, compiled.until))
+}
+
+/// A world played by a scheduler: its graph installed in a slot of the runner.
+pub struct Machine<'r> {
+    pub runner: &'r mut Runner,
+    pub slot: t3dd_tasks::GraphSlot,
+    pub world: Option<Box<dyn RunInput>>,
+    base: u64,
+    pub played: Arc<AtomicU64>,
+    pub until: Arc<AtomicU64>,
+}
+
+impl<'r> Machine<'r> {
+    /// The world `world` and the graph of its systems `decls` (`Shape::of`).
+    pub fn new(
+        runner: &'r mut Runner,
+        world: World,
+        decls: &[&'static SystemDecl],
+    ) -> Outcome<Self> {
+        Self::with_shape(runner, world, Shape::of(decls))
+    }
+
+    /// The world `world` and the graph of `shape`, compiled for the mode of authority of the
+    /// world, the world prepared, then bound and installed in `runner`.
+    pub fn with_shape(runner: &'r mut Runner, mut world: World, shape: Shape<'_>) -> Outcome<Self> {
+        world.set_lanes(runner.lanes()?)?;
+        let slot = runner.scheduler.reserve_graph_slot()?;
+        let (played, until) = install(runner, slot, &mut world, shape)?;
+        Ok(Self::in_slot(runner, slot, world, played, until))
+    }
+
+    /// The world `world`, its graph installed in `slot` of `runner` (`install`, or
+    /// `Runner::install_in` for a graph built by hand), whose node that closes the step counts
+    /// the steps in `played` and plays them until `until` (`close_node`).
+    pub fn in_slot(
+        runner: &'r mut Runner,
+        slot: t3dd_tasks::GraphSlot,
+        world: World,
+        played: Arc<AtomicU64>,
+        until: Arc<AtomicU64>,
+    ) -> Self {
+        // The base of the first step after the boundary of the world.
+        let base = world.version().next().0;
+        Self {
+            runner,
+            slot,
+            world: Some(Box::new(world)),
+            base,
+            played,
+            until,
+        }
+    }
+
+    /// Plays `steps` steps in one lot.
+    pub fn play(&mut self, steps: u64) -> Outcome {
+        match self.play_to_end(steps)? {
+            RunOutcome::Done => Ok(()),
+            other => Err(format!("the lot did not end well: {other:?}").into()),
+        }
+    }
+
+    /// Plays `steps` steps in one lot; how it ended.
+    pub fn play_to_end(&mut self, steps: u64) -> Outcome<RunOutcome> {
+        if steps == 0 {
+            return Ok(RunOutcome::Done);
+        }
+        let mut input = self.world.take().ok_or("a lot already runs")?;
+        // A step played on the world between two lots (a system run alone) moved its
+        // boundary: the lot starts after it.
+        let boundary = world_back(&mut *input)?.version().0;
+        self.base = self.base.max(boundary + 1);
+        self.until.store(
+            self.played.load(Ordering::Acquire) + steps,
+            Ordering::Release,
+        );
+        let back = self.runner.lot(self.slot, self.base, input)?;
+        // The next step starts after the version of the boundary the last one left.
+        self.base = back.report.version_base_end.0 + 1;
+        self.world = Some(back.input);
+        Ok(back.outcome)
+    }
+
+    /// The world, between two lots.
+    pub fn world(&mut self) -> Outcome<&mut World> {
+        let input = self.world.as_mut().ok_or("the world is in a lot")?;
+        Ok(world_back(&mut **input)?)
+    }
+
+    /// Gives back the slot of the graph: the runner serves another world.
+    pub fn release(self) -> Outcome {
+        self.runner.release(self.slot)
+    }
+}

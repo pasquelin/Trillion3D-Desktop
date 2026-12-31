@@ -1,0 +1,70 @@
+[package]
+name = "t3dd_mcp"
+description = "MCP server generated from the command registry."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 5
+design = "docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md"
+# A crate of the `t3dd` tool and of a host that is never a game, never in a game
+# (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.2, §3.12.2).
+kind = "tool"
+# t3dd_command is public: the scopes of a connection are its `Grants` and `Effect`.
+# t3dd_settings is public: `McpSettings` is a set of settings, its declaration a
+# `SettingSetDecl`. t3dd_reflect is public: a set of settings is a reflected value, and a value
+# out of its bounds is refused with the range of its descriptor.
+public-deps = ["t3dd_command", "t3dd_settings", "t3dd_reflect"]
+
+# The MCP surface (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.12.2): the tools of the catalogue
+# `t3dd.catalog.v1`, listed by pages serialized once, called through a host the tool reaches
+# (`McpHost`); served by `rmcp`, pinned exactly, behind our trait, or by our minimal server
+# (the plan B), which share the same code. The settings `mcp.*` are declared here, by the
+# derivation of `t3dd_settings`, with the reflection every set derives
+# (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md
+# §9.4); without the files of the author, which the host that inscribes the set chooses. A domain of
+# `mcp.domains` is checked as a segment of a name, by the one rule of the foundation.
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_command = { path = "../t3dd_command" }
+t3dd_profiling = { path = "../t3dd_profiling" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings", default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
+rmcp = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+
+# The server on `rmcp` (`serve_rmcp`) and the asynchronous wait for a place, on by default: the
+# tool and the tests keep it without writing anything. A host that serves MCP itself takes the
+# crate without it (`default-features = false`), and links neither `rmcp` nor `tokio`
+# (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md, §3.12.2).
+[features]
+default = ["rmcp"]
+rmcp = ["dep:rmcp", "dep:tokio"]
+
+# For the tests only, never in what the crate ships: real registries behind a host of test,
+# the schemas validated by an independent validator; and the level "texts" of the reflection,
+# so that the budget of the initial call of the mode `search` is checked with the texts a
+# tool's catalogue carries; and
+# the counter of the allocations of one thread, for the test that the wake of the router at a
+# boundary allocates nothing.
+[dev-dependencies]
+t3dd_settings = { path = "../t3dd_settings", default-features = false, features = ["test-support"] }
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+allocation-counter = { workspace = true }
+jsonschema = { workspace = true }
+# The test aids of the commands: a world of the tests (`test_support::ResourceList`), and the
+# modules of the tests of the surfaces with their registry and their compositions of parity
+# (`test_support::surface_modules`); the changes of players dated for a group, whose call a
+# boundary holds until its end (`paired-tracks`).
+t3dd_command = { path = "../t3dd_command", features = ["test-support", "paired-tracks"] }
+t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
+
+[lints]
+workspace = true

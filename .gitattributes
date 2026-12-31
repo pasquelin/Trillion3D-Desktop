@@ -1,0 +1,5 @@
+# LF everywhere, Windows included: a script checked out with CRLF does not run (`bash\r`).
+* text=auto eol=lf
+# The fonts shipped: bytes git never reads as text, nor tries to compare line by line.
+*.ttf binary
+*.otf binary

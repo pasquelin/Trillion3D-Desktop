@@ -1,0 +1,120 @@
+{
+  "name": "task.lane",
+  "fingerprint": 15944396718156336991,
+  "schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "band": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "max_concurrent": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "active": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295
+      },
+      "waiting": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "stopped": {
+        "type": "boolean"
+      },
+      "dropped": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "lost": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      }
+    },
+    "additionalProperties": false,
+    "$schema": "https://json-schema.org/draft/2020-12/schema"
+  },
+  "schema_with_texts": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "Its name."
+      },
+      "band": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "Its band."
+      },
+      "max_concurrent": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "The most of its elements that run together."
+      },
+      "active": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 4294967295,
+        "description": "The places taken now."
+      },
+      "waiting": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The elements that wait, the head stopped included."
+      },
+      "stopped": {
+        "type": "boolean",
+        "description": "Whether its head waits for a prerequisite."
+      },
+      "dropped": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The elements dropped at the closes of the lanes of its case, since start."
+      },
+      "lost": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The elements lost to a panic since start: the element whose call panicked, or a head a\ndrain could not keep."
+      }
+    },
+    "additionalProperties": false,
+    "$schema": "https://json-schema.org/draft/2020-12/schema"
+  },
+  "values": [
+    {
+      "name": "audio.mix",
+      "band": "service",
+      "max_concurrent": 2,
+      "active": 1,
+      "waiting": "5",
+      "stopped": true,
+      "dropped": "3",
+      "lost": "1"
+    },
+    {
+      "name": "",
+      "band": "",
+      "max_concurrent": 0,
+      "active": 0,
+      "waiting": "0",
+      "stopped": false,
+      "dropped": "0",
+      "lost": "0"
+    }
+  ]
+}

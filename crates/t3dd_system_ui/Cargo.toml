@@ -1,0 +1,228 @@
+[package]
+name = "t3dd_system_ui"
+description = "The module system_ui: the header of a window drawn by the interface, with the buttons of the system on it; the bar of menus and the menu of the right click of the system, its alerts, its notifications and its boxes of files; the windows of the lists and bubbles raised over a window."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P2"
+couche = 2
+design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md"
+# The crates whose types its public signatures name: the window and the parts of its header
+# (`t3dd_platform`), the rectangle of the buttons (`t3dd_math`), its refusals (`t3dd_base`), its
+# settings (`t3dd_settings`, `t3dd_reflect`), the contract of a module, the world.
+public-deps = ["t3dd_base", "t3dd_ecs", "t3dd_math", "t3dd_module", "t3dd_platform", "t3dd_reflect", "t3dd_settings", "t3dd_tasks"]
+# A module a project chooses: without it, a window keeps the title bar of the system, and the
+# application its bar of menus.
+kind = "module"
+
+# The module `system_ui` (14.1): it serves the windows of `window`. Off by default: a game keeps
+# the frame of the system, and the editor takes the module itself.
+[package.metadata.t3dd.module]
+name = "system_ui"
+hosts = ["game", "editor"]
+requires = ["window"]
+active-by-default = false
+initial-state = { development = "on", shipped = "on" }
+
+[features]
+# A menu of the right click, an alert and a box of files made and never shown, for the tests on the
+# main thread.
+test-support = []
+
+[dependencies]
+# What a window asks and what the main thread last did, exchanged whole between threads.
+arc-swap = { workspace = true }
+t3dd_base = { path = "../t3dd_base" }
+# The rows chosen, waiting for the interface.
+t3dd_collections = { path = "../t3dd_collections" }
+t3dd_command = { path = "../t3dd_command" }
+t3dd_ecs = { path = "../t3dd_ecs" }
+t3dd_math = { path = "../t3dd_math" }
+t3dd_module = { path = "../t3dd_module" }
+# The windows, the line of their headers, the plans of the buttons.
+t3dd_platform = { path = "../t3dd_platform" }
+# The zones of the moments of a window.
+t3dd_profiling = { path = "../t3dd_profiling" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings" }
+# The class of the threads that wait for the system, and their spec.
+t3dd_tasks = { path = "../t3dd_tasks" }
+
+# The buttons of the system, moved by the boundary crate; the press being received and the choice of
+# the person for a double click, read by the safe methods of AppKit and Foundation. The menus of the
+# system, made by `muda`; the queue of the main thread, which closes one from another thread. The
+# alerts of the system and its boxes of files, made by the same safe methods; the bundle the
+# notifications ask for; the work area of the screens and the bars of scrolling the person chose.
+[target.'cfg(target_os = "macos")'.dependencies]
+dispatch2 = { workspace = true, features = ["alloc"] }
+muda = { workspace = true }
+objc2 = { workspace = true }
+objc2-app-kit = { workspace = true, features = ["NSAlert", "NSApplication", "NSButton", "NSControl", "NSEvent", "NSMenu", "NSOpenPanel", "NSPanel", "NSResponder", "NSSavePanel", "NSScreen", "NSScroller", "NSView", "NSWindow", "objc2-uniform-type-identifiers"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSGeometry", "NSString", "NSURL", "NSUserDefaults"] }
+# The types of the files a box of files lets choose.
+objc2-uniform-type-identifiers = { workspace = true }
+t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }
+# Where the content of the title bar of the system was, once the full screen is given back.
+t3dd_window_buttons_plan = { path = "../t3dd_window_buttons_plan" }
+
+# The choices of the desktop, read on the bus of the session by the portal of the settings
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md); read on
+# a thread of its own. The boxes of files of the desktop, and the handles of the window they are attached to
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers/001-fenetre-boites-de-fichiers.md).
+# The work area of the screens of X11, by the client winit pulls in already
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/407-fenetre-surfaces/001-fenetre-surfaces.md).
+[target.'cfg(target_os = "linux")'.dependencies]
+ashpd = { workspace = true }
+raw-window-handle = { workspace = true }
+# The end of `zenity` with all it started.
+rustix = { workspace = true, features = ["process"] }
+x11rb = { workspace = true }
+zbus = { workspace = true }
+
+# The buttons Windows draws in a header of ours, and its menu of places, by the boundary crate; the
+# menu of the right click of the system, made by `muda`, opened and closed by it, as the alerts and the
+# boxes of files. The notifications, by the safe projections of the system, under an identity written in
+# the registry of the person; whether the bars of scrolling hide, by the same projections
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md).
+[target.'cfg(windows)'.dependencies]
+muda = { workspace = true }
+# The handle of the window a surface is put over.
+raw-window-handle = { workspace = true }
+t3dd_win32_bridge = { path = "../t3dd_win32_bridge" }
+# Where the words of an alert and of a notification are cut.
+unicode-segmentation = { workspace = true }
+windows = { workspace = true, features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "UI_ViewManagement"] }
+windows-registry = { workspace = true }
+
+[dev-dependencies]
+# The counter of the allocations of one thread, for the test of a move of the pointer.
+allocation-counter = { workspace = true }
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+# The host of the module and its commands, over the reference loop of the windows.
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
+# The context of a service of the main track without a board of the outputs.
+t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
+t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
+t3dd_platform = { path = "../t3dd_platform", features = ["conformance", "test-support"] }
+# The settings a person changes while the module runs.
+t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
+t3dd_system_ui = { path = ".", features = ["test-support"] }
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
+# The arguments of the programs without the harness.
+libtest-mimic = { workspace = true }
+# The handle of the window of the tests, which has none.
+raw-window-handle = { workspace = true }
+# Where the words of an alert of Windows are cut, tested on every system.
+unicode-segmentation = { workspace = true }
+
+# What the tests read in the menus of AppKit (the rows, their ticks and their keys) and in its boxes,
+# and the keys they press.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { workspace = true, features = ["NSCell", "NSEvent", "NSGraphicsContext", "NSImage", "NSMenu", "NSMenuItem", "NSScreen"] }
+objc2-core-graphics = { workspace = true, features = ["CGError", "CGRemoteOperation"] }
+objc2-foundation = { workspace = true, features = ["NSGeometry"] }
+
+# The menus of the system over the reference loop, which the main thread runs: no window, no menu
+# opened.
+[[test]]
+name = "system_menus"
+path = "tests/system_menus.rs"
+harness = false
+
+# The menu of the right click over a real window; run only when asked.
+[[test]]
+name = "context_menu"
+path = "tests/context_menu.rs"
+harness = false
+
+# The header of a real window: the main thread runs the loop, which this binary's `main` does; run
+# only when asked.
+[[test]]
+name = "window_header"
+path = "tests/window_header.rs"
+harness = false
+
+# The header whose buttons are drawn, over a real window of X11; run only when asked.
+[[test]]
+name = "drawn_header"
+path = "tests/drawn_header.rs"
+harness = false
+
+# The boxes of files of the desktop over a real window of X11 or of Wayland; run only when asked.
+[[test]]
+name = "desktop_file_dialog"
+path = "tests/desktop_file_dialog.rs"
+harness = false
+
+# The notifications of the desktop over a real loop of the windows; run only when asked.
+[[test]]
+name = "desktop_notification"
+path = "tests/desktop_notification.rs"
+harness = false
+
+# The hand of a person on the server of X11, and the portal of the desktop, played by the test.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = { workspace = true, features = ["xtest"] }
+zbus = { workspace = true, features = ["service"] }
+
+# The hand of a person over a window of Windows, and what the screen shows.
+[target.'cfg(windows)'.dev-dependencies]
+t3dd_win32_bridge = { path = "../t3dd_win32_bridge", features = ["test-support"] }
+
+# The header whose buttons Windows draws, or the interface, over a real window; run only when asked.
+[[test]]
+name = "caption_buttons"
+path = "tests/caption_buttons.rs"
+harness = false
+
+# The alerts of the system made and read back on the main thread: none shown.
+[[test]]
+name = "system_alerts"
+path = "tests/system_alerts.rs"
+harness = false
+
+# The alerts of the system over a real window; run only when asked.
+[[test]]
+name = "window_alert"
+path = "tests/window_alert.rs"
+harness = false
+
+# The notifications of Windows over a real loop, read back in the centre; run only when asked.
+[[test]]
+name = "window_notification"
+path = "tests/window_notification.rs"
+harness = false
+
+# The boxes of files of the system made and read back on the main thread: none shown.
+[[test]]
+name = "system_file_dialogs"
+path = "tests/system_file_dialogs.rs"
+harness = false
+
+# The boxes of files of the system over a real window; run only when asked.
+[[test]]
+name = "window_file_dialog"
+path = "tests/window_file_dialog.rs"
+harness = false
+
+# The surfaces raised over a real window; run only when asked.
+[[test]]
+name = "window_popup"
+path = "tests/window_popup.rs"
+harness = false
+
+# The bubble of help of the system over a real window; run only when asked.
+[[test]]
+name = "window_tip"
+path = "tests/window_tip.rs"
+harness = false
+
+[lints]
+workspace = true

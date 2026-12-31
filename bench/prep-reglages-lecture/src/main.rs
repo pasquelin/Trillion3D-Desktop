@@ -1,0 +1,411 @@
+//! The command of the preparatory bench `prep-reglages-lecture`: what reading a setting costs in
+//! a hot loop, through a field of the published copy, against a local value, an atomic load, a
+//! read lock and `arc-swap` (README.md of the bench).
+//!
+//! From the root of the repository:
+//!
+//! ```text
+//! cargo run --locked --manifest-path bench/prep-reglages-lecture/Cargo.toml --target-dir target/bench/prep-reglages-lecture -- [--trial] [--output <file>]
+//! ```
+//!
+//! The machine side (lock, refusals, pause, wait, conditions, result file) is `bench-runner`'s.
+//! This command does what is the bench's own: it reads and checks every setting before anything
+//! is built (`settings.rs`, the table in README.md), the levels of the cores among them; it
+//! refuses an environment that would change the build behind its level and profile; it builds
+//! the timed program (`timed/`) once, for the host and at the CPU level of the machine, both read
+//! on it (`bench_runner::machine_cpu`), with the release profile restated by `--config`, and
+//! checks what it was compiled for; it runs it once per count of readers, reading the conditions
+//! of the machine after each launch; then it reads the figures against the demand's rule
+//! (`rules.rs`).
+
+mod rules;
+mod settings;
+// The names both sides write, one file for both.
+#[path = "../timed/src/fields.rs"]
+mod fields;
+
+use bench_runner::{Bench, Context, Stop, TimedBuild, TimedProgram, VariantOutput};
+use serde_json::{Value, json};
+use settings::{Settings, Topology};
+use std::collections::VecDeque;
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
+use std::process::{Command, ExitCode, Stdio};
+
+/// The timed program, its folders and the packages its result records.
+const TIMED_BUILD: TimedProgram<'static> =
+    bench_runner::timed_program!("timed", &RECORDED_PACKAGES);
+
+/// The program the bench runs and measures, as Cargo builds it and `ps` names it.
+const TIMED_PROGRAM: &str = TIMED_BUILD.program;
+
+/// The packages whose version and licence the result writes.
+const RECORDED_PACKAGES: [&str; 4] = [
+    "arc-swap",
+    "allocation-counter",
+    "rustversion",
+    "serde_json",
+];
+
+/// The architectures the engine targets (DEC-148): those the machine is not are designed and
+/// not measured here.
+const TARGETED_ARCHITECTURES: [&str; 2] = ["aarch64", "x86_64"];
+
+/// The result file: `bench/resultats/P1/prep-reglages-lecture.json` with the defaults; otherwise
+/// named after the variant (`Settings::variant_parts`).
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
+
+#[derive(Default)]
+struct PrepReading {
+    settings: Option<Settings>,
+    built: TimedBuild,
+}
+
+fn main() -> ExitCode {
+    bench_runner::main(&mut PrepReading::default())
+}
+
+/// `count` logical processors in words, one said in the singular.
+fn logical_processors(count: u64) -> String {
+    if count == 1 {
+        "1 logical processor".to_owned()
+    } else {
+        format!("{count} logical processors")
+    }
+}
+
+/// What this run did not measure (DEC-142, DEC-148): written in the bench, and said here as not
+/// measured, never as measured. The architectures the engine targets that the machine is not
+/// (the bench runs unchanged on a Mac of that architecture; on another system, the machine side
+/// of `bench/shared` reads tools of macOS, a limit named in the text); more readers than the
+/// most this run launched, in the words of how the cores were read (a fastest level read, or
+/// every logical processor when the levels were not), with what this machine could still launch.
+fn designed_not_measured(arch: &str, most_readers: u64, topology: &Topology) -> Value {
+    let mut entries: Vec<Value> = TARGETED_ARCHITECTURES
+        .iter()
+        .filter(|a| **a != arch)
+        .map(|a| {
+            json!({
+                "what": format!("the same series on {a}"),
+                "measured": false,
+                "why": format!(
+                    "this machine is {arch}; the order of memory differs there (the published \
+                     copy depends on no order, the atomic rivals do): the bench builds and runs \
+                     unchanged on a {a} Mac; on another system, the machine side of bench/shared \
+                     reads tools of macOS (sysctl, pmset, notifyutil) that it would first have to \
+                     read otherwise; no {a} machine has run it"
+                ),
+            })
+        })
+        .collect();
+    let cores = if topology.levels_read {
+        format!(
+            "the fastest level read on this machine has {} (of {} in all)",
+            logical_processors(topology.fastest),
+            topology.logical
+        )
+    } else {
+        let verb = if topology.logical == 1 {
+            "counts"
+        } else {
+            fields::COUNT
+        };
+        format!(
+            "the levels of the cores were not read on this machine: its {} {verb} as one level",
+            logical_processors(topology.logical)
+        )
+    };
+    let readers = if most_readers == 1 {
+        "reader"
+    } else {
+        fields::READERS
+    };
+    let all = logical_processors(topology.logical);
+    // What this machine could still launch, by setting the counts: up to all its logical
+    // processors, those past its fastest level on its other cores.
+    let room = if most_readers < topology.logical {
+        let past_the_level = if topology.levels_read && topology.fastest < topology.logical {
+            " (the readers past its fastest level then run on its other cores)"
+        } else {
+            ""
+        };
+        format!(
+            "; this machine can launch more, up to its {all}, by setting \
+             {}{past_the_level}",
+            settings::READERS
+        )
+    } else {
+        String::new()
+    };
+    entries.push(json!({
+        "what": format!("more than {most_readers} {readers}"),
+        "measured": false,
+        "why": format!(
+            "this run launched {most_readers} {readers} at most; {cores}; by default the counts \
+             follow that level ({}=auto){room}; past its {all}, \
+             a machine with more measures them",
+            settings::READERS
+        ),
+    }));
+    json!(entries)
+}
+
+/// Whether the cache line of the machine, read at the start (`bench_settings.topology`), fits
+/// in the alignment the timed program gives each source (`--describe`, `own_line_bytes`); or why
+/// not: a line wider, a line not read, or no alignment reported. The way of `prep-memoire`
+/// (`lines_hold`): a source sharing a line with another, or with the lock of R1, would time the
+/// traffic of that line instead of the read.
+fn lines_hold(machine_line: &Result<u64, String>, compiled: &Value) -> Result<(), String> {
+    let line = line_read(machine_line)?;
+    match compiled[fields::OWN_LINE_BYTES].as_u64() {
+        Some(own) if line <= own => Ok(()),
+        Some(own) => Err(format!(
+            "the cache line of this machine is {line} bytes, wider than the {own} the timed \
+             program aligns each source to: two sources would share a line"
+        )),
+        None => Err(format!(
+            "the timed program reports no alignment of its sources ({})",
+            compiled[fields::OWN_LINE_BYTES]
+        )),
+    }
+}
+
+/// The cache line of the machine, or why it could not be read, in the words of the refusal:
+/// the check the settings make before the lock and the build, and the first of [`lines_hold`].
+fn line_read(machine_line: &Result<u64, String>) -> Result<u64, String> {
+    machine_line
+        .as_ref()
+        .copied()
+        .map_err(|why| format!("the cache line of this machine could not be read: {why}"))
+}
+
+/// The last lines of the error output of a launch kept for the message of a failure: enough for
+/// the error itself and the series it stopped in (the program writes one line per series and
+/// one per error), short enough for a message. Part of the message, not of the measure.
+const KEPT_ERROR_LINES: usize = 20;
+
+/// Copies the error output of a launch to the terminal, line by line as it comes, until the
+/// program closes it; keeps its last [`KEPT_ERROR_LINES`] lines.
+fn relay_error_output(from: impl Read) -> Vec<String> {
+    let mut kept = VecDeque::with_capacity(KEPT_ERROR_LINES);
+    for line in BufReader::new(from).lines().map_while(Result::ok) {
+        eprintln!("{line}");
+        if kept.len() == KEPT_ERROR_LINES {
+            kept.pop_front();
+        }
+        kept.push_back(line);
+    }
+    kept.into()
+}
+
+impl PrepReading {
+    fn read_settings(&self) -> Result<&Settings, Stop> {
+        bench_runner::read_before(&self.settings, bench_runner::THE_SETTINGS)
+    }
+
+    /// Runs one launch of the timed program, for `readers` readers; its summary. What the program
+    /// says on its error output goes on to the terminal as it comes, and the end of it, kept,
+    /// into the message of a failed launch (the result set aside keeps it).
+    fn run_readers(&self, context: &Context, s: &Settings, readers: u64) -> Result<Value, Stop> {
+        let name = format!("readers-{readers}");
+        let output = context.raw.join(format!("{name}.json"));
+        let raw = context.raw.join(format!("{name}-passes.json"));
+        bench_runner::say!("{readers} readers");
+        let mut child = Command::new(TIMED_BUILD.program_path(&context.root))
+            .args([
+                bench_runner::PARAMS,
+                &s.params(readers).to_string(),
+                bench_runner::OUTPUT_OPTION,
+            ])
+            .arg(&output)
+            .arg(fields::RAW_OPTION)
+            .arg(&raw)
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(bench_runner::not_run(TIMED_PROGRAM))?;
+        let tail = child
+            .stderr
+            .take()
+            .map(relay_error_output)
+            .unwrap_or_default();
+        let status = child.wait().map_err(bench_runner::not_run(TIMED_PROGRAM))?;
+        if !status.success() {
+            return Err(Stop::Failed(format!(
+                "the launch {name} failed ({status}); the end of its error output:\n{}",
+                tail.join("\n")
+            )));
+        }
+        let mut read = bench_runner::read_json(&output).map_err(Stop::Failed)?;
+        Ok(json!({
+            "launch": name,
+            fields::READERS: readers,
+            "result": read["result"].take(),
+            "conditions_after": context.machine.conditions(),
+        }))
+    }
+}
+
+impl Bench for PrepReading {
+    bench_runner::bench_identity! {
+        variant_output: OUTPUT,
+        programs: &[TIMED_PROGRAM],
+    }
+
+    fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
+        let s = settings::read(trial)?;
+        // A cache line not read is refused here, before the lock and the build: nothing to wait
+        // for. A line wider than the alignment needs the build's word (`--describe`), below.
+        line_read(&s.topology.cache_line).map_err(Stop::Usage)?;
+        OUTPUT.name(&s.variant_parts());
+        let written = TimedBuild::with_build_environment(s.written())?;
+        self.settings = Some(s);
+        Ok(written)
+    }
+
+    fn build(&mut self, context: &Context) -> Result<(), Stop> {
+        self.built.build_at_machine_level(&TIMED_BUILD, context)?;
+        // A cache line wider than the alignment of the sources: refused here, before any measure,
+        // as `prep-memoire` does (a line not read was refused with the settings).
+        let machine_line = &self.read_settings()?.topology.cache_line;
+        lines_hold(machine_line, &self.built.compiled).map_err(Stop::Usage)
+    }
+
+    fn run(&mut self, context: &Context) -> Result<Value, Stop> {
+        let s = self.read_settings()?;
+        let launches = s
+            .readers
+            .iter()
+            .map(|&readers| self.run_readers(context, s, readers))
+            .collect::<Result<Vec<_>, _>>()?;
+        let cpu = self.built.cpu_level()?;
+        // The counts are sorted (`settings.rs`, `auto_readers` and `readers_in`): the last is the
+        // most.
+        let most_readers = *s
+            .readers
+            .last()
+            .ok_or_else(|| Stop::Failed("no count of readers was launched".into()))?;
+        self.built.result_with(json!({
+            "noise_rule": rules::noise_rule(),
+            "readings": rules::read(&launches),
+            "designed_not_measured": designed_not_measured(&cpu.arch, most_readers, &s.topology),
+            "launches": launches,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bench_runner::PINNED_RELEASE;
+    use bench_runner::test_support::pinned_profile_mismatch;
+
+    #[test]
+    fn the_pinned_profile_is_the_one_of_the_timed_program() {
+        let manifest = include_str!("../timed/Cargo.toml");
+        assert_eq!(
+            pinned_profile_mismatch(manifest, "release", &PINNED_RELEASE),
+            None
+        );
+    }
+
+    /// A topology of `logical` logical processors, `fastest` of them in the fastest level, its
+    /// levels read or not; a line of 128 bytes, a page of 16 Kio.
+    fn topology(logical: u64, fastest: u64, levels_read: bool) -> Topology {
+        Topology {
+            logical,
+            fastest,
+            read_with: String::new(),
+            levels_read,
+            cache_line: Ok(128),
+            cache_line_read_with: "",
+            caches: Value::Null,
+            page: Ok(16_384),
+        }
+    }
+
+    /// What the run did not measure is listed, never as measured: the other architecture, on a
+    /// Mac of it, the limit of the machine side named; more readers than the most launched (past
+    /// them, not past the level read), in the words of how the cores were read, with what this
+    /// machine could still launch; one reader and one logical processor said in the singular.
+    #[test]
+    fn what_this_machine_cannot_measure_is_said() {
+        let read = topology(12, 8, true);
+        let here = designed_not_measured("aarch64", 8, &read);
+        let entries = here.as_array().cloned().unwrap_or_default();
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|e| e["measured"] == json!(false)));
+        assert_eq!(entries[0]["what"], json!("the same series on x86_64"));
+        assert!(
+            entries[0]["why"]
+                .as_str()
+                .is_some_and(|w| w.contains("runs unchanged on a x86_64 Mac")
+                    && w.contains("reads tools of macOS"))
+        );
+        assert_eq!(entries[1]["what"], json!("more than 8 readers"));
+        // Eight of twelve launched: this machine can launch up to its twelve.
+        assert!(entries[1]["why"].as_str().is_some_and(|w| w.contains(
+            "this machine can launch more, up to its 12 logical processors, by setting \
+             T3DD_PREP_REGLAGES_LECTURE_READERS (the readers past its fastest level then run on \
+             its other cores); past its 12 logical processors, a machine with more measures them"
+        )));
+        // Sixteen readers launched: the entry starts past them, not past the level; no room left.
+        let set = designed_not_measured("x86_64", 16, &read);
+        assert_eq!(set[0]["what"], json!("the same series on aarch64"));
+        assert_eq!(set[1]["what"], json!("more than 16 readers"));
+        assert!(set[1]["why"].as_str().is_some_and(
+            |w| w.contains("the fastest level read") && !w.contains("can launch more")
+        ));
+        // One reader launched: in the singular.
+        let one = designed_not_measured("aarch64", 1, &read);
+        assert_eq!(one[1]["what"], json!("more than 1 reader"));
+        assert!(
+            one[1]["why"]
+                .as_str()
+                .is_some_and(|w| w.starts_with("this run launched 1 reader at most;"))
+        );
+        // One logical processor: in the singular, read or not.
+        assert_eq!(logical_processors(1), "1 logical processor");
+        assert_eq!(logical_processors(12), "12 logical processors");
+        let why = designed_not_measured("aarch64", 1, &topology(1, 1, false))[1]["why"].clone();
+        assert!(
+            why.as_str()
+                .is_some_and(|w| w.contains("its 1 logical processor counts as one level")),
+            "{why}"
+        );
+        // Levels not read: no word of a level read, nor of cores past it.
+        let why = designed_not_measured("aarch64", 4, &topology(12, 12, false))[1]["why"].clone();
+        assert!(
+            why.as_str().is_some_and(|w| w.contains("were not read")
+                && !w.contains("level read")
+                && !w.contains("past its fastest level")),
+            "{why}"
+        );
+    }
+
+    /// The way of `prep-memoire`: a line no wider than the alignment holds; a wider one, or one
+    /// not read, or no alignment reported, is refused, the cause in the words.
+    #[test]
+    fn a_cache_line_wider_than_the_alignment_or_unread_is_refused() {
+        let aligned = json!({ "own_line_bytes": 128 });
+        assert!(lines_hold(&Ok(128), &aligned).is_ok());
+        assert!(lines_hold(&Ok(64), &aligned).is_ok());
+        assert!(
+            lines_hold(&Ok(256), &aligned)
+                .err()
+                .is_some_and(|why| why.contains("256 bytes, wider than the 128"))
+        );
+        let unread = Err("gdt-cpus read no cache line".to_owned());
+        assert!(
+            lines_hold(&unread, &aligned)
+                .err()
+                .is_some_and(|why| why.contains("gdt-cpus read no cache line"))
+        );
+        assert!(lines_hold(&Ok(128), &json!({})).is_err());
+        // The check of the settings, before the lock and the build: the same words.
+        assert_eq!(line_read(&Ok(128)), Ok(128));
+        assert_eq!(
+            line_read(&unread).err(),
+            lines_hold(&unread, &aligned).err()
+        );
+    }
+}

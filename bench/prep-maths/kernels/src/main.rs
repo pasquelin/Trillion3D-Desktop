@@ -1,0 +1,430 @@
+//! The timed loops of the preparatory bench `prep-maths`, for one build (one CPU level, one set
+//! of options) and one launch. The bench's command (`bench/prep-maths/`) owns the settings and
+//! their defaults, builds this program at each level, and runs it several times per build,
+//! alternating the builds; launched alone, it is not a measure.
+//!
+//! ```text
+//! prep-maths-kernels --describe
+//! prep-maths-kernels --variant <name> --timed all|glam|f32 --sizes <n,n,…> --samples <k>
+//!                    --sample-ms <ms> --warmup-ms <ms> --seed <s> --order-seed <s>
+//!                    --output <file> [--exactness] [--loops <name,name,…>]
+//! ```
+//!
+//! `--describe` prints what the build was compiled for. Each size is a multiple of 8 and at
+//! least 16 (the widest group of a structure-of-arrays loop is 8). `--loops` keeps only the loops
+//! named, in the order of the demand (every loop by default); an unknown name is refused.
+//!
+//! For each loop and each size, every case is described; only the cases this build times are
+//! built (inputs laid out for their candidate), warmed up and calibrated (passes per sample).
+//! With `--exactness`, at the largest size, every case is built besides, and those not timed
+//! are computed once, untimed, for the exactness measures alone. The samples of the timed cases
+//! of a loop are taken in rounds, one sample of each case per round, in an order shuffled at
+//! every round from `--order-seed`; each sample is preceded by one untimed pass of its case, so
+//! that it starts from its own data in the caches whatever ran before. A sample is the time of
+//! its passes divided by the elements they computed. The statistics are the command's, over the
+//! samples of every launch.
+
+mod cases;
+mod data;
+mod exact;
+mod fields;
+mod group;
+mod kernel;
+mod model;
+
+use bench_runner::{shuffle_by, timing};
+use cases::LOOPS;
+use data::Rng;
+use model::{Candidate, Case, Provided, Timed, Want};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+struct Params {
+    variant: String,
+    timed: Timed,
+    sizes: Vec<usize>,
+    samples: usize,
+    /// The least duration of a sample, as given, in milliseconds.
+    sample_ms: u64,
+    /// The duration of the warm-up, as given, in milliseconds.
+    warmup_ms: u64,
+    seed: u64,
+    order_seed: u64,
+    output: PathBuf,
+    exactness: bool,
+    /// The loops this launch measures, in the order of [`LOOPS`].
+    loops: Vec<&'static model::Loop>,
+}
+
+/// The arguments, or `None` for `--describe`.
+fn params() -> Result<Option<Params>, String> {
+    let line = bench_runner::TimedLaunch::read_with_flags(
+        &[
+            fields::VARIANT_OPTION,
+            fields::TIMED_OPTION,
+            fields::SIZES_OPTION,
+            fields::SAMPLES_OPTION,
+            fields::SAMPLE_MS_OPTION,
+            fields::WARMUP_MS_OPTION,
+            fields::SEED_OPTION,
+            fields::ORDER_SEED_OPTION,
+            bench_runner::OUTPUT_OPTION,
+            fields::LOOPS_OPTION,
+        ],
+        &[fields::EXACTNESS_OPTION],
+    )?;
+    if line.describes() {
+        return Ok(None);
+    }
+    let timed = line.text(fields::TIMED_OPTION)?;
+    let mut sizes = line.counts(fields::SIZES_OPTION)?;
+    sizes.sort_unstable();
+    sizes.dedup();
+    // A count of elements past 64 bits, which no machine holds, is refused with the rest.
+    if sizes.is_empty()
+        || sizes
+            .iter()
+            .map(|&n| u64::try_from(n).unwrap_or(u64::MAX))
+            .any(|n| n < 2 * group::WIDEST_GROUP || n % group::WIDEST_GROUP != 0)
+    {
+        return Err(group::sizes_rule());
+    }
+    let samples = line.count(fields::SAMPLES_OPTION)?;
+    let sample_ms = line.whole(fields::SAMPLE_MS_OPTION)?;
+    let warmup_ms = line.whole(fields::WARMUP_MS_OPTION)?;
+    if samples == 0 || sample_ms == 0 || warmup_ms == 0 {
+        return Err("--samples, --sample-ms and --warmup-ms must be at least 1".into());
+    }
+    let loops = match line.given(fields::LOOPS_OPTION) {
+        None => LOOPS.iter().collect(),
+        Some(_) => chosen_loops(&line.texts(fields::LOOPS_OPTION)?)?,
+    };
+    Ok(Some(Params {
+        variant: line.text(fields::VARIANT_OPTION)?.to_owned(),
+        timed: Timed::parse(timed).ok_or(format!("--timed: unknown '{timed}'"))?,
+        sizes,
+        samples,
+        sample_ms,
+        warmup_ms,
+        seed: line.whole(fields::SEED_OPTION)?,
+        order_seed: line.whole(fields::ORDER_SEED_OPTION)?,
+        output: line.text(bench_runner::OUTPUT_OPTION)?.into(),
+        exactness: line.flag(fields::EXACTNESS_OPTION),
+        loops,
+    }))
+}
+
+/// The loops named in `names`, in the order of [`LOOPS`]: none, or an unknown name, is refused; a
+/// name given twice kept once.
+fn chosen_loops(names: &[&str]) -> Result<Vec<&'static model::Loop>, String> {
+    if names.is_empty() {
+        return Err("--loops: no loop named".to_owned());
+    }
+    if let Some(unknown) = names
+        .iter()
+        .find(|n| !LOOPS.iter().any(|lp| lp.name == **n))
+    {
+        return Err(format!(
+            "--loops: {}",
+            bench_runner::unknown_among("loop", unknown, &LOOPS.map(|lp| lp.name).join(", "))
+        ));
+    }
+    Ok(LOOPS.iter().filter(|lp| names.contains(&lp.name)).collect())
+}
+
+fn main() -> ExitCode {
+    let outcome = params().and_then(|p| match p {
+        None => {
+            println!("{}", compiled());
+            Ok(true)
+        }
+        Some(p) => run(&p),
+    });
+    bench_runner::checked_program_exit(
+        env!("CARGO_PKG_NAME"),
+        "a loop failed its result check; see `check_failed` in the output",
+        outcome,
+    )
+}
+
+/// What the bench learns of one case over every size.
+struct Record {
+    id: String,
+    case_meta: Value,
+    reference_only: bool,
+    precision: model::Precision,
+    candidate: Candidate,
+    timings: Vec<Value>,
+    exactness: Vec<Value>,
+    check_failed: Vec<usize>,
+}
+
+fn run(p: &Params) -> Result<bool, String> {
+    let largest = p.sizes.iter().copied().max().unwrap_or(0);
+    let smallest = p.sizes.iter().copied().min().unwrap_or(0);
+    // A loop's builder gives the same cases in the same order at every size: every loop is
+    // described first, at the smallest size, and its coverage checked, before any measure (a
+    // forgotten case or reason stops the launch at once, not after minutes of measures). The
+    // records of a loop are read by index afterwards.
+    let described = Want {
+        timed: p.timed,
+        everything: false,
+    };
+    let mut records: Vec<Record> = Vec::new();
+    let mut spans = Vec::with_capacity(p.loops.len());
+    let mut coverage = Vec::new();
+    for &lp in &p.loops {
+        let first = records.len();
+        records.extend(
+            (lp.build)(smallest, p.seed, &described)
+                .iter()
+                .map(|case| Record {
+                    id: case.id(),
+                    case_meta: meta(case, p.timed),
+                    reference_only: case.reference_only,
+                    precision: case.precision,
+                    candidate: case.candidate,
+                    timings: Vec::new(),
+                    exactness: Vec::new(),
+                    check_failed: Vec::new(),
+                }),
+        );
+        coverage.extend(loop_coverage(lp, &records[first..])?);
+        spans.push(first..records.len());
+    }
+    for (&lp, span) in p.loops.iter().zip(spans) {
+        for &n in &p.sizes {
+            eprintln!("prep-maths-kernels {}: {}, n = {n}", p.variant, lp.name);
+            // A case not timed here is built only to serve the exactness measure.
+            let exact_here = p.exactness && n == largest;
+            let want = Want {
+                timed: p.timed,
+                everything: exact_here,
+            };
+            let mut cases = (lp.build)(n, p.seed, &want);
+            let loop_records = &mut records[span.clone()];
+            if loop_records.len() != cases.len()
+                || loop_records.iter().zip(&cases).any(|(r, c)| r.id != c.id())
+            {
+                return Err(format!(
+                    "{}: the cases at n = {n} differ from the first size",
+                    lp.name
+                ));
+            }
+            let mut timings = measure(&mut cases, n, lp.name, p);
+            if exact_here {
+                for (case, timing) in cases.iter_mut().zip(&timings) {
+                    if let (None, Some(kernel)) = (timing, case.kernel.as_deref_mut()) {
+                        kernel.run(1);
+                    }
+                }
+            }
+            let exactness = if exact_here {
+                exact::exactness(lp, &cases, n)
+            } else {
+                vec![Vec::new(); cases.len()]
+            };
+            for (((case, record), exact), timing) in cases
+                .iter()
+                .zip(loop_records.iter_mut())
+                .zip(exactness)
+                .zip(timings.iter_mut())
+            {
+                record.timings.extend(timing.take());
+                record.exactness.extend(exact);
+                // Every case built here ran: timed, or once for the exactness.
+                if case.kernel.as_ref().is_some_and(|k| !k.check()) {
+                    record.check_failed.push(n);
+                }
+            }
+        }
+    }
+    let passed = records.iter().all(|r| r.check_failed.is_empty());
+    let result = json!({
+        fields::VARIANT: p.variant,
+        "compiled": compiled(),
+        "params": {
+            fields::SIZES: p.sizes,
+            fields::SAMPLES: p.samples,
+            fields::SAMPLE_MS: p.sample_ms,
+            fields::WARMUP_MS: p.warmup_ms,
+            fields::SEED: p.seed,
+            "order_seed": p.order_seed,
+            fields::TIMED: p.timed.name(),
+            "exactness_measured_at": p.exactness.then_some(largest),
+            fields::LOOPS: p.loops.iter().map(|lp| lp.name).collect::<Vec<_>>(),
+        },
+        fields::COVERAGE: coverage,
+        fields::PROTOCOL: data::protocol(),
+        fields::CASES: records.into_iter().map(|r| {
+            let mut out = r.case_meta;
+            out[fields::ID] = json!(r.id);
+            out[fields::TIMINGS] = json!(r.timings);
+            out["exactness"] = json!(r.exactness);
+            out[fields::CHECK_FAILED] = json!(r.check_failed);
+            out
+        }).collect::<Vec<_>>(),
+    });
+    bench_runner::write_json(&p.output, &result)?;
+    Ok(passed)
+}
+
+fn provided(case: &Case) -> Value {
+    match case.provided {
+        Provided::Offered => json!({ "how": "offered by the library, one call per element" }),
+        Provided::OfferedBatch => {
+            json!({ "how": "offered by the library, one call per pass over whole buffers" })
+        }
+        Provided::Reference(lines) => json!({
+            "how": "reference loop written with the library's operations",
+            "lines": lines,
+        }),
+    }
+}
+
+fn meta(case: &Case, timed: Timed) -> Value {
+    json!({
+        fields::OP: case.op,
+        fields::PRECISION: case.precision.name(),
+        fields::CANDIDATE: case.candidate.name(),
+        "form": case.form,
+        "layout": case.layout.name(),
+        "provided": provided(case),
+        "reference_only": case.reference_only,
+        "timed_in_this_build": timed.times(case),
+    })
+}
+
+/// For each precision and candidate of `lp`: the forms the bench measures, or why there is
+/// none. A cell with neither is an error: a case or a reason was forgotten.
+fn loop_coverage(lp: &model::Loop, records: &[Record]) -> Result<Vec<Value>, String> {
+    let mut table = Vec::new();
+    for &precision in lp.precisions {
+        for candidate in Candidate::ALL {
+            let forms: Vec<Value> = records
+                .iter()
+                .filter(|r| {
+                    r.precision == precision && r.candidate == candidate && !r.reference_only
+                })
+                .map(
+                    |r| json!({ "form": r.case_meta["form"], "provided": r.case_meta["provided"] }),
+                )
+                .collect();
+            let mut cell = json!({
+                fields::OP: lp.name,
+                fields::PRECISION: precision.name(),
+                fields::CANDIDATE: candidate.name(),
+            });
+            match (forms.is_empty(), lp.absent_reason(precision, candidate)) {
+                (false, None) => cell["forms"] = json!(forms),
+                (true, Some(reason)) => cell["absent"] = json!(reason),
+                (empty, _) => {
+                    return Err(format!(
+                        "{} {} {}: {}",
+                        lp.name,
+                        precision.name(),
+                        candidate.name(),
+                        if empty {
+                            "neither a case nor a reason"
+                        } else {
+                            "both a case and a reason"
+                        }
+                    ));
+                }
+            }
+            table.push(cell);
+        }
+    }
+    Ok(table)
+}
+
+/// The CPU features this build was compiled for, and its options: proof of the level asked for.
+fn compiled() -> Value {
+    let mut compiled = bench_runner::build_description();
+    compiled["target_features"]["fp16"] = json!(cfg!(target_feature = "fp16"));
+    compiled["target_features"]["dotprod"] = json!(cfg!(target_feature = "dotprod"));
+    compiled[fields::GLAM_SCALAR_MATH] = json!(cfg!(feature = "glam-scalar"));
+    compiled
+}
+
+/// Passes per sample. The warm-up (`timing::warm_up_runs`, its first pass counted) runs batches
+/// of passes, doubling, each batch cut so that it ends near the end of the warm-up at the pace
+/// measured so far: the warm-up lasts its setting plus at most one pass (the warm-up is at least
+/// 1 ms: its end is never at zero). A sample then runs as many passes as fill its least duration
+/// at the warm-up's pace.
+fn calibrate(kernel: &mut dyn kernel::Kernel, warmup: Duration, sample: Duration) -> u64 {
+    let warmed = timing::warm_up_runs(
+        &mut |batch| kernel.run(batch),
+        warmup,
+        timing::ColdPass::Counted,
+    );
+    timing::passes_per_sample(sample, warmed.pace)
+}
+
+/// The samples of the timed cases, indexed by case: `None` for a case not timed here.
+fn measure(cases: &mut [Case], n: usize, name: &str, p: &Params) -> Vec<Option<Value>> {
+    let (warmup, sample) = (
+        Duration::from_millis(p.warmup_ms),
+        Duration::from_millis(p.sample_ms),
+    );
+    let count = cases.len();
+    // The timed cases that were built, with their kernels: nothing below has to fall back.
+    let mut timed: Vec<(usize, &mut dyn kernel::Kernel)> = cases
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, case)| p.timed.times(case))
+        .filter_map(|(i, case)| case.kernel.as_deref_mut().map(|kernel| (i, kernel)))
+        .collect();
+    let passes: Vec<u64> = timed
+        .iter_mut()
+        .map(|(_, kernel)| calibrate(&mut **kernel, warmup, sample))
+        .collect();
+    let mut samples: Vec<Vec<f64>> = timed
+        .iter()
+        .map(|_| Vec::with_capacity(p.samples))
+        .collect();
+    let mut order: Vec<usize> = (0..timed.len()).collect();
+    let mut shuffle = Rng::new(p.order_seed, &format!("order {name} {n}"));
+    for _ in 0..p.samples {
+        shuffle_by(&mut order, |n| shuffle.below(n));
+        for &k in &order {
+            let kernel = &mut *timed[k].1;
+            kernel.run(1);
+            let start = Instant::now();
+            kernel.run(passes[k]);
+            let elapsed = start.elapsed().as_nanos() as f64;
+            samples[k].push(elapsed / (passes[k] as f64 * n as f64));
+        }
+    }
+    let mut timings = vec![None; count];
+    for (((i, kernel), s), passes) in timed.into_iter().zip(samples).zip(passes) {
+        let (read, written) = kernel.bytes();
+        timings[i] = Some(json!({
+            fields::N: n,
+            fields::PASSES_PER_SAMPLE: passes,
+            "bytes_read_per_pass": read,
+            "bytes_written_per_pass": written,
+            "padding_bytes_per_pass": kernel.padding(),
+            fields::SAMPLES_NS_PER_ELEMENT: s,
+        }));
+    }
+    timings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loops_are_chosen_by_name_in_the_order_of_the_demand() {
+        let names =
+            |list: &[&str]| chosen_loops(list).map(|l| l.iter().map(|lp| lp.name).collect());
+        assert_eq!(names(&["M4-rotate"]), Ok(vec!["M4-rotate"]));
+        assert_eq!(names(&["M8", "M1", "M8"]), Ok(vec!["M1", "M8"]));
+        assert!(names(&["M4"]).is_err());
+        assert!(names(&[]).is_err());
+        assert!(names(&[""]).is_err());
+    }
+}

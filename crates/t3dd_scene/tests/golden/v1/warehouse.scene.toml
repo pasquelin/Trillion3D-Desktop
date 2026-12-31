@@ -1,0 +1,70 @@
+#:schema ../.t3dd/schema/scene.schema.json
+format = "t3dd.scene.v1"
+id = "1f2c4a1b7e3d5f60-0000000000000001"
+
+[settings.values]
+"frame.sim.rate_hz" = 60
+
+[[include]]
+document = "77aa00bb11cc22dd-0000000000000003"
+path = "scenes/terrain.scene.toml"
+
+# The floor of the warehouse
+[[object]]
+id = "1f2c4a1b7e3d5f60-0000000000000007"
+name = "Floor"
+order = "a0"
+
+[object."test.placement@1"]
+position = [0.0, 0.0, 0.0]
+rotation = [0.0, 0.0, 0.0, 1.0]
+scale = [20.0, 1.0, 20.0]
+
+[[object]]
+id = "1f2c4a1b7e3d5f60-000000000000002a"
+name = "Crate"
+parent = "1f2c4a1b7e3d5f60-0000000000000007"
+order = "a0V"
+
+[object."test.crate@1"]
+title = "Old crate"
+weight = 2000.0
+kind = "moving"
+tags = ["wood", "heavy"]
+count = 3
+
+[object."test.placement@1"]
+position = [12.5, 0.0, -3.25] # metres
+rotation = [0.0, 0.0, 0.0, 1.0]
+scale = [1.0, 1.0, 1.0]
+
+[[object.track]]
+component = "test.placement@1"
+field = "position"
+
+[object.track.curve]
+kind = "hermite"
+rate = "24000/1001"
+before = "hold"
+after = "hold"
+keys = [
+  { t = 0, v = [12.5, 0.0, -3.25], slope_in = [0.0, 0.0, 0.0], slope_out = [0.0, 0.0, 0.0] },
+  { t = 24024, v = [12.5, 1.0, -3.25], slope_in = [0.0, 0.0, 0.0], slope_out = [0.0, 0.0, 0.0] },
+]
+
+[[object]]
+id = "1f2c4a1b7e3d5f60-000000000000002b"
+name = "Crate 2"
+parent = "1f2c4a1b7e3d5f60-0000000000000007"
+order = "a1"
+source_key = "2O2Fr$t4X7Zf8NOew3FLOH"
+
+[object."test.crate@2"]
+label = "New crate"
+mass = 0.5
+kind = { capsule = { radius = 0.4, height = 1.8 } }
+tags = []
+count = "18446744073709551615"
+
+[object.meta]
+supplier = "north"

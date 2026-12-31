@@ -1,0 +1,122 @@
+[package]
+name = "t3dd_process_transport"
+description = "The transport of a command provider by a child process: its launch, its whole process tree stopped, its end awaited without polling, its event lines read as they come; the one-shot launches of a program; the wait without reaping and the search of a program in the path that the tooling shares."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 5
+design = "docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md"
+# A crate of the tool `t3dd`, of the editor and of the tooling, never in a game: a game launches no
+# provider of commands
+# (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/023-core-transport-par-processus.md`
+# point 2).
+kind = "tool"
+# t3dd_command is public: the transport implements its `ProviderTransport`, and the one way to make
+# a provider served by it gives a `ProviderDecl` from a `ServiceWaker`
+# (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/023-core-transport-par-processus.md`
+# point 4). `t3dd_base` is public under the option `runs`: `ToolRunId` is a handle of its own over a
+# raw handle of the foundation
+# (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/023-core-transport-par-processus.md`
+# point 17). Without an option, no dependency is public.
+public-deps = ["t3dd_base", "t3dd_command"]
+
+[features]
+# The transport itself
+# (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/023-core-transport-par-processus.md`
+# point 3): the launch, the tree, the reading of the error stream and the surface of point 4.
+# Without an option, the wait without reaping (Unix) and the search of a program in the path alone,
+# without the federation of `t3dd_command`; `xtask` takes them with the option `held` alone, so
+# under Windows it builds `process-wrap`.
+default = ["provider"]
+provider = ["dep:t3dd_base", "dep:t3dd_command", "t3dd_command/federation", "dep:t3dd_journal", "dep:process-wrap", "rustix/event", "rustix/net"]
+# The one-shot launches of a program, `ToolRuns`
+# (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/023-core-transport-par-processus.md`
+# point 17): over the same tree and wait as the transport; one thread for every end: `pidfd` and
+# `epoll` under Linux, `SIGCHLD` through a pair of sockets and `poll` under the other Unix systems,
+# a runtime of `tokio` on one thread under Windows (`tokio` and its option `process`, `process-wrap`
+# and its option `tokio1`, under Windows only). Without `runs`, `tokio` is never taken.
+runs = [
+    "dep:t3dd_base",
+    "dep:t3dd_command",
+    "dep:t3dd_journal",
+    "dep:process-wrap",
+    "dep:signal-hook",
+    "dep:t3dd_unix_signal_disposition",
+    "rustix/event",
+    "dep:tokio",
+    "tokio?/process",
+    "process-wrap?/tokio1",
+]
+# A program launched once and waited for by its caller, its whole tree held
+# (`TreeHeld::launch_held`,
+# `docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md`,
+# §15.5): a group of its own under Unix, ended when a signal stops the launcher; a job object
+# under Windows. What the tooling takes for a timed build.
+held = [
+    "dep:signal-hook",
+    "dep:t3dd_unix_signal_disposition",
+    "dep:process-wrap",
+]
+# The clock of the deadlines of the one-shot launches in the hands of a test
+# (`ToolRuns::pass_deadlines`, under Unix). Asked only by a `[dev-dependencies]`; what it opens is
+# under `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds
+# it (docs/regles/07-conventions-rust.md).
+test-support = []
+
+[dependencies]
+# The one taking of a lock through poison (`t3dd_base::sync`, `007-commandes-et-pilotage/010-commandes-api-publique.md`), for the locks of
+# the transport (option `provider`) and of the one-shot launches; and the handle of a launch,
+# `ToolRunId` (option `runs`).
+t3dd_base = { path = "../t3dd_base", optional = true }
+# The provider interface, and the wake of a service (`ServiceWaker`), which `runs` takes alone,
+# without the federation.
+t3dd_command = { path = "../t3dd_command", optional = true }
+# The journal says, once per call, a line of the error stream longer than the longest event line,
+# and, under Windows, a reading thread left
+# (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/023-core-transport-par-processus.md`
+# point 6); and, once, the one-shot launches that fall back to a thread per launch
+# (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/023-core-transport-par-processus.md`
+# point 17).
+t3dd_journal = { path = "../t3dd_journal", optional = true }
+
+# The group of a child, its last signal and the wait without reaping (`process`), the wait of the
+# reading thread on its pipe and its pair (`event`, under the option `provider`), and the words
+# sent on that pair without the signal of a closed pair (`net`: `MSG_NOSIGNAL`, `SO_NOSIGPIPE`;
+# no crate more, under the option `provider`); and the right of this process to run a file found on
+# the path (`fs`).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "process"] }
+# The end of a child of a one-shot launch, read by `SIGCHLD` outside Linux: only
+# `low_level::pipe`, a handler that writes one byte on a pair of sockets (option `runs`; the key
+# of the workspace keeps its option `iterator`).
+signal-hook = { workspace = true, optional = true }
+# Whether the launcher ignores `SIGCHLD`, read before a handler is put on it: a child ignored would
+# be reaped by the system (option `runs`).
+t3dd_unix_signal_disposition = { path = "../t3dd_unix_signal_disposition", optional = true }
+
+# The job object that stops the whole tree of a call
+# (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/023-core-transport-par-processus.md`
+# point 15), and of a one-shot launch through its options `tokio1` (option `runs`).
+[target.'cfg(windows)'.dependencies]
+process-wrap = { workspace = true, features = ["std", "job-object", "kill-on-drop"], optional = true }
+# The one thread that waits for every end of the one-shot launches: a runtime on one thread, the
+# end of a leader awaited by the wait of the pool of threads of the system (option `runs`, with
+# its option `process`).
+tokio = { workspace = true, optional = true }
+
+[dev-dependencies]
+# A real registry, its answers read by `KeptAnswers`
+# (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/023-core-transport-par-processus.md`
+# point 16).
+t3dd_command = { path = "../t3dd_command", features = ["federation", "test-support"] }
+# The allocator that counts (`reading_a_line_allocates_nothing`).
+t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }
+
+[lints]
+workspace = true

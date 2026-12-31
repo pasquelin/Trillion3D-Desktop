@@ -1,0 +1,94 @@
+{
+  "format": "t3dd.build-time.v1",
+  "measure": "no-change",
+  "command": "cargo xtask build-time no-change --trials=5 --profile=dev --build-dir=target/xtask/build-time -- --package p0-profilage --features instrumentation",
+  "measured_command": "cargo build --profile dev --manifest-path target/xtask/build-time/no-change/workspace/Cargo.toml --target-dir target/xtask/build-time/no-change/target --config 'build.build-dir=\"target/xtask/build-time/no-change/target\"' --package p0-profilage --features instrumentation",
+  "paths_relative_to": "workspace root",
+  "date": "2026-11-17T01:14:45Z",
+  "commit": "ff7bc3cf6cfdf883f4e718a680b297a4e6e0a462",
+  "tree_changes": [],
+  "machine": {
+    "model": "Mac14,6",
+    "chip": "Apple M2 Max",
+    "architecture": "aarch64",
+    "logical_cpus": 12,
+    "memory_bytes": 103079215104,
+    "system": "macos",
+    "system_version": "27.0 (26A428)",
+    "power_source": "mains",
+    "low_power_mode": false,
+    "energy_mode_setting": "powermode 2"
+  },
+  "toolchain": {
+    "cargo": "cargo 1.99.1 (5f94df478 2026-08-27)",
+    "compiler": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+    "host": "aarch64-apple-darwin",
+    "llvm": "23.1.1",
+    "linker": "@(#)PROGRAM:ld PROJECT:ld-27106.1",
+    "c_compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)"
+  },
+  "environment": {
+    "CARGO_HOME": "<default>",
+    "RUSTUP_TOOLCHAIN": "1.99.1-aarch64-apple-darwin"
+  },
+  "cargo_configuration_files": [
+    {
+      "path": ".cargo/config.toml",
+      "in_commit": true,
+      "fingerprint": "fnv1a-64:79b0e6bd840b7613"
+    },
+    {
+      "path": "../../../.cargo/config.toml",
+      "in_commit": false,
+      "fingerprint": "fnv1a-64:eae7a35c79257cbb"
+    }
+  ],
+  "parameters": {
+    "trials": 5,
+    "profile": "dev",
+    "keep_build_directory": false,
+    "build_directory": "target/xtask/build-time",
+    "cargo_arguments": ["--package", "p0-profilage", "--features", "instrumentation"]
+  },
+  "workspace": {
+    "members_total": 64,
+    "members_built": 2,
+    "units": 9
+  },
+  "trials": [
+    {
+      "seconds": 0.028966,
+      "compiled_units": 0,
+      "rebuilt_units": []
+    },
+    {
+      "seconds": 0.025677,
+      "compiled_units": 0,
+      "rebuilt_units": []
+    },
+    {
+      "seconds": 0.026572,
+      "compiled_units": 0,
+      "rebuilt_units": []
+    },
+    {
+      "seconds": 0.026717,
+      "compiled_units": 0,
+      "rebuilt_units": []
+    },
+    {
+      "seconds": 0.025805,
+      "compiled_units": 0,
+      "rebuilt_units": []
+    }
+  ],
+  "thermal_state": {
+    "before_trials": ["Note: No thermal warning level has been recorded", "Note: No performance warning level has been recorded", "Note: No CPU power status has been recorded"],
+    "after_trials": ["Note: No thermal warning level has been recorded", "Note: No performance warning level has been recorded", "Note: No CPU power status has been recorded"]
+  },
+  "seconds": {
+    "median": 0.026572,
+    "min": 0.025677,
+    "max": 0.028966
+  }
+}

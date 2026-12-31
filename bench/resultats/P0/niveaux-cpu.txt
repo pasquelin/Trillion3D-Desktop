@@ -1,0 +1,49 @@
+commit: fb2c882 (added after the fact, at the conformity review of P0: the last commit of the branch before date_utc, from git log, committed at 01:31:04Z, the next one at 01:34:01Z; the commands below read no file of the tree)
+date_utc: 2026-11-17T01:31:33Z
+machine: Mac14,6, Apple M2 Max, macOS 27.0 (26A428)
+rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)
+
+== rustc +1.99.1 --print target-cpus | grep native
+    native          - Select the CPU of the current host (currently apple-m2).
+
+== rustc +1.99.1 --print cfg -C target-cpu=apple-m1 | grep target_feature | wc -l
+28
+
+== rustc +1.99.1 --print cfg -C target-cpu=apple-m2 | grep target_feature | wc -l
+31
+
+== rustc +1.99.1 --print cfg -C target-cpu=native | grep target_feature | wc -l
+31
+
+== features of apple-m2 not in apple-m1 (diff of the two --print cfg)
+> target_feature="bf16"
+> target_feature="bti"
+> target_feature="i8mm"
+
+== native and apple-m2 give the same configuration
+same
+
+== the last -C target-cpu wins: rustc +1.99.1 --print cfg -C target-cpu=apple-m1 -C target-cpu=apple-m2 | grep target_feature | wc -l
+31
+
+== rustc +1.99.1 -O -C target-cpu=apple-m1 detect.rs -o detect-m1 && ./detect-m1
+i8mm: detected at run time true, enabled at compile time false
+bf16: detected at run time true, enabled at compile time false
+dotprod: detected at run time true, enabled at compile time true
+lse: detected at run time true, enabled at compile time true
+fp16: detected at run time true, enabled at compile time true
+sha3: detected at run time true, enabled at compile time true
+bti: detected at run time true, enabled at compile time false
+
+== sysctl hw.optional.arm (features that tell an M1 from an M2, and those the test asks)
+hw.optional.arm.FEAT_DotProd: 1
+hw.optional.arm.FEAT_SHA3: 1
+hw.optional.arm.FEAT_LSE: 1
+hw.optional.arm.FEAT_BF16: 1
+hw.optional.arm.FEAT_EBF16: 0
+hw.optional.arm.FEAT_I8MM: 1
+hw.optional.arm.FEAT_LSE2: 1
+hw.optional.arm.FEAT_FP16: 1
+hw.optional.arm.FEAT_BTI: 1
+hw.optional.arm.FEAT_SME: 0
+hw.optional.arm.FEAT_SME2: 0

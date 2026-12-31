@@ -1,0 +1,435 @@
+//! The settings of the bench: each one a variable with a default, but the head, which a run must
+//! name; read and checked before the lock and the build (README.md, « Réglages »). The settings
+//! of each part are in `parts.rs`. The machine side's own settings are `bench-runner`'s.
+
+use crate::fields;
+use bench_runner::pair::{self, Counts, PairSettings, Revision, Session};
+use bench_runner::{
+    ONE_STEP_FACTOR, Stop, clock_step_changes, git, setting_text, text, whole_setting,
+};
+use serde_json::{Value, json};
+use std::path::Path;
+
+use crate::copies::{FRAME, TASKS_CRATE};
+use crate::parts::{self, Part};
+
+/// The revision of the build under test (bench.ordonnanceur.head): no default, a run names it.
+pub const HEAD: &str = "T3DD_ORDONNANCEUR_HEAD";
+/// The revision of the reference (bench.ordonnanceur.reference).
+pub const REFERENCE: &str = "T3DD_ORDONNANCEUR_REFERENCE";
+/// The branch the reference is read from (bench.ordonnanceur.mainline).
+pub const MAINLINE: &str = "T3DD_ORDONNANCEUR_MAINLINE";
+/// The folder of the copies and their builds (bench.ordonnanceur.work).
+pub const WORK: &str = "T3DD_ORDONNANCEUR_WORK";
+/// The result file of the control « A against A » of the session (bench.ordonnanceur.control):
+/// no default; read by a measure whose two builds hold different crates (`bench_runner::pair::Control`).
+pub const CONTROL: &str = "T3DD_ORDONNANCEUR_CONTROL";
+/// The lots kept in a launch (bench.ordonnanceur.lots).
+pub const LOTS: &str = "T3DD_ORDONNANCEUR_LOTS";
+/// The lots of warm-up (bench.ordonnanceur.warmup_lots).
+pub const WARMUP_LOTS: &str = "T3DD_ORDONNANCEUR_WARMUP_LOTS";
+/// The launches of each build (bench.ordonnanceur.executions).
+pub const EXECUTIONS: &str = "T3DD_ORDONNANCEUR_EXECUTIONS";
+/// The budget of a call of `pump` (bench.ordonnanceur.pump_budget_ns).
+const PUMP_BUDGET_NS: &str = "T3DD_ORDONNANCEUR_PUMP_BUDGET_NS";
+/// The frequency of one cycle (bench.ordonnanceur.cycle_mhz).
+const CYCLE_MHZ: &str = "T3DD_ORDONNANCEUR_CYCLE_MHZ";
+/// Fixed (provenance): the commit that merged the lot tasks-fin-sans-blocage into develop, whose
+/// crate the head of `task-end` holds (the two commits are fixed).
+pub const TASK_END_HEAD: &str = "1f911d2d9e00f16cb9bb3d25e9c58de17acf4c0f";
+/// Fixed (provenance): its first parent, the develop before the merge, whose crate the reference
+/// of `task-end` holds (the same point).
+pub const TASK_END_REFERENCE: &str = "11f3678b787a3f274c449886e2e9c315a6e5e34f";
+/// Setting default (bench.ordonnanceur.lots): the lots kept in a launch, for each path, 500:
+/// the 1 % slowest of a launch, which its 99th percentile reads, hold five lots.
+pub const DEFAULT_LOTS: u64 = 500;
+/// Setting default (bench.ordonnanceur.warmup_lots): the lots played first and set aside, for
+/// each path of each launch, 50: a tenth of the lots kept; the table, the arena and the caches
+/// are warm well before.
+pub const DEFAULT_WARMUP_LOTS: u64 = 50;
+/// Setting default (bench.ordonnanceur.pump_budget_ns): the budget of a call of `pump`, 1 s:
+/// far longer than a round of `fire`, a drain of the inbox of `bound` or a chain of
+/// `retake`; a call never stops on it here, its search finding nothing after its work.
+pub const DEFAULT_PUMP_BUDGET_NS: u64 = 1_000_000_000;
+/// Setting default (bench.ordonnanceur.cycle_mhz): the highest frequency of the fast cores of the
+/// measuring machine of the moment, an M2 Max, 3 696 MHz (README.md for its two sources): one
+/// cycle is the gap of one instruction the step of the clock divided by N must stay under; the
+/// highest frequency gives the shortest cycle, the strictest check. Another machine is given
+/// its own.
+pub const DEFAULT_CYCLE_MHZ: u64 = 3696;
+/// Fixed (provenance): the chip `DEFAULT_CYCLE_MHZ` was read on, as the system names it
+/// (`sysctl -n machdep.cpu.brand_string`): on another, or where it is not read, the default is
+/// a trait of another machine, which the result and a warning say.
+const DEFAULT_CYCLE_CHIP: &str = "Apple M2 Max";
+/// The system's name of the chip, where it gives one.
+const CHIP_NAME_KEY: &str = "machdep.cpu.brand_string";
+
+/// The settings, as read.
+pub struct Settings {
+    /// What the frame uses.
+    pub common: PairSettings,
+    /// The part played.
+    pub part: Part,
+}
+
+/// What the resolution `step` of a lot (the step of the clock, or the sweep of `steal` when
+/// coarser) is worth on one unit of the path `path`, whose lot holds `units` units, against one
+/// cycle at `cycle_mhz` (point 30 (b)): `ONE_STEP_FACTOR` resolutions
+/// divided by N, which must stay under the cycle for one instruction of gap to be seen.
+pub fn resolution(path: &str, units: u64, step: f64, cycle_mhz: u64) -> Value {
+    let per_unit = ONE_STEP_FACTOR * step / units as f64;
+    // The nanoseconds of a microsecond over the cycles of a microsecond (MHz).
+    let cycle = bench_runner::NANOS_PER_MICRO as f64 / cycle_mhz as f64;
+    json!({
+        fields::PATH: path,
+        fields::UNITS_PER_LOT: units,
+        fields::RESOLUTION_NS: step,
+        "one_step_factor": ONE_STEP_FACTOR,
+        "resolution_per_unit_ns": per_unit,
+        "cycle_ns": cycle,
+        "under_one_cycle": per_unit < cycle,
+    })
+}
+
+/// Every setting of the bench, its default when unset; a trial lowers the least counts of a
+/// measure, and does not refuse a step of the clock too coarse for N (it writes it).
+pub fn read(root: &Path, trial: bool) -> Result<Settings, Stop> {
+    let session = Session::open(&FRAME, root)?;
+
+    let all = parts::read()?;
+    let part = &all.played;
+    let counts = Counts::read(&FRAME, (DEFAULT_LOTS, DEFAULT_WARMUP_LOTS), trial)?;
+    let pump_budget_ns = whole_setting(PUMP_BUDGET_NS, DEFAULT_PUMP_BUDGET_NS, 1)?;
+    let cycle_mhz = whole_setting(CYCLE_MHZ, DEFAULT_CYCLE_MHZ, 1)?;
+    let cycle = cycle_provenance(
+        setting_text(CYCLE_MHZ)?.is_some(),
+        cycle_mhz,
+        &text("sysctl", &["-n", CHIP_NAME_KEY]),
+    );
+    if let Some(warning) = cycle["warning"].as_str() {
+        bench_runner::say!("warning: {warning}");
+    }
+    let control_named = setting_text(CONTROL)?;
+
+    // The step of the clock the measured program will read, read here once for the check of N:
+    // the same clock, the same machine.
+    let step = bench_runner::clock_step_or_refusal(clock_step_changes().map_err(Stop::Usage)?)
+        .map_err(Stop::Failed)?;
+    let resolutions: Vec<Value> = part
+        .units
+        .iter()
+        .map(|(path, units)| {
+            resolution(
+                path,
+                *units,
+                step.max(part.read_within_ns as f64),
+                cycle_mhz,
+            )
+        })
+        .collect();
+    let coarse: Vec<&Value> = resolutions
+        .iter()
+        .filter(|r| r["under_one_cycle"] != json!(true))
+        .collect();
+    if !trial && !coarse.is_empty() {
+        return Err(Stop::Usage(format!(
+            "N is too small for the resolution of a lot (the step of this clock, {step} ns, or the \
+             sweep of `steal` when coarser): {ONE_STEP_FACTOR} resolutions divided by N must stay \
+             under one cycle at {cycle_mhz} MHz; raise the units of a lot \
+             of the part {} (README.md, « Réglages »): {}",
+            part.part.name(),
+            json!(coarse)
+        )));
+    }
+
+    let same_crate = session.same_crate();
+    check_task_end(
+        root,
+        part.part,
+        same_crate,
+        (&session.head, &session.reference),
+        setting_text(REFERENCE)?.is_some(),
+        trial,
+    )?;
+    let mut differing = part.differing.clone();
+    differing.extend(pair::differing(&counts.differing()));
+    let variant = pair::variant_parts(part.all_paths, &part.paths, &differing, same_crate);
+    let mut params = part.params.clone();
+    // The part as the result names it, and the part of the measured program that plays it, apart:
+    // `task-end` plays the chain of `retake`.
+    params[fields::PART] = json!(part.part.name());
+    params[fields::PROGRAM_PART] = json!(part.part.timed());
+    counts.write_params(&mut params);
+    params[fields::PUMP_BUDGET_NS] = json!(pump_budget_ns);
+    // Every setting of the bench by its variable, as in force: what a control of the session
+    // must share with its measure, but the reference and the control's file.
+    let mut by_variable = session.by_variable(&FRAME, control_named.as_deref());
+    counts.write_by_variable(&FRAME, &mut by_variable);
+    by_variable[PUMP_BUDGET_NS] = json!(pump_budget_ns);
+    by_variable[CYCLE_MHZ] = json!(cycle_mhz);
+    for (variable, value) in &all.by_variable {
+        by_variable[variable] = value.clone();
+    }
+    let control = session.control(&FRAME, control_named.as_deref(), &by_variable)?;
+    let mut defaults = all.defaults.clone();
+    defaults["mainline"] = json!(pair::DEFAULT_MAINLINE);
+    counts.write_defaults(&mut defaults);
+    defaults[fields::PUMP_BUDGET_NS] = json!(DEFAULT_PUMP_BUDGET_NS);
+    defaults["cycle_mhz"] = json!(DEFAULT_CYCLE_MHZ);
+    let mut written = session.written(&FRAME, &control, &by_variable, counts.executions);
+    written[fields::PART] = json!(part.part.name());
+    written["params"] = params.clone();
+    written["cycle_mhz"] = json!(cycle_mhz);
+    written["cycle"] = cycle;
+    written["resolution_at_the_start"] = json!(resolutions);
+    written["defaults"] = defaults;
+    Ok(Settings {
+        common: PairSettings {
+            session,
+            executions: counts.executions,
+            paths: part.paths.clone(),
+            params,
+            control,
+            variant,
+            written,
+        },
+        part: part.part,
+    })
+}
+
+/// Where the frequency of one cycle comes from: `given` (the variable set) or the default,
+/// read on `DEFAULT_CYCLE_CHIP`; `chip_here` the chip of this machine as the system names it,
+/// or why it is not read. The default taken on another chip, or on a chip not read, is a trait
+/// of another machine taken here: `warning` says it, and to give the variable.
+pub fn cycle_provenance(given: bool, cycle_mhz: u64, chip_here: &Result<String, String>) -> Value {
+    let warning = match (given, chip_here) {
+        (true, _) => None,
+        (false, Ok(chip)) if chip == DEFAULT_CYCLE_CHIP => None,
+        (false, chip) => Some(format!(
+            "{CYCLE_MHZ} unset: the default {cycle_mhz} MHz was read on an {DEFAULT_CYCLE_CHIP}, \
+             and this chip is {}: the check of N is made at another machine's cycle; give \
+             {CYCLE_MHZ}",
+            match chip {
+                Ok(chip) => chip.clone(),
+                Err(why) => format!("not read ({why})"),
+            }
+        )),
+    };
+    json!({
+        "cycle_mhz": cycle_mhz,
+        "given": given,
+        "default_read_on": DEFAULT_CYCLE_CHIP,
+        "chip_here": match chip_here {
+            Ok(chip) => json!(chip),
+            Err(why) => json!({ "not_read": why }),
+        },
+        "warning": warning,
+    })
+}
+
+/// What a run checks of its two builds before any build, by its part and whether its two builds
+/// hold the same crate.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TaskEndCheck {
+    /// Not `task-end`: nothing of its own.
+    NotThisPart,
+    /// The control « A against A » of `task-end`: its head is the merge of the lot.
+    Control,
+    /// The measure of `task-end`: its head as for the control, the reference's crate that of
+    /// the `develop` before the merge.
+    Measure,
+}
+
+/// The check of a run.
+fn task_end_check(part: Part, same_crate: bool) -> TaskEndCheck {
+    if part != Part::TaskEnd {
+        TaskEndCheck::NotThisPart
+    } else if same_crate {
+        TaskEndCheck::Control
+    } else {
+        TaskEndCheck::Measure
+    }
+}
+
+/// What a run of `task-end` holds, against what point 34 (b) fixes.
+struct TaskEndRun<'a> {
+    /// Whether the reference was given.
+    reference_given: bool,
+    /// Whether the run is a trial, which decides nothing.
+    trial: bool,
+    /// The commit of the head.
+    head: &'a str,
+    /// The tree of `crates/t3dd_tasks` of the reference.
+    reference_tree: &'a str,
+    /// The tree of `crates/t3dd_tasks` at [`TASK_END_REFERENCE`], for the measure only: the
+    /// control compares no reference.
+    before: Option<&'a str>,
+}
+
+/// Why a run of `task-end` is refused, every reason at once: the reference not given, but in a
+/// trial (its default, the merge base of the head and `develop`, is the head once merged: a
+/// control that would not say it); the head not [`TASK_END_HEAD`]; for the measure, the
+/// reference's crate not that of [`TASK_END_REFERENCE`]. Empty when the run is the one point
+/// 34 (b) fixes.
+fn task_end_refusals(run: &TaskEndRun<'_>) -> Vec<String> {
+    let mut refusals = Vec::new();
+    if !run.reference_given && !run.trial {
+        refusals.push(format!(
+            "{REFERENCE} must be given: {TASK_END_HEAD} for the control « A against A », \
+             {TASK_END_REFERENCE} for the measure; its default, the merge base of the head and \
+             develop, is the head once merged"
+        ));
+    }
+    if run.head != TASK_END_HEAD {
+        refusals.push(format!(
+            "{HEAD} is {}, not the merge of tasks-fin-sans-blocage, {TASK_END_HEAD}",
+            run.head
+        ));
+    }
+    if let Some(before) = run.before
+        && run.reference_tree != before
+    {
+        refusals.push(format!(
+            "the crate of {REFERENCE} is not that of the develop before the merge, \
+             {TASK_END_REFERENCE}"
+        ));
+    }
+    refusals
+}
+
+/// Refuses a run of `task-end` whose builds are not those the bench fixes,
+/// before any build, every reason at once ([`task_end_refusals`]).
+fn check_task_end(
+    root: &Path,
+    part: Part,
+    same_crate: bool,
+    (head, reference): (&Revision, &Revision),
+    reference_given: bool,
+    trial: bool,
+) -> Result<(), Stop> {
+    let before = match task_end_check(part, same_crate) {
+        TaskEndCheck::NotThisPart => return Ok(()),
+        TaskEndCheck::Control => None,
+        TaskEndCheck::Measure => Some(
+            git(
+                root,
+                &[
+                    "rev-parse",
+                    "--verify",
+                    &format!("{TASK_END_REFERENCE}:{TASKS_CRATE}"),
+                ],
+            )
+            .map_err(|e| {
+                Stop::Usage(format!(
+                    "{TASK_END_REFERENCE}: its {TASKS_CRATE} is not read: {e}"
+                ))
+            })?,
+        ),
+    };
+    // The frame measures one crate, `TASKS_CRATE`: the first tree of a revision is its.
+    let refusals = task_end_refusals(&TaskEndRun {
+        reference_given,
+        trial,
+        head: &head.commit,
+        reference_tree: reference.tree.first().map_or("", String::as_str),
+        before: before.as_deref(),
+    });
+    if refusals.is_empty() {
+        return Ok(());
+    }
+    Err(Stop::Usage(format!(
+        "the builds of the part `task-end` are not those the bench fixes: {}",
+        refusals.join("; ")
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 1.5 steps over N is compared with one cycle.
+    #[test]
+    fn the_step_of_the_clock_is_read_against_one_cycle_per_unit() {
+        // 24 MHz: 41.67 ns; 1.5 steps over 1 024 fires is 0.061 ns, under 0.271 ns at 3 696 MHz.
+        let step = 125.0 / 3.0;
+        let one_shot = resolution(fields::ONE_SHOT, 1024, step, DEFAULT_CYCLE_MHZ);
+        assert_eq!(one_shot["under_one_cycle"], json!(true));
+        // Over 8 fires, 7.8 ns: far over one cycle.
+        let few = resolution(fields::ONE_SHOT, 8, step, DEFAULT_CYCLE_MHZ);
+        assert_eq!(few["under_one_cycle"], json!(false));
+        // A burst read within a sweep of 1 µs over 16 384 takes: 0.092 ns, under a cycle; within
+        // 10 µs, 0.92 ns, over it.
+        let swept = resolution("burst-urgent", 16_384, 1000.0, DEFAULT_CYCLE_MHZ);
+        assert_eq!(swept["under_one_cycle"], json!(true));
+        let coarse = resolution("burst-urgent", 16_384, 10_000.0, DEFAULT_CYCLE_MHZ);
+        assert_eq!(coarse["under_one_cycle"], json!(false));
+    }
+
+    /// The default frequency taken on another chip, or on a chip not read, is said, in the
+    /// result and by a warning; given, or on the chip it was read on, it is not.
+    #[test]
+    fn a_default_cycle_of_another_machine_is_said() {
+        let warned = |given, chip: Result<&str, &str>| {
+            let chip = chip.map(str::to_owned).map_err(str::to_owned);
+            cycle_provenance(given, DEFAULT_CYCLE_MHZ, &chip)["warning"].is_string()
+        };
+        assert!(!warned(false, Ok("Apple M2 Max")));
+        assert!(warned(false, Ok("Apple M4 Pro")));
+        assert!(warned(false, Err("sysctl: unknown oid")));
+        assert!(!warned(true, Ok("Apple M4 Pro")));
+        let written = cycle_provenance(false, DEFAULT_CYCLE_MHZ, &Ok("Apple M4 Pro".to_owned()));
+        assert_eq!(written["default_read_on"], json!("Apple M2 Max"));
+        assert_eq!(written["chip_here"], json!("Apple M4 Pro"));
+    }
+
+    /// The check of a run follows its part and its crates.
+    #[test]
+    fn the_check_of_the_end_of_a_task_follows_the_run() {
+        assert_eq!(
+            task_end_check(Part::Retake, true),
+            TaskEndCheck::NotThisPart
+        );
+        assert_eq!(
+            task_end_check(Part::Retake, false),
+            TaskEndCheck::NotThisPart
+        );
+        assert_eq!(task_end_check(Part::TaskEnd, true), TaskEndCheck::Control);
+        assert_eq!(task_end_check(Part::TaskEnd, false), TaskEndCheck::Measure);
+    }
+
+    /// A run of `task-end` is refused, every reason at once, unless its reference is given (but
+    /// in a trial), its head the merge point 34 (b) fixes and, for the measure, its reference's
+    /// crate that of the develop before it; the control compares no reference.
+    #[test]
+    fn the_end_of_a_task_is_measured_on_its_fixed_builds() {
+        let run = |reference_given, trial, head, reference_tree, before| TaskEndRun {
+            reference_given,
+            trial,
+            head,
+            reference_tree,
+            before,
+        };
+        let refused = |r: &TaskEndRun<'_>| task_end_refusals(r);
+        assert!(refused(&run(true, false, TASK_END_HEAD, "b", Some("b"))).is_empty());
+        assert!(refused(&run(true, false, TASK_END_HEAD, "x", None)).is_empty());
+        // A trial without a reference is not refused; a measure or a control is.
+        assert!(refused(&run(false, true, TASK_END_HEAD, "x", None)).is_empty());
+        let missing = refused(&run(false, false, TASK_END_HEAD, "x", None));
+        assert!(
+            missing.len() == 1 && missing[0].contains(REFERENCE),
+            "{missing:?}"
+        );
+        let head = refused(&run(true, false, "other", "b", Some("b")));
+        assert!(
+            head.len() == 1 && head[0].contains(TASK_END_HEAD),
+            "{head:?}"
+        );
+        let crate_of = refused(&run(true, false, TASK_END_HEAD, "x", Some("b")));
+        assert!(crate_of.len() == 1 && crate_of[0].contains(TASK_END_REFERENCE));
+        // Every reason at once.
+        assert_eq!(
+            refused(&run(false, false, "other", "x", Some("b"))).len(),
+            3
+        );
+    }
+}

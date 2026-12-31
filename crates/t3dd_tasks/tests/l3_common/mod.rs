@@ -1,0 +1,339 @@
+//! What the tests of lot L3 share: the run under the bound of a test, machines given rather than
+//! read, a port of end that keeps what comes back, a harness that plays the conductor of a track
+//! from an attached participant, nodes made of closures, queues filled to the brim, and the
+//! versions of the exclusive nodes. Each test program of the lot uses all of it.
+
+use core::any::Any;
+use core::num::NonZeroUsize;
+use core::ops::Range;
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+
+use t3dd_base::test_support::{TEST_MODULE, TEST_WAIT_LIMIT};
+use t3dd_tasks::test_support::{exclusive_node, played_lot, pumped_until};
+use t3dd_tasks::{
+    AttachedRole, AttachedThread, Band, CoreOccupancy, ExclusiveOutcome, FrameTask, GraphSlot,
+    GraphSpec, NodeKind, NodeSpec, PlanInput, PortId, RunInput, Scheduler, SchedulerConfig,
+    TaskContext, TaskFault, TaskKind, TaskPayload, ThreadProvider, VersionBase, WorkPlan,
+};
+use t3dd_topology::CpuTopology;
+
+pub use crate::bound::within;
+
+pub use t3dd_topology::test_support::one_level_machine as one_level;
+
+/// The settings of a test with `frame` workers of frame and one of service, the probe off,
+/// small stacks so that hundreds of workers fit.
+pub fn config(frame: u32) -> SchedulerConfig {
+    SchedulerConfig::for_tests(frame, 1)
+}
+
+pub use t3dd_tasks::test_support::{Back, KeptRuns};
+
+/// The conductor of a test: the scheduler, an attached participant, a registered port.
+pub struct Harness {
+    pub scheduler: Scheduler,
+    pub me: AttachedThread,
+    pub port: PortId,
+    keep: Arc<KeptRuns>,
+}
+
+impl Harness {
+    /// A harness on `topology` with `config` and the threads of the system.
+    pub fn new(config: &SchedulerConfig, topology: &CpuTopology) -> Self {
+        Self::with(Scheduler::start(config, topology))
+    }
+
+    /// A harness whose threads come from `provider`.
+    pub fn with_provider(
+        config: &SchedulerConfig,
+        topology: &CpuTopology,
+        provider: Box<dyn ThreadProvider>,
+    ) -> Self {
+        Self::with(Scheduler::start_with(config, topology, provider))
+    }
+
+    fn with(started: Result<Scheduler, t3dd_tasks::TaskError>) -> Self {
+        let scheduler = match started {
+            Ok(scheduler) => scheduler,
+            Err(error) => panic!("the scheduler did not start: {error}"),
+        };
+        let me = match scheduler
+            .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
+        {
+            Ok(me) => me,
+            Err(error) => panic!("the test thread was not attached: {error}"),
+        };
+        let keep = Arc::new(KeptRuns::new(NonZeroUsize::MIN.saturating_add(3)));
+        let port = match scheduler.register_port(keep.clone()) {
+            Ok(port) => port,
+            Err(error) => panic!("no port: {error}"),
+        };
+        Self {
+            scheduler,
+            me,
+            port,
+            keep,
+        }
+    }
+
+    /// Compiles, binds with no storage, and installs `spec` in a new slot.
+    pub fn install(&self, spec: GraphSpec) -> GraphSlot {
+        let slot = t3dd_tasks::test_support::reserved_slot(&self.scheduler);
+        self.reinstall(slot, spec);
+        slot
+    }
+
+    /// Compiles, binds and installs `spec` in `slot`, between two lots.
+    pub fn reinstall(&self, slot: GraphSlot, spec: GraphSpec) {
+        t3dd_tasks::test_support::installed(&self.scheduler, slot, spec);
+    }
+
+    /// Plays one lot of `slot` with `input`: posted, waited for cooperatively, and what the
+    /// port received.
+    pub fn lot(
+        &mut self,
+        slot: GraphSlot,
+        band: Band,
+        base: VersionBase,
+        input: Box<dyn RunInput>,
+    ) -> Back {
+        played_lot(
+            &mut self.me,
+            (self.port, &self.keep),
+            (slot, band, base),
+            input,
+            TEST_WAIT_LIMIT,
+        )
+        .unwrap_or_else(|said| panic!("{said}"))
+    }
+}
+
+/// The world of a test track: what its exclusive nodes read and write.
+#[derive(Default)]
+pub struct Track {
+    /// The steps played, across lots.
+    pub step: u64,
+    /// The step a lot ends at (its final node gives `Finish` there).
+    pub until: u64,
+    /// The steps that ended a lot early (`EndRun` there).
+    pub end_at: Option<u64>,
+}
+
+impl RunInput for Track {
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn step_mark(&self) -> u64 {
+        self.step
+    }
+}
+
+/// The track inside an input.
+pub fn track(input: &mut dyn RunInput) -> &mut Track {
+    match input.as_any_mut().downcast_mut::<Track>() {
+        Some(track) => track,
+        None => panic!("the input of a test lot is a track"),
+    }
+}
+
+/// The track an input given back holds.
+pub fn back_track(back: &mut Back) -> &mut Track {
+    track(back.input.as_mut())
+}
+
+/// What a parallel node of closures runs.
+pub type RunBlocks = dyn Fn(&TaskContext<'_>, Range<u32>) + Send + Sync;
+
+/// A parallel node of closures: its plan, its batches.
+pub struct Par {
+    pub plan: Box<dyn Fn(&PlanInput) -> WorkPlan + Send + Sync>,
+    pub run: Box<RunBlocks>,
+}
+
+impl FrameTask for Par {
+    fn plan(&self, input: &PlanInput) -> WorkPlan {
+        (self.plan)(input)
+    }
+
+    fn run(&self, ctx: &TaskContext<'_>, blocks: Range<u32>) -> Result<(), TaskFault> {
+        (self.run)(ctx, blocks);
+        Ok(())
+    }
+}
+
+/// A parallel node of `blocks` blocks running `run`.
+pub fn par(
+    name: &'static str,
+    blocks: u32,
+    run: impl Fn(&TaskContext<'_>, Range<u32>) + Send + Sync + 'static,
+) -> NodeSpec {
+    NodeSpec::new(
+        name,
+        TEST_MODULE,
+        NodeKind::Parallel(Box::new(Par {
+            plan: Box::new(move |_| WorkPlan { blocks, rows: None }),
+            run: Box::new(run),
+        })),
+    )
+}
+
+/// An exclusive node running `run`.
+pub fn excl(
+    name: &'static str,
+    run: impl Fn(&TaskContext<'_>, &mut dyn RunInput) -> ExclusiveOutcome + Send + Sync + 'static,
+) -> NodeSpec {
+    exclusive_node(name, TEST_MODULE, move |ctx, input| Ok(run(ctx, input)))
+}
+
+/// The final node of a lot of steps: it counts the step, then arms the next one until the
+/// track's `until`, and finishes there.
+pub fn step_end(name: &'static str) -> NodeSpec {
+    excl(name, |_, input| {
+        let track = track(input);
+        track.step += 1;
+        if track.step < track.until {
+            ExclusiveOutcome::RepeatStep
+        } else {
+            ExclusiveOutcome::Finish
+        }
+    })
+}
+
+/// The places of the counters of the fillers: one per test that fills the queues.
+const FILL_PLACES: usize = 5;
+
+/// The tasks that filled the queues of a test, by the first word of the payload: one place per
+/// test that fills them.
+pub static FILLED: [AtomicU64; FILL_PLACES] = [const { AtomicU64::new(0) }; FILL_PLACES];
+
+/// The counter of `counters` at `at`, the first word of a payload of a filler: a place out of
+/// the counters is a fault of the test, and panics.
+pub fn counter_at(counters: &'static [AtomicU64; FILL_PLACES], at: u64) -> &'static AtomicU64 {
+    let Some(count) = usize::try_from(at).ok().and_then(|at| counters.get(at)) else {
+        panic!("a place of the fillers");
+    };
+    count
+}
+
+fn fill(_: &TaskContext<'_>, payload: TaskPayload) {
+    counter_at(&FILLED, payload.0[0]).fetch_add(1, Ordering::AcqRel);
+}
+
+pub static FILL: TaskKind = TaskKind {
+    name: "test.fill",
+    run: fill,
+};
+
+/// The settings of a test whose queues are filled: each at the fewest places its setting
+/// admits.
+pub fn small_queues(frame: u32) -> SchedulerConfig {
+    let mut config = config(frame);
+    config.local_queue_slots = *t3dd_tasks::TaskSettings::LOCAL_QUEUE_SLOTS_RANGE.start();
+    config.global_queue_slots =
+        t3dd_tasks::Count::Set(*t3dd_tasks::TaskSettings::GLOBAL_QUEUE_SLOTS_RANGE.start());
+    config
+}
+
+/// The posts `fill_own` saw refused, by the first word of the payload as `FILLED`: a panic
+/// inside a task would be caught there, and seen only much later as a filler that never ran.
+static FILL_REFUSED: [AtomicU64; FILL_PLACES] = [const { AtomicU64::new(0) }; FILL_PLACES];
+
+/// Fills, from inside a task, the queue of its own thread with as many tasks counted at the
+/// first word of the payload as the second word says.
+fn fill_own(ctx: &TaskContext<'_>, payload: TaskPayload) {
+    for _ in 0..payload.0[1] {
+        if ctx
+            .spawn_fixed(&FILL, TaskPayload([payload.0[0], 0, 0, 0]), Band::Frame)
+            .is_err()
+        {
+            counter_at(&FILL_REFUSED, payload.0[0]).fetch_add(1, Ordering::AcqRel);
+        }
+    }
+}
+
+static FILL_OWN: TaskKind = TaskKind {
+    name: "test.fill_own",
+    run: fill_own,
+};
+
+/// Fills the queue of the test thread and the global shelf of the bands of a frame with tasks
+/// counted at `at`; how many. What the thread posts outside a task goes on the global shelf:
+/// the shelf is filled first, then a task that finds it full runs
+/// here and fills the thread's own queue from inside.
+pub fn fill_queues(harness: &mut Harness, at: u64) -> u64 {
+    let local = harness.scheduler.local_queue_slots();
+    let global = harness.scheduler.status().global_queue_slots;
+    for _ in 0..global {
+        assert!(
+            harness
+                .me
+                .spawn_fixed(&FILL, TaskPayload([at, 0, 0, 0]), Band::Frame)
+                .is_ok()
+        );
+    }
+    let refused = counter_at(&FILL_REFUSED, at).load(Ordering::Acquire);
+    assert!(
+        harness
+            .me
+            .spawn_fixed(
+                &FILL_OWN,
+                TaskPayload([at, local as u64, 0, 0]),
+                Band::Frame
+            )
+            .is_ok()
+    );
+    assert_eq!(
+        counter_at(&FILL_REFUSED, at).load(Ordering::Acquire),
+        refused,
+        "no filler is refused"
+    );
+    (local + global) as u64
+}
+
+/// Runs every task that filled the queues, at `at`: they all ran within `TEST_WAIT_LIMIT`
+/// (`pumped_until`), below the bound of the whole test (`within`).
+pub fn drain_fillers(harness: &mut Harness, at: u64, count: u64) {
+    let filled = counter_at(&FILLED, at);
+    let ran = pumped_until(&mut harness.me, TEST_WAIT_LIMIT, &mut |_| {
+        filled.load(Ordering::Acquire) >= count
+    });
+    assert!(
+        ran.is_ok_and(|ran| ran),
+        "the tasks that filled the queues never ran"
+    );
+}
+
+/// The version of the last exclusive node of a test (`NONE` before the first), and whether a
+/// version was ever not above the one before it.
+pub struct Versions {
+    last: AtomicU64,
+    fell: AtomicBool,
+}
+
+/// No version seen yet.
+const NONE: u64 = u64::MAX;
+
+impl Versions {
+    /// No version seen, none fell.
+    pub const fn new() -> Self {
+        Self {
+            last: AtomicU64::new(NONE),
+            fell: AtomicBool::new(false),
+        }
+    }
+
+    /// Notes `version`, marking a fall when it is not above the last one seen.
+    pub fn see(&self, version: u64) {
+        let before = self.last.swap(version, Ordering::AcqRel);
+        if before != NONE && before >= version {
+            self.fell.store(true, Ordering::Release);
+        }
+    }
+
+    /// Whether a version was ever not above the one before it.
+    pub fn fell(&self) -> bool {
+        self.fell.load(Ordering::Acquire)
+    }
+}

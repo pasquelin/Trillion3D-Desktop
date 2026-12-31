@@ -1,0 +1,157 @@
+[package]
+name = "t3dd_tasks"
+description = "Work-stealing task scheduler and per-frame dependency graph."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 1
+design = "docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md"
+# Part of the foundation (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md §3.2): no project runs without
+# running its systems.
+kind = "socle"
+# Compiled for the browser too (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md §15.18): threads come from a
+# `ThreadProvider`, the clock from t3dd_base, and the code that starts a thread of the system
+# or sets its timer slack is under `cfg(not(target_family = "wasm"))`.
+web-target = true
+# The interface shows t3dd_base (the clock's instants and durations, the error codes),
+# t3dd_alloc (the arena lent to each task), and t3dd_topology (the topology the scheduler
+# starts from, the classes of threads), and t3dd_command (lot L4: `JobRunner` implements its
+# `BackgroundRunner`, `job_runner` takes its registry, `JobTraits` carries its `JobPriority`).
+# Lot L5: t3dd_settings (the sets of settings `task.*` are its declarations, `declare_sets`
+# takes its builder) and t3dd_reflect (every set and every value of a command is a reflected
+# value).
+public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_topology", "t3dd_command", "t3dd_settings", "t3dd_reflect"]
+
+# Each lot of docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md adds the lines of the dependencies its code
+# starts to use, with their targets from §10 (DEC-234), and names in
+# `public-deps` those its interface shows. Lot L2: the core of the scheduler. The global
+# queues and the inboxes are the `BoundedQueue` of t3dd_collections; the
+# borrows checked at run time, without waiting, of `atomic_refcell` hold the cells a thread
+# owns and others read rarely; the journal says what the scheduler refuses.
+# The probe of allocation per task (§3.17), for a program of diagnosis
+# only: it runs each task inside the measure by thread of `allocation-counter`, which that
+# program links and gives it; this crate never links it, as linking it replaces the global
+# allocator of the program. Builds on every system.
+[features]
+allocation-probe = []
+# The aids the tests share (`WAKE_CALIBRATION_THREADS`: the two threads of the calibration of the
+# start, which a provider that counts the threads of the scheduler leaves aside; `test_support`:
+# the scheduler of the tests). Asked only by a `[dev-dependencies]`; what it opens is under
+# `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds it
+# (docs/regles/07-conventions-rust.md), but for `SchedulerConfig::for_tests`, exception (1) of
+# that rule: under `cfg(any(test, feature = "test-support"))` alone, because the tests of
+# `t3dd_gpu_metal` call it under the profile `bridge-alloc` (`docs/regles/07-conventions-rust.md`).
+test-support = []
+
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_collections = { path = "../t3dd_collections" }
+# Lot L4: the background jobs of the commands run on the scheduler.
+t3dd_command = { path = "../t3dd_command" }
+t3dd_journal = { path = "../t3dd_journal" }
+# Lot L5 (DEC-234): the settings `task.*`, declared by the derivation of t3dd_settings, each
+# set a reflected value of t3dd_reflect.
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings" }
+# Lot L5: a zone of the profiler per task, nothing without its
+# instrumentation.
+t3dd_profiling = { path = "../t3dd_profiling" }
+t3dd_topology = { path = "../t3dd_topology" }
+atomic_refcell = { workspace = true }
+
+# Linux and Android (§3.23 point 5;
+# docs/specs/P1-coeur-du-moteur/002-boucle-d-image/007-temps-du-film-et-horloges.md §3.16):
+# the timer slack of an attached thread, by the safe `thread::set_current_timer_slack`, and the id
+# of a thread given to the performance hint, by `thread::gettid`.
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+rustix = { workspace = true }
+
+# Linux, Android, iOS and iPadOS: the lowest priority a helper of
+# preparation poses on itself in play — `SCHED_IDLE`, or the lowest of the normal policy.
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "ios"))'.dependencies]
+thread-priority = { workspace = true }
+
+# For the tests only, never in what the crate ships: the allocator that counts every
+# allocation of the process (the hot paths allocate nothing), the allocations of one thread,
+# and the interleavings of the queue of a participant explored by the model checker.
+[dev-dependencies]
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
+t3dd_tasks = { path = ".", features = ["test-support"] }
+t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
+t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
+allocation-counter = { workspace = true }
+loom = { workspace = true }
+# The level "texts" of the reflection, for the tests that compare the form of an answer, its
+# documentation included, with its form kept from before
+# (`t3dd_command::test_support::written_as_kept`).
+t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
+# The harness of the programs of allocation without the standard one (the `[[test]]`
+# entries without it below): the runner written once in `t3dd_base` (`tests/common/`) reads their
+# arguments with
+# it and runs their tests one after the other on the main thread (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
+libtest-mimic = { workspace = true }
+
+[lints]
+workspace = true
+
+[[test]]
+name = "l5_probe"
+required-features = ["allocation-probe"]
+
+# The programs whose windows count every allocation of the process, without the standard harness:
+# their tests run one after the other on the main thread, with no other test and no warning of the
+# harness written while a window is open (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
+[[test]]
+name = "l3_no_allocation"
+path = "tests/l3_no_allocation.rs"
+harness = false
+
+[[test]]
+name = "switch_no_allocation"
+path = "tests/switch_no_allocation.rs"
+harness = false
+
+[[test]]
+name = "born_into_a_stop_no_allocation"
+path = "tests/born_into_a_stop_no_allocation.rs"
+harness = false
+
+[[test]]
+name = "l2_calling_thread_no_allocation"
+path = "tests/l2_calling_thread_no_allocation.rs"
+harness = false
+
+[[test]]
+name = "l2_no_allocation"
+path = "tests/l2_no_allocation.rs"
+harness = false
+
+[[test]]
+name = "l4_no_allocation"
+path = "tests/l4_no_allocation.rs"
+harness = false
+
+[[test]]
+name = "l4_preparation_no_allocation"
+path = "tests/l4_preparation_no_allocation.rs"
+harness = false
+
+[[test]]
+name = "perf_hint_no_allocation"
+path = "tests/perf_hint_no_allocation.rs"
+harness = false
+
+[[test]]
+name = "priming_no_allocation"
+path = "tests/priming_no_allocation.rs"
+harness = false

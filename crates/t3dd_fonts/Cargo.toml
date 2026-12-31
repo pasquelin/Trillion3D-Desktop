@@ -1,0 +1,51 @@
+[package]
+name = "t3dd_fonts"
+description = "The fonts shipped with the engine: the letters of the fifteen languages of the interface, for a machine whose system lacks them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P3"
+couche = 4
+design = "docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md"
+# A module, which a project chooses (DEC-101): a game that does not depend on this crate holds none
+# of its bytes.
+kind = "module"
+
+# The module `fonts` (docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/010-editeur-architecture.md
+# §3.2, « Les polices livrées »): the editor takes every font; a new game takes none until it asks.
+[package.metadata.t3dd.module]
+name = "fonts"
+hosts = ["game", "editor"]
+requires = []
+active-by-default = false
+initial-state = { development = "on", shipped = "on" }
+
+# What a program holds of the fonts, writing by writing: only what is asked is compiled into it. A
+# game that speaks French and Japanese asks
+# `t3dd_fonts = { ..., default-features = false, features = ["latin", "japanese"] }`.
+[features]
+default = ["latin", "arabic", "devanagari", "symbols", "chinese", "japanese", "korean"]
+# The Latin letters (Vietnamese and Turkish included), the Cyrillic and the Greek ones.
+latin = []
+arabic = []
+devanagari = []
+# The arrows, the signs of the keys, the crosses and the boxes to tick.
+symbols = []
+# The ideographs in the forms of Simplified Chinese, and the kana.
+chinese = []
+# The kana, and the ideographs in the forms of Japanese.
+japanese = []
+# The hangul, and the ideographs in the forms of Korean.
+korean = []
+
+# For the tests only: each file is the one its record names.
+[dev-dependencies]
+sha2 = { workspace = true }
+
+[lints]
+workspace = true

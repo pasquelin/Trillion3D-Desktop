@@ -1,0 +1,33 @@
+[package]
+name = "p1-settings-host"
+description = "P1 example: a host without a window that serves the settings over MCP on its standard input and output."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.t3dd]
+chantier = "P1"
+design = "docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md"
+
+# A host of the kind `tool`, never a game: the facade
+# starts it, the server of MCP of `t3dd_mcp`, without the option `rmcp`, serves its registry on
+# the standard input and output. The sets of `mcp.*` are those the program passes.
+[dependencies]
+t3dd_base = { path = "../../crates/t3dd_base" }
+t3dd_engine = { path = "../../crates/t3dd_engine" }
+t3dd_mcp = { path = "../../crates/t3dd_mcp", default-features = false }
+t3dd_reflect = { path = "../../crates/t3dd_reflect" }
+t3dd_settings = { path = "../../crates/t3dd_settings" }
+
+# For the tests only: the reader of the messages the program writes.
+[dev-dependencies]
+# The folder of a test, removed at its end (`t3dd_base::test_support::TestFolder`), and the
+# launch of the engine with the folders of the user given as facts
+# (`t3dd_engine::test_support::launch_arguments`).
+t3dd_base = { path = "../../crates/t3dd_base", features = ["test-support"] }
+t3dd_engine = { path = "../../crates/t3dd_engine", features = ["test-support"] }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

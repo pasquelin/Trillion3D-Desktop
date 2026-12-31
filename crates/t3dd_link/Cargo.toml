@@ -1,0 +1,93 @@
+[package]
+name = "t3dd_link"
+description = "External entry point of a host: the module through which a tool drives it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 5
+design = "docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md"
+# A module, not the foundation (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.2, DEC-101, DEC-113): taken by
+# default with the mark `test`, removed from a game shipped as « production ».
+kind = "module"
+# t3dd_command is public: the scopes of a connection are its `Grants`, a connection calls its
+# `Registry`. t3dd_settings and t3dd_reflect are public: `LinkSettings` is a reflected set of
+# settings. t3dd_module is public: `MODULE` implements its contract. t3dd_base is public:
+# `MODULE_NAME` is its name of a module. t3dd_collections is public: `SessionToken::draw`
+# refuses by its `NoEntropy`.
+public-deps = ["t3dd_base", "t3dd_command", "t3dd_settings", "t3dd_reflect", "t3dd_module", "t3dd_collections"]
+
+# The module "link" (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.2, §9.1, §14): it owns the domain `link`;
+# switching it on or off asks the scope `admin`; a new project takes it, marked `test`: on
+# when a host of development starts, off in a game shipped as « test ».
+[package.metadata.t3dd.module]
+name = "link"
+hosts = ["game", "editor", "server"]
+requires = []
+active-by-default = true
+initial-state = { development = "on", shipped = "off" }
+default-only-in = "test"
+switch-scope = "admin"
+
+# The form B of the entry point (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.1.1, §10): one thread and its
+# loop of `mio`, the peer and the buffers of a socket through `nix` on the systems of Unix,
+# the buffers through `socket2` on Windows, their ceiling read through `sysctl` on the
+# systems of Apple, the token drawn from the source of the system through `t3dd_collections`
+# (`fill_system_bytes`); the wire `t3dd.link.v1` read and written with `serde_json`. The
+# settings `link.*` are declared here, by the derivation of `t3dd_settings`, without the files
+# of the author, which the host that inscribes the set chooses. The module follows the
+# contract of `t3dd_module`, and starts its thread through the scheduler (`t3dd_tasks`).
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_collections = { path = "../t3dd_collections" }
+t3dd_command = { path = "../t3dd_command" }
+t3dd_journal = { path = "../t3dd_journal" }
+t3dd_module = { path = "../t3dd_module" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings", default-features = false }
+t3dd_tasks = { path = "../t3dd_tasks" }
+# The folder of the engine in the folder of run of the person, where the link announces itself.
+t3dd_user_folders = { path = "../t3dd_user_folders" }
+mio = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
+sysctl = { workspace = true }
+
+# The activity said to macOS while a client waits, so that a program out of sight keeps answering
+# (`link.keep_awake`): safe calls alone.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true, features = ["NSString"] }
+
+[target.'cfg(windows)'.dependencies]
+socket2 = { workspace = true }
+
+# For the tests only: the host of the modules runs the module as a game runs it, in a world,
+# on a scheduler started on a machine given rather than read; the count of the allocations of
+# one thread, for the test that proves a change of the settings allocates nothing.
+[dev-dependencies]
+# The context of the main track without a board (`ServiceContext::main`, `002-boucle-d-image` A60).
+t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
+t3dd_settings = { path = "../t3dd_settings", default-features = false, features = ["test-support"] }
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
+# The test aids of the journal: the sinks of a read (`test_support`).
+t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
+# The test aids of the commands: a world of one resource (`test_support::OneResource`).
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
+allocation-counter = { workspace = true }
+
+[lints]
+workspace = true

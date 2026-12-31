@@ -1,0 +1,46 @@
+{
+  "name": "frame.output_request_image_result",
+  "fingerprint": 9893238702557703315,
+  "schema": {
+    "type": "object",
+    "properties": {
+      "outputs": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        }
+      }
+    },
+    "additionalProperties": false,
+    "$schema": "https://json-schema.org/draft/2020-12/schema"
+  },
+  "schema_with_texts": {
+    "type": "object",
+    "properties": {
+      "outputs": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "description": "The output stages asked, by their numbers, in their order."
+      }
+    },
+    "additionalProperties": false,
+    "$schema": "https://json-schema.org/draft/2020-12/schema"
+  },
+  "values": [
+    {
+      "outputs": [
+        1,
+        2
+      ]
+    },
+    {
+      "outputs": []
+    }
+  ]
+}

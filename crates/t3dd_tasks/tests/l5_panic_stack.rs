@@ -1,0 +1,155 @@
+//! The stack of a panic of a system (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/007-ordonnanceur-seconde-passe-domaines-curs-inega.md §3.24 point 1):
+//! captured on the thread that panics without its symbols, written to the journal
+//! with them only at a service point where no image runs — the pump of the topics — even
+//! after its graph was replaced, and always the stack of the panic of the system named,
+//! never one left by an earlier panic of the thread.
+//! In a program of its own: it reads the journal of the process.
+
+mod applied;
+mod l5_common;
+mod l5_graphs;
+
+use core::ops::Range;
+
+use t3dd_journal::test_support::settle;
+use t3dd_tasks::{
+    FrameTask, GraphSpec, NodeKind, NodeSpec, PlanInput, SchedulerConfig, TaskContext, TaskEvents,
+    TaskFault, WorkPlan,
+};
+
+use applied::applied;
+use l5_common::bound::within;
+use l5_common::{one_level, registry, start};
+use l5_graphs::{install, participant, run_once, slot};
+
+/// The node that panics.
+const NODE: &str = "test.stack_panics";
+
+/// What a line of its stack begins with in the journal.
+const STACK_LINE: &str = "the stack of the panic of the node `test.stack_panics`: ";
+
+/// A system that panics at each run, from a function of its own name.
+struct Panics;
+
+/// Where the system panics.
+#[inline(never)]
+fn panic_in_the_system() -> Result<(), TaskFault> {
+    panic!("the system of the test panics");
+}
+
+impl FrameTask for Panics {
+    fn plan(&self, _input: &PlanInput) -> WorkPlan {
+        WorkPlan {
+            blocks: 1,
+            rows: None,
+        }
+    }
+
+    fn run(&self, _ctx: &TaskContext<'_>, _blocks: Range<u32>) -> Result<(), TaskFault> {
+        panic_in_the_system()
+    }
+}
+
+/// A panic of the thread that nobody reports.
+#[inline(never)]
+fn panic_nobody_reports() {
+    panic!("a panic nobody reports");
+}
+
+/// Every message of the channel `task` written so far, once the journal drained them.
+fn journal() -> Vec<String> {
+    settle();
+    t3dd_journal::test_support::messages_after(0, Some(t3dd_tasks::CHANNEL)).0
+}
+
+/// The lines of the stacks of `NODE` in the journal.
+fn stack_lines() -> Vec<String> {
+    journal()
+        .into_iter()
+        .filter(|message| message.starts_with(STACK_LINE))
+        .collect()
+}
+
+/// The graph of one node that panics.
+fn panicking_graph() -> GraphSpec {
+    GraphSpec::new(
+        "test.stack",
+        vec![NodeSpec::new(
+            NODE,
+            t3dd_base::test_support::TEST_MODULE,
+            NodeKind::Parallel(Box::new(Panics)),
+        )],
+    )
+}
+
+#[test]
+fn the_stack_of_a_panic_is_written_at_the_service_point() {
+    within(|| {
+        // One participant, the calling thread: the system panics on it.
+        let mut config = SchedulerConfig::for_tests(0, 0);
+        assert!(config.graph.capture_backtrace, "captured by default");
+        let scheduler = start(&config, &one_level(2));
+        let registry = registry(Some(&scheduler));
+        let mut events = TaskEvents::new(&registry, &scheduler);
+        let mut me = participant(&scheduler);
+        let slot = slot(&scheduler);
+        install(&scheduler, slot, panicking_graph());
+        // A panic of this thread nobody reports, before the system's.
+        assert!(std::panic::catch_unwind(panic_nobody_reports).is_err());
+        run_once(&mut me, slot);
+        // The panic is in the journal at once; its stack is not, until the service point.
+        assert!(
+            journal()
+                .iter()
+                .any(|message| message.contains(NODE) && message.contains("panicked")),
+            "the panic is journaled"
+        );
+        assert!(stack_lines().is_empty(), "not resolved in the frame");
+        // A service point while an image is in flight: the stack waits, so that a worker
+        // that panics never waits behind its resolution.
+        scheduler.open_frame_run();
+        events.observe(&registry, &scheduler);
+        assert!(stack_lines().is_empty(), "not resolved while an image runs");
+        scheduler.close_frame_run();
+        // The graph replaced before the service point: the stack survives it.
+        install(&scheduler, slot, panicking_graph());
+        events.observe(&registry, &scheduler);
+        let lines = stack_lines();
+        assert!(!lines.is_empty(), "written at the service point");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("panic_in_the_system")),
+            "the stack of the system's panic: {lines:#?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.contains("panic_nobody_reports")),
+            "never the stack of an earlier panic: {lines:#?}"
+        );
+        // Written once.
+        events.observe(&registry, &scheduler);
+        assert_eq!(stack_lines().len(), lines.len());
+        // The system of the graph installed panics in its turn, the capture on: its stack,
+        // kept in the body still installed, is written at the next service point.
+        run_once(&mut me, slot);
+        events.observe(&registry, &scheduler);
+        let written = stack_lines().len();
+        assert!(written > lines.len(), "the stack of the body installed");
+        // The capture off: a panic nobody reports while it was on leaves nothing for the
+        // system that panics after.
+        assert!(std::panic::catch_unwind(panic_nobody_reports).is_err());
+        config.graph.capture_backtrace = false;
+        applied(&scheduler, &config, &one_level(2));
+        for system in scheduler.suspended_systems() {
+            if let Err(error) = scheduler.resume_system(system.slot, system.node) {
+                panic!("{error}");
+            }
+        }
+        run_once(&mut me, slot);
+        events.observe(&registry, &scheduler);
+        assert_eq!(stack_lines().len(), written, "nothing captured when off");
+        drop(me);
+    });
+}

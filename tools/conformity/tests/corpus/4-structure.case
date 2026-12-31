@@ -1,0 +1,158 @@
+# Section 4, structure: the sections of the designs, the rows D1 to D16 of a design; the note
+# and the references of the studies of Trillion3D.
+
+### case a-design-with-its-sections-and-rows | tool: -
+=== docs/specs/P1/001-a/001-a-sommaire-et-validation.md
+# Design
+## 7. Défauts évités
+| D1 | a |
+| D2 | a |
+| D3 | a |
+| D4 | a |
+| D5 | a |
+| D6 | a |
+| D7 | a |
+| D8 | a |
+| D9 | a |
+| D10 | a |
+| D11 | a |
+| D12 | a |
+| D13 | a |
+| D14 | a |
+| D15 | a |
+|D16| a |
+## 8. Techniques appliquées
+### État de l'art
+## 9. Surface de commande
+### Dans l'éditeur
+## 11. Alternatives rejetées
+## 16. Validation
+
+### case a-design-without-a-row | tool: 4
+=== docs/specs/P1/001-a/001-a-sommaire-et-validation.md
+# Design
+## 7. Défauts évités
+| D1 | a |
+| D2 | a |
+| D3 | a |
+| D4 | a |
+| D5 | a |
+| D6 | a |
+| D7 | a |
+| D8 | a |
+| D9 | a |
+| D10 | a |
+| D11 | a |
+| D12 | a |
+| D13 | a |
+| D14 | a |
+| D16 | a |
+## 8. Techniques appliquées
+### État de l'art
+## 9. Surface de commande
+### Dans l'éditeur
+## 11. Alternatives rejetées
+## 16. Validation
+
+### case a-design-without-a-section | tool: 4
+=== docs/specs/P1/001-a/001-a-sommaire-et-validation.md
+# Design
+## 7. Défauts évités
+| D1 | a |
+| D2 | a |
+| D3 | a |
+| D4 | a |
+| D5 | a |
+| D6 | a |
+| D7 | a |
+| D8 | a |
+| D9 | a |
+| D10 | a |
+| D11 | a |
+| D12 | a |
+| D13 | a |
+| D14 | a |
+| D15 | a |
+| D16 | a |
+## 8. Techniques appliquées
+## 9. Surface de commande
+### Dans l'éditeur
+## 11. Alternatives rejetées
+## 16. Validation
+
+### case a-part-of-a-study-needs-no-note | tool: - | report: studies
+=== docs/specs/P1/001-x/003-etudes-trillion3d-x-part.md
+# Study, part 1/2
+Index : [trillion3d-x.md](002-etudes-trillion3d-x.md)
+
+## 1. A section
+
+=== docs/specs/P1/001-x/002-etudes-trillion3d-x.md
+# Study
+
+> **Notions, pas plafond (DEC-057).** A note.
+
+See docs/regles/11-trillion3d.md and T3D-11.
+
+### case a-study-with-its-note | tool: - | report: studies
+=== docs/specs/P1/001-x/002-etudes-trillion3d-x.md
+# Study
+
+> **Notions, pas plafond (DEC-057).** A note.
+
+See docs/regles/11-trillion3d.md and T3D-11.
+
+### case a-study-without-its-note | tool: 4 | change: a study of Trillion3D carries its note | report: studies
+=== docs/specs/P1/001-x/002-etudes-trillion3d-x.md
+# Study
+
+See docs/regles/11-trillion3d.md.
+
+### case a-study-that-names-the-former-rule | tool: 4 | change: a study names the rule by its current name | report: studies
+=== docs/specs/P1/001-x/002-etudes-trillion3d-x.md
+# Study
+
+> **Notions, pas plafond (DEC-057).** A note.
+
+See docs/regles/11-heritage-trillion3d.md.
+
+### case a-study-whose-head-names-the-former-duty | tool: 4 | change: a study names the duty by its current number | report: studies
+=== docs/specs/P1/001-x/002-etudes-trillion3d-x.md
+# Study
+
+> **Notions, pas plafond (DEC-057).** A note, then T3D-14.
+
+### case a-study-whose-long-head-names-the-former-duty | tool: 4 | change: the head of a study ends at its first section, however long | report: studies
+=== docs/specs/P1/001-x/002-etudes-trillion3d-x.md
+# Study
+
+> **Notions, pas plafond (DEC-057).** A note.
+>
+> Its head runs on, line after line,
+> as long as it needs,
+> before its first section:
+> a former reference
+> anywhere in it
+> is refused,
+> however many lines
+> come before it.
+> One more line,
+> and one more,
+> and the last one.
+> The former duty: T3D-14.
+
+## 0. In one page
+
+### case a-study-that-cites-the-former-duty-past-its-head | tool: - | report: studies
+=== docs/specs/P1/001-x/002-etudes-trillion3d-x.md
+# Study
+
+> **Notions, pas plafond (DEC-057).** A note.
+
+## 0. In one page
+
+The history: T3D-14 became T3D-11.
+
+### case another-study-is-no-study-of-trillion3d | tool: -
+=== docs/specs/P1/001-x/003-etudes-etude-x.md
+# Study without the note

@@ -1,0 +1,22 @@
+//! The error codes this crate gives. They belong to the domain `task` of the scheduler
+//! (docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/009-ordonnanceur-api-publique.md §4, a closed list): this crate, under it, declares the
+//! two it returns, once, and the scheduler's crate lists them with the rest of its domain.
+
+t3dd_base::error_codes! {
+    /// A topology that cannot describe a machine: no level, no unit the process may use,
+    /// a count past its bound, levels out of order, a domain over unknown units.
+    pub TOPOLOGY_INVALID = "task.topology_invalid";
+    /// A class of thread the system refused, or one that cannot be posed here: the error
+    /// says why. The engine goes on with what the system took.
+    pub CLASS_REFUSED = "task.class_refused";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ALL;
+
+    #[test]
+    fn topology_codes_are_distinct_and_in_the_domain_of_the_scheduler() {
+        t3dd_base::test_support::codes_are_distinct_in(ALL, "task");
+    }
+}

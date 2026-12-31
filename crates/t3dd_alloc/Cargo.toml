@@ -1,0 +1,118 @@
+[package]
+name = "t3dd_alloc"
+description = "Global allocator, per-task arenas, typed pools, allocation-counting test allocator."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 0
+design = "docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md"
+# A central crate of the web export (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md §15.18): compiled for wasm32-unknown-unknown.
+web-target = true
+
+# The engine's memory (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md): one engine dependency, the
+# foundation types; the arena of a task (`bumpalo`); the resident memory of the process
+# (`memory-stats`); the large blocks taken straight from the system (`memmap2`, through
+# its safe anonymous mapping only) and their typed view (`bytemuck`).
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+bumpalo = { workspace = true }
+memory-stats = { workspace = true }
+memmap2 = { workspace = true }
+bytemuck = { workspace = true }
+# Tests only, behind the `counting` option: the allocator that counts every allocation of
+# the process, around mimalloc.
+cap = { workspace = true, optional = true }
+
+# The global allocator of every target but WebAssembly, where the target's own allocator
+# serves. Version 2 through the `mimalloc-v2` option below.
+#
+# Its option `extended`, which reads its version and its statistics, is taken in version 3
+# only where it builds: the condition of the readings, on the processor and the system, of
+# the first table. With `mimalloc` 0.1.52, its reading of the statistics (version 3 only)
+# puts in one field the C `char` of the language's library and the one of `cty` 0.2.2, which
+# `libmimalloc-sys` 0.1.49 uses; it builds where the two agree on its sign, as read in
+# `cty`'s `src/lib.rs` and in the `core::ffi` of Rust 1.100. The condition says what builds,
+# not what breaks: a new processor falls on the side where the readings are unavailable,
+# which builds. Elsewhere (the second table), the allocator is the same and `allocator_info`
+# says the two readings are unavailable, by the code `memory.allocator_readings_unavailable`.
+# The condition is written word for word here twice and three times in `src/allocator.rs`;
+# the test `the_readings_condition_is_written_once` holds the five together. To check again
+# with each new version of `mimalloc`, `libmimalloc-sys`, `cty` or Rust: when the field
+# agrees everywhere, the second table goes and the first one takes every target.
+[target.'cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "mips", target_arch = "mips64", target_arch = "sparc64", all(target_arch = "aarch64", target_os = "macos"), all(any(target_arch = "aarch64", target_arch = "arm", target_arch = "powerpc", target_arch = "powerpc64", target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x"), not(any(windows, target_vendor = "apple", target_os = "vita")))))'.dependencies]
+mimalloc = { workspace = true, features = ["extended"] }
+
+[target.'cfg(all(not(target_family = "wasm"), not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "mips", target_arch = "mips64", target_arch = "sparc64", all(target_arch = "aarch64", target_os = "macos"), all(any(target_arch = "aarch64", target_arch = "arm", target_arch = "powerpc", target_arch = "powerpc64", target_arch = "riscv32", target_arch = "riscv64", target_arch = "s390x"), not(any(windows, target_vendor = "apple", target_os = "vita")))))))'.dependencies]
+mimalloc = { workspace = true }
+
+# The readings of the machine, per system: the Apple systems the crate supports (not
+# watchOS, where `sysctl` does not build its interface) read the kernel keys, and take each
+# change of the memory pressure from the system's signal, through its boundary crate
+# (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md)...
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
+sysctl = { workspace = true }
+t3dd_apple_pressure_signal = { path = "../t3dd_apple_pressure_signal" }
+
+# ...Linux, Android and Windows read the page, the physical and available memory through safe
+# libraries (the control groups are files of the kernel, read by the standard library)...
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "windows"))'.dependencies]
+page_size = { workspace = true }
+sysinfo = { workspace = true }
+
+# ...and, on x86-64 among them, the cache line through the identification instruction
+# (on 32-bit x86 the library offers it only with SSE; the line is then the fallback).
+[target.'cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "android", target_os = "windows")))'.dependencies]
+raw-cpuid = { workspace = true }
+
+# For the tests only, never in what the crate ships: counts the allocations of one thread,
+# for the tests that prove the hot paths allocate nothing.
+[dev-dependencies]
+# The check of the list of error codes (`test_support::codes_are_distinct_in`).
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+allocation-counter = { workspace = true }
+# The harness of the program of allocation without the standard one (`counting_allocator`): the
+# runner written once in `t3dd_base` (`tests/common/`) reads its arguments with it.
+libtest-mimic = { workspace = true }
+# The crate's own integration tests reach its test aids (`test_support`) by this dependency
+# on itself, never renamed.
+t3dd_alloc = { path = ".", features = ["test-support"] }
+
+# The tests of the reading of the pressure on the Apple systems post a level as the system's
+# signal does (`deliver_for_test`).
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dev-dependencies]
+t3dd_apple_pressure_signal = { path = "../t3dd_apple_pressure_signal", features = ["test-support"] }
+
+[features]
+# The allocator that counts every allocation of the process, for the blocking test of
+# criterion C-2: `install_counting_allocator!` and `AllocationWindow`. Builds on every
+# system.
+counting = ["dep:cap"]
+# Version 2 of mimalloc instead of version 3: the value `mimalloc_v2` of the setting
+# `memory.allocator`, turned on by the generated module list of a game. One allocator per
+# process: with this option, every mimalloc of the process is version 2. It keeps the option
+# `extended` on every target but WebAssembly, as before the condition of the readings: in
+# version 2 the field that breaks does not exist, and it builds wherever `cty` builds. An
+# option of a crate cannot depend on the target, so the processors where `cty` builds
+# nothing (`arm64ec`, `loongarch64`, ...) still do not build the foundation in version 2.
+mimalloc-v2 = ["mimalloc/v2", "mimalloc/extended"]
+# The aids the tests of this crate share (`test_support`: the values of the memory settings of
+# a desktop). Asked only by a `[dev-dependencies]`; what it opens is under
+# `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds
+# it (docs/regles/07-conventions-rust.md).
+test-support = []
+
+# The program whose windows count every allocation of the process, without the standard harness:
+# its test runs on the main thread, and no thread of the harness allocates while a window is open.
+[[test]]
+name = "counting_allocator"
+required-features = ["counting"]
+harness = false
+
+[lints]
+workspace = true

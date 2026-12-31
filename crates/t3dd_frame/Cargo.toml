@@ -1,0 +1,143 @@
+[package]
+name = "t3dd_frame"
+description = "The frame loop: conductor, fixed-step simulation tracks, per-step publication and interpolation, sleep at rest."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 1
+design = "docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md"
+# Always present: without the frame loop no host advances
+# (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md §3.2).
+kind = "socle"
+# A central crate of the web export (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md §15.18): compiled for wasm32-unknown-unknown.
+web-target = true
+# t3dd_base is public: steps, tracks, rates and real instants are its types, and so is the
+# error of the loop. t3dd_collections through the name of a track and the tracks of a group.
+# t3dd_ecs through the worlds a group checks before it resumes. t3dd_settings through the
+# versions of the settings a dated queue holds. t3dd_tasks through the scheduler the
+# conductor launches its lots on, their inputs and their port of end; t3dd_command through
+# the global ring of the record of calls that the main track's service lot carries;
+# t3dd_reflect through the sets of settings `frame.*`, each a reflected value (levee-frame,
+# docs/specs/P1-coeur-du-moteur/002-boucle-d-image/010-reglages.md A11.38 and 49).
+# t3dd_math through the positions, rotations and scales of the records a step publishes and of
+# the states the interpolation gives. t3dd_alloc through the trim asked of a service lot
+# (`LotTrim`): its scope and what each owner gave back.
+public-deps = ["t3dd_base", "t3dd_alloc", "t3dd_collections", "t3dd_ecs", "t3dd_settings", "t3dd_tasks", "t3dd_command", "t3dd_reflect", "t3dd_math"]
+
+# The two options of the crate for multiplayer
+# (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md and
+# 006-multijoueur-par-defaut.md §3.2, §3.15; DEC-136), off by default: a solo game does not take
+# them, and without them their code is not compiled.
+[features]
+# Paired tracks in one process: the authority and its mirror.
+paired-tracks = ["t3dd_command/paired-tracks"]
+# The resimulation graph, the log of actions, the keys and ledger of emitted effects, rewind.
+# It turns on the photo of a step and going back in the world
+# (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/014-decoupage-en-lots.md A2).
+rollback = ["t3dd_ecs/rollback", "t3dd_command/rollback"]
+# The aids the tests share (`OutputId::from_raw`: a stage named by its number in the tests of the
+# services of a host; `FrameConductor::play_slice_in_force`: the slice of the play in force;
+# `FrameConductor::track_mut`: a track changed from outside the commands;
+# `step::panic_a_template_node_once`: a node of the template of a step that panics, for the tests
+# of the stop of a host on a panic; `test_support::declare_test_family`: a family of the tests;
+# `test_support::OnDemandStage`: a stage drawn only when the system asks it,
+# docs/specs/P1-coeur-du-moteur/002-boucle-d-image/011-plan-de-tests-et-mesures.md A47;
+# `test_support::step_lot`: a lot of steps a test plays on its own thread, where it counts;
+# `ServiceContext::main`: the context of the main track without a board,
+# docs/specs/P1-coeur-du-moteur/002-boucle-d-image/008-api-publique.md A60.1). Asked
+# only by a `[dev-dependencies]`; what it opens is under
+# `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds it
+# (docs/regles/07-conventions-rust.md).
+test-support = []
+
+# Time and tracks (frame-L1): the foundation types, the containers (interned names, the
+# tracks of a group), the world a group checks, and the versions of the settings a dated
+# queue holds. The conductor (frame-L2): the scheduler its lots run on, the record of calls
+# whose global ring the main service lot carries (and, with it, the two options of the
+# commands forwarded, docs/specs/P1-coeur-du-moteur/002-boucle-d-image/014-decoupage-en-lots.md
+# A2), the zones of the profiler, and the journal, which says what the conductor decides
+# for a track (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/007-temps-du-film-et-horloges.md
+# A8.9). The lifting of the hard-coded values (levee-frame): the reflection, which
+# the code that `#[derive(Settings)]` writes names, for the sets of settings `frame.*`. Each later
+# lot adds what it uses (DEC-234).
+[dependencies]
+# The readers of the runs of the views on the board of the state, one table per track that
+# grows with the stages that may skip, swapped whole off the steady state and read without a
+# lock by the commands
+# (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md A38.15 (g)).
+arc-swap = { workspace = true }
+# The state of the plan of the publication, borrowed by its plan in exclusive mode and by its
+# tasks in shared mode, without waiting: a refusal is a fault of construction (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §10).
+atomic_refcell = { workspace = true }
+# The record of a step is plain bytes (`Pod`): the render copies the lanes to the card as they are
+# (R2.17 of the scene render).
+bytemuck = { workspace = true }
+# t3dd_alloc through the trim of the world at node S5 (`TrimScope`, `TrimReport`), and the
+# lines of cache the reports of a family keep alone (`CacheAligned`); both stay inside the
+# crate (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §10, A12.70 (b)).
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_base = { path = "../t3dd_base" }
+t3dd_collections = { path = "../t3dd_collections" }
+t3dd_command = { path = "../t3dd_command" }
+t3dd_ecs = { path = "../t3dd_ecs" }
+t3dd_journal = { path = "../t3dd_journal" }
+# The publication and the interpolation: positions, rotations and scales, from the common
+# maths and from there only.
+t3dd_math = { path = "../t3dd_math" }
+t3dd_profiling = { path = "../t3dd_profiling" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings" }
+t3dd_tasks = { path = "../t3dd_tasks" }
+
+# Linux and Android
+# (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md §10, A8.11): the futex wait of the
+# conductor, with an absolute deadline on the monotonic clock of the system (`thread::futex`,
+# `time`).
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+rustix = { workspace = true }
+
+# For the tests only, never in what the crate ships: counts the allocations of one thread,
+# for the tests that prove the paths of a frame allocate nothing; a machine given rather
+# than read, for the scheduler the conductor's tests start.
+[dev-dependencies]
+# The generator of numbers of the tests (`test_support::Draws`).
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
+t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
+allocation-counter = { workspace = true }
+# The count of the allocations of the whole process, for the test of a slot first taken late
+# (`tests/late_slot.rs`): its steps run on the workers, which `allocation-counter` never counts.
+t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
+# Its own aids of the tests, for its programs of tests (`FrameConductor::play_slice_in_force`).
+t3dd_frame = { path = ".", features = ["test-support"] }
+# The level "texts" of the reflection, for the tests that compare the form of an answer, its
+# documentation included, with its form kept from before
+# (`t3dd_command::test_support::written_as_kept`).
+t3dd_reflect = { path = "../t3dd_reflect", features = ["descriptions"] }
+# The harness of the program of allocation without the standard one (`late_slot`): the runner
+# written once in `t3dd_base` (`tests/common/`) reads its arguments with it and runs its tests one
+# after the other on the main thread
+# (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/011-plan-de-tests-et-mesures.md`).
+libtest-mimic = { workspace = true }
+
+[lints]
+workspace = true
+
+# The program whose windows count every allocation of the process, without the standard harness: its
+# tests run one after the other on the main thread, with no other test and no line of the harness
+# written while a window is open
+# (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/011-plan-de-tests-et-mesures.md`).
+[[test]]
+name = "late_slot"
+path = "tests/late_slot.rs"
+harness = false

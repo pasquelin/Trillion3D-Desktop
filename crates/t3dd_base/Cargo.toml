@@ -1,0 +1,46 @@
+[package]
+name = "t3dd_base"
+description = "Foundation types: handles, ids, time, errors, module names and hosts."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 0
+design = "docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md"
+# A central crate of the web export (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md §15.18): compiled for wasm32-unknown-unknown.
+web-target = true
+
+[features]
+# The aids the tests of other crates share (`test_support`). Asked only by a
+# `[dev-dependencies]`, so no shipped build holds them: the module opens by the option alone, and
+# with it the bound of a wait of the tests (`TEST_WAIT_LIMIT`), as the profile `bridge-alloc`
+# builds tests without the debug assertions (the tests of `t3dd_gpu_metal` take that bound there);
+# every other aid stays under `cfg(any(test, all(feature = "test-support", debug_assertions)))`
+# (docs/regles/07-conventions-rust.md;
+# docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
+# `docs/regles/07-conventions-rust.md`).
+test-support = []
+
+# No dependency of the engine, and one third-party dependency: `quanta`, the source of
+# the stopwatch of one thread, `ThreadStopwatch`, and of the monotonic clock in the
+# browser only, where the standard clock is missing; elsewhere the monotonic clock reads
+# `std::time::Instant`, which stays monotonic across threads (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md §3.3
+# and §10). Only this crate names `quanta`.
+[dependencies]
+quanta = { workspace = true }
+
+# For the tests only, never in what the crate ships: counts the allocations of the
+# encoded arguments, which must make none.
+[dev-dependencies]
+allocation-counter = { workspace = true }
+# The reading of the arguments of the programs without the standard harness, tested here with the
+# file it reads them in (`tests/common/main_thread_arguments.rs`).
+libtest-mimic = { workspace = true }
+
+[lints]
+workspace = true

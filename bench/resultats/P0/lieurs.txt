@@ -1,0 +1,403 @@
+date_utc: 2026-11-17T02:06:27Z
+commit: 381df686224e120b5e252494210a4300b49555b7, tree changes: 0
+machine: Mac14,6, macOS 27.0 (26A428), Xcode 27.2
+rustc: rustc 1.99.1 (58cf8f9c3 2026-10-13)
+files: a.c = 'int main(void){return 0;}', m.rs = 'fn main() { println!("hello"); }'
+
+$ ld -v
+@(#)PROGRAM:ld PROJECT:ld-27106.1
+BUILD 19:06:34 Oct 19 2026
+configured to support archs: armv6 armv7 armv7s arm64 arm64e arm64_32 i386 x86_64 x86_64h armv6m armv7k armv7m armv7em armv8m.main armv8.1m.main
+LTO support using: LLVM version 21.0.0 (static support for 30, runtime is 30)
+TAPI support using: Apple TAPI version 21.0.0 (tapi-2100.3.8.1)
+[exit status: 0]
+
+$ clang -c a.c -o a.o
+[exit status: 0]
+
+$ clang a.o -o a.out -Wl,-ld_classic
+ld: warning: -ld_classic is no longer supported and will be ignored
+[exit status: 0]
+
+$ clang a.o -o a.out -Wl,-ld64
+ld: library 'd64' not found
+clang: error: linker command failed with exit code 1 (use -v to see invocation)
+[exit status: 1]
+
+$ rustc +1.99.1 m.rs -o m -C target-cpu=apple-m1 -C linker=rust-lld
+error: linking with `rust-lld` failed: exit status: 1
+  |
+  = note:  "rust-lld" "-flavor" "darwin" "<scratch>/tiny/rustcPAFtQi/symbols.o" "<2 object files omitted>" "<sysroot>/lib/rustlib/aarch64-apple-darwin/lib/{libstd-*,libpanic_unwind-*,libobject-*,libmemchr-*,libaddr2line-*,libgimli-*,libcfg_if-*,librustc_demangle-*,libstd_detect-*,libhashbrown-*,librustc_std_workspace_alloc-*,libminiz_oxide-*,libadler2-*,libunwind-*,liblibc-*,librustc_std_workspace_core-*,liballoc-*,libcore-*,libcompiler_builtins-*}.rlib" "-lSystem" "-lc" "-lm" "-arch" "arm64" "-platform_version" "macos" "11.0.0" "11.0.0" "-syslibroot" "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk" "-L" "<sysroot>/lib/rustlib/aarch64-apple-darwin/lib" "-o" "m" "-dead_strip"
+  = note: some arguments are omitted. use `--verbose` to show all linker arguments
+  = note: rust-lld: error: could not load TAPI file at /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/usr/lib/libSystem.tbd: malformed file
+          /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/usr/lib/libSystem.tbd:4:20: error: unknown target
+                             arm64e.x1-macos, arm64e.x1-maccatalyst ]
+                             ^~~~~~~~~~~~~~~
+          
+          
+          rust-lld: error: could not load TAPI file at /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/usr/lib/libc.tbd: malformed file
+          /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/usr/lib/libc.tbd:4:20: error: unknown target
+                             arm64e.x1-macos, arm64e.x1-maccatalyst ]
+                             ^~~~~~~~~~~~~~~
+          
+          
+          rust-lld: error: could not load TAPI file at /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/usr/lib/libm.tbd: malformed file
+          /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk/usr/lib/libm.tbd:4:20: error: unknown target
+                             arm64e.x1-macos, arm64e.x1-maccatalyst ]
+                             ^~~~~~~~~~~~~~~
+          
+          
+          rust-lld: error: undefined symbol: __Unwind_Resume
+          >>> referenced by function.rs:0 (/rust/deps/addr2line-0.27.1/src/function.rs:0)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvMNtNtCs3bJEMBXHbwl_4core4cell4onceINtB3_8OnceCellINtNtB7_6result6ResultINtNtCs5Th2yeXgYhK_9addr2line8function8FunctionINtNtNtCsikIUsL0UWeS_5gimli4read12endian_slice11EndianSliceNtNtB23_9endianity12LittleEndianEENtB21_5ErrorEE8try_initNCINvB2_11get_or_initNCNvMs_B1e_INtB1e_12LazyFunctionB1W_E6borrow0E0zECsdnanKjkF2cC_3std+0x5d8)
+          >>> referenced by function.rs:169 (/rust/deps/addr2line-0.27.1/src/function.rs:169)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvMNtNtCs3bJEMBXHbwl_4core4cell4onceINtB3_8OnceCellINtNtB7_6result6ResultINtNtCs5Th2yeXgYhK_9addr2line8function9FunctionsINtNtNtCsikIUsL0UWeS_5gimli4read12endian_slice11EndianSliceNtNtB24_9endianity12LittleEndianEENtB22_5ErrorEE8try_initNCINvB2_11get_or_initNCNvMB1e_INtB1e_13LazyFunctionsB1X_E6borrow0E0zECsdnanKjkF2cC_3std+0xd7c)
+          >>> referenced by function.rs:0 (/rust/deps/addr2line-0.27.1/src/function.rs:0)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvMNtNtCs3bJEMBXHbwl_4core4cell4onceINtB3_8OnceCellINtNtB7_6result6ResultINtNtCs5Th2yeXgYhK_9addr2line8function9FunctionsINtNtNtCsikIUsL0UWeS_5gimli4read12endian_slice11EndianSliceNtNtB24_9endianity12LittleEndianEENtB22_5ErrorEE8try_initNCINvB2_11get_or_initNCNvMB1e_INtB1e_13LazyFunctionsB1X_E6borrow0E0zECsdnanKjkF2cC_3std+0xd1c)
+          >>> referenced 138 more times
+          
+          rust-lld: error: undefined symbol: _memcpy
+          >>> referenced by mod.rs:573 (library/core/src/ptr/mod.rs:573)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvMNtNtCs3bJEMBXHbwl_4core4cell4onceINtB3_8OnceCellINtNtB7_6result6ResultNtNtCs5Th2yeXgYhK_9addr2line4line5LinesNtNtCsikIUsL0UWeS_5gimli4read5ErrorEE8try_initNCINvB2_11get_or_initNCINvMB1d_NtB1d_9LazyLines6borrowINtNtB1Q_12endian_slice11EndianSliceNtNtB1S_9endianity12LittleEndianEE0E0zECsdnanKjkF2cC_3std+0x12c)
+          >>> referenced by mod.rs:573 (library/core/src/ptr/mod.rs:573)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvMNtNtCs3bJEMBXHbwl_4core4cell4onceINtB3_8OnceCellINtNtB7_6result6ResultNtNtCs5Th2yeXgYhK_9addr2line4line5LinesNtNtCsikIUsL0UWeS_5gimli4read5ErrorEE8try_initNCINvB2_11get_or_initNCINvMB1d_NtB1d_9LazyLines6borrowINtNtB1Q_12endian_slice11EndianSliceNtNtB1S_9endianity12LittleEndianEE0E0zECsdnanKjkF2cC_3std+0x8c)
+          >>> referenced by mod.rs:573 (library/core/src/ptr/mod.rs:573)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvMNtNtCs8Hh7wWMBHrQ_5alloc2io5errorNtNtNtCs3bJEMBXHbwl_4core2io5error5Error3newReECsdnanKjkF2cC_3std+0x40)
+          >>> referenced 84 more times
+          
+          rust-lld: error: undefined symbol: _pthread_mutex_destroy
+          >>> referenced by mutex.rs:113 (library/std/src/sys/pal/unix/sync/mutex.rs:113)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvMNtNtNtCsdnanKjkF2cC_3std3sys4sync8once_boxINtB3_7OnceBoxNtNtNtNtNtB7_3pal4unix4sync5mutex5MutexE10initializeNCNvMNtNtB5_5mutex7pthreadNtB1S_5Mutex3get0EB9_+0xd8)
+          >>> referenced by mutex.rs:113 (library/std/src/sys/pal/unix/sync/mutex.rs:113)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvMNtNtNtCsdnanKjkF2cC_3std3sys4sync8once_boxINtB3_7OnceBoxNtNtNtNtNtB7_3pal4unix4sync5mutex5MutexE10initializeNCNvMNtNtB5_5mutex7pthreadNtB1S_5Mutex3get0EB9_+0x7c)
+          >>> referenced by mutex.rs:113 (library/std/src/sys/pal/unix/sync/mutex.rs:113)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtCs3bJEMBXHbwl_4core3ptr9drop_glueINtNtB4_3pin3PinINtNtCs8Hh7wWMBHrQ_5alloc5boxed3BoxNtNtNtNtNtNtCsdnanKjkF2cC_3std3sys3pal4unix4sync5mutex5MutexEEEB1C_+0x10)
+          >>> referenced 1 more times
+          
+          rust-lld: error: undefined symbol: _munmap
+          >>> referenced by mmap_unix.rs:47 (library/std/src/../../backtrace/src/symbolize/gimli/mmap_unix.rs:47)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtCs3bJEMBXHbwl_4core3ptr9drop_glueINtNtB4_6option6OptionNtNtNtNtCsdnanKjkF2cC_3std12backtrace_rs9symbolize5gimli7MappingEEB15_+0x54)
+          >>> referenced by mmap_unix.rs:47 (library/std/src/../../backtrace/src/symbolize/gimli/mmap_unix.rs:47)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtCs3bJEMBXHbwl_4core3ptr9drop_glueINtNtB4_6option6OptionNtNtNtNtCsdnanKjkF2cC_3std12backtrace_rs9symbolize5gimli7MappingEEB15_+0x28)
+          >>> referenced by mmap_unix.rs:47 (library/std/src/../../backtrace/src/symbolize/gimli/mmap_unix.rs:47)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtCs3bJEMBXHbwl_4core3ptr9drop_glueNtNtNtNtNtCsdnanKjkF2cC_3std12backtrace_rs9symbolize5gimli5stash5StashEBL_+0x74)
+          >>> referenced 17 more times
+          
+          rust-lld: error: undefined symbol: _pthread_mutex_unlock
+          >>> referenced by mod.rs:847 (library/core/src/ptr/mod.rs:847)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtCs3bJEMBXHbwl_4core3ptr9drop_glueINtNtB4_6result6ResultINtNtNtNtCsdnanKjkF2cC_3std4sync6poison5mutex10MutexGuarduEINtB12_11PoisonErrorBX_EEEB16_+0x34)
+          >>> referenced by mutex.rs:96 (library/std/src/sys/pal/unix/sync/mutex.rs:96)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtCs3bJEMBXHbwl_4core3ptr9drop_glueINtNtNtNtCsdnanKjkF2cC_3std4sync6poison5mutex10MutexGuardINtNtCs8Hh7wWMBHrQ_5alloc3vec3VechEEEBK_+0x50)
+          >>> referenced by mutex.rs:96 (library/std/src/sys/pal/unix/sync/mutex.rs:96)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtCs3bJEMBXHbwl_4core3ptr9drop_glueINtNtNtNtCsdnanKjkF2cC_3std4sync6poison5mutex10MutexGuardINtNtCs8Hh7wWMBHrQ_5alloc3vec3VechEEEBK_+0x18)
+          >>> referenced 7 more times
+          
+          rust-lld: error: undefined symbol: _pthread_mutexattr_destroy
+          >>> referenced by mutex.rs:131 (library/std/src/sys/pal/unix/sync/mutex.rs:131)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtCs3bJEMBXHbwl_4core3ptr9drop_glueNtNtNtNtNtNtCsdnanKjkF2cC_3std3sys3pal4unix4sync5mutex9AttrGuardEBN_+0xc)
+          >>> referenced by mutex.rs:131 (library/std/src/sys/pal/unix/sync/mutex.rs:131)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvMNtNtNtNtNtCsdnanKjkF2cC_3std3sys3pal4unix4sync5mutexNtB2_5Mutex4init+0x44)
+          
+          rust-lld: error: undefined symbol: _memcmp
+          >>> referenced by cmp.rs:339 (library/core/src/slice/cmp.rs:339)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtNtNtCs3bJEMBXHbwl_4core5slice4sort8unstable7ipnsortTRShyENCINvMB6_SBT_20sort_unstable_by_keyBU_NCNvMs_NtNtNtNtCsdnanKjkF2cC_3std12backtrace_rs9symbolize5gimli5machoNtB1I_6Object5parses_0E0EB1Q_+0x178)
+          >>> referenced by cmp.rs:339 (library/core/src/slice/cmp.rs:339)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtNtNtCs3bJEMBXHbwl_4core5slice4sort8unstable7ipnsortTRShyENCINvMB6_SBT_20sort_unstable_by_keyBU_NCNvMs_NtNtNtNtCsdnanKjkF2cC_3std12backtrace_rs9symbolize5gimli5machoNtB1I_6Object5parses_0E0EB1Q_+0x80)
+          >>> referenced by cmp.rs:339 (library/core/src/slice/cmp.rs:339)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtNtNtCs3bJEMBXHbwl_4core5slice4sort8unstable7ipnsortTRShyENCINvMB6_SBT_20sort_unstable_by_keyBU_NCNvMs_NtNtNtNtCsdnanKjkF2cC_3std12backtrace_rs9symbolize5gimli5machoNtB1I_6Object5parses_0E0EB1Q_+0x48)
+          >>> referenced 38 more times
+          
+          rust-lld: error: undefined symbol: _opendir
+          >>> referenced by unix.rs:1847 (library/std/src/sys/fs/unix.rs:1847)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtNtNtCsdnanKjkF2cC_3std3sys7helpers14small_c_string24run_with_cstr_allocatingONtNtCsl9UCwo8ovGq_4libc4unix3DIREB8_+0x4c)
+          >>> referenced by unix.rs:1847 (library/std/src/sys/fs/unix.rs:1847)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvNtNtCsdnanKjkF2cC_3std3sys2fs8read_dir+0x74)
+          
+          rust-lld: error: undefined symbol: _pthread_mutex_trylock
+          >>> referenced by mutex.rs:90 (library/std/src/sys/pal/unix/sync/mutex.rs:90)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNCINvMs0_NtNtCsdnanKjkF2cC_3std4sync4onceNtB8_4Once9call_onceNCNvNtBc_2rt7cleanup0E0Bc_+0x1a4)
+          >>> referenced by mutex.rs:90 (library/std/src/sys/pal/unix/sync/mutex.rs:90)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNCINvMs0_NtNtCsdnanKjkF2cC_3std4sync4onceNtB8_4Once9call_onceNCNvNtBc_2rt7cleanup0E0Bc_+0xd0)
+          >>> referenced by mutex.rs:90 (library/std/src/sys/pal/unix/sync/mutex.rs:90)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvMsn_NtCs8Hh7wWMBHrQ_5alloc4syncINtB5_3ArcINtNtNtNtCsdnanKjkF2cC_3std4sync6poison5mutex5MutexINtNtB7_3vec3VechEEE9drop_slowBP_+0x1c)
+          
+          rust-lld: error: undefined symbol: _pthread_threadid_np
+          >>> referenced by unix.rs:380 (library/std/src/sys/thread/unix.rs:380)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNCINvNtNtCsdnanKjkF2cC_3std6thread7current17with_current_nameNCNCNvNtB8_9panicking12default_hook00uE0B8_+0xcc)
+          >>> referenced by unix.rs:380 (library/std/src/sys/thread/unix.rs:380)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvNtNtNtNtNtCsdnanKjkF2cC_3std3sys3pal4unix14stack_overflow11thread_info16set_current_info+0x34)
+          
+          rust-lld: error: undefined symbol: __Unwind_GetIP
+          >>> referenced by libunwind.rs:44 (library/std/src/../../backtrace/src/backtrace/libunwind.rs:44)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNCNCNvNtNtCsdnanKjkF2cC_3std3sys9backtrace10__print_fmts_00B9_+0xcc)
+          >>> referenced by libunwind.rs:44 (library/std/src/../../backtrace/src/backtrace/libunwind.rs:44)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNCNvNtNtCsdnanKjkF2cC_3std3sys9backtrace10__print_fmts_0B7_+0xac)
+          >>> referenced by libunwind.rs:44 (library/std/src/../../backtrace/src/backtrace/libunwind.rs:44)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvNtNtNtCsdnanKjkF2cC_3std12backtrace_rs9symbolize5gimli7resolve+0x4c)
+          
+          rust-lld: error: undefined symbol: __Unwind_GetTextRelBase
+          >>> referenced by gcc.rs:365 (library/std/src/sys/personality/gcc.rs:365)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNCNvNtNtNtCsdnanKjkF2cC_3std3sys11personality3gcc14find_eh_action0B9_+0x8)
+          >>> referenced by gcc.rs:365 (library/std/src/sys/personality/gcc.rs:365)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNSNvYNCNvNtNtNtCsdnanKjkF2cC_3std3sys11personality3gcc14find_eh_action0INtNtNtCs3bJEMBXHbwl_4core3ops8function6FnOnceuE9call_once6vtableBe_+0x8)
+          
+          rust-lld: error: undefined symbol: __Unwind_GetDataRelBase
+          >>> referenced by gcc.rs:366 (library/std/src/sys/personality/gcc.rs:366)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNCNvNtNtNtCsdnanKjkF2cC_3std3sys11personality3gcc14find_eh_actions_0B9_+0x8)
+          >>> referenced by gcc.rs:366 (library/std/src/sys/personality/gcc.rs:366)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNSNvYNCNvNtNtNtCsdnanKjkF2cC_3std3sys11personality3gcc14find_eh_actions_0INtNtNtCs3bJEMBXHbwl_4core3ops8function6FnOnceuE9call_once6vtableBe_+0x8)
+          
+          rust-lld: error: undefined symbol: _strlen
+          >>> referenced by c_str.rs:772 (library/core/src/ffi/c_str.rs:772)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNCNvNtNtNtCsdnanKjkF2cC_3std3sys3env4unix6getenv0B9_+0x3c)
+          >>> referenced by c_str.rs:772 (library/core/src/ffi/c_str.rs:772)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvNtCsdnanKjkF2cC_3std3env11current_dir+0x50)
+          >>> referenced by c_str.rs:772 (library/core/src/ffi/c_str.rs:772)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvNtNtNtCsdnanKjkF2cC_3std12backtrace_rs9symbolize5gimli7resolve+0xd8)
+          >>> referenced 2 more times
+          
+          rust-lld: error: undefined symbol: _getenv
+          >>> referenced by unix.rs:117 (library/std/src/sys/env/unix.rs:117)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNCNvNtNtNtCsdnanKjkF2cC_3std3sys3env4unix6getenv0B9_+0x30)
+          
+          rust-lld: error: undefined symbol: _posix_memalign
+          >>> referenced by unix.rs:99 (library/std/src/sys/alloc/unix.rs:99)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvCs5fGHjzWXRav_7___rustc11___rdl_alloc+0x4c)
+          >>> referenced by unix.rs:99 (library/std/src/sys/alloc/unix.rs:99)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvCs5fGHjzWXRav_7___rustc13___rdl_realloc+0x60)
+          >>> referenced by unix.rs:99 (library/std/src/sys/alloc/unix.rs:99)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvCs5fGHjzWXRav_7___rustc18___rdl_alloc_zeroed+0x54)
+          >>> referenced 1 more times
+          
+          rust-lld: error: undefined symbol: _malloc
+          >>> referenced by unix.rs:31 (library/std/src/sys/alloc/unix.rs:31)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvCs5fGHjzWXRav_7___rustc11___rdl_alloc+0x14)
+          >>> referenced by unix.rs:31 (library/std/src/sys/alloc/unix.rs:31)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecINtB5_11RawVecInnerNtNtCsdnanKjkF2cC_3std5alloc6SystemE11finish_growBW_+0x58)
+          >>> referenced by unix.rs:31 (library/std/src/sys/alloc/unix.rs:31)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvMs_NtNtCsdnanKjkF2cC_3std6thread6threadNtB4_6Thread3new+0x68)
+          
+          rust-lld: error: too many errors emitted, stopping now (use --error-limit=0 to see all errors)
+          
+
+error: aborting due to 1 previous error
+
+[exit status: 1]
+
+$ env SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX27.0.sdk rustc +1.99.1 m.rs -o m -C target-cpu=apple-m1 -C linker=rust-lld
+error: linking with `rust-lld` failed: exit status: 1
+  |
+  = note:  "rust-lld" "-flavor" "darwin" "<scratch>/tiny/rustcHp80DL/symbols.o" "<2 object files omitted>" "<sysroot>/lib/rustlib/aarch64-apple-darwin/lib/{libstd-*,libpanic_unwind-*,libobject-*,libmemchr-*,libaddr2line-*,libgimli-*,libcfg_if-*,librustc_demangle-*,libstd_detect-*,libhashbrown-*,librustc_std_workspace_alloc-*,libminiz_oxide-*,libadler2-*,libunwind-*,liblibc-*,librustc_std_workspace_core-*,liballoc-*,libcore-*,libcompiler_builtins-*}.rlib" "-lSystem" "-lc" "-lm" "-arch" "arm64" "-platform_version" "macos" "11.0.0" "11.0.0" "-syslibroot" "/Library/Developer/CommandLineTools/SDKs/MacOSX27.0.sdk" "-L" "<sysroot>/lib/rustlib/aarch64-apple-darwin/lib" "-o" "m" "-dead_strip"
+  = note: some arguments are omitted. use `--verbose` to show all linker arguments
+  = note: rust-lld: error: could not load TAPI file at /Library/Developer/CommandLineTools/SDKs/MacOSX27.0.sdk/usr/lib/libSystem.tbd: malformed file
+          /Library/Developer/CommandLineTools/SDKs/MacOSX27.0.sdk/usr/lib/libSystem.tbd:4:20: error: unknown target
+                             arm64e.x1-macos, arm64e.x1-maccatalyst ]
+                             ^~~~~~~~~~~~~~~
+          
+          
+          rust-lld: error: could not load TAPI file at /Library/Developer/CommandLineTools/SDKs/MacOSX27.0.sdk/usr/lib/libc.tbd: malformed file
+          /Library/Developer/CommandLineTools/SDKs/MacOSX27.0.sdk/usr/lib/libc.tbd:4:20: error: unknown target
+                             arm64e.x1-macos, arm64e.x1-maccatalyst ]
+                             ^~~~~~~~~~~~~~~
+          
+          
+          rust-lld: error: could not load TAPI file at /Library/Developer/CommandLineTools/SDKs/MacOSX27.0.sdk/usr/lib/libm.tbd: malformed file
+          /Library/Developer/CommandLineTools/SDKs/MacOSX27.0.sdk/usr/lib/libm.tbd:4:20: error: unknown target
+                             arm64e.x1-macos, arm64e.x1-maccatalyst ]
+                             ^~~~~~~~~~~~~~~
+          
+          
+          rust-lld: error: undefined symbol: __Unwind_Resume
+          >>> referenced by function.rs:0 (/rust/deps/addr2line-0.27.1/src/function.rs:0)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvMNtNtCs3bJEMBXHbwl_4core4cell4onceINtB3_8OnceCellINtNtB7_6result6ResultINtNtCs5Th2yeXgYhK_9addr2line8function8FunctionINtNtNtCsikIUsL0UWeS_5gimli4read12endian_slice11EndianSliceNtNtB23_9endianity12LittleEndianEENtB21_5ErrorEE8try_initNCINvB2_11get_or_initNCNvMs_B1e_INtB1e_12LazyFunctionB1W_E6borrow0E0zECsdnanKjkF2cC_3std+0x5d8)
+          >>> referenced by function.rs:169 (/rust/deps/addr2line-0.27.1/src/function.rs:169)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvMNtNtCs3bJEMBXHbwl_4core4cell4onceINtB3_8OnceCellINtNtB7_6result6ResultINtNtCs5Th2yeXgYhK_9addr2line8function9FunctionsINtNtNtCsikIUsL0UWeS_5gimli4read12endian_slice11EndianSliceNtNtB24_9endianity12LittleEndianEENtB22_5ErrorEE8try_initNCINvB2_11get_or_initNCNvMB1e_INtB1e_13LazyFunctionsB1X_E6borrow0E0zECsdnanKjkF2cC_3std+0xd7c)
+          >>> referenced by function.rs:0 (/rust/deps/addr2line-0.27.1/src/function.rs:0)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvMNtNtCs3bJEMBXHbwl_4core4cell4onceINtB3_8OnceCellINtNtB7_6result6ResultINtNtCs5Th2yeXgYhK_9addr2line8function9FunctionsINtNtNtCsikIUsL0UWeS_5gimli4read12endian_slice11EndianSliceNtNtB24_9endianity12LittleEndianEENtB22_5ErrorEE8try_initNCINvB2_11get_or_initNCNvMB1e_INtB1e_13LazyFunctionsB1X_E6borrow0E0zECsdnanKjkF2cC_3std+0xd1c)
+          >>> referenced 138 more times
+          
+          rust-lld: error: undefined symbol: _memcpy
+          >>> referenced by mod.rs:573 (library/core/src/ptr/mod.rs:573)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvMNtNtCs3bJEMBXHbwl_4core4cell4onceINtB3_8OnceCellINtNtB7_6result6ResultNtNtCs5Th2yeXgYhK_9addr2line4line5LinesNtNtCsikIUsL0UWeS_5gimli4read5ErrorEE8try_initNCINvB2_11get_or_initNCINvMB1d_NtB1d_9LazyLines6borrowINtNtB1Q_12endian_slice11EndianSliceNtNtB1S_9endianity12LittleEndianEE0E0zECsdnanKjkF2cC_3std+0x12c)
+          >>> referenced by mod.rs:573 (library/core/src/ptr/mod.rs:573)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvMNtNtCs3bJEMBXHbwl_4core4cell4onceINtB3_8OnceCellINtNtB7_6result6ResultNtNtCs5Th2yeXgYhK_9addr2line4line5LinesNtNtCsikIUsL0UWeS_5gimli4read5ErrorEE8try_initNCINvB2_11get_or_initNCINvMB1d_NtB1d_9LazyLines6borrowINtNtB1Q_12endian_slice11EndianSliceNtNtB1S_9endianity12LittleEndianEE0E0zECsdnanKjkF2cC_3std+0x8c)
+          >>> referenced by mod.rs:573 (library/core/src/ptr/mod.rs:573)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvMNtNtCs8Hh7wWMBHrQ_5alloc2io5errorNtNtNtCs3bJEMBXHbwl_4core2io5error5Error3newReECsdnanKjkF2cC_3std+0x40)
+          >>> referenced 84 more times
+          
+          rust-lld: error: undefined symbol: _pthread_mutex_destroy
+          >>> referenced by mutex.rs:113 (library/std/src/sys/pal/unix/sync/mutex.rs:113)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvMNtNtNtCsdnanKjkF2cC_3std3sys4sync8once_boxINtB3_7OnceBoxNtNtNtNtNtB7_3pal4unix4sync5mutex5MutexE10initializeNCNvMNtNtB5_5mutex7pthreadNtB1S_5Mutex3get0EB9_+0xd8)
+          >>> referenced by mutex.rs:113 (library/std/src/sys/pal/unix/sync/mutex.rs:113)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvMNtNtNtCsdnanKjkF2cC_3std3sys4sync8once_boxINtB3_7OnceBoxNtNtNtNtNtB7_3pal4unix4sync5mutex5MutexE10initializeNCNvMNtNtB5_5mutex7pthreadNtB1S_5Mutex3get0EB9_+0x7c)
+          >>> referenced by mutex.rs:113 (library/std/src/sys/pal/unix/sync/mutex.rs:113)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtCs3bJEMBXHbwl_4core3ptr9drop_glueINtNtB4_3pin3PinINtNtCs8Hh7wWMBHrQ_5alloc5boxed3BoxNtNtNtNtNtNtCsdnanKjkF2cC_3std3sys3pal4unix4sync5mutex5MutexEEEB1C_+0x10)
+          >>> referenced 1 more times
+          
+          rust-lld: error: undefined symbol: _munmap
+          >>> referenced by mmap_unix.rs:47 (library/std/src/../../backtrace/src/symbolize/gimli/mmap_unix.rs:47)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtCs3bJEMBXHbwl_4core3ptr9drop_glueINtNtB4_6option6OptionNtNtNtNtCsdnanKjkF2cC_3std12backtrace_rs9symbolize5gimli7MappingEEB15_+0x54)
+          >>> referenced by mmap_unix.rs:47 (library/std/src/../../backtrace/src/symbolize/gimli/mmap_unix.rs:47)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtCs3bJEMBXHbwl_4core3ptr9drop_glueINtNtB4_6option6OptionNtNtNtNtCsdnanKjkF2cC_3std12backtrace_rs9symbolize5gimli7MappingEEB15_+0x28)
+          >>> referenced by mmap_unix.rs:47 (library/std/src/../../backtrace/src/symbolize/gimli/mmap_unix.rs:47)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtCs3bJEMBXHbwl_4core3ptr9drop_glueNtNtNtNtNtCsdnanKjkF2cC_3std12backtrace_rs9symbolize5gimli5stash5StashEBL_+0x74)
+          >>> referenced 17 more times
+          
+          rust-lld: error: undefined symbol: _pthread_mutex_unlock
+          >>> referenced by mod.rs:847 (library/core/src/ptr/mod.rs:847)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtCs3bJEMBXHbwl_4core3ptr9drop_glueINtNtB4_6result6ResultINtNtNtNtCsdnanKjkF2cC_3std4sync6poison5mutex10MutexGuarduEINtB12_11PoisonErrorBX_EEEB16_+0x34)
+          >>> referenced by mutex.rs:96 (library/std/src/sys/pal/unix/sync/mutex.rs:96)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtCs3bJEMBXHbwl_4core3ptr9drop_glueINtNtNtNtCsdnanKjkF2cC_3std4sync6poison5mutex10MutexGuardINtNtCs8Hh7wWMBHrQ_5alloc3vec3VechEEEBK_+0x50)
+          >>> referenced by mutex.rs:96 (library/std/src/sys/pal/unix/sync/mutex.rs:96)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtCs3bJEMBXHbwl_4core3ptr9drop_glueINtNtNtNtCsdnanKjkF2cC_3std4sync6poison5mutex10MutexGuardINtNtCs8Hh7wWMBHrQ_5alloc3vec3VechEEEBK_+0x18)
+          >>> referenced 7 more times
+          
+          rust-lld: error: undefined symbol: _pthread_mutexattr_destroy
+          >>> referenced by mutex.rs:131 (library/std/src/sys/pal/unix/sync/mutex.rs:131)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtCs3bJEMBXHbwl_4core3ptr9drop_glueNtNtNtNtNtNtCsdnanKjkF2cC_3std3sys3pal4unix4sync5mutex9AttrGuardEBN_+0xc)
+          >>> referenced by mutex.rs:131 (library/std/src/sys/pal/unix/sync/mutex.rs:131)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvMNtNtNtNtNtCsdnanKjkF2cC_3std3sys3pal4unix4sync5mutexNtB2_5Mutex4init+0x44)
+          
+          rust-lld: error: undefined symbol: _memcmp
+          >>> referenced by cmp.rs:339 (library/core/src/slice/cmp.rs:339)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtNtNtCs3bJEMBXHbwl_4core5slice4sort8unstable7ipnsortTRShyENCINvMB6_SBT_20sort_unstable_by_keyBU_NCNvMs_NtNtNtNtCsdnanKjkF2cC_3std12backtrace_rs9symbolize5gimli5machoNtB1I_6Object5parses_0E0EB1Q_+0x178)
+          >>> referenced by cmp.rs:339 (library/core/src/slice/cmp.rs:339)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtNtNtCs3bJEMBXHbwl_4core5slice4sort8unstable7ipnsortTRShyENCINvMB6_SBT_20sort_unstable_by_keyBU_NCNvMs_NtNtNtNtCsdnanKjkF2cC_3std12backtrace_rs9symbolize5gimli5machoNtB1I_6Object5parses_0E0EB1Q_+0x80)
+          >>> referenced by cmp.rs:339 (library/core/src/slice/cmp.rs:339)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtNtNtCs3bJEMBXHbwl_4core5slice4sort8unstable7ipnsortTRShyENCINvMB6_SBT_20sort_unstable_by_keyBU_NCNvMs_NtNtNtNtCsdnanKjkF2cC_3std12backtrace_rs9symbolize5gimli5machoNtB1I_6Object5parses_0E0EB1Q_+0x48)
+          >>> referenced 38 more times
+          
+          rust-lld: error: undefined symbol: _opendir
+          >>> referenced by unix.rs:1847 (library/std/src/sys/fs/unix.rs:1847)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RINvNtNtNtCsdnanKjkF2cC_3std3sys7helpers14small_c_string24run_with_cstr_allocatingONtNtCsl9UCwo8ovGq_4libc4unix3DIREB8_+0x4c)
+          >>> referenced by unix.rs:1847 (library/std/src/sys/fs/unix.rs:1847)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvNtNtCsdnanKjkF2cC_3std3sys2fs8read_dir+0x74)
+          
+          rust-lld: error: undefined symbol: _pthread_mutex_trylock
+          >>> referenced by mutex.rs:90 (library/std/src/sys/pal/unix/sync/mutex.rs:90)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNCINvMs0_NtNtCsdnanKjkF2cC_3std4sync4onceNtB8_4Once9call_onceNCNvNtBc_2rt7cleanup0E0Bc_+0x1a4)
+          >>> referenced by mutex.rs:90 (library/std/src/sys/pal/unix/sync/mutex.rs:90)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNCINvMs0_NtNtCsdnanKjkF2cC_3std4sync4onceNtB8_4Once9call_onceNCNvNtBc_2rt7cleanup0E0Bc_+0xd0)
+          >>> referenced by mutex.rs:90 (library/std/src/sys/pal/unix/sync/mutex.rs:90)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvMsn_NtCs8Hh7wWMBHrQ_5alloc4syncINtB5_3ArcINtNtNtNtCsdnanKjkF2cC_3std4sync6poison5mutex5MutexINtNtB7_3vec3VechEEE9drop_slowBP_+0x1c)
+          
+          rust-lld: error: undefined symbol: _pthread_threadid_np
+          >>> referenced by unix.rs:380 (library/std/src/sys/thread/unix.rs:380)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNCINvNtNtCsdnanKjkF2cC_3std6thread7current17with_current_nameNCNCNvNtB8_9panicking12default_hook00uE0B8_+0xcc)
+          >>> referenced by unix.rs:380 (library/std/src/sys/thread/unix.rs:380)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvNtNtNtNtNtCsdnanKjkF2cC_3std3sys3pal4unix14stack_overflow11thread_info16set_current_info+0x34)
+          
+          rust-lld: error: undefined symbol: __Unwind_GetIP
+          >>> referenced by libunwind.rs:44 (library/std/src/../../backtrace/src/backtrace/libunwind.rs:44)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNCNCNvNtNtCsdnanKjkF2cC_3std3sys9backtrace10__print_fmts_00B9_+0xcc)
+          >>> referenced by libunwind.rs:44 (library/std/src/../../backtrace/src/backtrace/libunwind.rs:44)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNCNvNtNtCsdnanKjkF2cC_3std3sys9backtrace10__print_fmts_0B7_+0xac)
+          >>> referenced by libunwind.rs:44 (library/std/src/../../backtrace/src/backtrace/libunwind.rs:44)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvNtNtNtCsdnanKjkF2cC_3std12backtrace_rs9symbolize5gimli7resolve+0x4c)
+          
+          rust-lld: error: undefined symbol: __Unwind_GetTextRelBase
+          >>> referenced by gcc.rs:365 (library/std/src/sys/personality/gcc.rs:365)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNCNvNtNtNtCsdnanKjkF2cC_3std3sys11personality3gcc14find_eh_action0B9_+0x8)
+          >>> referenced by gcc.rs:365 (library/std/src/sys/personality/gcc.rs:365)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNSNvYNCNvNtNtNtCsdnanKjkF2cC_3std3sys11personality3gcc14find_eh_action0INtNtNtCs3bJEMBXHbwl_4core3ops8function6FnOnceuE9call_once6vtableBe_+0x8)
+          
+          rust-lld: error: undefined symbol: __Unwind_GetDataRelBase
+          >>> referenced by gcc.rs:366 (library/std/src/sys/personality/gcc.rs:366)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNCNvNtNtNtCsdnanKjkF2cC_3std3sys11personality3gcc14find_eh_actions_0B9_+0x8)
+          >>> referenced by gcc.rs:366 (library/std/src/sys/personality/gcc.rs:366)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNSNvYNCNvNtNtNtCsdnanKjkF2cC_3std3sys11personality3gcc14find_eh_actions_0INtNtNtCs3bJEMBXHbwl_4core3ops8function6FnOnceuE9call_once6vtableBe_+0x8)
+          
+          rust-lld: error: undefined symbol: _strlen
+          >>> referenced by c_str.rs:772 (library/core/src/ffi/c_str.rs:772)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNCNvNtNtNtCsdnanKjkF2cC_3std3sys3env4unix6getenv0B9_+0x3c)
+          >>> referenced by c_str.rs:772 (library/core/src/ffi/c_str.rs:772)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvNtCsdnanKjkF2cC_3std3env11current_dir+0x50)
+          >>> referenced by c_str.rs:772 (library/core/src/ffi/c_str.rs:772)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvNtNtNtCsdnanKjkF2cC_3std12backtrace_rs9symbolize5gimli7resolve+0xd8)
+          >>> referenced 2 more times
+          
+          rust-lld: error: undefined symbol: _getenv
+          >>> referenced by unix.rs:117 (library/std/src/sys/env/unix.rs:117)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNCNvNtNtNtCsdnanKjkF2cC_3std3sys3env4unix6getenv0B9_+0x30)
+          
+          rust-lld: error: undefined symbol: _posix_memalign
+          >>> referenced by unix.rs:99 (library/std/src/sys/alloc/unix.rs:99)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvCs5fGHjzWXRav_7___rustc11___rdl_alloc+0x4c)
+          >>> referenced by unix.rs:99 (library/std/src/sys/alloc/unix.rs:99)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvCs5fGHjzWXRav_7___rustc13___rdl_realloc+0x60)
+          >>> referenced by unix.rs:99 (library/std/src/sys/alloc/unix.rs:99)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvCs5fGHjzWXRav_7___rustc18___rdl_alloc_zeroed+0x54)
+          >>> referenced 1 more times
+          
+          rust-lld: error: undefined symbol: _malloc
+          >>> referenced by unix.rs:31 (library/std/src/sys/alloc/unix.rs:31)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvCs5fGHjzWXRav_7___rustc11___rdl_alloc+0x14)
+          >>> referenced by unix.rs:31 (library/std/src/sys/alloc/unix.rs:31)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecINtB5_11RawVecInnerNtNtCsdnanKjkF2cC_3std5alloc6SystemE11finish_growBW_+0x58)
+          >>> referenced by unix.rs:31 (library/std/src/sys/alloc/unix.rs:31)
+          >>>               <home>/.rustup/toolchains/1.99.1-aarch64-apple-darwin/lib/rustlib/aarch64-apple-darwin/lib/libstd-c8df3f17af30326b.rlib(std-c8df3f17af30326b.std.9bc579fd67db55b0-cgu.0.rcgu.o):(symbol __RNvMs_NtNtCsdnanKjkF2cC_3std6thread6threadNtB4_6Thread3new+0x68)
+          
+          rust-lld: error: too many errors emitted, stopping now (use --error-limit=0 to see all errors)
+          
+
+error: aborting due to 1 previous error
+
+[exit status: 1]
+
+$ env SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk rustc +1.99.1 m.rs -o m -C target-cpu=apple-m1 -C linker=rust-lld
+[exit status: 0]
+
+$ ./m
+hello
+[exit status: 0]
+
+$ rustc +1.99.1 m.rs -o m -C target-cpu=apple-m1 -C linker-flavor=ld64.lld
+error: linker `lld` not found
+  |
+  = note: No such file or directory (os error 2)
+
+error: aborting due to 1 previous error
+
+[exit status: 1]
+
+$ rustc +1.99.1 m.rs -o m -C target-cpu=apple-m1 -C link-arg=-fuse-ld=lld
+error: linking with `cc` failed: exit status: 1
+  |
+  = note:  "cc" "<scratch>/tiny/rustcTkJke0/symbols.o" "<2 object files omitted>" "<sysroot>/lib/rustlib/aarch64-apple-darwin/lib/{libstd-*,libpanic_unwind-*,libobject-*,libmemchr-*,libaddr2line-*,libgimli-*,libcfg_if-*,librustc_demangle-*,libstd_detect-*,libhashbrown-*,librustc_std_workspace_alloc-*,libminiz_oxide-*,libadler2-*,libunwind-*,liblibc-*,librustc_std_workspace_core-*,liballoc-*,libcore-*,libcompiler_builtins-*}.rlib" "-lSystem" "-lc" "-lm" "-arch" "arm64" "-mmacosx-version-min=11.0.0" "-L" "<sysroot>/lib/rustlib/aarch64-apple-darwin/lib" "-o" "m" "-Wl,-dead_strip" "-nodefaultlibs" "-fuse-ld=lld"
+  = note: some arguments are omitted. use `--verbose` to show all linker arguments
+  = note: clang: error: invalid linker name in argument '-fuse-ld=lld'
+          
+
+error: aborting due to 1 previous error
+
+[exit status: 1]
+
+$ rustc +1.99.1 m.rs -o m -C target-cpu=apple-m1 -C link-self-contained=+linker -C linker-features=+lld
+error: only `-C link-self-contained` values `y`/`yes`/`on`/`n`/`no`/`off`/`-linker` are stable, the `-Z unstable-options` flag must also be passed to use the unstable values
+
+[exit status: 1]
+
+$ rustc +1.99.1 m.rs -o m -C target-cpu=apple-m1 -C linker-flavor=darwin-lld-cc
+error: the linker flavor `darwin-lld-cc` is unstable, the `-Z unstable-options` flag must also be passed to use the unstable values
+
+[exit status: 1]
+
+--- the example, linked by rust-lld with the SDK 26.5
+
+$ env SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk cargo build -q -p p0-profilage --features instrumentation --target-dir <scratch>/lld --config target.aarch64-apple-darwin.rustflags=["-C","linker=rust-lld"]
+[exit status: 0]
+
+$ otool -l <scratch>/lld/debug/p0-profilage | grep -A7 LC_BUILD_VERSION
+      cmd LC_BUILD_VERSION
+  cmdsize 32
+ platform 1
+    minos 11.0
+      sdk 11.0
+   ntools 1
+     tool 4
+  version 23.1.1
+
+$ <scratch>/lld/debug/p0-profilage --frames 5 --frame-micros 1000
+p0-profilage: instrumentation on. Open the profiler of Tracy 0.14.1 (protocol 82) and connect it to 127.0.0.1, on the first free port of the 20 from 8086 up.
+{"example":"p0-profilage","instrumentation":true,"tracy_release":"0.14.1","tracy_protocol":82,"profiler_connected":false,"frames":5,"frame_micros":1000,"workers":2,"work_steps":200000,"wait_for_profiler_ms":0}
+[exit status: 0]

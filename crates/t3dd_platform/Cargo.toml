@@ -1,0 +1,159 @@
+[package]
+name = "t3dd_platform"
+description = "Windowing and OS event pump."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P2"
+couche = 2
+design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md"
+# A module a project chooses (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md §3.3): a dedicated server, or a host
+# that renders off screen, takes it out.
+kind = "module"
+# t3dd_base is public: the handle of a window and the instants of the loop are its types.
+# t3dd_tasks through the attachment of the main thread a pump holds. t3dd_module through the
+# definition of the module `window`. t3dd_settings and t3dd_reflect through the sets of settings
+# `window.*`. t3dd_collections through the interned names of the windows and the displays.
+# t3dd_input through the ring of the window a pump writes. Its commands, their results and the
+# state they read stay inside the crate.
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_tasks", "t3dd_module", "t3dd_settings", "t3dd_reflect", "t3dd_input", "raw-window-handle", "t3dd_math", "t3dd_window_buttons_plan"]
+
+# The module "window" (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md §3.3). It owns the domain `window`. It lives
+# in the game and the editor, never on a dedicated server nor in a tool. It requires `input`: its
+# loop writes the events of the system in the ring of the window that module offers. A new
+# project takes it, switched on.
+[package.metadata.t3dd.module]
+name = "window"
+hosts = ["game", "editor"]
+requires = ["input"]
+active-by-default = true
+initial-state = { development = "on", shipped = "on" }
+
+# The suite every realisation of the loop plays (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md §3.20): turned on
+# by the tests of a realisation only, never in a shipped game. It brings the writer of the tests
+# in place of the line of the hook of the main thread (16.17 (n) (3)).
+[features]
+conformance = []
+# The aids the programs of tests of other crates share (`test_support`: the harness of a test of a
+# window on the loop of winit, on the main thread, and its check of a fact). Asked only by a
+# `[dev-dependencies]`; what it opens is under
+# `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds it
+# (docs/regles/07-conventions-rust.md).
+test-support = []
+
+# The base types, the queues and the names (t3dd_base, t3dd_collections); the attachment of
+# the main thread (t3dd_tasks); the contract of the modules the module `window` fulfils
+# (t3dd_module); the settings `window.*` (t3dd_settings, t3dd_reflect); its commands
+# (t3dd_command) and the world their state lives in (t3dd_ecs); the ring of the window
+# (t3dd_input); the channel `window` of the journal, what the loop says of a surface slow to go
+# (t3dd_journal); the rectangle of the plane of the frames the plans of the buttons place
+# (t3dd_math, docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md).
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_collections = { path = "../t3dd_collections" }
+t3dd_command = { path = "../t3dd_command" }
+t3dd_ecs = { path = "../t3dd_ecs" }
+t3dd_input = { path = "../t3dd_input" }
+t3dd_journal = { path = "../t3dd_journal" }
+t3dd_math = { path = "../t3dd_math" }
+# The readings, writings and plans of the buttons of a window the machines of `button_plan` and
+# `full_screen_exit` decide on, shared with the boundary that reads and writes them (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md).
+t3dd_window_buttons_plan = { path = "../t3dd_window_buttons_plan" }
+t3dd_module = { path = "../t3dd_module" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings" }
+t3dd_tasks = { path = "../t3dd_tasks" }
+t3dd_topology = { path = "../t3dd_topology" }
+# The handles of a native window its shared hold gives a surface (`WindowKeepAlive`).
+raw-window-handle = { workspace = true }
+# The map of the parts of a header, exchanged whole between its writer and the main thread
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md).
+arc-swap = { workspace = true }
+
+# The loop of the system's events and its windows (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md §3.20, §10):
+# winit, under the condition of the target. Not under tvOS nor visionOS, where winit 0.30.13 has
+# no path (W8): there the module `window` is blocked by its name
+# (`window.system`), until a stable winit carries them (DEC-255). No Cargo feature is tied to a
+# platform (DEC-117): the target alone chooses. Not in `public-deps`: no public signature the crate
+# ships names winit, only the harness of the tests (`test_support`, under the two barriers).
+[target.'cfg(not(any(target_os = "tvos", target_os = "visionos")))'.dependencies]
+winit = { workspace = true }
+
+# The end of the loop under macOS: winit closes every window of the application then, those of AppKit
+# comprised, and their close must release none (F42,
+# docs/specs/P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif/001-fenetre-menu-natif.md).
+[target.'cfg(target_os = "macos")'.dependencies]
+t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }
+
+# The menu of a window under X11, which winit does not ask of the manager of the windows
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md): the
+# client of X11 winit pulls in already, on the same targets.
+[target.'cfg(all(unix, not(any(target_vendor = "apple", target_os = "android", target_os = "emscripten", target_os = "redox"))))'.dependencies]
+x11rb = { workspace = true }
+
+# For the tests only: the waits of a test (t3dd_base); a scheduler on a machine given rather than
+# read (t3dd_tasks, t3dd_topology); the host of the modules and its registry of commands, as the
+# facade builds them (t3dd_module, t3dd_command); the world of the state of the module (t3dd_ecs);
+# the counter of the allocations of one thread, for the test that proves the path of an event
+# allocates nothing.
+[dev-dependencies]
+# The context of the main track without a board (`ServiceContext::main`, `002-boucle-d-image` A60).
+t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
+allocation-counter = { workspace = true }
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
+# The lines of the journal a test reads (`test_support`).
+t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
+t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
+# The harness of `winit_wait`, without the standard one: its `main` reads the arguments with it and
+# runs its test on the main thread (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md).
+libtest-mimic = { workspace = true }
+# Its own aids, for `winit_wait`: how a test ends, and the variable that asks the tests that open a
+# window (`test_support`).
+t3dd_platform = { path = ".", features = ["test-support"] }
+
+# The window the test of the end of the loop holds (`HeldWindow`), and what the tests of the buttons
+# of a window drive (F35, F36): an alert shown as a sheet and its block, the frames read by the test
+# itself, and a click of a person on the head's green, two events of the mouse made and posted to
+# the application (`NSEvent`; `NSGraphicsContext` only for the signature of their maker, the context
+# passed empty). The binaries hold no `unsafe`.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+t3dd_metal_bridge = { path = "../t3dd_metal_bridge", features = ["test-support"] }
+objc2 = { workspace = true }
+objc2-app-kit = { workspace = true, features = ["NSAlert", "block2", "NSEvent", "NSGraphicsContext"] }
+objc2-foundation = { workspace = true }
+
+# The two tests of the loop that need the real loop of winit on the main thread, without the harness
+# (`docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/031-presentation-plan-de-tests-et-de-mesures.md`
+# §12): built with the option of the tests only, and run only when `T3DD_WINDOW_LOOP_TESTS=1` asks
+# it, on a machine with a screen; otherwise said ignored.
+[[test]]
+name = "winit_wait"
+path = "tests/winit_wait.rs"
+harness = false
+required-features = ["conformance"]
+
+# The tests of the buttons of a window, in real windows, without the harness: AppKit and the loop
+# of events of winit need the main thread (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md 15.9).
+[[test]]
+name = "window_buttons"
+path = "tests/window_buttons.rs"
+harness = false
+
+# What the engine adds to winit under macOS, in the real loop on the main thread: the loop is made once
+# per process, hence a program of its own.
+[[test]]
+name = "macos_loop"
+path = "tests/macos_loop.rs"
+harness = false
+
+[lints]
+workspace = true

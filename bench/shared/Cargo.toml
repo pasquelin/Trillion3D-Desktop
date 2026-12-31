@@ -1,0 +1,58 @@
+# The machine side of a bench, shared by every bench that runs alone on the measuring
+# machine and by the series of the build-time tool (`dev.build_time.run_series`): lock,
+# refusals, wait for a quiet machine, conditions before and after, personal paths hidden,
+# one JSON result. How a bench uses it: README.md.
+#
+# A member of the engine's workspace, outside its layers like `xtask`, and not a default
+# member: a plain `cargo build`, the build the build-time measure times, leaves it out. The
+# projects of bench/, outside the workspace, take it by its path (`../shared`); Cargo then
+# reads the fields it inherits from this workspace.
+
+[package]
+name = "bench-runner"
+description = "The machine side of a bench: lock, refusals, quiet machine, conditions, one JSON result."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Tooling outside `crates/`: no layer, no design gate of its own (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md,
+# §15.5). It depends on nothing of the engine, and the engine never depends on it.
+[package.metadata.t3dd]
+chantier = "P1"
+design = "docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md"
+kind = "tool"
+
+[features]
+# The side that drives a bench (on by default): it reads back the numbers of the timed programs
+# to their last bit (`float_roundtrip`) and writes a result in the order its fields are written
+# (`preserve_order`), the features the workspace gives serde_json. A timed program takes the
+# common side without it (`default-features = false`): what it times keeps only the features it
+# declares, never one this crate would add.
+default = ["driver"]
+driver = ["serde_json/preserve_order", "serde_json/float_roundtrip"]
+# What the tests of the benches share (`test_support`): a level of CPU and the description of a
+# build made by hand, the check of a pinned profile against a manifest. For the tests of the
+# benches only; no build of a measure ever has it. A bench asks it in its [dev-dependencies],
+# never in [dependencies] nor from a feature, and it turns on nothing. Two barriers: the code it
+# opens is under `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so a build
+# without the debug assertions holds none of it, even with the option on
+# (docs/regles/07-conventions-rust.md, the section on the test aids shared between crates).
+test-support = []
+
+[dependencies]
+# Pinned without features, as every bench pins it: the features come from `driver`.
+serde_json = "=1.0.157"
+# The configurations of Cargo, and the manifests the tooling checks, read as TOML by the one reader
+# of the tooling (`toml_document`): every form of a key is the same key. Pinned as the workspace
+# pins it, and without its option `simd`: a timed program that times this reader chooses it itself.
+toml_parser = { version = "=1.1.5", default-features = false, features = ["std"] }
+
+# The class of service of a thread read back (`thread_class`), on macOS only: the system of the
+# measuring machine.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { workspace = true }
+objc2-foundation = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,65 @@
+# The measured program of the bench `frame-pipeline` (README.md of the bench): the conductor of the
+# frame loop (`t3dd_frame`) with its scheduler, driven by hand, each cycle timed alone. Built once by
+# the bench's command (`bench/frame-pipeline/`); launched alone, it is not a measure. Its usage is at
+# the head of src/main.rs.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table): its
+# dependencies enter neither the engine's Cargo.lock nor its crate checks.
+
+[package]
+name = "frame-pipeline-timed"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+[dependencies]
+# The crate measured, and those its interface names: the graphs and their scheduler (`t3dd_tasks`),
+# the instants (`t3dd_base`), the registry that receives the events (`t3dd_command`), the copies of
+# the settings an image reads (`t3dd_settings`).
+t3dd_frame = { path = "../../../crates/t3dd_frame" }
+t3dd_tasks = { path = "../../../crates/t3dd_tasks" }
+t3dd_base = { path = "../../../crates/t3dd_base" }
+t3dd_command = { path = "../../../crates/t3dd_command" }
+t3dd_settings = { path = "../../../crates/t3dd_settings" }
+# What every measured program of the scheduler shares: the topology read, the busy threads checked.
+timed-tasks = { path = "../../timed-tasks" }
+serde_json = "=1.0.157"
+# The step of the clock, the spread of a series, the parameters read and the result printed.
+bench-runner = { path = "../../shared", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] and never used is
+# refused when Cargo compiles every non-test target of this project (check, build,
+# clippy, test, or run without a target filter): the bench step of tools/check.sh
+# (clippy --all-targets) does, and so does the bench command (a full build). A
+# command that selects its targets (--lib, --bin) does not lint [dependencies], nor do
+# doc, fmt, tree or metadata; Cargo never checks [dev-dependencies]. In the workspace,
+# tools/check.sh refuses it through CARGO_BUILD_WARNINGS=deny.
+[lints.cargo]
+unused_dependencies = "deny"

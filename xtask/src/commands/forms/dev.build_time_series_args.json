@@ -1,0 +1,567 @@
+{
+  "name": "dev.build_time_series_args",
+  "fingerprint": 11607112000158403856,
+  "schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "mode": {
+        "anyOf": [
+          {
+            "enum": [
+              "cold",
+              "incremental",
+              "no_change",
+              "fresh_tree"
+            ]
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "trials": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "count(trials)"
+      },
+      "profile": {
+        "type": "string",
+        "x-t3dd-kind": "text"
+      },
+      "modified_crate": {
+        "anyOf": [
+          {
+            "type": "string",
+            "x-t3dd-kind": "text"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "allow_dependents": {
+        "type": "boolean"
+      },
+      "build_dir": {
+        "anyOf": [
+          {
+            "type": "string",
+            "x-t3dd-kind": "text"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "keep_build_dir": {
+        "type": "boolean"
+      },
+      "cargo_color": {
+        "anyOf": [
+          {
+            "enum": [
+              "never",
+              "always",
+              "auto"
+            ]
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "trial_timeout_seconds": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "s"
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "string",
+            "x-t3dd-kind": "text"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "cargo_args": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "x-t3dd-kind": "text"
+        }
+      },
+      "results_dir": {
+        "anyOf": [
+          {
+            "type": "string",
+            "x-t3dd-kind": "text"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "trial": {
+        "type": "boolean"
+      },
+      "load_limit_percent": {
+        "anyOf": [
+          {
+            "type": "string",
+            "x-t3dd-kind": "text"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "wait_limit_seconds": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "s"
+      },
+      "poll_seconds": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "s"
+      },
+      "allow_compilers": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "compilers": {
+        "anyOf": [
+          {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "x-t3dd-kind": "text"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "tools": {
+        "anyOf": [
+          {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "x-t3dd-kind": "text"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "listed_processes": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "thermal_pressure_limit": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "same_level_percent": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "percent"
+      }
+    },
+    "additionalProperties": false,
+    "$schema": "https://json-schema.org/draft/2020-12/schema"
+  },
+  "schema_with_texts": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "The name of the series: the name of its files, without a separator; required."
+      },
+      "mode": {
+        "anyOf": [
+          {
+            "enum": [
+              "cold",
+              "incremental",
+              "no_change",
+              "fresh_tree"
+            ]
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The measure: `cold`, `incremental`, `no_change` or `fresh_tree`; required."
+      },
+      "trials": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "count(trials)",
+        "description": "The number of timed builds (the setting `dev.build_time.trials`): the value\nof the project, or the default of the setting, when absent."
+      },
+      "profile": {
+        "type": "string",
+        "x-t3dd-kind": "text",
+        "description": "The Cargo profile of the measured build."
+      },
+      "modified_crate": {
+        "anyOf": [
+          {
+            "type": "string",
+            "x-t3dd-kind": "text"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The crate changed before each incremental trial (incremental only)."
+      },
+      "allow_dependents": {
+        "type": "boolean",
+        "description": "Accept a modified crate that other crates depend on (incremental only)."
+      },
+      "build_dir": {
+        "anyOf": [
+          {
+            "type": "string",
+            "x-t3dd-kind": "text"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Where the measure copies and builds the workspace."
+      },
+      "keep_build_dir": {
+        "type": "boolean",
+        "description": "Keep the directory of the measure when it ends."
+      },
+      "cargo_color": {
+        "anyOf": [
+          {
+            "enum": [
+              "never",
+              "always",
+              "auto"
+            ]
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The color of the timed builds (`dev.build_time.cargo_color`)."
+      },
+      "trial_timeout_seconds": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "s",
+        "description": "The longest time of a timed build, 0 for none (`dev.build_time.trial_timeout_seconds`)."
+      },
+      "seed": {
+        "anyOf": [
+          {
+            "type": "string",
+            "x-t3dd-kind": "text"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "What prepares each tree of `fresh_tree`, untimed (fresh_tree only)."
+      },
+      "cargo_args": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "x-t3dd-kind": "text"
+        },
+        "description": "More arguments for the measured `cargo build`."
+      },
+      "results_dir": {
+        "anyOf": [
+          {
+            "type": "string",
+            "x-t3dd-kind": "text"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The folder of the files of the series, outside what git sees, `<date>` standing for the\ndate of the series (the setting `dev.build_time.results_dir`), relative to the folder of\nthe call: the value of the project, or the default of the setting, relative to the root,\nwhen absent."
+      },
+      "trial": {
+        "type": "boolean",
+        "description": "A trial: no wait, a tree with changes and a compiler accepted; it proves the series\nruns, it is not a measure."
+      },
+      "load_limit_percent": {
+        "anyOf": [
+          {
+            "type": "string",
+            "x-t3dd-kind": "text"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The load the other programs may take, in percent of one core, or `auto`, the rule on\nthe levels of cores read on the machine (`dev.bench.load_limit_percent`: 100 % for each\nlogical core of every level but the fastest, 100 % on a machine of one level)."
+      },
+      "wait_limit_seconds": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "s",
+        "description": "The longest wait for a quiet machine (`dev.bench.wait_limit_seconds`)."
+      },
+      "poll_seconds": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "s",
+        "description": "The pause between two looks at the load (`dev.bench.poll_seconds`)."
+      },
+      "allow_compilers": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Whether a compiler may run beside the measure (`dev.bench.allow_compilers`)."
+      },
+      "compilers": {
+        "anyOf": [
+          {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "x-t3dd-kind": "text"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The programs that compile (`dev.bench.compilers`)."
+      },
+      "tools": {
+        "anyOf": [
+          {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "x-t3dd-kind": "text"
+            }
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The programs that are another bench (`dev.bench.tools`)."
+      },
+      "listed_processes": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The busiest programs written in the conditions (`dev.bench.listed_processes`)."
+      },
+      "thermal_pressure_limit": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The highest thermal pressure of a machine at rest (`dev.bench.thermal_pressure_limit`)."
+      },
+      "same_level_percent": {
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "x-t3dd-unit": "percent",
+        "description": "How close, in percent, a value read for a core must be to the greatest of a level to be\nof it (`dev.bench.same_level_percent`)."
+      }
+    },
+    "additionalProperties": false,
+    "$schema": "https://json-schema.org/draft/2020-12/schema"
+  },
+  "values": [
+    {
+      "name": "moteur-cold",
+      "mode": "incremental",
+      "trials": 3,
+      "profile": "release",
+      "modified_crate": "t3dd_base",
+      "allow_dependents": true,
+      "build_dir": "target/m",
+      "keep_build_dir": true,
+      "cargo_color": "always",
+      "trial_timeout_seconds": 60,
+      "seed": "wrapper",
+      "cargo_args": [
+        "--locked"
+      ],
+      "results_dir": "bench/x",
+      "trial": true,
+      "load_limit_percent": "250",
+      "wait_limit_seconds": 1,
+      "poll_seconds": 2,
+      "allow_compilers": false,
+      "compilers": null,
+      "tools": [
+        "build-time-tool"
+      ],
+      "listed_processes": 4,
+      "thermal_pressure_limit": 1,
+      "same_level_percent": null
+    },
+    {
+      "name": "",
+      "mode": null,
+      "trials": null,
+      "profile": "dev",
+      "modified_crate": null,
+      "allow_dependents": false,
+      "build_dir": null,
+      "keep_build_dir": false,
+      "cargo_color": null,
+      "trial_timeout_seconds": null,
+      "seed": null,
+      "cargo_args": [],
+      "results_dir": null,
+      "trial": false,
+      "load_limit_percent": null,
+      "wait_limit_seconds": null,
+      "poll_seconds": null,
+      "allow_compilers": null,
+      "compilers": null,
+      "tools": null,
+      "listed_processes": null,
+      "thermal_pressure_limit": null,
+      "same_level_percent": null
+    }
+  ]
+}

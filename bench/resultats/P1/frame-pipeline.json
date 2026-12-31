@@ -1,0 +1,458 @@
+{
+  "format": "t3dd.bench-run.v1",
+  "bench": "frame-pipeline",
+  "trial": false,
+  "machine_at_rest": true,
+  "not_at_rest_because": [],
+  "not_read": [],
+  "date_utc": "2026-12-31T09:18:11Z",
+  "commit": "ca5710070c377106134c6ec263609b1ad809540c",
+  "tree_changes": {
+    "start": [],
+    "end": []
+  },
+  "integrity_problems": [],
+  "command": "cargo run --locked --manifest-path bench/frame-pipeline/Cargo.toml --target-dir target/bench/frame-pipeline --",
+  "environment": {
+    "T3DD_BENCH_WAIT_LIMIT_SECONDS": "90"
+  },
+  "cargo_configuration_outside": [
+    "../../../.cargo/config.toml: target.aarch64-apple-darwin.rustflags"
+  ],
+  "machine": {
+    "model": "Mac14,6",
+    "chip": "Apple M2 Max",
+    "performance_cores": "8",
+    "efficiency_cores": "4",
+    "memory_bytes": "103079215104",
+    "os": {
+      "name": "macOS",
+      "version": "27.2.1",
+      "build": "26B131"
+    }
+  },
+  "settings": {
+    "load_limit_percent": 400,
+    "load_limit_setting": "auto",
+    "core_levels": {
+      "logical_cores": [
+        8,
+        4
+      ],
+      "read_with": "sysctl hw.nperflevels, hw.perflevel<n>.logicalcpu"
+    },
+    "wait_limit_seconds": 90,
+    "poll_seconds": 10,
+    "cooldown_seconds": 60,
+    "allow_compilers": false,
+    "compilers": [
+      "rustc",
+      "cargo",
+      "clippy-driver"
+    ],
+    "tools": [
+      "xtask"
+    ],
+    "listed_processes": 7,
+    "thermal_pressure_limit": 0,
+    "same_level_percent": 10,
+    "clock_step_changes": 1000,
+    "noise_iqr_permille": 2000
+  },
+  "measured_programs": [
+    "frame-pipeline-timed"
+  ],
+  "bench_settings": {
+    "rounds": 2000,
+    "warmup_rounds": 200,
+    "nodes": 32,
+    "seed": 20261230,
+    "exchange_most_ns": 10000,
+    "build_environment": {
+      "CARGO_HOME": "<home>/.cargo",
+      "RUSTUP_TOOLCHAIN": "1.100.0-aarch64-apple-darwin"
+    }
+  },
+  "wait": {
+    "waited_seconds": 0,
+    "load_percent_at_start": 118,
+    "quiet": true
+  },
+  "conditions": {
+    "before": {
+      "load_percent": 115,
+      "load_averages_1_5_15_minutes": [
+        5.23,
+        5.87,
+        8.9
+      ],
+      "thermal_pressure_level": 0,
+      "thermal_pressure_unread": null,
+      "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+      "thermal_zones": null,
+      "power": [
+        "Now drawing from 'AC Power'",
+        " -InternalBattery-0 (id=22741091)\t100%; charged; 0:00 remaining present: true"
+      ],
+      "energy_mode": [
+        " powermode            2"
+      ],
+      "thermal": [
+        "Note: No thermal warning level has been recorded",
+        "Note: No performance warning level has been recorded",
+        "Note: No CPU power status has been recorded"
+      ],
+      "busiest_processes": [
+        "41.0 com.apple.Virtualization.VirtualMachine",
+        "29.3 qemu-system-aarch64-headless",
+        "8.5 Warp.app",
+        "5.3 WindowServer",
+        "5.2 backboardd",
+        "3.3 frame-pipeline",
+        "2.4 SimMetalHost"
+      ],
+      "compilers_running": [],
+      "benches_or_measured_programs_running": []
+    },
+    "after": {
+      "load_percent": 138,
+      "load_averages_1_5_15_minutes": [
+        5.21,
+        5.85,
+        8.88
+      ],
+      "thermal_pressure_level": 0,
+      "thermal_pressure_unread": null,
+      "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+      "thermal_zones": null,
+      "power": [
+        "Now drawing from 'AC Power'",
+        " -InternalBattery-0 (id=22741091)\t100%; charged; 0:00 remaining present: true"
+      ],
+      "energy_mode": [
+        " powermode            2"
+      ],
+      "thermal": [
+        "Note: No thermal warning level has been recorded",
+        "Note: No performance warning level has been recorded",
+        "Note: No CPU power status has been recorded"
+      ],
+      "busiest_processes": [
+        "44.9 CleanMyMac_5_HealthMonitor.app",
+        "37.5 com.apple.Virtualization.VirtualMachine",
+        "16.1 qemu-system-aarch64-headless",
+        "8.4 frame-pipeline",
+        "5.5 Warp.app",
+        "3.2 WindowServer",
+        "2.9 diagnosticd"
+      ],
+      "compilers_running": [],
+      "benches_or_measured_programs_running": []
+    }
+  },
+  "compiler_or_cargo_running": {
+    "before": [],
+    "after": []
+  },
+  "seconds": {
+    "build_cooldown_and_wait": 105.251038708,
+    "run": 0.188293
+  },
+  "result": {
+    "toolchain": {
+      "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: aarch64-apple-darwin\nrelease: 1.100.0\nLLVM version: 23.1.5",
+      "cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)"
+    },
+    "resolved_versions": [
+      {
+        "name": "crossbeam-queue",
+        "version": "0.3.14",
+        "license": "MIT OR Apache-2.0"
+      }
+    ],
+    "cpu_level": {
+      "host": "aarch64-apple-darwin",
+      "level": "apple-m2",
+      "target_arch": "aarch64",
+      "target_features": [
+        "aes",
+        "bf16",
+        "bti",
+        "crc",
+        "dit",
+        "dotprod",
+        "dpb",
+        "dpb2",
+        "fcma",
+        "fhm",
+        "flagm",
+        "fp16",
+        "frintts",
+        "i8mm",
+        "jsconv",
+        "lor",
+        "lse",
+        "neon",
+        "paca",
+        "pacg",
+        "pan",
+        "pmuv3",
+        "ras",
+        "rcpc",
+        "rcpc2",
+        "rdm",
+        "sb",
+        "sha2",
+        "sha3",
+        "ssbs",
+        "vh"
+      ],
+      "level_target_features": [
+        "aes",
+        "bf16",
+        "bti",
+        "crc",
+        "dit",
+        "dotprod",
+        "dpb",
+        "dpb2",
+        "fcma",
+        "fhm",
+        "flagm",
+        "fp16",
+        "frintts",
+        "i8mm",
+        "jsconv",
+        "lor",
+        "lse",
+        "neon",
+        "paca",
+        "pacg",
+        "pan",
+        "pmuv3",
+        "ras",
+        "rcpc",
+        "rcpc2",
+        "rdm",
+        "sb",
+        "sha2",
+        "sha3",
+        "ssbs",
+        "vh"
+      ],
+      "feature_gap": [],
+      "default_target_features": [
+        "aes",
+        "crc",
+        "dit",
+        "dotprod",
+        "dpb",
+        "dpb2",
+        "fcma",
+        "fhm",
+        "flagm",
+        "fp16",
+        "frintts",
+        "jsconv",
+        "lor",
+        "lse",
+        "neon",
+        "paca",
+        "pacg",
+        "pan",
+        "pmuv3",
+        "ras",
+        "rcpc",
+        "rcpc2",
+        "rdm",
+        "sb",
+        "sha2",
+        "sha3",
+        "ssbs",
+        "vh"
+      ],
+      "host_read_with": "rustc -vV (the line host:)",
+      "level_read_with": "rustc --print target-cpus (what native stands for)",
+      "native_features_read_with": "rustc --print cfg -C target-cpu=native (the features detected on this machine)",
+      "level_features_read_with": "rustc --print cfg -C target-cpu=<level> (target_arch and target_feature)",
+      "default_features_read_with": "rustc --print cfg (no target-cpu: the default level)",
+      "read_in": "the folder of the timed program (its toolchain)",
+      "level_checked_against_default": true,
+      "features_differing_from_default": [
+        "bf16",
+        "i8mm"
+      ]
+    },
+    "build": "(cd bench/frame-pipeline/timed && cargo build --release --locked --target-dir ../../../target/bench/frame-pipeline-timed --config 'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]' --config profile.release.opt-level=3 --config 'profile.release.lto=\"fat\"' --config profile.release.codegen-units=1 --config 'profile.release.panic=\"abort\"' --config profile.release.debug-assertions=false --config profile.release.overflow-checks=false --config profile.release.incremental=false)",
+    "compiled": {
+      "debug_assertions": false,
+      "panic": "abort",
+      "target_arch": "aarch64",
+      "target_features": {
+        "neon": true,
+        "bf16": true,
+        "i8mm": true,
+        "sse2": false,
+        "sse4.2": false,
+        "avx2": false,
+        "fma": false,
+        "avx512f": false
+      }
+    },
+    "graph_replaced": {
+      "result": {
+        "tick_ns": 41.66767068273092,
+        "exchanges": 2202,
+        "cycle_ns": {
+          "never_replaced": {
+            "median": 2625.0,
+            "q1": 1584.0,
+            "q3": 3625.0,
+            "iqr": 2041.0,
+            "p95": 4708.0,
+            "min": 417.0,
+            "max": 16375.0,
+            "count": 2000
+          },
+          "none_waiting": {
+            "median": 2667.0,
+            "q1": 1584.0,
+            "q3": 3625.0,
+            "iqr": 2041.0,
+            "p95": 4750.0,
+            "min": 375.0,
+            "max": 20708.0,
+            "count": 2000
+          },
+          "exchange": {
+            "median": 5125.0,
+            "q1": 2334.0,
+            "q3": 6208.0,
+            "iqr": 3874.0,
+            "p95": 7627.0999999999985,
+            "min": 875.0,
+            "max": 21416.0,
+            "count": 2000
+          }
+        },
+        "cycle_ns_by_pair": [
+          {
+            "never_replaced": {
+              "median": 2542.0,
+              "q1": 1583.0,
+              "q3": 3542.0,
+              "iqr": 1959.0,
+              "p95": 4458.0,
+              "min": 542.0,
+              "max": 13792.0,
+              "count": 1000
+            },
+            "none_waiting": {
+              "median": 2667.0,
+              "q1": 1625.0,
+              "q3": 3625.0,
+              "iqr": 2000.0,
+              "p95": 4750.0,
+              "min": 583.0,
+              "max": 19459.0,
+              "count": 1000
+            },
+            "exchange": {
+              "median": 5083.5,
+              "q1": 2333.0,
+              "q3": 6083.0,
+              "iqr": 3750.0,
+              "p95": 7458.0,
+              "min": 875.0,
+              "max": 13875.0,
+              "count": 1000
+            }
+          },
+          {
+            "never_replaced": {
+              "median": 2709.0,
+              "q1": 1625.0,
+              "q3": 3709.0,
+              "iqr": 2084.0,
+              "p95": 4875.0,
+              "min": 417.0,
+              "max": 16375.0,
+              "count": 1000
+            },
+            "none_waiting": {
+              "median": 2667.0,
+              "q1": 1583.0,
+              "q3": 3625.0,
+              "iqr": 2042.0,
+              "p95": 4711.049999999998,
+              "min": 375.0,
+              "max": 20708.0,
+              "count": 1000
+            },
+            "exchange": {
+              "median": 5145.5,
+              "q1": 2416.0,
+              "q3": 6302.25,
+              "iqr": 3886.25,
+              "p95": 7833.0,
+              "min": 875.0,
+              "max": 21416.0,
+              "count": 1000
+            }
+          }
+        ]
+      },
+      "rules": {
+        "noise_rule": "DEC-103, the noise rule of bench_runner between two medians (noise_gap), the step of the clock given: a gap is read only past 2 times the larger interquartile range of the two; otherwise: in the noise; both ranges zero and the gap under 1.5 steps of the clock: below the clock's resolution",
+        "an_exchange_delays_its_cycle": {
+          "rule": "the median of the cycles that exchange a graph, less that of the cycles with none waiting, is under the budget (F1.11)",
+          "verdict": "held",
+          "delay_ns": 2458.0,
+          "noise_ns": 7748.0,
+          "budget_ns": 10000.0
+        },
+        "no_cost_when_none_waits": {
+          "rule": "the cycles with no graph waiting cost the same for a stage whose graph was replaced and for one whose graph never was, to the noise (F1.15)",
+          "verdict": "held",
+          "gap_ns": 42.0,
+          "noise_ns": 4082.0
+        }
+      },
+      "conditions_after": {
+        "load_percent": 131,
+        "load_averages_1_5_15_minutes": [
+          5.23,
+          5.87,
+          8.9
+        ],
+        "thermal_pressure_level": 0,
+        "thermal_pressure_unread": null,
+        "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+        "thermal_zones": null,
+        "power": [
+          "Now drawing from 'AC Power'",
+          " -InternalBattery-0 (id=22741091)\t100%; charged; 0:00 remaining present: true"
+        ],
+        "energy_mode": [
+          " powermode            2"
+        ],
+        "thermal": [
+          "Note: No thermal warning level has been recorded",
+          "Note: No performance warning level has been recorded",
+          "Note: No CPU power status has been recorded"
+        ],
+        "busiest_processes": [
+          "36.7 com.apple.Virtualization.VirtualMachine",
+          "32.5 (facetimemessages)",
+          "18.2 qemu-system-aarch64-headless",
+          "9.7 CleanMyMac_5_HealthMonitor.app",
+          "6.9 Warp.app",
+          "4.9 frame-pipeline",
+          "3.9 WindowServer"
+        ],
+        "compilers_running": [],
+        "benches_or_measured_programs_running": []
+      }
+    }
+  }
+}

@@ -1,0 +1,714 @@
+//! The surface of Metal, on the path `copy` (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/012-gpu-suite-la-surface-ne-peut-pas-survivr.md` §3.20, F21; `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
+//! and 18): the layer of the boundary attached to the view of a window, its images kept in cases
+//! of their own, its presentation copied into a batch of the main queue after the cut that orders
+//! the copy behind the last write of the output, its display link, and its times brought to the
+//! clock of the engine.
+//!
+//! **The paths.** `copy` only: `compose` and `direct` need the acquired image as a target, refused
+//! by `gpu.path_blocked { capability: "acquired_image_target" }` (`compose` comes with
+//! `metal-L2`; `direct` is never taken under Metal, whose acquisition waits).
+//!
+//! **The wait of an acquisition.** `acquire` calls `nextDrawable`, with a display link as without: it
+//! waits up to the bound of the layer, one second, when every image of the layer is taken (a
+//! window covered, made small or moved to another screen keeps them): the bound is the layer's,
+//! the delay of the layer above is not taken (`takes_acquire_timeout` is false), and the wait is
+//! counted. A display link gives the time alone, that of its newest update: the presentation acquires
+//! once per update, when an image of the layer is free (§3.20, demand 2), on a thread of its own, never
+//! the main thread, which runs the link. No link refuses an acquisition: an image goes on without the
+//! signal of the display (request 182).
+//!
+//! **The device.** The surface never keeps its device alive (P194): it holds one weak reference to
+//! the parts of the device it shares (the cases of the batches, the objects and the device of the
+//! boundary), found again once per presentation, while the layer lends the device; a presentation
+//! once the device is closed is refused, the image held.
+
+use std::collections::VecDeque;
+use std::sync::{Arc, Weak};
+
+use raw_window_handle::{HandleError, RawWindowHandle};
+use t3dd_base::{FrameIndex, MonotonicClock, NanoDuration, Nanos};
+use t3dd_gpu::{
+    ChainImage, CopiedOutput, DeviceSurfaceBackend, DisplayLinkBackend, DisplayLinkDesc,
+    DisplayLinkSink, EXTENT_AXES, FinalPath, FrameRateRange, GpuError, HdrMetadata, LinkUpdate,
+    NativeBatch, OutputLastWrite, PresentMode, PresentedKind, PresentedTime, PresentedTimes,
+    StageMask, SurfaceBackend, SurfaceColorSpace, SurfaceCounters, SurfaceDesc, SurfaceFormat,
+    SurfaceMaking, SurfaceTarget, SurfaceWindow, TargetTime, TextureFormat, WindowKind,
+    presented_history, presented_window, push_presented_time,
+};
+use t3dd_metal_bridge as bridge;
+
+use crate::device::{MetalDevice, SurfaceShared, refusal};
+use crate::encode_base::encoded_pass_kinds;
+use crate::table::{Found, Native, widen};
+
+/// Fixed (standard): the formats and colour spaces a layer of Metal is announced with: 8-bit BGRA
+/// in the two spaces of a standard range, and 16-bit float RGBA in the spaces of an extended range
+/// and of a high dynamic range (the two formats a layer takes, P111; the spaces the boundary
+/// makes, P191).
+const LAYER_FORMATS: [SurfaceFormat; 7] = [
+    SurfaceFormat {
+        format: TextureFormat::Bgra8Unorm,
+        color_space: SurfaceColorSpace::Srgb,
+    },
+    SurfaceFormat {
+        format: TextureFormat::Bgra8Unorm,
+        color_space: SurfaceColorSpace::DisplayP3,
+    },
+    SurfaceFormat {
+        format: TextureFormat::Rgba16Float,
+        color_space: SurfaceColorSpace::ExtendedSrgb,
+    },
+    SurfaceFormat {
+        format: TextureFormat::Rgba16Float,
+        color_space: SurfaceColorSpace::ExtendedLinearSrgb,
+    },
+    SurfaceFormat {
+        format: TextureFormat::Rgba16Float,
+        color_space: SurfaceColorSpace::DisplayP3,
+    },
+    SurfaceFormat {
+        format: TextureFormat::Rgba16Float,
+        color_space: SurfaceColorSpace::Pq,
+    },
+    SurfaceFormat {
+        format: TextureFormat::Rgba16Float,
+        color_space: SurfaceColorSpace::Hlg,
+    },
+];
+
+/// Fixed (standard): the modes of a layer: waiting for the display (`displaySyncEnabled`, the
+/// layer's default), and, under macOS alone, the one that does not wait.
+#[cfg(target_os = "macos")]
+const LAYER_MODES: [PresentMode; 2] = [PresentMode::Fifo, PresentMode::Immediate];
+/// Fixed (standard): see above; elsewhere the layer has no such setting.
+#[cfg(not(target_os = "macos"))]
+const LAYER_MODES: [PresentMode; 1] = [PresentMode::Fifo];
+
+/// Fixed (standard): the kind of window a surface of this system holds.
+#[cfg(target_os = "macos")]
+const LAYER_WINDOW: WindowKind = WindowKind::AppKit;
+/// Fixed (standard): see above.
+#[cfg(not(target_os = "macos"))]
+const LAYER_WINDOW: WindowKind = WindowKind::UiKit;
+
+/// The presentations of a layer of `made` images that wait for their time: those of its images, and
+/// those kept by the `parts` of batches of the main queue. A drawable comes back, its time read, only
+/// once the parts of the batch that presented it open again: as many presentations later as the queue
+/// holds parts. With less room, every time finds its presentation gone, and no image ever has the
+/// instant it was shown at.
+fn pending_room(made: usize, parts: u32) -> usize {
+    made.saturating_mul(PENDING_PER_IMAGE)
+        .saturating_add(widen(parts))
+}
+
+/// Fixed (structure): the presentations waiting for their time, per image of the layer: those kept
+/// by the boundary until their time, those on their way back, and those spilled when the way back
+/// was full, each bounded by the images of the layer (P149).
+const PENDING_PER_IMAGE: usize = 3;
+
+/// The gap between the clock of Core Animation and the clock of the engine, read once at the
+/// making of the surface: both are monotonic clocks of the system, so the gap holds.
+#[derive(Debug, Clone, Copy)]
+struct ClockGap {
+    /// The seconds of Core Animation at the origin of the clock of the engine.
+    origin: f64,
+}
+
+impl ClockGap {
+    /// The gap now: one reading of each clock, one after the other.
+    fn read(clock: &MonotonicClock) -> Self {
+        let layer = bridge::media_time();
+        let engine = clock.now();
+        Self {
+            origin: layer - t3dd_base::seconds_from_nanoseconds(engine.0),
+        }
+    }
+
+    /// An instant of Core Animation on the clock of the engine; none before its origin.
+    fn engine(self, seconds: f64) -> Nanos {
+        Nanos(t3dd_base::nanoseconds_from_seconds(seconds - self.origin))
+    }
+
+    /// An instant of the engine on the clock of Core Animation.
+    fn layer(self, at: Nanos) -> f64 {
+        t3dd_base::seconds_from_nanoseconds(at.0) + self.origin
+    }
+}
+
+/// The cut a presentation on `copy` puts before its copy: the copy waits for the stages of the last
+/// write of the output. Metal has no layouts, and the return cut orders no change of layout: the
+/// next write of the output, a cut of the graph that names the stage of the copy, covers it. None
+/// when the last write names no stage a pass of the boundary covers.
+fn entry_cut(last_write: OutputLastWrite) -> Option<bridge::Cut> {
+    let cut = bridge::Cut {
+        before: encoded_pass_kinds(last_write.stages),
+        after: encoded_pass_kinds(StageMask::COPY),
+    };
+    (!cut.before.is_empty()).then_some(cut)
+}
+
+/// `mode`, if the layer is announced with it; else `gpu.invalid_description`.
+fn mode_announced(mode: PresentMode) -> Result<(), GpuError> {
+    if LAYER_MODES.contains(&mode) {
+        Ok(())
+    } else {
+        Err(GpuError::InvalidDescription {
+            reason: "a mode a layer of Metal is not announced with",
+        })
+    }
+}
+
+/// The extent of the boundary for one of the layer.
+const fn extent_of(extent: [u32; EXTENT_AXES]) -> bridge::LayerExtent {
+    bridge::LayerExtent {
+        width: extent[0],
+        height: extent[1],
+    }
+}
+
+/// The description of the layer for `desc`, on `copy`, its mode `mode`: refused by
+/// `gpu.invalid_description` for a format, a space or a mode the layer is not announced with.
+fn layer_of(desc: &SurfaceDesc, mode: PresentMode) -> Result<bridge::LayerDesc, GpuError> {
+    let announced = LAYER_FORMATS
+        .iter()
+        .any(|format| format.format == desc.format && format.color_space == desc.color_space);
+    if !announced {
+        return Err(GpuError::InvalidDescription {
+            reason: "a format or a colour space a layer of Metal is not announced with",
+        });
+    }
+    mode_announced(mode)?;
+    Ok(bridge::LayerDesc {
+        format: desc.format,
+        final_copy: bridge::FinalCopy::Copy,
+        extended_range: desc.extended_range,
+        color_space: desc.color_space,
+        opaque: desc.opaque,
+        images: desc.images,
+        display_sync: mode != PresentMode::Immediate,
+    })
+}
+
+/// The name of the kind of a handle refused, as `gpu.surface.window_kind_unsupported` says it.
+const fn kind_name(handle: &RawWindowHandle) -> &'static str {
+    match handle {
+        RawWindowHandle::AppKit(_) => "appkit",
+        RawWindowHandle::UiKit(_) => "uikit",
+        RawWindowHandle::Win32(_) => "win32",
+        RawWindowHandle::Xlib(_) => "xlib",
+        RawWindowHandle::Xcb(_) => "xcb",
+        RawWindowHandle::Wayland(_) => "wayland",
+        RawWindowHandle::AndroidNdk(_) => "android_ndk",
+        _ => "other",
+    }
+}
+
+/// The refusal of the layer for a refusal of the boundary at the making of a surface.
+fn making_refusal(
+    error: bridge::BridgeError,
+    device: &MetalDevice,
+    kind: &'static str,
+) -> GpuError {
+    match error {
+        bridge::BridgeError::PoolExhausted => GpuError::PoolExhausted {
+            reservoir: "present_reserves",
+            size: t3dd_base::saturated_u32(device.bridge().present_reserve_places()),
+        },
+        bridge::BridgeError::WindowKindUnsupported => {
+            GpuError::SurfaceWindowKindUnsupported { kind }
+        }
+        other => refusal(other),
+    }
+}
+
+/// The window of `target`: under Metal, a layer lives in a view, so a surface off screen is
+/// refused by `gpu.surface.window_kind_unsupported`, and the images of a runtime, which Metal
+/// presents by another way, by `gpu.wrong_device`.
+fn window_of(target: &SurfaceTarget) -> Result<&dyn SurfaceWindow, GpuError> {
+    match target {
+        SurfaceTarget::Window(window) => Ok(window.as_ref()),
+        SurfaceTarget::Runtime(_) => Err(GpuError::WrongDevice {
+            object: "images of a runtime",
+        }),
+        SurfaceTarget::Offscreen => {
+            Err(GpuError::SurfaceWindowKindUnsupported { kind: "offscreen" })
+        }
+    }
+}
+
+/// The marker of the main thread, or `gpu.not_main_thread`.
+fn main_thread() -> Result<bridge::MainThreadMarker, GpuError> {
+    bridge::main_thread().map_err(|_| GpuError::NotMainThread { what: "a surface" })
+}
+
+impl DeviceSurfaceBackend for MetalDevice {
+    fn create_surface(
+        &self,
+        target: &SurfaceTarget,
+        desc: &SurfaceDesc,
+        path: FinalPath,
+        making: SurfaceMaking,
+    ) -> Result<Box<dyn SurfaceBackend>, GpuError> {
+        Ok(Box::new(MetalSurface::make(
+            self, target, desc, path, making,
+        )?))
+    }
+
+    fn on_main_thread(&self) -> bool {
+        bridge::main_thread().is_ok()
+    }
+}
+
+/// A presentation waiting for its time: the identity of its drawable and the image of the engine.
+type Pending = (usize, FrameIndex);
+
+/// What the realization keeps of the times of the presentations of a surface: the only history, the
+/// boundary handing each new time once.
+#[derive(Debug)]
+struct PresentedBook {
+    /// The presentations waiting for their time, oldest first; reserved at the making.
+    pending: VecDeque<Pending>,
+    /// The times of the presentations on the clock of the engine: the window of the last
+    /// `history_images` at its end, the vector reserved at twice that size and slid back.
+    history: Vec<PresentedTime>,
+    history_images: usize,
+    /// The times said estimated.
+    estimated: u64,
+    /// The times the full window of the history dropped, each replaced by a newer one.
+    overwritten: u64,
+}
+
+impl PresentedBook {
+    /// A book of `history_images` times, and of `pending` presentations waiting for theirs. Off
+    /// the image: it reserves both, once.
+    fn new(history_images: usize, pending: usize) -> Self {
+        Self {
+            pending: VecDeque::with_capacity(pending),
+            history: presented_history(history_images),
+            history_images,
+            estimated: 0,
+            overwritten: 0,
+        }
+    }
+
+    /// Enters `time`, handed by the boundary, on the clock of the engine by `gap`, with the image
+    /// of the engine its drawable was presented for; a time the full window drops is counted.
+    /// Cost: a search among the presentations waiting (a few) and a write; no allocation.
+    fn enter(&mut self, gap: ClockGap, time: bridge::PresentedTime) {
+        // A time of no presentation of this surface's (never: each is noted) is not entered.
+        let Some(frame) = take_pending(&mut self.pending, time.drawable_id) else {
+            return;
+        };
+        if time.kind == PresentedKind::Estimated {
+            self.estimated += 1;
+        }
+        let dropped = push_presented_time(
+            &mut self.history,
+            self.history_images,
+            PresentedTime {
+                frame,
+                at: gap.engine(time.seconds),
+                kind: time.kind,
+            },
+        );
+        self.overwritten += u64::from(dropped);
+    }
+}
+
+/// A surface of Metal.
+#[derive(Debug)]
+pub(crate) struct MetalSurface {
+    /// The surface of the boundary: its layer, its images held, its link.
+    surface: bridge::BridgeSurface,
+    /// The batches, the objects (where the output is found) and the device of the boundary,
+    /// never kept alive by the surface.
+    shared: Weak<SurfaceShared>,
+    /// The images acquired, each in its case, until their presentation or their giving back.
+    cases: Box<[Option<bridge::SurfaceImage>]>,
+    /// The generation of the chain: moved on by `recreate` only.
+    generation: u32,
+    /// The mode in service.
+    mode: PresentMode,
+    /// The gap between the clocks.
+    gap: ClockGap,
+    /// The times of its presentations, and the presentations waiting for theirs.
+    times: PresentedBook,
+}
+
+impl MetalSurface {
+    /// Makes the surface of `target` on `path`, as `create_surface` does: on the main thread,
+    /// the window read once.
+    fn make(
+        device: &MetalDevice,
+        target: &SurfaceTarget,
+        desc: &SurfaceDesc,
+        path: FinalPath,
+        making: SurfaceMaking,
+    ) -> Result<Self, GpuError> {
+        let window = window_of(target)?;
+        path.written()?;
+        let mode = desc.present_mode.unwrap_or(PresentMode::Fifo);
+        let layer = layer_of(desc, mode)?;
+        let main = main_thread()?;
+        let handle = window.window_handle().map_err(|error| match error {
+            HandleError::Unavailable => GpuError::SurfaceWindowUnavailable,
+            _ => GpuError::SurfaceWindowKindUnsupported { kind: "other" },
+        })?;
+        let kind = kind_name(&handle.as_raw());
+        let queue = device.native_queue(device.main_queue)?;
+        let history_images = widen(making.history_images.get());
+        let times = bridge::SurfaceTimes {
+            history_images: core::num::NonZeroUsize::new(history_images)
+                .unwrap_or(core::num::NonZeroUsize::MIN),
+            mode: match making.presented {
+                PresentedTimes::Keep => bridge::PresentedTimesMode::Keep,
+                PresentedTimes::Estimate => bridge::PresentedTimesMode::Estimate,
+            },
+        };
+        let reserves = bridge::PresentReserves {
+            queue,
+            count: making.present_reserves,
+        };
+        let surface = bridge::create_surface(
+            device.bridge(),
+            &handle,
+            &layer,
+            extent_of(desc.extent),
+            times,
+            reserves,
+            main,
+        )
+        .map_err(|error| making_refusal(error, device, kind))?;
+        let made = widen(surface.made_images());
+        Ok(Self {
+            surface,
+            shared: Arc::downgrade(&device.surface_shared),
+            cases: (0..made).map(|_| None).collect(),
+            generation: 0,
+            mode,
+            gap: ClockGap::read(&making.clock),
+            times: PresentedBook::new(
+                history_images,
+                pending_room(made, device.pools_per_queue.get()),
+            ),
+        })
+    }
+
+    /// Enters each new time the boundary hands, once, oldest first. Cost: per time new, what
+    /// [`PresentedBook::enter`] costs; no allocation, no read of the counts of the boundary.
+    fn take_times(&mut self) {
+        let (gap, times) = (self.gap, &mut self.times);
+        self.surface
+            .take_presented_times(&mut |time| times.enter(gap, time));
+    }
+
+    /// The image of `image`, taken out of its case: of this chain, else `gpu.stale_handle`.
+    fn take_case(&mut self, image: ChainImage) -> Result<bridge::SurfaceImage, GpuError> {
+        if image.generation != self.generation {
+            return Err(GpuError::StaleHandle {
+                object: "image of a chain passed",
+            });
+        }
+        self.cases
+            .get_mut(widen(image.case))
+            .and_then(Option::take)
+            .ok_or(GpuError::StaleHandle {
+                object: "image not acquired",
+            })
+    }
+}
+
+/// The image of the engine the drawable `drawable` was presented for, its presentation taken
+/// off alone: the times may come out of order (those that found the way back full first, then
+/// older ones), so the others wait for theirs; one never presented (its batch thrown away) goes
+/// at the bound, by `note_pending`.
+fn take_pending(pending: &mut VecDeque<Pending>, drawable: usize) -> Option<FrameIndex> {
+    let at = pending.iter().position(|(id, _)| *id == drawable)?;
+    pending.remove(at).map(|(_, frame)| frame)
+}
+
+/// Notes a presentation of `drawable` for `frame`, waiting for its time: one of the same drawable
+/// still waiting was never presented, and goes; full, the oldest goes. No allocation: the queue
+/// never grows past the room reserved.
+fn note_pending(pending: &mut VecDeque<Pending>, drawable: usize, frame: FrameIndex) {
+    pending.retain(|(id, _)| *id != drawable);
+    if pending.len() == pending.capacity() {
+        pending.pop_front();
+    }
+    pending.push_back((drawable, frame));
+}
+
+impl SurfaceBackend for MetalSurface {
+    fn formats(&self) -> &[SurfaceFormat] {
+        &LAYER_FORMATS
+    }
+
+    fn present_modes(&self) -> &[PresentMode] {
+        &LAYER_MODES
+    }
+
+    fn extent(&self) -> [u32; EXTENT_AXES] {
+        let extent = self.surface.extent();
+        [extent.width, extent.height]
+    }
+
+    fn window_kind(&self) -> WindowKind {
+        LAYER_WINDOW
+    }
+
+    fn takes_acquire_timeout(&self) -> bool {
+        false
+    }
+
+    fn case_bound(&self) -> u32 {
+        self.surface.made_images()
+    }
+
+    fn images(&self) -> u32 {
+        self.surface.images()
+    }
+
+    fn present_mode(&self) -> PresentMode {
+        self.mode
+    }
+
+    /// An image held first, of this chain; else `nextDrawable`, which waits up to the bound of the
+    /// layer, with a link as without.
+    fn acquire(
+        &mut self,
+        _lent: &SurfaceTarget,
+        _timeout: NanoDuration,
+    ) -> Result<Option<ChainImage>, GpuError> {
+        let acquired = self.surface.acquire();
+        self.take_times();
+        let Some(image) = acquired else {
+            return Ok(None);
+        };
+        let Some((case, free)) = self
+            .cases
+            .iter_mut()
+            .enumerate()
+            .find(|(_, case)| case.is_none())
+        else {
+            // Never: the layer gives no more images than it has. Given back, held.
+            drop(image);
+            return Ok(None);
+        };
+        *free = Some(image);
+        Ok(Some(ChainImage {
+            case: t3dd_base::saturated_u32(case),
+            generation: self.generation,
+        }))
+    }
+
+    fn abandon(&mut self, image: ChainImage) {
+        // Let go, the image of this chain goes back to the boundary, held, and the next
+        // acquisition gives it first; of a chain passed, it is retired.
+        let _ = self.take_case(image);
+    }
+
+    fn present(
+        &mut self,
+        _lent: &SurfaceTarget,
+        batch: &mut NativeBatch,
+        frame: FrameIndex,
+        image: ChainImage,
+        output: Option<CopiedOutput>,
+        target: Option<Nanos>,
+    ) -> Result<TargetTime, GpuError> {
+        // Out of its case from here: a refusal lets it go, and it comes back held.
+        let mut taken = Some(self.take_case(image)?);
+        let output = output.ok_or(GpuError::InvalidDescription {
+            reason: "a present on the path copy names its output",
+        })?;
+        let Some(shared) = self.shared.upgrade() else {
+            return Err(GpuError::StaleHandle {
+                object: "the device of a surface, closed",
+            });
+        };
+        let SurfaceShared {
+            batches,
+            objects,
+            bridge: device,
+        } = &*shared;
+        let source = match objects.find(output.slot) {
+            Found::Live(held) => match held.as_deref() {
+                Some(Native::Texture { slot, .. }) => *slot,
+                _ => {
+                    return Err(GpuError::UsageMismatch {
+                        what: "an output that is not a texture",
+                    });
+                }
+            },
+            Found::OtherDevice => return Err(GpuError::WrongDevice { object: "output" }),
+            Found::Stale => {
+                return Err(GpuError::StaleHandle {
+                    object: "output texture",
+                });
+            }
+        };
+        let at = target.map(|at| self.gap.layer(at));
+        let surface = &mut self.surface;
+        let presented = batches.with_open(batch, |open| {
+            let image = taken.take().ok_or(bridge::BridgeError::StaleHandle)?;
+            let drawable = image.drawable_id().unwrap_or_default();
+            if let Some(cut) = entry_cut(output.last_write) {
+                open.cut(device, &cut)?;
+            }
+            open.present(device, surface, Some(source), image, at)?;
+            Ok::<usize, bridge::BridgeError>(drawable)
+        })?;
+        let drawable = presented.map_err(refusal)?;
+        note_pending(&mut self.times.pending, drawable, frame);
+        Ok(if target.is_some() {
+            TargetTime::Kept
+        } else {
+            TargetTime::NotGiven
+        })
+    }
+
+    fn configure(
+        &mut self,
+        _lent: &SurfaceTarget,
+        desc: &SurfaceDesc,
+        path: FinalPath,
+    ) -> Result<(), GpuError> {
+        path.written()?;
+        let mode = desc.present_mode.unwrap_or(self.mode);
+        let layer = layer_of(desc, mode)?;
+        self.surface.configure(&layer).map_err(refusal)?;
+        self.mode = mode;
+        Ok(())
+    }
+
+    fn set_hdr_metadata(
+        &mut self,
+        _lent: &SurfaceTarget,
+        metadata: &HdrMetadata,
+    ) -> Result<(), GpuError> {
+        self.surface.set_hdr_metadata(metadata).map_err(refusal)
+    }
+
+    /// Takes the size `resize_layer` set; `extent` is not read. The images of the chain before
+    /// leave their cases, retired.
+    fn recreate(
+        &mut self,
+        _lent: &SurfaceTarget,
+        _extent: [u32; EXTENT_AXES],
+    ) -> Result<(), GpuError> {
+        self.surface.recreate();
+        self.generation = self.generation.wrapping_add(1);
+        self.cases.fill_with(|| None);
+        Ok(())
+    }
+
+    fn resize_layer(
+        &mut self,
+        _lent: &SurfaceTarget,
+        extent: [u32; EXTENT_AXES],
+    ) -> Result<(), GpuError> {
+        let main = main_thread()?;
+        self.surface
+            .resize_layer(extent_of(extent), main)
+            .map_err(refusal)
+    }
+
+    fn presented_times(&self) -> &[PresentedTime] {
+        presented_window(&self.times.history, self.times.history_images)
+    }
+
+    fn counters(&self) -> SurfaceCounters {
+        let counts = self.surface.counters();
+        SurfaceCounters {
+            missed_acquisitions: counts.missed,
+            expired_acquisitions: counts.acquire_expired,
+            last_acquire_wait: NanoDuration(counts.last_acquire_wait_ns),
+            past_target_times: counts.past_times,
+            link_deposits: counts.link_deposits,
+            link_replaced: counts.link_replaced,
+            delegate_off_main: counts.delegate_off_main,
+            replaced_images: counts.skipped,
+            overwritten_times: self.times.overwritten,
+            lost_times: counts.times_lost,
+            estimated_times: self.times.estimated,
+            ..SurfaceCounters::default()
+        }
+    }
+
+    fn display_link(
+        &mut self,
+        _lent: &SurfaceTarget,
+        desc: &DisplayLinkDesc,
+        sink: DisplayLinkSink,
+    ) -> Result<Box<dyn DisplayLinkBackend>, GpuError> {
+        let main = main_thread()?;
+        let control = self
+            .surface
+            .display_link(desc, sink, main)
+            .map_err(refusal)?;
+        Ok(Box::new(MetalLink(control)))
+    }
+
+    fn link_update(&mut self) -> Option<LinkUpdate> {
+        let update = self.surface.link_update();
+        self.take_times();
+        update.map(|update| LinkUpdate {
+            render_deadline: self.gap.engine(update.render_deadline),
+            target_display: self.gap.engine(update.target_display),
+        })
+    }
+
+    fn wait_frame_latency(
+        &mut self,
+        _lent: &SurfaceTarget,
+        _timeout: NanoDuration,
+    ) -> Result<bool, GpuError> {
+        Err(GpuError::PathBlocked {
+            capability: "frame_latency_wait",
+            reason: "Metal has no object of latency",
+        })
+    }
+
+    fn set_present_mode(
+        &mut self,
+        _lent: &SurfaceTarget,
+        mode: PresentMode,
+    ) -> Result<(), GpuError> {
+        mode_announced(mode)?;
+        let desc = self.surface.desc();
+        let layer = bridge::LayerDesc {
+            display_sync: mode != PresentMode::Immediate,
+            ..desc
+        };
+        self.surface.configure(&layer).map_err(refusal)?;
+        self.mode = mode;
+        Ok(())
+    }
+}
+
+/// The settings of a display link of Metal, on the main thread.
+#[derive(Debug)]
+struct MetalLink(bridge::DisplayLinkControl);
+
+impl DisplayLinkBackend for MetalLink {
+    fn set_paused(&self, paused: bool) -> Result<(), GpuError> {
+        self.0.set_paused(paused, main_thread()?).map_err(refusal)
+    }
+
+    fn set_latency(&self, frames: u8) -> Result<(), GpuError> {
+        self.0.set_latency(frames, main_thread()?).map_err(refusal)
+    }
+
+    fn set_rate_range(&self, range: FrameRateRange) -> Result<(), GpuError> {
+        self.0
+            .set_rate_range(range, main_thread()?)
+            .map_err(refusal)
+    }
+
+    fn renew(&self) -> Result<(), GpuError> {
+        self.0.renew(main_thread()?).map_err(refusal)
+    }
+}
+
+#[cfg(test)]
+mod tests;

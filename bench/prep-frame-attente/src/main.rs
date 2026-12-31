@@ -1,0 +1,433 @@
+//! The command of the preparatory bench `prep-frame-attente`: how the frame conductor waits for
+//! a deadline on macOS, what its wake by another thread costs, what a sleeping process costs,
+//! and the memory throughput of the processor (README.md of the bench).
+//!
+//! From the root of the repository:
+//!
+//! ```text
+//! cargo run --locked --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente -- [--trial] [--output <file>]
+//! ```
+//!
+//! The machine side (lock, refusals, pause, wait, conditions, result file) is `bench-runner`'s.
+//! This command does what is the bench's own: it reads and checks every setting before
+//! anything is built (`settings.rs`, the table in README.md); it refuses an environment that
+//! would change the build behind its level and profile; it builds the timed program (`timed/`)
+//! once, for the host and at the CPU level of the machine, both read on it
+//! (`bench_runner::machine_cpu`), with the release profile restated by `--config`, and checks
+//! what it was compiled for against the architecture and the features of that level; it runs
+//! the parts in turn (part A once per load, part C once per period, watched by `top`), reading
+//! the conditions of the machine after each launch; then it reads the figures against the
+//! demand's rules (`rules.rs`). With two classes of the waiting threads of part A, measured in
+//! the same launches in turn, it reads one against the other; a variant names its result after
+//! itself (`Settings::variant_parts`).
+
+// The verdicts of the drift, one file for the measured program and the rules.
+#[path = "../timed/src/drift.rs"]
+mod drift;
+// The fields of a series, one file for the measured program and the rules.
+#[path = "../timed/src/fields.rs"]
+mod fields;
+mod rules;
+mod settings;
+
+use bench_runner::{
+    Bench, Context, SplitMix64, Stop, TimedBuild, TimedProgram, VariantOutput, output_of,
+};
+use serde_json::{Value, json};
+use settings::Settings;
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
+use std::time::Duration;
+
+/// The context switches per second that `top` read, as the result writes them and the rules read them.
+pub(crate) const CONTEXT_SWITCHES_PER_SECOND: &str = "context_switches_per_second";
+
+/// The timed program, its folders and the packages its result records.
+const TIMED_BUILD: TimedProgram<'static> =
+    bench_runner::timed_program!("timed", &RECORDED_PACKAGES);
+
+/// The program the bench runs and measures, as `ps` names it.
+const TIMED_PROGRAM: &str = TIMED_BUILD.program;
+
+/// The packages whose version and licence the result writes.
+const RECORDED_PACKAGES: [&str; 8] = [
+    "spin_sleep",
+    "cpu-time",
+    "libc",
+    "serde_json",
+    "serde_core",
+    "gdt-cpus",
+    "objc2",
+    "objc2-foundation",
+];
+
+/// The result file: `bench/resultats/P1/prep-frame-attente.json` with the defaults; otherwise
+/// named after the variant (`Settings::variant_parts`).
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
+
+#[derive(Default)]
+struct PrepFrame {
+    settings: Option<Settings>,
+    built: TimedBuild,
+}
+
+fn main() -> ExitCode {
+    bench_runner::main(&mut PrepFrame::default())
+}
+
+impl PrepFrame {
+    fn read_settings(&self) -> Result<&Settings, Stop> {
+        bench_runner::read_before(&self.settings, bench_runner::THE_SETTINGS)
+    }
+
+    /// Runs one launch of the timed program; its summary.
+    fn run_part(
+        &self,
+        context: &Context,
+        part: &str,
+        name: &str,
+        params: &Value,
+    ) -> Result<Value, Stop> {
+        let output = context.raw.join(format!("{name}.json"));
+        let raw = context.raw.join(format!("{name}-samples.json"));
+        let status = TIMED_BUILD
+            .part_command(&context.root, part, params)
+            .arg(bench_runner::OUTPUT_OPTION)
+            .arg(&output)
+            .arg(fields::RAW_OPTION)
+            .arg(&raw)
+            .status()
+            .map_err(bench_runner::not_run(TIMED_PROGRAM))?;
+        if !status.success() {
+            return Err(Stop::Failed(format!("the part {name} failed ({status})")));
+        }
+        let read = bench_runner::read_json(&output).map_err(Stop::Failed)?;
+        Ok(json!({
+            "launch": name,
+            "result": read["result"],
+            "conditions_after": context.machine.conditions(),
+        }))
+    }
+}
+
+/// One line from the sleeper, which must be `word` (or anything when `word` is empty).
+fn hear(from: &mut BufReader<ChildStdout>, word: &str) -> Result<String, Stop> {
+    let mut line = String::new();
+    from.read_line(&mut line)
+        .map_err(|e| Stop::Failed(format!("the sleeper: {e}")))?;
+    let line = line.trim().to_owned();
+    if !word.is_empty() && line != word {
+        return Err(Stop::Failed(format!(
+            "the sleeper said '{line}', not '{word}'"
+        )));
+    }
+    Ok(line)
+}
+
+fn tell(to: &mut ChildStdin, word: &str) -> Result<(), Stop> {
+    writeln!(to, "{word}")
+        .and_then(|()| to.flush())
+        .map_err(|e| Stop::Failed(format!("the sleeper: {e}")))
+}
+
+/// Part C for one period: the sleeper started, counted from `start` to `stop`, watched by
+/// `top` in between.
+fn sleeper(context: &Context, s: &Settings, period_ns: u64) -> Result<Value, Stop> {
+    let mut child = TIMED_BUILD
+        .part_command(
+            &context.root,
+            fields::SLEEPER,
+            &json!({ fields::PERIOD_NS: period_ns }),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| Stop::Failed(format!("the sleeper: {e}")))?;
+    let watched = watch(context, s, period_ns, &mut child);
+    // Ended in every case: a sleeper with no deadline never ends by itself.
+    let _ = child.kill();
+    let _ = child.wait();
+    // Read once the sleeper is gone, so that the conditions do not see it as a measured program
+    // still running.
+    let mut watched = watched?;
+    watched["conditions_after"] = context.machine.conditions();
+    Ok(watched)
+}
+
+fn watch(
+    context: &Context,
+    s: &Settings,
+    period_ns: u64,
+    child: &mut Child,
+) -> Result<Value, Stop> {
+    let (Some(mut input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err(Stop::Failed("the sleeper has no pipes".into()));
+    };
+    let mut output = BufReader::new(output);
+    hear(&mut output, fields::READY)?;
+    std::thread::sleep(Duration::from_secs(s.c_settle_s));
+    tell(&mut input, fields::START)?;
+    hear(&mut output, fields::STARTED)?;
+    let samples = s.c_seconds / s.c_top_interval_s + 1;
+    let top = output_of(
+        "top",
+        Command::new("top").args([
+            "-l",
+            &samples.to_string(),
+            "-s",
+            &s.c_top_interval_s.to_string(),
+            "-c",
+            "e",
+            "-pid",
+            &child.id().to_string(),
+            "-stats",
+            TOP_STATS,
+        ]),
+    )
+    .map_err(Stop::Failed)?;
+    tell(&mut input, fields::STOP)?;
+    let said = bench_runner::json_of("the sleeper", &hear(&mut output, "")?)?;
+    let name = if period_ns == 0 {
+        "c-none".to_owned()
+    } else {
+        format!("c-{period_ns}")
+    };
+    let top_file = context.raw.join(format!("{name}-top.txt"));
+    std::fs::write(&top_file, &top).map_err(bench_runner::failed_on(&top_file))?;
+    let seen = read_top(&top, child.id(), s.c_top_interval_s);
+    Ok(json!({
+        "launch": name,
+        fields::PERIOD_NS: period_ns,
+        fields::SLEEPER: said,
+        "top": seen,
+    }))
+}
+
+/// The columns asked of `top`; `read_top` reads them by these names.
+const TOP_STATS: &str = "pid,cpu,csw,idlew,instrs,cycles";
+
+/// `HH:MM:SS` in seconds of the day.
+fn seconds_of_day(time: &str) -> Option<u64> {
+    let parts: Vec<u64> = time
+        .split(':')
+        .map(|p| p.parse().ok())
+        .collect::<Option<_>>()?;
+    match parts[..] {
+        [h, m, s] if h < 24 && m < 60 && s < 61 => {
+            Some(h * bench_runner::SECONDS_PER_HOUR + m * bench_runner::SECONDS_PER_MINUTE + s)
+        }
+        _ => None,
+    }
+}
+
+/// A count as `top` prints it: a number, perhaps with a unit (K, M, G: thousands, millions,
+/// billions) and a `+` or `-` that marks a change since the last sample.
+fn top_count(word: &str) -> Option<f64> {
+    let word = word.trim_end_matches(['+', '-']);
+    let (digits, scale) = match word.chars().last()? {
+        'K' => (&word[..word.len() - 1], 1e3),
+        'M' => (&word[..word.len() - 1], 1e6),
+        'G' => (&word[..word.len() - 1], 1e9),
+        _ => (word, 1.0),
+    };
+    digits.parse::<f64>().ok().map(|v| v * scale)
+}
+
+/// What `top` saw of the process `pid`: its samples, and per second, from the first sample to
+/// the last, the context switches and the idle wakeups (counts since the process began, in
+/// the absolute mode `-c e`).
+fn read_top(text: &str, pid: u32, interval_s: u64) -> Value {
+    let names: Vec<&str> = bench_runner::list_items(TOP_STATS).collect();
+    let pid = pid.to_string();
+    // Each sample: the clock line top printed before it (`2026/11/17 15:15:27`), in seconds of
+    // the day, and the row of the process.
+    let mut clock: Option<u64> = None;
+    let mut times: Vec<Option<u64>> = Vec::new();
+    let mut rows: Vec<Vec<Option<f64>>> = Vec::new();
+    for line in text.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if let [date, time] = words[..]
+            && date.len() == 10
+            && date.chars().filter(|c| *c == '/').count() == 2
+        {
+            clock = seconds_of_day(time).or(clock);
+        } else if words.first() == Some(&pid.as_str()) {
+            times.push(clock);
+            rows.push(words.iter().map(|w| top_count(w)).collect());
+        }
+    }
+    let column = |name: &str| -> Vec<Option<f64>> {
+        let k = names.iter().position(|n| *n == name).unwrap_or(usize::MAX);
+        rows.iter().map(|r| r.get(k).copied().flatten()).collect()
+    };
+    // From the clock lines when both ends have one (to the second), from the interval asked
+    // for otherwise (top's first interval runs longer than the others).
+    let (span, span_from) = match (
+        times.first().copied().flatten(),
+        times.last().copied().flatten(),
+    ) {
+        (Some(first), Some(last)) if rows.len() > 1 => (
+            (last + bench_runner::SECONDS_PER_DAY - first) % bench_runner::SECONDS_PER_DAY,
+            "clock lines",
+        ),
+        _ => (rows.len().saturating_sub(1) as u64 * interval_s, "interval"),
+    };
+    let span = span as f64;
+    let (csw, idlew) = (column("csw"), column("idlew"));
+    let per_second = |values: &[Option<f64>]| -> Value {
+        match (
+            values.first().copied().flatten(),
+            values.last().copied().flatten(),
+        ) {
+            (Some(first), Some(last)) if span > 0.0 => json!((last - first) / span),
+            _ => Value::Null,
+        }
+    };
+    json!({
+        fields::SAMPLES: rows.len(),
+        "span_seconds": span,
+        "span_from": span_from,
+        CONTEXT_SWITCHES_PER_SECOND: per_second(&csw),
+        "idle_wakeups_per_second": per_second(&idlew),
+        "cpu_percent": column("cpu"),
+        "csw": csw,
+        "idlew": idlew,
+        "instrs": column("instrs"),
+        "cycles": column("cycles"),
+    })
+}
+
+impl Bench for PrepFrame {
+    bench_runner::bench_identity! {
+        variant_output: OUTPUT,
+        programs: &[TIMED_PROGRAM],
+    }
+
+    fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
+        let s = settings::read(trial)?;
+        OUTPUT.name(&s.variant_parts());
+        let written = TimedBuild::with_build_environment(s.written())?;
+        self.settings = Some(s);
+        Ok(written)
+    }
+
+    fn build(&mut self, context: &Context) -> Result<(), Stop> {
+        self.built.build_at_machine_level(&TIMED_BUILD, context)
+    }
+
+    fn run(&mut self, context: &Context) -> Result<Value, Stop> {
+        let s = self.read_settings()?;
+        let (mut a, mut b, mut c, mut d) = (Vec::new(), Value::Null, Vec::new(), Value::Null);
+        for part in &s.parts {
+            match *part {
+                "A" => {
+                    for (load, threads) in &s.loads {
+                        let mut params = s.a.clone();
+                        params[fields::LOAD] = json!(load);
+                        params[fields::LOAD_THREADS] = json!(threads);
+                        a.push(self.run_part(
+                            context,
+                            fields::WAITS,
+                            &format!("a-{load}"),
+                            &params,
+                        )?);
+                    }
+                }
+                "B" => b = self.run_part(context, fields::WAKES, "b", &s.b)?,
+                // The periods in an order drawn from the seed: the one with no deadline, which
+                // every other is read against, is not always first.
+                "C" => {
+                    for k in SplitMix64::new(s.seed).order(s.c_periods_ns.len()) {
+                        let period = s.c_periods_ns[k];
+                        eprintln!("C: period {period} ns (0: no deadline)");
+                        c.push(sleeper(context, s, period)?);
+                    }
+                }
+                _ => d = self.run_part(context, fields::MEMORY, "d", &s.d)?,
+            }
+        }
+        let questions = rules::read(s, &a, &b, &c, &d);
+        let conductor_class = rules::conductor_class(s, &a);
+        self.built.result_with(json!({
+            "noise_rule": rules::noise_rule(),
+            "questions": questions,
+            "conductor_class": conductor_class,
+            "a": a,
+            "b": b,
+            "c": c,
+            "d": d,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bench_runner::test_support::pinned_profile_mismatch;
+    use bench_runner::{PINNED_RELEASE, machine_cpu};
+
+    #[test]
+    fn the_pinned_profile_is_the_one_of_the_timed_program() {
+        let manifest = include_str!("../timed/Cargo.toml");
+        assert_eq!(
+            pinned_profile_mismatch(manifest, "release", &PINNED_RELEASE),
+            None
+        );
+    }
+
+    /// `level_checked_against_default` compares with the compiler's default level, while a level
+    /// that never acted would leave the floor of `.cargo/config.toml`, which the build of the
+    /// timed program also reads. The two are the same today; this fails the day the floor set
+    /// for this host differs from the compiler's default, so that the check is then revised.
+    #[test]
+    fn the_floor_of_the_repository_is_the_compiler_s_default() {
+        let config = include_str!("../../../.cargo/config.toml");
+        let timed = Path::new(env!("CARGO_MANIFEST_DIR")).join("timed");
+        let read = machine_cpu(&timed);
+        assert!(read.is_ok(), "{read:?}");
+        let Ok(read) = read else { return };
+        let floor = bench_runner::floor_cpu(config, &read.host);
+        assert!(floor.is_ok(), "{floor:?}");
+        let Ok(Some(floor)) = floor else { return };
+        // Read as every level a bench names is (`CpuLevel::named`), refused when unknown.
+        let at_floor = read.named(&floor);
+        assert!(at_floor.is_ok(), "{at_floor:?}");
+        assert_eq!(
+            at_floor.map(|at| at.level_features).unwrap_or_default(),
+            read.default_features,
+            "the floor {floor} of .cargo/config.toml for {} is not the compiler's default",
+            read.host
+        );
+    }
+
+    #[test]
+    fn top_counts_are_read_with_their_marks_and_units() {
+        assert_eq!(top_count("537"), Some(537.0));
+        assert_eq!(top_count("716+"), Some(716.0));
+        assert_eq!(top_count("12K"), Some(12_000.0));
+        assert_eq!(top_count("3M-"), Some(3_000_000.0));
+        assert_eq!(top_count("0.0"), Some(0.0));
+        assert_eq!(top_count("abc"), None);
+    }
+
+    #[test]
+    fn top_is_read_for_its_process_only() {
+        let text = "Processes: 1\n2026/11/17 23:59:57\nPID %CPU CSW IDLEW INSTRS CYCLES\n\
+                    42 0.0 100 5 10 20\n2026/11/17 23:59:59\nPID %CPU CSW IDLEW INSTRS CYCLES\n\
+                    42 0.1 220+ 9+ 11 21\n420 9.9 9999 9999 1 1\n2026/11/18 00:00:01\n\
+                    PID %CPU CSW IDLEW INSTRS CYCLES\n42 0.0 340+ 13+ 12 22\n";
+        let seen = read_top(text, 42, 1);
+        assert_eq!(seen["samples"], json!(3));
+        assert_eq!(seen["span_from"], json!("clock lines"));
+        assert_eq!(seen["context_switches_per_second"], json!(60.0));
+        assert_eq!(seen["idle_wakeups_per_second"], json!(2.0));
+        let no_clock = "PID %CPU CSW\n42 0.0 100\n42 0.0 160+\n";
+        assert_eq!(
+            read_top(no_clock, 42, 2)["context_switches_per_second"],
+            json!(30.0)
+        );
+        assert_eq!(seconds_of_day("01:02:03"), Some(3723));
+        assert_eq!(seconds_of_day("25:00:00"), None);
+    }
+}

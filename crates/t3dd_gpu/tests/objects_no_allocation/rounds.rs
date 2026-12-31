@@ -1,0 +1,429 @@
+//! The rounds of the program `objects_no_allocation`, warmed then counted.
+
+#[path = "../common/adapter.rs"]
+mod adapter;
+use adapter::vulkan_adapter;
+
+use std::sync::Arc;
+
+use t3dd_alloc::counting::AllocationWindow;
+use t3dd_alloc::{MemoryAccount, declare_account};
+use t3dd_collections::{NameId, intern};
+use t3dd_gpu::reference::{ReferenceBackend, ReferenceDevice};
+use t3dd_gpu::test_support::length_of;
+use t3dd_gpu::{
+    AdapterId, BufferDesc, BufferUsage, DeviceObject, DeviceOptions, GpuDevice, GpuError,
+    GpuSystem, HeapDesc, MemoryKind, MemoryPressure, PassHeader, PassRegion, Placement, QueueRole,
+    RangeBuffer, RegionOutcome, ResourceState, SamplerDesc, TextureDesc, TextureFormat,
+    TextureUsage, TimelinePoint, ViewDesc, ViewResource,
+};
+
+t3dd_alloc::install_counting_allocator!();
+
+/// Rounds of warm-up: one, which opens the number of the block of each kind of memory, its
+/// lists made the first time only; any other allocation made once would show.
+const WARM_ROUNDS: u32 = 1;
+/// Rounds counted, once warm.
+const COUNTED_ROUNDS: u32 = 64;
+/// The bytes of the range of a round that the region of its send does not hold whole.
+const LARGE_RANGE_BYTES: u64 = 1_024;
+/// The bytes of the small range marked after it.
+const SHORT_RANGE_BYTES: u64 = 128;
+/// The texels a round sends into its texture, a corner of it.
+const TEXELS_EXTENT: [u32; 2] = [8, 8];
+/// Their bytes, in `rgba8_unorm`.
+const TEXELS_BYTES: usize = 8 * 8 * 4;
+/// The objects a round destroys.
+const DESTROYED: u32 = 8;
+/// Service points that release what a round destroyed once the GPU reached it: the requests of
+/// the head and the neutral values of the views, then the views and the heap they put back,
+/// then the texture and the buffer the views put back, then the trim of the block they emptied.
+const SERVICE_POINTS: u32 = 4;
+/// The uses of the sampler of a round past its first one.
+const SHARED_USES: u32 = 100;
+/// The service points of a round before the GPU reached it: one, which finds the head waiting.
+const SERVICE_POINTS_BEFORE: u32 = 1;
+/// The budget of a critical round: one byte, which any byte in use passes, whatever the
+/// thresholds.
+const CRITICAL_BUDGET_BYTES: u64 = 1;
+
+/// What every round takes from the device, read once before the rounds.
+struct Setup {
+    /// The account of the objects.
+    account: MemoryAccount,
+    /// Their name.
+    name: NameId,
+    /// The budget the device listed, which a round that is not critical gives back.
+    listed_budget: u64,
+}
+
+/// One round: everything made, used, destroyed and released, under a critical pressure every
+/// other round.
+fn round(device: &GpuDevice, ranges: &mut RangeBuffer, round: u32, setup: &Setup) {
+    let realization: &ReferenceDevice = device
+        .realization()
+        .downcast_ref()
+        .unwrap_or_else(|| panic!("a device of the reference backend"));
+    // A pressure that comes and goes.
+    let critical = round.is_multiple_of(2);
+    realization.set_budget(if critical {
+        CRITICAL_BUDGET_BYTES
+    } else {
+        setup.listed_budget
+    });
+    let buffer = |bytes, kind| BufferDesc {
+        bytes,
+        kind,
+        usage: BufferUsage::SHADER_READ.with(BufferUsage::COPY_DESTINATION),
+        account: setup.account,
+        name: setup.name,
+    };
+    // The one resource of its kind of memory: nothing else keeps its block, which each round
+    // empties.
+    let small = device
+        .create_buffer(&buffer(4_096, MemoryKind::DeviceVisible), None)
+        .unwrap_or_else(|error| panic!("a small buffer: {error}"));
+    let own = device
+        .create_buffer(&buffer(8 << 20, MemoryKind::Device), None)
+        .unwrap_or_else(|error| panic!("a buffer of its own: {error}"));
+    let texture = device
+        .create_texture(
+            &TextureDesc::one_level(
+                [64, 64],
+                TextureFormat::Rgba8Unorm,
+                TextureUsage::SHADER_READ.with(TextureUsage::COPY_DESTINATION),
+                setup.account,
+                setup.name,
+            ),
+            None,
+        )
+        .unwrap_or_else(|error| panic!("a texture: {error}"));
+    let view_of = |resource| {
+        device
+            .create_view(&ViewDesc {
+                resource,
+                writable: false,
+            })
+            .unwrap_or_else(|error| panic!("a view: {error}"))
+    };
+    let view = view_of(ViewResource::Texture(texture));
+    // A view of a buffer reads the readiness of its buffer too.
+    let buffer_view = view_of(ViewResource::Buffer(small));
+    // A heap of its owner, a buffer placed in it: its dependant taken on the heap, which is
+    // destroyed first and waits on the buffer.
+    let heap = device
+        .create_heap(&HeapDesc {
+            bytes: 1 << 20,
+            kind: MemoryKind::Device,
+            account: setup.account,
+            name: setup.name,
+        })
+        .unwrap_or_else(|error| panic!("a heap: {error}"));
+    let placed = device
+        .create_buffer(
+            &buffer(4_096, MemoryKind::Device),
+            Some(Placement { heap, offset: 0 }),
+        )
+        .unwrap_or_else(|error| panic!("a placed buffer: {error}"));
+    let sampler = device
+        .create_sampler(&SamplerDesc::default())
+        .unwrap_or_else(|error| panic!("a sampler: {error}"));
+    // The same description asked again: one more use of the same sampler, given back at once.
+    for _ in 0..SHARED_USES {
+        assert_eq!(device.create_sampler(&SamplerDesc::default()), Ok(sampler));
+    }
+    for _ in 0..SHARED_USES {
+        assert_eq!(device.destroy(DeviceObject::Sampler(sampler)), Ok(()));
+    }
+    // Each path the round counts is taken: a size the rule of the device moves would leave
+    // one out loudly, never in silence. Reading a placement allocates nothing.
+    let placement = |object| device.placement(object);
+    assert_eq!(
+        placement(DeviceObject::Buffer(own)),
+        None,
+        "an allocation of its own"
+    );
+    let block = placement(DeviceObject::Buffer(small))
+        .unwrap_or_else(|| panic!("in a block"))
+        .heap;
+    assert!(
+        placement(DeviceObject::Texture(texture)).is_some(),
+        "in a block"
+    );
+    assert_eq!(
+        placement(DeviceObject::Buffer(placed)).map(|at| at.heap),
+        Some(heap),
+        "in the heap of its owner"
+    );
+    // The block of the buffer is open again, whether a critical round gave it back or not.
+    assert_eq!(device.memory_report().blocks, 2);
+    // Handles read on the path of an image: live.
+    assert_eq!(device.buffer_state(small), ResourceState::Ready);
+    assert_eq!(device.texture_state(texture), ResourceState::Ready);
+    assert!(matches!(
+        device.destroy(DeviceObject::Heap(block)),
+        Err(GpuError::UsageMismatch { .. })
+    ));
+    let main = device.queues().native(QueueRole::Main);
+    let ring = device.upload_ring();
+    let region = round % ring.regions();
+    device
+        .begin_upload_region(region)
+        .unwrap_or_else(|error| panic!("a region: {error}"));
+    let byte = u8::try_from(round % u32::from(u8::MAX)).unwrap_or(0);
+    let chunk = device
+        .take_upload_chunk(region, 256, &mut |slice| {
+            let length = slice.len();
+            assert!(slice.fill(0, length, byte).is_ok());
+        })
+        .unwrap_or_else(|error| panic!("a chunk: {error}"));
+    ring.check_rewrite(region, chunk.offset, 256)
+        .unwrap_or_else(|error| panic!("a rewrite: {error}"));
+    // A slice the region cannot hold: refused, nothing lent.
+    let mut lent = false;
+    assert!(matches!(
+        device.take_upload_chunk(region, ring.region_bytes() + 1, &mut |_| lent = true),
+        Err(GpuError::UploadFull { .. })
+    ));
+    assert!(!lent);
+    // Texels sent through the region and copied into the texture, recorded in a pass whose tape
+    // is dropped unsent: its chunks go back to the reservoir, warmed by the first round.
+    let mut pass = device
+        .begin_copy(&PassHeader::main(1, PassRegion::image(region)))
+        .unwrap_or_else(|error| panic!("a pass: {error}"));
+    pass.upload_texels(
+        &[byte; TEXELS_BYTES],
+        texture,
+        TEXELS_EXTENT,
+        TextureFormat::Rgba8Unorm,
+    )
+    .unwrap_or_else(|error| panic!("texels sent: {error}"));
+    drop(
+        pass.finish()
+            .unwrap_or_else(|error| panic!("a tape: {error}")),
+    );
+    let value = realization.simulate_submission(main);
+    ring.seal(
+        region,
+        TimelinePoint {
+            role: QueueRole::Main,
+            value,
+        },
+    )
+    .unwrap_or_else(|error| panic!("sealed: {error}"));
+    // Its image not reached yet: the region does not open.
+    assert_eq!(
+        device.begin_upload_region(region),
+        Ok(RegionOutcome::NotYet)
+    );
+    let range = ranges
+        .take_range(128, 16)
+        .unwrap_or_else(|| panic!("a range"));
+    ranges
+        .write(range, 0, &[byte; 32])
+        .unwrap_or_else(|error| panic!("written: {error}"));
+    let mut sent = 0;
+    ranges
+        .send(&mut |_, bytes| {
+            sent += bytes.len();
+            Ok(length_of(bytes))
+        })
+        .unwrap_or_else(|error| panic!("sent: {error}"));
+    // A range the region does not hold whole: it leaves in pieces, three in all, which is what
+    // this program counts. The order of the pieces is proved by two unit tests of the crate,
+    // `a_span_sent_inside_the_fresh_one_is_not_sent_again` and
+    // `a_range_larger_than_the_region_arrives_in_pieces`.
+    let large = ranges
+        .take_range(LARGE_RANGE_BYTES, 16)
+        .unwrap_or_else(|| panic!("a large range"));
+    let short = ranges
+        .take_range(SHORT_RANGE_BYTES, 16)
+        .unwrap_or_else(|| panic!("a small range"));
+    let mut pieces = 0;
+    let mut left = LARGE_RANGE_BYTES / 2;
+    ranges
+        .send(&mut |_, bytes| {
+            let taken = left.min(length_of(bytes));
+            left -= taken;
+            pieces += 1;
+            Ok(taken)
+        })
+        .unwrap_or_else(|error| panic!("a lack of room is no refusal: {error}"));
+    assert_eq!(
+        ranges.pending_bytes(),
+        LARGE_RANGE_BYTES / 2 + SHORT_RANGE_BYTES
+    );
+    // The region full, said by the callback: no byte taken, never a refusal.
+    assert_eq!(
+        ranges.send(&mut |_, bytes| Err(GpuError::UploadFull {
+            asked: length_of(bytes),
+            left: 0,
+        })),
+        Ok(())
+    );
+    ranges
+        .send(&mut |_, bytes| {
+            pieces += 1;
+            Ok(length_of(bytes))
+        })
+        .unwrap_or_else(|error| panic!("sent: {error}"));
+    assert_eq!((pieces, ranges.pending_bytes()), (3, 0));
+    for taken in [range, large, short] {
+        ranges
+            .give_range(taken)
+            .unwrap_or_else(|error| panic!("given back: {error}"));
+    }
+    // A range given back: refused by its generation, written nowhere.
+    assert_eq!(
+        ranges.write(range, 0, &[byte; 4]),
+        Err(GpuError::StaleHandle { object: "range" })
+    );
+    // A placement in a block of the device's own: refused, the dependant given back.
+    assert!(matches!(
+        device.create_buffer(
+            &buffer(4_096, MemoryKind::DeviceVisible),
+            Some(Placement {
+                heap: block,
+                offset: 0
+            }),
+        ),
+        Err(GpuError::UsageMismatch { .. })
+    ));
+    // Each resource named by another object is destroyed before what names it: each parks.
+    let destroyed = [
+        DeviceObject::Heap(heap),
+        DeviceObject::Buffer(placed),
+        DeviceObject::Texture(texture),
+        DeviceObject::View(view),
+        DeviceObject::Buffer(small),
+        DeviceObject::View(buffer_view),
+        DeviceObject::Sampler(sampler),
+        DeviceObject::Buffer(own),
+    ];
+    assert_eq!(destroyed.len(), usize::try_from(DESTROYED).unwrap_or(0));
+    // A `retire` the realization refuses: the mark undone, the place given back, the sampler
+    // live, destroyed again below.
+    realization.refuse_next_retire();
+    assert!(matches!(
+        device.destroy(DeviceObject::Sampler(sampler)),
+        Err(GpuError::NativeRefused { .. })
+    ));
+    for object in destroyed {
+        device
+            .destroy(object)
+            .unwrap_or_else(|error| panic!("destroyed: {error}"));
+    }
+    assert_eq!(
+        device.destroy(DeviceObject::Buffer(small)),
+        Err(GpuError::AlreadyRetiring)
+    );
+    // Handles read on the path of an image: retiring.
+    assert_eq!(device.buffer_state(small), ResourceState::AwaitingResidency);
+    assert_eq!(
+        device.texture_state(texture),
+        ResourceState::AwaitingResidency
+    );
+    // Before the GPU reached the round: the heap parks on its buffer, which holds the head
+    // and waits there, everything behind it with it.
+    let early = device.serve_objects();
+    assert_eq!((early.released, early.waiting), (0, DESTROYED - 1));
+    realization.simulate_progress(main, value);
+    let open = device.memory_report().block_open_bytes;
+    let first = device.serve_objects();
+    assert_eq!(
+        device.waiting_on_views(),
+        2,
+        "the texture and the buffer park on their views"
+    );
+    let mut released = first.released;
+    let mut trimmed = first.trim.given_back_bytes;
+    let mut waiting = first.waiting;
+    for _ in 1..SERVICE_POINTS {
+        let report = device.serve_objects();
+        released += report.released;
+        trimmed += report.trim.given_back_bytes;
+        waiting = report.waiting;
+    }
+    let given_back = u32::from(critical);
+    assert_eq!(
+        device.memory_status().pressure == MemoryPressure::Critical,
+        critical
+    );
+    assert_eq!(
+        trimmed,
+        open - device.memory_report().block_open_bytes,
+        "the bytes of the blocks closed"
+    );
+    assert_eq!(
+        trimmed != 0,
+        critical,
+        "the block emptied, given back under a critical pressure only"
+    );
+    assert_eq!(
+        released,
+        DESTROYED + given_back,
+        "everything destroyed is released, and the block given back"
+    );
+    assert_eq!(waiting, 0);
+    assert_eq!(device.memory_report().blocks, 2 - given_back);
+    // Handles read on the path of an image: gone.
+    assert_eq!(device.buffer_state(small), ResourceState::AwaitingResidency);
+    assert_eq!(
+        device.destroy(DeviceObject::Buffer(small)),
+        Err(GpuError::StaleHandle { object: "buffer" })
+    );
+    assert!(sent > 0);
+}
+
+pub(crate) fn retire_without_allocation() {
+    let adapter = vulkan_adapter();
+    let backend = ReferenceBackend::new(vec![adapter]);
+    let mut system = GpuSystem::new(Box::new(backend), None)
+        .unwrap_or_else(|error| panic!("the reference backend lists its adapter: {error}"));
+    let device = Arc::new(
+        system
+            .open(AdapterId(1), &DeviceOptions::default())
+            .unwrap_or_else(|error| panic!("the device opens: {error}")),
+    );
+    let realization: &ReferenceDevice = device
+        .realization()
+        .downcast_ref()
+        .unwrap_or_else(|| panic!("a device of the reference backend"));
+    // Each service point of the realization asks a second one of the device, which finds it
+    // running.
+    assert!(
+        realization.serve_from_inside_service(Arc::downgrade(&device)),
+        "the first device set"
+    );
+    let report = device.memory_report();
+    let setup = Setup {
+        account: declare_account("test.gpu").unwrap_or_else(|_| panic!("an account")),
+        name: intern("test").unwrap_or_else(|_| panic!("a name")),
+        listed_budget: report.budget_bytes,
+    };
+    let mut ranges = device
+        .create_range_buffer(
+            &BufferDesc {
+                bytes: 4_096,
+                kind: MemoryKind::Device,
+                usage: BufferUsage::COPY_DESTINATION,
+                account: setup.account,
+                name: setup.name,
+            },
+            8,
+        )
+        .unwrap_or_else(|error| panic!("a buffer of ranges: {error}"));
+    for index in 0..WARM_ROUNDS {
+        round(&device, &mut ranges, index, &setup);
+    }
+    let window = AllocationWindow::open(&COUNTING_ALLOCATOR);
+    for index in 0..COUNTED_ROUNDS {
+        round(&device, &mut ranges, WARM_ROUNDS + index, &setup);
+    }
+    assert_eq!(window.allocated_bytes(), 0, "bytes allocated once warm");
+    // Each service point of the rounds found the second one it asked running.
+    assert_eq!(
+        realization.services_found_running(),
+        (WARM_ROUNDS + COUNTED_ROUNDS) * (SERVICE_POINTS_BEFORE + SERVICE_POINTS)
+    );
+}

@@ -1,0 +1,24 @@
+format = "t3dd.save.v1"
+
+[[object]]
+id = "1f2c4a1b7e3d5f60-000000000000002a"
+
+[object."test.crate@1"]
+title = "Old crate"
+weight = 1500.0
+kind = "fixed"
+tags = ["wood"]
+count = 1
+
+[object."test.placement@1"]
+position = [4.0, 0.0, 2.0]
+rotation = [0.0, 0.0, 0.0, 1.0]
+scale = [1.0, 1.0, 1.0]
+
+[[object]]
+id = "1f2c4a1b7e3d5f60-0000000000000031"
+
+[object."effects.instance@1"]
+effect = "5d0c11aa22bb33cc5d0c11aa22bb33cc"
+seed = 7
+spawn_step = 1200

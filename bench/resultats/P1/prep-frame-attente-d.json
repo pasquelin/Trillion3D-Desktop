@@ -1,0 +1,4186 @@
+{
+  "format": "t3dd.bench-run.v1",
+  "bench": "prep-frame-attente",
+  "trial": false,
+  "machine_at_rest": true,
+  "not_at_rest_because": [],
+  "not_read": [],
+  "date_utc": "2026-12-06T12:14:24Z",
+  "commit": "f931467e8b42807d93650e67380cd74606d9db0e",
+  "tree_changes": {
+    "start": [],
+    "end": []
+  },
+  "integrity_problems": [],
+  "command": "cargo run --manifest-path bench/prep-frame-attente/Cargo.toml --target-dir target/bench/prep-frame-attente --",
+  "environment": {
+    "T3DD_PREP_FRAME_PARTS": "D"
+  },
+  "machine": {
+    "model": "Mac14,6",
+    "chip": "Apple M2 Max",
+    "performance_cores": "8",
+    "efficiency_cores": "4",
+    "memory_bytes": "103079215104",
+    "os": {
+      "name": "macOS",
+      "version": "27.2.1",
+      "build": "26B131"
+    }
+  },
+  "settings": {
+    "load_limit_percent": 400,
+    "load_limit_setting": "auto",
+    "core_levels": {
+      "logical_cores": [
+        8,
+        4
+      ],
+      "read_with": "sysctl hw.nperflevels, hw.perflevel<n>.logicalcpu"
+    },
+    "wait_limit_seconds": 600,
+    "poll_seconds": 10,
+    "cooldown_seconds": 60,
+    "allow_compilers": false,
+    "compilers": [
+      "rustc",
+      "cargo",
+      "clippy-driver"
+    ],
+    "tools": [
+      "xtask"
+    ],
+    "listed_processes": 7,
+    "thermal_pressure_limit": 0,
+    "same_level_percent": 10,
+    "clock_step_changes": 1000,
+    "noise_iqr_permille": 2000
+  },
+  "measured_programs": [
+    "prep-frame-attente-timed"
+  ],
+  "bench_settings": {
+    "parts": [
+      "D"
+    ],
+    "seed": 20261117,
+    "steps_per_second": 120,
+    "images_per_second": 120,
+    "a": {
+      "conductor_classes": [
+        "unset"
+      ],
+      "tick_changes": 1000,
+      "forms": [
+        "W1",
+        "W2",
+        "W3-25",
+        "W3-50",
+        "W3-100",
+        "W3-200",
+        "W3-500",
+        "W4-default",
+        "W4-spin-hint"
+      ],
+      "margins_us": [
+        25,
+        50,
+        100,
+        200,
+        500
+      ],
+      "deadlines_ns": [
+        500000,
+        1000000,
+        4000000,
+        8333333,
+        16666667,
+        33333333,
+        100000000
+      ],
+      "waits": 1000,
+      "series_limit_ns": 40000000000,
+      "round_waits": 20,
+      "grid_hz": [
+        60,
+        120,
+        144,
+        240
+      ],
+      "grid_seconds": 60,
+      "warmup_waits": 10,
+      "settle_ms": 2000,
+      "p99_9_least_waits": 1000,
+      "seed": 20261117
+    },
+    "a_loads": [
+      {
+        "load": "A-repos",
+        "load_threads": 0
+      },
+      {
+        "load": "A-charge",
+        "load_threads": 8
+      },
+      {
+        "load": "A-charge-12",
+        "load_threads": 12
+      }
+    ],
+    "b": {
+      "mechanisms": [
+        "B1",
+        "B2",
+        "B3"
+      ],
+      "waker_states": [
+        "idle",
+        "computing"
+      ],
+      "conductor_states": [
+        "asleep",
+        "awake"
+      ],
+      "wakes": 100000,
+      "round_wakes": 10000,
+      "warmup_wakes": 100,
+      "settle_us": 200,
+      "channel_capacity": 1,
+      "timeout_ms": 1000,
+      "clock_pairs": 1000,
+      "kept_percent": 99,
+      "tick_changes": 1000,
+      "seed": 20261117
+    },
+    "c": {
+      "periods_ns": [
+        0,
+        10000000000,
+        1000000000,
+        100000000,
+        16666667,
+        8333333
+      ],
+      "seconds": 60,
+      "top_interval_s": 1,
+      "settle_s": 2,
+      "least_wake_gap": 50
+    },
+    "d": {
+      "passes": [
+        "D1",
+        "D2"
+      ],
+      "sizes": [
+        1000,
+        10000,
+        100000,
+        1000000
+      ],
+      "threads": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12
+      ],
+      "runs": 3,
+      "samples": 21,
+      "sample_ms": 20,
+      "warmup_ms": 100,
+      "warmup_batches_compared": 3,
+      "least_batch_us": 10,
+      "tick_changes": 1000,
+      "seed": 20261117
+    },
+    "d_frame_workers": 8,
+    "d_frame_workers_from": "auto: hw.perflevel0.logicalcpu",
+    "available_parallelism": 12,
+    "build_environment": {
+      "CARGO_HOME": "<home>/.cargo",
+      "RUSTUP_TOOLCHAIN": "1.100.0-aarch64-apple-darwin"
+    }
+  },
+  "wait": {
+    "waited_seconds": 10,
+    "load_percent_at_start": 351,
+    "quiet": true
+  },
+  "conditions": {
+    "before": {
+      "load_percent": 1092,
+      "load_averages_1_5_15_minutes": [
+        78.15,
+        27.99,
+        15.93
+      ],
+      "thermal_pressure_level": 0,
+      "thermal_pressure_unread": null,
+      "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+      "thermal_zones": null,
+      "power": [
+        "Now drawing from 'AC Power'",
+        " -InternalBattery-0 (id=38797411)\t100%; charged; 0:00 remaining present: true"
+      ],
+      "energy_mode": [
+        " powermode            2"
+      ],
+      "thermal": [
+        "Note: No thermal warning level has been recorded",
+        "Note: No performance warning level has been recorded",
+        "Note: No CPU power status has been recorded"
+      ],
+      "busiest_processes": [
+        "92.6 com.apple.Virtualization.VirtualMachine",
+        "88.0 node",
+        "87.0 node",
+        "83.5 node",
+        "82.5 node",
+        "78.5 node",
+        "77.2 com.macpaw.CleanMyMac5.HealthMonitor"
+      ],
+      "compilers_running": [],
+      "benches_or_measured_programs_running": []
+    },
+    "after": {
+      "load_percent": 345,
+      "load_averages_1_5_15_minutes": [
+        32.35,
+        67.37,
+        58.35
+      ],
+      "thermal_pressure_level": 0,
+      "thermal_pressure_unread": null,
+      "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+      "thermal_zones": null,
+      "power": [
+        "Now drawing from 'AC Power'",
+        " -InternalBattery-0 (id=38797411)\t100%; charged; 0:00 remaining present: true"
+      ],
+      "energy_mode": [
+        " powermode            2"
+      ],
+      "thermal": [
+        "Note: No thermal warning level has been recorded",
+        "Note: No performance warning level has been recorded",
+        "Note: No CPU power status has been recorded"
+      ],
+      "busiest_processes": [
+        "196.2 node",
+        "71.1 corespotlightd",
+        "32.2 com.apple.Virtualization.VirtualMachine",
+        "9.1 WindowServer",
+        "8.1 Docker.app",
+        "7.8 claude",
+        "6.1 Warp.app"
+      ],
+      "compilers_running": [],
+      "benches_or_measured_programs_running": []
+    }
+  },
+  "compiler_or_cargo_running": {
+    "before": [],
+    "after": []
+  },
+  "seconds": {
+    "build_cooldown_and_wait": 106.911978875,
+    "run": 985.612863916
+  },
+  "result": {
+    "toolchain": {
+      "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: aarch64-apple-darwin\nrelease: 1.100.0\nLLVM version: 23.1.5",
+      "cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)"
+    },
+    "resolved_versions": [
+      {
+        "name": "cpu-time",
+        "version": "1.0.0",
+        "license": "MIT/Apache-2.0"
+      },
+      {
+        "name": "gdt-cpus",
+        "version": "0.2606.1",
+        "license": "MIT OR Apache-2.0"
+      },
+      {
+        "name": "libc",
+        "version": "0.2.191",
+        "license": "MIT OR Apache-2.0"
+      },
+      {
+        "name": "objc2",
+        "version": "0.6.5",
+        "license": "MIT"
+      },
+      {
+        "name": "objc2-foundation",
+        "version": "0.3.2",
+        "license": "MIT"
+      },
+      {
+        "name": "serde_core",
+        "version": "1.0.229",
+        "license": "MIT OR Apache-2.0"
+      },
+      {
+        "name": "serde_json",
+        "version": "1.0.154",
+        "license": "MIT OR Apache-2.0"
+      },
+      {
+        "name": "spin_sleep",
+        "version": "1.3.3",
+        "license": "Apache-2.0"
+      }
+    ],
+    "cpu_level": {
+      "host": "aarch64-apple-darwin",
+      "level": "apple-m2",
+      "target_arch": "aarch64",
+      "target_features": [
+        "aes",
+        "bf16",
+        "bti",
+        "crc",
+        "dit",
+        "dotprod",
+        "dpb",
+        "dpb2",
+        "fcma",
+        "fhm",
+        "flagm",
+        "fp16",
+        "frintts",
+        "i8mm",
+        "jsconv",
+        "lor",
+        "lse",
+        "neon",
+        "paca",
+        "pacg",
+        "pan",
+        "pmuv3",
+        "ras",
+        "rcpc",
+        "rcpc2",
+        "rdm",
+        "sb",
+        "sha2",
+        "sha3",
+        "ssbs",
+        "vh"
+      ],
+      "level_target_features": [
+        "aes",
+        "bf16",
+        "bti",
+        "crc",
+        "dit",
+        "dotprod",
+        "dpb",
+        "dpb2",
+        "fcma",
+        "fhm",
+        "flagm",
+        "fp16",
+        "frintts",
+        "i8mm",
+        "jsconv",
+        "lor",
+        "lse",
+        "neon",
+        "paca",
+        "pacg",
+        "pan",
+        "pmuv3",
+        "ras",
+        "rcpc",
+        "rcpc2",
+        "rdm",
+        "sb",
+        "sha2",
+        "sha3",
+        "ssbs",
+        "vh"
+      ],
+      "feature_gap": [],
+      "default_target_features": [
+        "aes",
+        "crc",
+        "dit",
+        "dotprod",
+        "dpb",
+        "dpb2",
+        "fcma",
+        "fhm",
+        "flagm",
+        "fp16",
+        "frintts",
+        "jsconv",
+        "lor",
+        "lse",
+        "neon",
+        "paca",
+        "pacg",
+        "pan",
+        "pmuv3",
+        "ras",
+        "rcpc",
+        "rcpc2",
+        "rdm",
+        "sb",
+        "sha2",
+        "sha3",
+        "ssbs",
+        "vh"
+      ],
+      "host_read_with": "rustc -vV (the line host:)",
+      "level_read_with": "rustc --print target-cpus (what native stands for)",
+      "native_features_read_with": "rustc --print cfg -C target-cpu=native (the features detected on this machine)",
+      "level_features_read_with": "rustc --print cfg -C target-cpu=<level> (target_arch and target_feature)",
+      "default_features_read_with": "rustc --print cfg (no target-cpu: the default level)",
+      "read_in": "the folder of the timed program (its toolchain)",
+      "level_checked_against_default": true,
+      "features_differing_from_default": [
+        "bf16",
+        "i8mm"
+      ]
+    },
+    "build": "(cd bench/prep-frame-attente/timed && cargo build --release --locked --target-dir ../../../target/bench/prep-frame-attente-timed --config 'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]' --config profile.release.opt-level=3 --config 'profile.release.lto=\"fat\"' --config profile.release.codegen-units=1 --config 'profile.release.panic=\"abort\"' --config profile.release.debug-assertions=false --config profile.release.overflow-checks=false --config profile.release.incremental=false)",
+    "compiled": {
+      "debug_assertions": false,
+      "target_arch": "aarch64",
+      "target_features": {
+        "neon": true,
+        "bf16": true,
+        "i8mm": true,
+        "sse2": false,
+        "sse4.2": false,
+        "avx2": false,
+        "fma": false,
+        "avx512f": false
+      },
+      "spin_sleep_default": {
+        "native_accuracy_ns": 125000,
+        "spin_strategy": "YieldThread"
+      },
+      "available_parallelism": 12
+    },
+    "noise_rule": "DEC-103, the noise rule of bench_runner between two medians (noise_gap), the step of the clock given: a gap is read only past 2 times the larger interquartile range of the two; otherwise: in the noise; both ranges zero and the gap under 1.5 steps of the clock: below the clock's resolution; 1.5 steps being one step at most in whole nanoseconds, the step read in the same launch: for the drift of part A and the threads of part D (the timed program) and the classes of part A; the same rule under its second name, noise_gap_of_means, for Q-W4's means (no clock's case: a mean falls between the steps, true to a small share of one), Q-W4: between the lowest means less the clock",
+    "questions": {
+      "Q-W1": {
+        "unset": {
+          "rule": "W1 if, on A-repos and A-charge, p99 <= 250 us and p99.9 <= 1 ms for every deadline of 1 to 33 ms (relative and grid), and no accumulation on the grids; otherwise W3 with the smallest margin giving p99 <= 50 us, if its CPU cost at the step rate stays <= 2 % of a core; otherwise W1 all the same",
+          "deadlines_of_the_rule": {
+            "relative_ns": [
+              1000000,
+              4000000,
+              8333333,
+              16666667,
+              33333333
+            ],
+            "grid_hz": [
+              60,
+              120,
+              144,
+              240
+            ]
+          },
+          "loads_read": [],
+          "step_rate_hz": 120,
+          "w1": {
+            "worst_p99": null,
+            "worst_p99_9": null,
+            "missing": [
+              {
+                "load": "A-repos",
+                "kind": "relative",
+                "deadline_ns": 1000000
+              },
+              {
+                "load": "A-repos",
+                "kind": "relative",
+                "deadline_ns": 4000000
+              },
+              {
+                "load": "A-repos",
+                "kind": "relative",
+                "deadline_ns": 8333333
+              },
+              {
+                "load": "A-repos",
+                "kind": "relative",
+                "deadline_ns": 16666667
+              },
+              {
+                "load": "A-repos",
+                "kind": "relative",
+                "deadline_ns": 33333333
+              },
+              {
+                "load": "A-repos",
+                "kind": "grid",
+                "grid_hz": 60
+              },
+              {
+                "load": "A-repos",
+                "kind": "grid",
+                "grid_hz": 120
+              },
+              {
+                "load": "A-repos",
+                "kind": "grid",
+                "grid_hz": 144
+              },
+              {
+                "load": "A-repos",
+                "kind": "grid",
+                "grid_hz": 240
+              },
+              {
+                "load": "A-charge",
+                "kind": "relative",
+                "deadline_ns": 1000000
+              },
+              {
+                "load": "A-charge",
+                "kind": "relative",
+                "deadline_ns": 4000000
+              },
+              {
+                "load": "A-charge",
+                "kind": "relative",
+                "deadline_ns": 8333333
+              },
+              {
+                "load": "A-charge",
+                "kind": "relative",
+                "deadline_ns": 16666667
+              },
+              {
+                "load": "A-charge",
+                "kind": "relative",
+                "deadline_ns": 33333333
+              },
+              {
+                "load": "A-charge",
+                "kind": "grid",
+                "grid_hz": 60
+              },
+              {
+                "load": "A-charge",
+                "kind": "grid",
+                "grid_hz": 120
+              },
+              {
+                "load": "A-charge",
+                "kind": "grid",
+                "grid_hz": 144
+              },
+              {
+                "load": "A-charge",
+                "kind": "grid",
+                "grid_hz": 240
+              }
+            ],
+            "grids_with_growing_delays": 0,
+            "grids_with_shrinking_delays": 0,
+            "grids_with_no_drift_verdict": 0,
+            "holds": null
+          },
+          "w3": [],
+          "w3_margins_of_the_rule_us": [
+            25,
+            50,
+            100,
+            200,
+            500
+          ],
+          "w3_margins_of_the_rule_not_run": [
+            "W3-25",
+            "W3-50",
+            "W3-100",
+            "W3-200",
+            "W3-500"
+          ],
+          "smallest_w3_meeting_the_rule": null,
+          "reading": "not measured: W1 lacks a load, a deadline or a grid of the rule, or one of its figures is unknown (see w1.missing, the 99.9th percentiles and the drifts)"
+        }
+      },
+      "Q-W2": {
+        "unset": {
+          "rule": "published; past p99 > 1 ms, the design notes that the conductor asks for the highest service class",
+          "measured": false,
+          "worst_p99": null,
+          "series_past_1_ms": []
+        }
+      },
+      "Q-W3": {
+        "rule": "B1 kept if its latency p99 <= 50 us and its cost on the waker's side <= 1 us conductor asleep, <= 50 ns awake; beyond, the design wakes less and publishes the figure",
+        "cost_read_on": "the mean of the lowest share (kept_percent: not measured) of the calls, less the same mean of the empty clock pairs (waker_cost_lowest_mean_less_clock_ns); the mean of every call, less the clock, is published beside it (waker_cost_mean_less_clock_ns)",
+        "kept_percent": null,
+        "figures": [],
+        "missing": [
+          {
+            "waker": "idle",
+            "conductor": "asleep"
+          },
+          {
+            "waker": "idle",
+            "conductor": "awake"
+          },
+          {
+            "waker": "computing",
+            "conductor": "asleep"
+          },
+          {
+            "waker": "computing",
+            "conductor": "awake"
+          }
+        ],
+        "latency_p99_at_most_50_us": null,
+        "cost_asleep_at_most_1_us": null,
+        "cost_awake_at_most_50_ns": null,
+        "holds": null
+      },
+      "Q-W4": {
+        "rule": "witnesses: B1 must be at least as fast on the waker's side; if B2 were faster and lock-free in the measured case, the design reconsiders (it is not, from the source)",
+        "note": "the clock of the machine ticks every clock_tick_ns (not measured): a single call is timed to the tick, the medians of the cheap calls move by whole ticks; the verdict reads the mean of the lowest share (kept_percent: not measured) of the calls, less the same mean of the empty pairs of clock reads (lowest_mean_less_clock_ns, the cost Q-W3 reads; the mean of every call, less the clock, is published beside it), and says 'below the clock's resolution' when both are at or under zero, and only then: a mean falls between the ticks, true to a small share of one, and a gap under a tick is read; then 'in the noise' (DEC-103) when the means part by at most 2 times the larger of the two interquartile ranges; otherwise the lower mean",
+        "clock_tick_ns": null,
+        "comparisons": []
+      },
+      "Q-W5": {
+        "rule": "checks the threshold of C-5 (frame.md §3.10: <= 1 wake per second for the whole process, <= 1 ms of CPU per second): if the measured wake makes the time threshold untenable at the wakes allowed, the time threshold is revised in the report of P1; the thresholds in counts do not move",
+        "least_wake_gap": 50,
+        "no_deadline": null,
+        "per_period": [],
+        "process_cpu_ns_per_second_at_one_wake_per_second": null,
+        "time_threshold_tenable_at_one_wake_per_second": null
+      },
+      "Q-W6": {
+        "unset": {
+          "rule": "published as the state of the art: confirms or not, on the machine, Apple's advice not to yield the core in a wait",
+          "comparisons": [],
+          "reading": "not measured: W4-default and W4-spin-hint not run"
+        }
+      },
+      "Q-W7": {
+        "rule": "the time of the 'processor at every image' path at 10^6 entities, times 120 images per second (image_rate_hz; the demand says 120), is published; the publication of 10^6 entities must hold under 1.5 ms on all the frame workers, otherwise the design says so before the gate and proposes the 'double-buffered columns' amendment",
+        "image_rate_hz": 120,
+        "frame_workers": 8,
+        "d1_processor_at_every_image": {
+          "one_thread": {
+            "threads": 1,
+            "ns_per_pass_median": 2571578.125,
+            "ms_per_second_at_image_rate": 308.589375
+          },
+          "frame_workers": {
+            "threads": 8,
+            "ns_per_pass_median": 1308076.0,
+            "ms_per_second_at_image_rate": 156.96912
+          },
+          "fastest": {
+            "threads": 6,
+            "ns_per_pass_median": 1104791.625,
+            "ms_per_second_at_image_rate": 132.574995
+          }
+        },
+        "d2_publication_on_the_frame_workers_ns": 1246247.5294117648,
+        "d2_publication_at_most_1_5_ms": true,
+        "d2_fastest": {
+          "threads": 7,
+          "ns_per_pass_median": 1195974.5
+        }
+      }
+    },
+    "conductor_class": {
+      "asked": [
+        "unset"
+      ],
+      "born": [],
+      "rule": "DEC-130: the waiting threads of part A are made by the timed program, one per class, born before the load threads; a series runs in both classes in the same launch, in turn (relative deadlines: a round in each class, the class that goes first turning at every round, A-B, B-A, A-B, the first drawn from the seed; grids: each class's whole grid, one after the other, the class that goes first drawn once for the launch, then moved on by the form and by the rate; a pair of grids not run under the same thermal pressure, before and after, or whose pressure could not be read, gets no verdict). The class critical wins a series (same load, form, kind and deadline) when its median delay is lower than in the class unset beyond the noise (DEC-103, the noise rule of bench_runner between two medians (noise_gap), the step of the clock given: a gap is read only past 2 times the larger interquartile range of the two; otherwise: in the noise; both ranges zero and the gap under 1.5 steps of the clock: below the clock's resolution; 1.5 steps being one step at most in whole nanoseconds, the step read in the launch), whatever the gap; a gap in the noise keeps the class unset. A pose the system degraded gives no verdict. Read on the medians; the 99th and 99.9th percentiles, which Q-W1 and Q-W2 guard, are published beside",
+      "critical_against_unset": "not read: the classes critical and unset are not both measured"
+    },
+    "a": [],
+    "b": null,
+    "c": [],
+    "d": {
+      "launch": "d",
+      "result": {
+        "bytes_per_entity": {
+          "D1": {
+            "read": 104,
+            "written": 40
+          },
+          "D2": {
+            "read": 56,
+            "written": 64
+          }
+        },
+        "record_size": 64,
+        "record_align": 16,
+        "clock_tick_ns": 41.665665665665664,
+        "constants": {
+          "position_half_range_m": 10000.0,
+          "scale_range": [
+            0.5,
+            2.0
+          ],
+          "interpolation_t": 0.375
+        },
+        "series": [
+          {
+            "pass": "D1",
+            "n": 1000,
+            "threads": 1,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 2084.807601618771,
+              "p50": 2090.9493077963984,
+              "p90": 2123.3948497854076,
+              "p99": 2124.988946024704,
+              "p99_9": 2125.123865977509,
+              "max": 2125.1388570833765,
+              "q1": 2055.866451545748,
+              "q3": 2105.250497226002,
+              "iqr": 49.384045680254076
+            },
+            "passes_per_sample": [
+              9553,
+              9898,
+              9607
+            ],
+            "pace_batch_ns": [
+              34303625,
+              66215000,
+              17054292
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000,
+            "bytes_written_per_pass": 40000,
+            "bytes_per_second_at_median": 68868240594.3921
+          },
+          {
+            "pass": "D1",
+            "n": 1000,
+            "threads": 2,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1161.1080411008913,
+              "p50": 1085.8533492304357,
+              "p90": 1351.361480531966,
+              "p99": 1465.1288992792443,
+              "p99_9": 1476.9667434770352,
+              "max": 1478.282059499012,
+              "q1": 1067.2262627357468,
+              "q3": 1273.8818014307392,
+              "iqr": 206.6555386949924
+            },
+            "passes_per_sample": [
+              18723,
+              18824,
+              18452
+            ],
+            "pace_batch_ns": [
+              17501833,
+              69632458,
+              17758750
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000,
+            "bytes_written_per_pass": 40000,
+            "bytes_per_second_at_median": 132614593031.42128
+          },
+          {
+            "pass": "D1",
+            "n": 1000,
+            "threads": 3,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 795.4667340580597,
+              "p50": 736.1468523758774,
+              "p90": 905.4771594224306,
+              "p99": 1132.8542764610631,
+              "p99_9": 1166.313349771824,
+              "max": 1170.0310245841308,
+              "q1": 734.1948329162373,
+              "q3": 842.3378632888955,
+              "iqr": 108.14303037265825
+            },
+            "passes_per_sample": [
+              27172,
+              27211,
+              27079
+            ],
+            "pace_batch_ns": [
+              12059833,
+              96338917,
+              48403792
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000,
+            "bytes_written_per_pass": 40000,
+            "bytes_per_second_at_median": 195613143675.40546
+          },
+          {
+            "pass": "D1",
+            "n": 1000,
+            "threads": 4,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1027.8955689742636,
+              "p50": 1007.7298710032402,
+              "p90": 1529.721076040941,
+              "p99": 2050.0276726863517,
+              "p99_9": 2153.166032902846,
+              "max": 2164.625850704678,
+              "q1": 892.9599559821484,
+              "q3": 1044.7307632712511,
+              "iqr": 151.77080728910278
+            },
+            "passes_per_sample": [
+              18661,
+              32269,
+              32714
+            ],
+            "pace_batch_ns": [
+              35119333,
+              81239375,
+              20033375
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000,
+            "bytes_written_per_pass": 40000,
+            "bytes_per_second_at_median": 142895436707.3009
+          },
+          {
+            "pass": "D1",
+            "n": 1000,
+            "threads": 5,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 962.7629393609857,
+              "p50": 910.6072267682086,
+              "p90": 1124.0977946090443,
+              "p99": 1436.8597193138783,
+              "p99_9": 1441.6420735130318,
+              "max": 1442.1734462018267,
+              "q1": 870.3109502340906,
+              "q3": 951.1801425909422,
+              "iqr": 80.86919235685161
+            },
+            "passes_per_sample": [
+              22445,
+              23068,
+              24686
+            ],
+            "pace_batch_ns": [
+              29199292,
+              56820459,
+              13274458
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000,
+            "bytes_written_per_pass": 40000,
+            "bytes_per_second_at_median": 158136236751.671
+          },
+          {
+            "pass": "D1",
+            "n": 1000,
+            "threads": 6,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 912.7624824353976,
+              "p50": 912.7490449104338,
+              "p90": 963.9057379053955,
+              "p99": 978.5395392065743,
+              "p99_9": 979.1415878295749,
+              "max": 979.2084821210194,
+              "q1": 893.6556935382025,
+              "q3": 943.6828254170132,
+              "iqr": 50.02713187881068
+            },
+            "passes_per_sample": [
+              23558,
+              23755,
+              20443
+            ],
+            "pace_batch_ns": [
+              13909708,
+              13794334,
+              64118791
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000,
+            "bytes_written_per_pass": 40000,
+            "bytes_per_second_at_median": 157765160974.92102
+          },
+          {
+            "pass": "D1",
+            "n": 1000,
+            "threads": 7,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1155.482903415726,
+              "p50": 1020.0978502594514,
+              "p90": 1761.2196707411856,
+              "p99": 1833.3716102593091,
+              "p99_9": 1844.3357125697732,
+              "max": 1845.5539461598248,
+              "q1": 937.850491970865,
+              "q3": 1307.1816575990956,
+              "iqr": 369.33116562823056
+            },
+            "passes_per_sample": [
+              14153,
+              23477,
+              21584
+            ],
+            "pace_batch_ns": [
+              46305958,
+              13957542,
+              30364292
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000,
+            "bytes_written_per_pass": 40000,
+            "bytes_per_second_at_median": 141162928598.835
+          },
+          {
+            "pass": "D1",
+            "n": 1000,
+            "threads": 8,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1706.442264388885,
+              "p50": 1681.953195319532,
+              "p90": 2145.1088506346723,
+              "p99": 2549.868127282212,
+              "p99_9": 2570.6362649973917,
+              "max": 2572.943835854634,
+              "q1": 1445.7969757960468,
+              "q3": 1956.7731773177318,
+              "iqr": 510.97620152168497
+            },
+            "passes_per_sample": [
+              11502,
+              19377,
+              16665
+            ],
+            "pace_batch_ns": [
+              3561417,
+              8455667,
+              19663792
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000,
+            "bytes_written_per_pass": 40000,
+            "bytes_per_second_at_median": 85614748615.31052
+          },
+          {
+            "pass": "D1",
+            "n": 1000,
+            "threads": 9,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1888.9967643462555,
+              "p50": 1885.130162142793,
+              "p90": 2050.4639792456596,
+              "p99": 2095.5796223636007,
+              "p99_9": 2095.596998580803,
+              "max": 2095.598929271603,
+              "q1": 1815.458030995252,
+              "q3": 1991.672520454999,
+              "iqr": 176.2144894597468
+            },
+            "passes_per_sample": [
+              11163,
+              10022,
+              13262
+            ],
+            "pace_batch_ns": [
+              29354875,
+              16349375,
+              12354291
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000,
+            "bytes_written_per_pass": 40000,
+            "bytes_per_second_at_median": 76387298284.12369
+          },
+          {
+            "pass": "D1",
+            "n": 1000,
+            "threads": 10,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 2174.025037693506,
+              "p50": 1848.553237113402,
+              "p90": 2683.734939759036,
+              "p99": 4920.978179384205,
+              "p99_9": 5410.634263721554,
+              "max": 5465.040495314592,
+              "q1": 1774.1958762886597,
+              "q3": 2352.2687454204997,
+              "iqr": 578.07286913184
+            },
+            "passes_per_sample": [
+              2988,
+              12125,
+              12283
+            ],
+            "pace_batch_ns": [
+              13712542,
+              54053125,
+              13339708
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000,
+            "bytes_written_per_pass": 40000,
+            "bytes_per_second_at_median": 77898757314.05084
+          },
+          {
+            "pass": "D1",
+            "n": 1000,
+            "threads": 11,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 4191744.4074954214,
+              "p50": 3213.697133911368,
+              "p90": 9810218.783945253,
+              "p99": 42566500.063371725,
+              "p99_9": 44727807.186437115,
+              "max": 44967952.42233326,
+              "q1": 2578.415002124947,
+              "q3": 39468.47164892461,
+              "iqr": 36890.05664679967
+            },
+            "passes_per_sample": [
+              9206,
+              9412,
+              8304
+            ],
+            "pace_batch_ns": [
+              556167,
+              17408542,
+              19731083
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000,
+            "bytes_written_per_pass": 40000,
+            "bytes_per_second_at_median": 44808205004.9124
+          },
+          {
+            "pass": "D1",
+            "n": 1000,
+            "threads": 12,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 162119.12415917753,
+              "p50": 57043.22383606815,
+              "p90": 455572.28161373053,
+              "p99": 624074.221601894,
+              "p99_9": 652901.1721897811,
+              "max": 656104.1666995463,
+              "q1": 24762.184781668828,
+              "q3": 274512.46952061553,
+              "iqr": 249750.2847389467
+            },
+            "passes_per_sample": [
+              10138,
+              11565,
+              12737
+            ],
+            "pace_batch_ns": [
+              1010083,
+              1770958,
+              402000
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000,
+            "bytes_written_per_pass": 40000,
+            "bytes_per_second_at_median": 2524401503.2149973
+          },
+          {
+            "pass": "D2",
+            "n": 1000,
+            "threads": 1,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1864.978245301118,
+              "p50": 1842.1278655584986,
+              "p90": 1922.2591020562159,
+              "p99": 1965.9333333333334,
+              "p99_9": 1967.3099717034522,
+              "max": 1967.4629315223542,
+              "q1": 1835.7212082496806,
+              "q3": 1881.8619128466328,
+              "iqr": 46.14070459695222
+            },
+            "passes_per_sample": [
+              10602,
+              10949,
+              10958
+            ],
+            "pace_batch_ns": [
+              61815250,
+              14965166,
+              29904417
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000,
+            "bytes_written_per_pass": 64000,
+            "bytes_per_second_at_median": 65142057857.97516
+          },
+          {
+            "pass": "D2",
+            "n": 1000,
+            "threads": 2,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1052.5097610849143,
+              "p50": 1042.3379910492292,
+              "p90": 1139.0333515854447,
+              "p99": 1179.595574341124,
+              "p99_9": 1186.2023620089508,
+              "max": 1186.9364495275981,
+              "q1": 997.9777722526106,
+              "q3": 1101.8626553953256,
+              "iqr": 103.88488314271501
+            },
+            "passes_per_sample": [
+              20089,
+              20005,
+              20110
+            ],
+            "pace_batch_ns": [
+              65245750,
+              16380500,
+              16294833
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000,
+            "bytes_written_per_pass": 64000,
+            "bytes_per_second_at_median": 115125804710.62619
+          },
+          {
+            "pass": "D2",
+            "n": 1000,
+            "threads": 3,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 886.2197308853401,
+              "p50": 736.115174274464,
+              "p90": 1247.0600029323364,
+              "p99": 1458.4658969283778,
+              "p99_9": 1467.0432578256728,
+              "max": 1467.9962979253721,
+              "q1": 734.979988387846,
+              "q3": 1029.2317278791877,
+              "iqr": 294.2517394913417
+            },
+            "passes_per_sample": [
+              27282,
+              27428,
+              25835
+            ],
+            "pace_batch_ns": [
+              12011000,
+              23893958,
+              50734709
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000,
+            "bytes_written_per_pass": 64000,
+            "bytes_per_second_at_median": 163017968102.98795
+          },
+          {
+            "pass": "D2",
+            "n": 1000,
+            "threads": 4,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 832.3350029173281,
+              "p50": 866.45611980256,
+              "p90": 932.7447596091766,
+              "p99": 935.344509964275,
+              "p99_9": 935.4016485171954,
+              "max": 935.4079972452977,
+              "q1": 838.5379327794881,
+              "q3": 886.0292813519618,
+              "iqr": 47.491348572473726
+            },
+            "passes_per_sample": [
+              23906,
+              23233,
+              23713
+            ],
+            "pace_batch_ns": [
+              13707500,
+              56418584,
+              13819084
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000,
+            "bytes_written_per_pass": 64000,
+            "bytes_per_second_at_median": 138495184300.09415
+          },
+          {
+            "pass": "D2",
+            "n": 1000,
+            "threads": 5,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 835.7957365131459,
+              "p50": 826.9042586260491,
+              "p90": 879.3381130507065,
+              "p99": 883.2952452202826,
+              "p99_9": 884.1119559434746,
+              "max": 884.2027015793849,
+              "q1": 817.2128924463786,
+              "q3": 856.7729842061512,
+              "iqr": 39.560091759772604
+            },
+            "passes_per_sample": [
+              25405,
+              24060,
+              25736
+            ],
+            "pace_batch_ns": [
+              12898667,
+              54477166,
+              12732542
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000,
+            "bytes_written_per_pass": 64000,
+            "bytes_per_second_at_median": 145119581557.5883
+          },
+          {
+            "pass": "D2",
+            "n": 1000,
+            "threads": 6,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 857.1924739924691,
+              "p50": 876.7442075653269,
+              "p90": 915.2133089133089,
+              "p99": 926.6849735449736,
+              "p99_9": 927.0076182336182,
+              "max": 927.0434676434677,
+              "q1": 810.1674682646062,
+              "q3": 890.5991561181435,
+              "iqr": 80.43168785353726
+            },
+            "passes_per_sample": [
+              27018,
+              24570,
+              25366
+            ],
+            "pace_batch_ns": [
+              24257083,
+              26673958,
+              12918583
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000,
+            "bytes_written_per_pass": 64000,
+            "bytes_per_second_at_median": 136870023165.86017
+          },
+          {
+            "pass": "D2",
+            "n": 1000,
+            "threads": 7,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1585.4764988640757,
+              "p50": 881.5004314436103,
+              "p90": 3788.5458842705784,
+              "p99": 4152.809030154849,
+              "p99_9": 4172.261367563162,
+              "max": 4174.422738386308,
+              "q1": 831.7940908911127,
+              "q3": 2656.39771801141,
+              "iqr": 1824.603627120297
+            },
+            "passes_per_sample": [
+              12270,
+              23178,
+              25283
+            ],
+            "pace_batch_ns": [
+              53412542,
+              14137916,
+              51842750
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000,
+            "bytes_written_per_pass": 64000,
+            "bytes_per_second_at_median": 136131527245.51607
+          },
+          {
+            "pass": "D2",
+            "n": 1000,
+            "threads": 8,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1169.2478532562448,
+              "p50": 1163.7492905422837,
+              "p90": 1246.5602691632535,
+              "p99": 1419.704515311098,
+              "p99_9": 1430.1708026136141,
+              "max": 1431.3337234250048,
+              "q1": 1110.3355589276682,
+              "q3": 1222.4515246891285,
+              "iqr": 112.1159657614603
+            },
+            "passes_per_sample": [
+              20508,
+              19770,
+              19381
+            ],
+            "pace_batch_ns": [
+              15978792,
+              16574750,
+              67629834
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000,
+            "bytes_written_per_pass": 64000,
+            "bytes_per_second_at_median": 103114993044.66379
+          },
+          {
+            "pass": "D2",
+            "n": 1000,
+            "threads": 9,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1325.1750517952405,
+              "p50": 1294.405931263858,
+              "p90": 1547.4270509977828,
+              "p99": 1748.3642279633304,
+              "p99_9": 1789.1698651466656,
+              "max": 1793.7038248337028,
+              "q1": 1236.0274380969763,
+              "q3": 1357.759562161826,
+              "iqr": 121.73212406484959
+            },
+            "passes_per_sample": [
+              16079,
+              16437,
+              18040
+            ],
+            "pace_batch_ns": [
+              81520708,
+              19935750,
+              9082458
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000,
+            "bytes_written_per_pass": 64000,
+            "bytes_per_second_at_median": 92706620930.60095
+          },
+          {
+            "pass": "D2",
+            "n": 1000,
+            "threads": 10,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1710.8558796335471,
+              "p50": 1605.7528588624737,
+              "p90": 2246.20944716585,
+              "p99": 3299.87465360392,
+              "p99_9": 3464.5702575227438,
+              "max": 3482.8697690692793,
+              "q1": 1310.756312706215,
+              "q3": 1718.4866837195304,
+              "iqr": 407.73037101331533
+            },
+            "passes_per_sample": [
+              14290,
+              14851,
+              13292
+            ],
+            "pace_batch_ns": [
+              22930833,
+              88260334,
+              49307333
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000,
+            "bytes_written_per_pass": 64000,
+            "bytes_per_second_at_median": 74731300858.47011
+          },
+          {
+            "pass": "D2",
+            "n": 1000,
+            "threads": 11,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 5988.133163152824,
+              "p50": 2278.766142990281,
+              "p90": 15180.75964821521,
+              "p99": 28657.66519176424,
+              "p99_9": 31553.866034719424,
+              "max": 31875.666128381104,
+              "q1": 2004.5821461855944,
+              "q3": 7136.105530884134,
+              "iqr": 5131.523384698539
+            },
+            "passes_per_sample": [
+              12385,
+              9665,
+              15022
+            ],
+            "pace_batch_ns": [
+              26458541,
+              8476708,
+              10906875
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000,
+            "bytes_written_per_pass": 64000,
+            "bytes_per_second_at_median": 52660076756.50805
+          },
+          {
+            "pass": "D2",
+            "n": 1000,
+            "threads": 12,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 40588.605417189734,
+              "p50": 28730.830869380057,
+              "p90": 67927.04660837681,
+              "p99": 163322.95279932316,
+              "p99_9": 180356.15298688482,
+              "max": 182248.73078550276,
+              "q1": 23378.304025423728,
+              "q3": 45144.46504237288,
+              "iqr": 21766.161016949154
+            },
+            "passes_per_sample": [
+              6608,
+              16437,
+              14182
+            ],
+            "pace_batch_ns": [
+              3099458,
+              311500,
+              722083
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000,
+            "bytes_written_per_pass": 64000,
+            "bytes_per_second_at_median": 4176697866.677091
+          },
+          {
+            "pass": "D1",
+            "n": 1000,
+            "fastest_threads": 3,
+            "fewest_threads_in_the_noise_of_the_fastest": 2
+          },
+          {
+            "pass": "D2",
+            "n": 1000,
+            "fastest_threads": 3,
+            "fewest_threads_in_the_noise_of_the_fastest": 2
+          },
+          {
+            "pass": "D1",
+            "n": 10000,
+            "threads": 1,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 22329.609155131406,
+              "p50": 22224.807268722467,
+              "p90": 22669.61325966851,
+              "p99": 22954.19430699015,
+              "p99_9": 22960.120843742494,
+              "max": 22960.779347826086,
+              "q1": 22163.767391304347,
+              "q3": 22433.8281938326,
+              "iqr": 270.0608025282527
+            },
+            "passes_per_sample": [
+              905,
+              920,
+              908
+            ],
+            "pace_batch_ns": [
+              22634375,
+              44560208,
+              22560291
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 1040000,
+            "bytes_written_per_pass": 400000,
+            "bytes_per_second_at_median": 64792462881.17641
+          },
+          {
+            "pass": "D1",
+            "n": 10000,
+            "threads": 2,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 12151.214866437791,
+              "p50": 11983.030915576694,
+              "p90": 12232.405771495878,
+              "p99": 14557.212402032408,
+              "p99_9": 15055.354671288285,
+              "max": 15110.703812316715,
+              "q1": 11938.733724340176,
+              "q3": 12086.229093050648,
+              "iqr": 147.49536871047167
+            },
+            "passes_per_sample": [
+              1682,
+              1698,
+              1705
+            ],
+            "pace_batch_ns": [
+              24359916,
+              24132666,
+              24031167
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 1040000,
+            "bytes_written_per_pass": 400000,
+            "bytes_per_second_at_median": 120169931142.22461
+          },
+          {
+            "pass": "D1",
+            "n": 10000,
+            "threads": 3,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 9452.146905427679,
+              "p50": 9453.016241299303,
+              "p90": 9509.184222737818,
+              "p99": 9567.505976708824,
+              "p99_9": 9568.283160200377,
+              "max": 9568.369513921662,
+              "q1": 9433.675318546484,
+              "q3": 9482.33826931976,
+              "iqr": 48.66295077327595
+            },
+            "passes_per_sample": [
+              2155,
+              2161,
+              2119
+            ],
+            "pace_batch_ns": [
+              38026625,
+              37921834,
+              38666959
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 1040000,
+            "bytes_written_per_pass": 400000,
+            "bytes_per_second_at_median": 152332331103.88416
+          },
+          {
+            "pass": "D1",
+            "n": 10000,
+            "threads": 4,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 6743.139528233153,
+              "p50": 6740.803086212681,
+              "p90": 6846.421302578019,
+              "p99": 6892.362044691004,
+              "p99_9": 6901.455258477822,
+              "max": 6902.4656155652465,
+              "q1": 6680.783277591973,
+              "q3": 6790.634667571235,
+              "iqr": 109.85138997926151
+            },
+            "passes_per_sample": [
+              2981,
+              2990,
+              2948
+            ],
+            "pace_batch_ns": [
+              27481958,
+              13702792,
+              27792208
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 1040000,
+            "bytes_written_per_pass": 400000,
+            "bytes_per_second_at_median": 213624397802.88312
+          },
+          {
+            "pass": "D1",
+            "n": 10000,
+            "threads": 5,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 5476.003924625062,
+              "p50": 5473.701267187921,
+              "p90": 5586.390364084315,
+              "p99": 5598.52614289625,
+              "p99_9": 5598.803312346017,
+              "max": 5598.834108951547,
+              "q1": 5442.538420059315,
+              "q3": 5495.908346972176,
+              "iqr": 53.36992691286105
+            },
+            "passes_per_sample": [
+              3709,
+              3653,
+              3666
+            ],
+            "pace_batch_ns": [
+              22090708,
+              22431209,
+              89391459
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 1040000,
+            "bytes_written_per_pass": 400000,
+            "bytes_per_second_at_median": 263076103299.98712
+          },
+          {
+            "pass": "D1",
+            "n": 10000,
+            "threads": 6,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 5421.045392052639,
+              "p50": 5383.932812935601,
+              "p90": 5606.016649048625,
+              "p99": 5826.324681528662,
+              "p99_9": 5840.653885350318,
+              "max": 5842.24601910828,
+              "q1": 5287.702695560254,
+              "q3": 5538.530526902704,
+              "iqr": 250.82783134244983
+            },
+            "passes_per_sample": [
+              3768,
+              3784,
+              3587
+            ],
+            "pace_batch_ns": [
+              86979292,
+              21654208,
+              91374833
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 1040000,
+            "bytes_written_per_pass": 400000,
+            "bytes_per_second_at_median": 267462475857.83615
+          },
+          {
+            "pass": "D1",
+            "n": 10000,
+            "threads": 7,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 6123.647980933007,
+              "p50": 4696.044195099611,
+              "p90": 8915.635535839365,
+              "p99": 15377.385477469066,
+              "p99_9": 16528.851739434976,
+              "max": 16656.792435208965,
+              "q1": 4676.117611761176,
+              "q3": 6829.276675227644,
+              "iqr": 2153.159063466468
+            },
+            "passes_per_sample": [
+              3333,
+              4283,
+              4367
+            ],
+            "pace_batch_ns": [
+              12292625,
+              19128625,
+              18761416
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 1040000,
+            "bytes_written_per_pass": 400000,
+            "bytes_per_second_at_median": 306641066432.60736
+          },
+          {
+            "pass": "D1",
+            "n": 10000,
+            "threads": 8,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 9845.580738375356,
+              "p50": 7551.070175438596,
+              "p90": 13094.059496567506,
+              "p99": 32618.964988558364,
+              "p99_9": 35359.83734553776,
+              "max": 35664.37871853547,
+              "q1": 5732.389553429027,
+              "q3": 10954.080871381677,
+              "iqr": 5221.69131795265
+            },
+            "passes_per_sample": [
+              874,
+              3351,
+              2508
+            ],
+            "pace_batch_ns": [
+              11723167,
+              12224292,
+              16336417
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 1040000,
+            "bytes_written_per_pass": 400000,
+            "bytes_per_second_at_median": 190701445827.36035
+          },
+          {
+            "pass": "D1",
+            "n": 10000,
+            "threads": 9,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 30977.18517716449,
+              "p50": 12225.319611206403,
+              "p90": 76754.91266375546,
+              "p99": 122521.90611353712,
+              "p99_9": 123102.18995633187,
+              "max": 123166.66593886462,
+              "q1": 11402.944539736993,
+              "q3": 39001.27292576419,
+              "iqr": 27598.3283860272
+            },
+            "passes_per_sample": [
+              458,
+              1770,
+              1749
+            ],
+            "pace_batch_ns": [
+              22392667,
+              46291208,
+              23423667
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 1040000,
+            "bytes_written_per_pass": 400000,
+            "bytes_per_second_at_median": 117788331577.0343
+          },
+          {
+            "pass": "D1",
+            "n": 10000,
+            "threads": 10,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 19212.332634560946,
+              "p50": 17764.670118343194,
+              "p90": 30265.902366863906,
+              "p99": 34213.28778439818,
+              "p99_9": 34973.56200190719,
+              "max": 35058.03691496374,
+              "q1": 13626.149718957588,
+              "q3": 26185.70072511536,
+              "iqr": 12559.551006157772
+            },
+            "passes_per_sample": [
+              1517,
+              676,
+              1957
+            ],
+            "pace_batch_ns": [
+              27015542,
+              60638459,
+              20932167
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 1040000,
+            "bytes_written_per_pass": 400000,
+            "bytes_per_second_at_median": 81059765839.00114
+          },
+          {
+            "pass": "D1",
+            "n": 10000,
+            "threads": 11,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 4716932.09432738,
+              "p50": 20473.187311178248,
+              "p90": 13082000.0,
+              "p99": 41915958.40000002,
+              "p99_9": 47007183.34000001,
+              "max": 47572875.0,
+              "q1": 13050.377643504531,
+              "q3": 2359625.0,
+              "iqr": 2346574.6223564954
+            },
+            "passes_per_sample": [
+              1,
+              1511,
+              1655
+            ],
+            "pace_batch_ns": [
+              29382666,
+              54246250,
+              12376666
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 1040000,
+            "bytes_written_per_pass": 400000,
+            "bytes_per_second_at_median": 70335897294.00697
+          },
+          {
+            "pass": "D1",
+            "n": 10000,
+            "threads": 12,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 12356574.883047357,
+              "p50": 207619.82930107528,
+              "p90": 55467666.0,
+              "p99": 77419366.60000002,
+              "p99_9": 81518311.66000001,
+              "max": 81973750.0,
+              "q1": 137065.6893115942,
+              "q3": 8362041.0,
+              "iqr": 8224975.310688406
+            },
+            "passes_per_sample": [
+              1,
+              2208,
+              2232
+            ],
+            "pace_batch_ns": [
+              134439000,
+              1159500,
+              2294750
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 1040000,
+            "bytes_written_per_pass": 400000,
+            "bytes_per_second_at_median": 6935753703.524223
+          },
+          {
+            "pass": "D2",
+            "n": 10000,
+            "threads": 1,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 25379.244018104182,
+              "p50": 25324.471393034826,
+              "p90": 25959.639686684073,
+              "p99": 26262.640731070496,
+              "p99_9": 26329.151671018277,
+              "max": 26336.54177545692,
+              "q1": 24945.72875,
+              "q3": 25647.180348258706,
+              "iqr": 701.4515982587072
+            },
+            "passes_per_sample": [
+              804,
+              766,
+              800
+            ],
+            "pace_batch_ns": [
+              12745292,
+              53533375,
+              51258208
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 560000,
+            "bytes_written_per_pass": 640000,
+            "bytes_per_second_at_median": 47384996961.08345
+          },
+          {
+            "pass": "D2",
+            "n": 10000,
+            "threads": 2,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 13012.162316480208,
+              "p50": 12958.036893203884,
+              "p90": 13149.91338073691,
+              "p99": 13616.47265675501,
+              "p99_9": 13679.754699418228,
+              "max": 13686.78603749192,
+              "q1": 12912.54876462939,
+              "q3": 13018.178153446033,
+              "iqr": 105.62938881664377
+            },
+            "passes_per_sample": [
+              1547,
+              1545,
+              1538
+            ],
+            "pace_batch_ns": [
+              13240875,
+              13263792,
+              13322250
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 560000,
+            "bytes_written_per_pass": 640000,
+            "bytes_per_second_at_median": 92606620114.60744
+          },
+          {
+            "pass": "D2",
+            "n": 10000,
+            "threads": 3,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 8885.562324550145,
+              "p50": 8868.028107158541,
+              "p90": 8972.990777338604,
+              "p99": 9049.561087141483,
+              "p99_9": 9056.749489433829,
+              "max": 9057.548200799645,
+              "q1": 8838.312749888939,
+              "q3": 8913.942579505301,
+              "iqr": 75.62982961636226
+            },
+            "passes_per_sample": [
+              2251,
+              2277,
+              2264
+            ],
+            "pace_batch_ns": [
+              36393459,
+              17991875,
+              36187000
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 560000,
+            "bytes_written_per_pass": 640000,
+            "bytes_per_second_at_median": 135317568404.11044
+          },
+          {
+            "pass": "D2",
+            "n": 10000,
+            "threads": 4,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 7026.59833362481,
+              "p50": 7043.531468531469,
+              "p90": 7180.095570282525,
+              "p99": 7253.38006993007,
+              "p99_9": 7254.638811188811,
+              "max": 7254.778671328671,
+              "q1": 6947.42232843974,
+              "q3": 7096.340774328566,
+              "iqr": 148.91844588882577
+            },
+            "passes_per_sample": [
+              2860,
+              2929,
+              2867
+            ],
+            "pace_batch_ns": [
+              14325292,
+              55950042,
+              14290875
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 560000,
+            "bytes_written_per_pass": 640000,
+            "bytes_per_second_at_median": 170369083372.63272
+          },
+          {
+            "pass": "D2",
+            "n": 10000,
+            "threads": 5,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 5953.121739610249,
+              "p50": 5879.9565846599135,
+              "p90": 5959.004804974562,
+              "p99": 7338.06537592678,
+              "p99_9": 7643.303428491491,
+              "max": 7677.2187676653475,
+              "q1": 5825.3387518142235,
+              "q3": 5922.653701015965,
+              "iqr": 97.31494920174191
+            },
+            "passes_per_sample": [
+              3455,
+              3538,
+              3445
+            ],
+            "pace_batch_ns": [
+              94868625,
+              46314708,
+              23785750
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 560000,
+            "bytes_written_per_pass": 640000,
+            "bytes_per_second_at_median": 204083139513.4197
+          },
+          {
+            "pass": "D2",
+            "n": 10000,
+            "threads": 6,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 4936.289513861334,
+              "p50": 4919.949535824803,
+              "p90": 4986.460911270983,
+              "p99": 5263.027673860912,
+              "p99_9": 5312.912623501199,
+              "max": 5318.455395683453,
+              "q1": 4882.746250892645,
+              "q3": 4945.9832134292565,
+              "iqr": 63.23696253661183
+            },
+            "passes_per_sample": [
+              4201,
+              4096,
+              4170
+            ],
+            "pace_batch_ns": [
+              19500500,
+              20000500,
+              19647042
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 560000,
+            "bytes_written_per_pass": 640000,
+            "bytes_per_second_at_median": 243904940744.24005
+          },
+          {
+            "pass": "D2",
+            "n": 10000,
+            "threads": 7,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 4681.100616070117,
+              "p50": 4245.390631534922,
+              "p90": 5885.24377593361,
+              "p99": 9074.683526970957,
+              "p99_9": 9685.891526970956,
+              "max": 9753.803526970954,
+              "q1": 4140.563700185835,
+              "q3": 4270.842116269343,
+              "iqr": 130.2784160835081
+            },
+            "passes_per_sample": [
+              4820,
+              4843,
+              4782
+            ],
+            "pace_batch_ns": [
+              16998166,
+              67660584,
+              17131417
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 560000,
+            "bytes_written_per_pass": 640000,
+            "bytes_per_second_at_median": 282659501598.35815
+          },
+          {
+            "pass": "D2",
+            "n": 10000,
+            "threads": 8,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 9270.501303756846,
+              "p50": 9178.32300613497,
+              "p90": 12785.780017528485,
+              "p99": 21088.981980718672,
+              "p99_9": 21901.45746187555,
+              "max": 21991.732515337422,
+              "q1": 6629.294478527608,
+              "q3": 10226.754488330342,
+              "iqr": 3597.460009802734
+            },
+            "passes_per_sample": [
+              5705,
+              2228,
+              3260
+            ],
+            "pace_batch_ns": [
+              28723584,
+              18390666,
+              50260750
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 560000,
+            "bytes_written_per_pass": 640000,
+            "bytes_per_second_at_median": 130742838228.49738
+          },
+          {
+            "pass": "D2",
+            "n": 10000,
+            "threads": 9,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 8799.451198666418,
+              "p50": 8441.159432048682,
+              "p90": 9489.029614604462,
+              "p99": 11442.391347342398,
+              "p99_9": 11458.902546353522,
+              "max": 11460.737124021425,
+              "q1": 8220.396714579056,
+              "q3": 9133.485598377281,
+              "iqr": 913.0888837982257
+            },
+            "passes_per_sample": [
+              2427,
+              2465,
+              2435
+            ],
+            "pace_batch_ns": [
+              16878875,
+              16616792,
+              67287209
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 560000,
+            "bytes_written_per_pass": 640000,
+            "bytes_per_second_at_median": 142160565697.16492
+          },
+          {
+            "pass": "D2",
+            "n": 10000,
+            "threads": 10,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 9306.77234245741,
+              "p50": 8602.558656781508,
+              "p90": 11591.988376452944,
+              "p99": 12539.691965248445,
+              "p99_9": 12734.033353024635,
+              "max": 12755.626840555322,
+              "q1": 8192.788526434195,
+              "q3": 9934.230963399243,
+              "iqr": 1741.4424369650478
+            },
+            "passes_per_sample": [
+              2377,
+              2667,
+              2293
+            ],
+            "pace_batch_ns": [
+              34471875,
+              15363708,
+              17869750
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 560000,
+            "bytes_written_per_pass": 640000,
+            "bytes_per_second_at_median": 139493381896.79468
+          },
+          {
+            "pass": "D2",
+            "n": 10000,
+            "threads": 11,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 83890.94696753848,
+              "p50": 28469.422171602127,
+              "p90": 148439.15144887916,
+              "p99": 651403.1120831058,
+              "p99_9": 744734.9942591583,
+              "max": 755105.2033898305,
+              "q1": 13920.509016393442,
+              "q3": 58855.41609719059,
+              "iqr": 44934.907080797144
+            },
+            "passes_per_sample": [
+              1829,
+              2634,
+              2440
+            ],
+            "pace_batch_ns": [
+              2799500,
+              15552584,
+              16793708
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 560000,
+            "bytes_written_per_pass": 640000,
+            "bytes_per_second_at_median": 42150486678.89664
+          },
+          {
+            "pass": "D2",
+            "n": 10000,
+            "threads": 12,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 165582.67865449234,
+              "p50": 155046.32465543645,
+              "p90": 245916.65338393423,
+              "p99": 304140.4162085324,
+              "p99_9": 306320.43393584376,
+              "max": 306562.6581277672,
+              "q1": 112355.23583506378,
+              "q3": 203923.7237366003,
+              "iqr": 91568.48790153653
+            },
+            "passes_per_sample": [
+              3265,
+              3162,
+              3371
+            ],
+            "pace_batch_ns": [
+              784292,
+              809625,
+              1519167
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 560000,
+            "bytes_written_per_pass": 640000,
+            "bytes_per_second_at_median": 7739622352.653582
+          },
+          {
+            "pass": "D1",
+            "n": 10000,
+            "fastest_threads": 7,
+            "fewest_threads_in_the_noise_of_the_fastest": 4
+          },
+          {
+            "pass": "D2",
+            "n": 10000,
+            "fastest_threads": 7,
+            "fewest_threads_in_the_noise_of_the_fastest": 7
+          },
+          {
+            "pass": "D1",
+            "n": 100000,
+            "threads": 1,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 229006.15175171685,
+              "p50": 220861.72527472526,
+              "p90": 248608.54320987655,
+              "p99": 293519.95555555564,
+              "p99_9": 301752.9177777778,
+              "max": 302667.6913580247,
+              "q1": 213508.33333333334,
+              "q3": 239563.27160493826,
+              "iqr": 26054.938271604915
+            },
+            "passes_per_sample": [
+              91,
+              81,
+              90
+            ],
+            "pace_batch_ns": [
+              56590500,
+              63677916,
+              14334041
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 10400000,
+            "bytes_written_per_pass": 4000000,
+            "bytes_per_second_at_median": 65199164690.43308
+          },
+          {
+            "pass": "D1",
+            "n": 100000,
+            "threads": 2,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 109762.60986464606,
+              "p50": 109910.22099447514,
+              "p90": 111945.90607734806,
+              "p99": 114643.01000000001,
+              "p99_9": 114981.386,
+              "max": 115018.98333333334,
+              "q1": 107814.51612903226,
+              "q3": 111248.85082872928,
+              "iqr": 3434.3346996970213
+            },
+            "passes_per_sample": [
+              180,
+              181,
+              186
+            ],
+            "pace_batch_ns": [
+              28522750,
+              14219583,
+              55191167
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 10400000,
+            "bytes_written_per_pass": 4000000,
+            "bytes_per_second_at_median": 131016022620.16965
+          },
+          {
+            "pass": "D1",
+            "n": 100000,
+            "threads": 3,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 83364.69595597807,
+              "p50": 81669.5241935484,
+              "p90": 91316.88789237668,
+              "p99": 91630.52914798206,
+              "p99_9": 91647.58071748879,
+              "max": 91649.47533632287,
+              "q1": 79828.84753363229,
+              "q3": 84834.00806451614,
+              "iqr": 5005.160530883848
+            },
+            "passes_per_sample": [
+              247,
+              248,
+              223
+            ],
+            "pace_batch_ns": [
+              41512667,
+              41412541,
+              91990708
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 10400000,
+            "bytes_written_per_pass": 4000000,
+            "bytes_per_second_at_median": 176320361140.75403
+          },
+          {
+            "pass": "D1",
+            "n": 100000,
+            "threads": 4,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 65475.203204572565,
+              "p50": 66112.31343283581,
+              "p90": 69484.36036036036,
+              "p99": 71468.56876876878,
+              "p99_9": 71883.68120120121,
+              "max": 71929.80480480481,
+              "q1": 63987.80895522388,
+              "q3": 68753.85671641791,
+              "iqr": 4766.04776119403
+            },
+            "passes_per_sample": [
+              303,
+              335,
+              333
+            ],
+            "pace_batch_ns": [
+              67703500,
+              15328250,
+              30817834
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 10400000,
+            "bytes_written_per_pass": 4000000,
+            "bytes_per_second_at_median": 217811164854.01935
+          },
+          {
+            "pass": "D1",
+            "n": 100000,
+            "threads": 5,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 55511.289814498334,
+              "p50": 55388.12335958005,
+              "p90": 57536.80758017493,
+              "p99": 61105.46763848397,
+              "p99_9": 61699.10448979592,
+              "max": 61765.06413994169,
+              "q1": 53784.36723163842,
+              "q3": 56443.85593220339,
+              "iqr": 2659.4887005649725
+            },
+            "passes_per_sample": [
+              354,
+              343,
+              381
+            ],
+            "pace_batch_ns": [
+              14483709,
+              59733625,
+              13442125
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 10400000,
+            "bytes_written_per_pass": 4000000,
+            "bytes_per_second_at_median": 259983533049.40677
+          },
+          {
+            "pass": "D1",
+            "n": 100000,
+            "threads": 6,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 48076.908542570025,
+              "p50": 46666.27906976744,
+              "p90": 50831.93285371703,
+              "p99": 61523.520581576704,
+              "p99_9": 62978.13807214369,
+              "max": 63139.76223776224,
+              "q1": 46218.7976744186,
+              "q3": 47331.13429256595,
+              "iqr": 1112.3366181473466
+            },
+            "passes_per_sample": [
+              417,
+              430,
+              429
+            ],
+            "pace_batch_ns": [
+              12305416,
+              47658209,
+              23892959
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 10400000,
+            "bytes_written_per_pass": 4000000,
+            "bytes_per_second_at_median": 308573991478.33453
+          },
+          {
+            "pass": "D1",
+            "n": 100000,
+            "threads": 7,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 51520.47227552914,
+              "p50": 43682.61099365751,
+              "p90": 72420.71881606766,
+              "p99": 106219.32386831277,
+              "p99_9": 109392.91942386833,
+              "max": 109745.54115226338,
+              "q1": 42058.77263157895,
+              "q3": 48558.403805496826,
+              "iqr": 6499.631173917878
+            },
+            "passes_per_sample": [
+              486,
+              473,
+              475
+            ],
+            "pace_batch_ns": [
+              84441375,
+              10845583,
+              21564417
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 10400000,
+            "bytes_written_per_pass": 4000000,
+            "bytes_per_second_at_median": 329650624640.7937
+          },
+          {
+            "pass": "D1",
+            "n": 100000,
+            "threads": 8,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 83803.90947611132,
+              "p50": 80296.22040072859,
+              "p90": 103083.93269230769,
+              "p99": 107057.74908302483,
+              "p99_9": 107426.49683343618,
+              "max": 107467.4688057041,
+              "q1": 69825.16399286987,
+              "q3": 100032.85576923077,
+              "iqr": 30207.691776360894
+            },
+            "passes_per_sample": [
+              561,
+              549,
+              208
+            ],
+            "pace_batch_ns": [
+              4567042,
+              9341500,
+              12320250
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 10400000,
+            "bytes_written_per_pass": 4000000,
+            "bytes_per_second_at_median": 179335962865.18784
+          },
+          {
+            "pass": "D1",
+            "n": 100000,
+            "threads": 9,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 134271.07021932094,
+              "p50": 113203.27027027027,
+              "p90": 163282.37837837837,
+              "p99": 340893.9216216217,
+              "p99_9": 364219.37729729735,
+              "max": 366811.0945945946,
+              "q1": 105545.33108108108,
+              "q3": 130660.0,
+              "iqr": 25114.66891891892
+            },
+            "passes_per_sample": [
+              175,
+              148,
+              194
+            ],
+            "pace_batch_ns": [
+              29320291,
+              34618458,
+              26426459
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 10400000,
+            "bytes_written_per_pass": 4000000,
+            "bytes_per_second_at_median": 127204805705.88043
+          },
+          {
+            "pass": "D1",
+            "n": 100000,
+            "threads": 10,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 158217.71647556123,
+              "p50": 142463.48969072165,
+              "p90": 187912.8086419753,
+              "p99": 370021.96296296304,
+              "p99_9": 403255.4351851852,
+              "max": 406948.0432098765,
+              "q1": 123209.8350515464,
+              "q3": 166825.81958762885,
+              "iqr": 43615.984536082455
+            },
+            "passes_per_sample": [
+              194,
+              132,
+              162
+            ],
+            "pace_batch_ns": [
+              13225875,
+              77823833,
+              15817417
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 10400000,
+            "bytes_written_per_pass": 4000000,
+            "bytes_per_second_at_median": 101078529181.48643
+          },
+          {
+            "pass": "D1",
+            "n": 100000,
+            "threads": 11,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 241414.15655984436,
+              "p50": 218528.13636363635,
+              "p90": 365903.4090909091,
+              "p99": 391708.75876288663,
+              "p99_9": 395774.22020618554,
+              "max": 396225.9381443299,
+              "q1": 178070.34415584416,
+              "q3": 307077.3195876289,
+              "iqr": 129006.97543178473
+            },
+            "passes_per_sample": [
+              149,
+              154,
+              97
+            ],
+            "pace_batch_ns": [
+              4321500,
+              16675750,
+              53035791
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 10400000,
+            "bytes_written_per_pass": 4000000,
+            "bytes_per_second_at_median": 65895404773.13198
+          },
+          {
+            "pass": "D1",
+            "n": 100000,
+            "threads": 12,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 3433610.6895721746,
+              "p50": 1912423.441860465,
+              "p90": 7799218.75,
+              "p99": 9613272.9,
+              "p99_9": 9684296.040000001,
+              "max": 9692187.5,
+              "q1": 1524950.5813953488,
+              "q3": 5154687.5,
+              "iqr": 3629736.9186046515
+            },
+            "passes_per_sample": [
+              43,
+              4,
+              49
+            ],
+            "pace_batch_ns": [
+              15108250,
+              20865042,
+              6537750
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 10400000,
+            "bytes_written_per_pass": 4000000,
+            "bytes_per_second_at_median": 7529713182.134617
+          },
+          {
+            "pass": "D2",
+            "n": 100000,
+            "threads": 1,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 274429.62531328324,
+              "p50": 270487.6081081081,
+              "p90": 275234.24324324325,
+              "p99": 352243.46216216224,
+              "p99_9": 367913.1894594595,
+              "max": 369654.2702702703,
+              "q1": 266530.69736842107,
+              "q3": 271141.8918918919,
+              "iqr": 4611.1945234708255
+            },
+            "passes_per_sample": [
+              74,
+              74,
+              76
+            ],
+            "pace_batch_ns": [
+              70075750,
+              69798792,
+              67914041
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 5600000,
+            "bytes_written_per_pass": 6400000,
+            "bytes_per_second_at_median": 44364324428.51081
+          },
+          {
+            "pass": "D2",
+            "n": 100000,
+            "threads": 2,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 135608.11753806286,
+              "p50": 135717.4081632653,
+              "p90": 139048.18367346938,
+              "p99": 140756.3523809524,
+              "p99_9": 140813.1393197279,
+              "max": 140819.44897959183,
+              "q1": 133425.55333333334,
+              "q3": 138090.4149659864,
+              "iqr": 4664.861632653046
+            },
+            "passes_per_sample": [
+              147,
+              147,
+              150
+            ],
+            "pace_batch_ns": [
+              34877625,
+              35019042,
+              68475625
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 5600000,
+            "bytes_written_per_pass": 6400000,
+            "bytes_per_second_at_median": 88419018329.35272
+          },
+          {
+            "pass": "D2",
+            "n": 100000,
+            "threads": 3,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 91152.91277252158,
+              "p50": 91084.85,
+              "p90": 91789.77272727272,
+              "p99": 92071.11583710407,
+              "p99_9": 92093.14099547511,
+              "max": 92095.58823529411,
+              "q1": 90830.31674208144,
+              "q3": 91400.07692307692,
+              "iqr": 569.7601809954795
+            },
+            "passes_per_sample": [
+              220,
+              221,
+              220
+            ],
+            "pace_batch_ns": [
+              23287667,
+              46459500,
+              93091667
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 5600000,
+            "bytes_written_per_pass": 6400000,
+            "bytes_per_second_at_median": 131745290243.10847
+          },
+          {
+            "pass": "D2",
+            "n": 100000,
+            "threads": 4,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 70603.64996387069,
+              "p50": 69537.3551724138,
+              "p90": 73468.60211267606,
+              "p99": 73599.91126760562,
+              "p99_9": 73616.81225352112,
+              "max": 73618.69014084506,
+              "q1": 69142.71428571429,
+              "q3": 73461.55985915494,
+              "iqr": 4318.845573440645
+            },
+            "passes_per_sample": [
+              287,
+              290,
+              284
+            ],
+            "pace_batch_ns": [
+              71541625,
+              17695791,
+              72197125
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 5600000,
+            "bytes_written_per_pass": 6400000,
+            "bytes_per_second_at_median": 172569117278.71594
+          },
+          {
+            "pass": "D2",
+            "n": 100000,
+            "threads": 5,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 57676.35150791332,
+              "p50": 56917.1388101983,
+              "p90": 58729.45179063361,
+              "p99": 65418.38980169972,
+              "p99_9": 66189.14776203966,
+              "max": 66274.78753541077,
+              "q1": 55995.72140762463,
+              "q3": 58679.292011019286,
+              "iqr": 2683.5706033946553
+            },
+            "passes_per_sample": [
+              363,
+              353,
+              341
+            ],
+            "pace_batch_ns": [
+              14118375,
+              58086083,
+              15026750
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 5600000,
+            "bytes_written_per_pass": 6400000,
+            "bytes_per_second_at_median": 210832804509.3135
+          },
+          {
+            "pass": "D2",
+            "n": 100000,
+            "threads": 6,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 48065.69235276528,
+              "p50": 47446.174208144796,
+              "p90": 51161.76470588235,
+              "p99": 51937.27824463118,
+              "p99_9": 51995.93370681606,
+              "max": 52002.450980392154,
+              "q1": 47010.371040723985,
+              "q3": 48827.947845804985,
+              "iqr": 1817.5768050810002
+            },
+            "passes_per_sample": [
+              442,
+              441,
+              408
+            ],
+            "pace_batch_ns": [
+              46429042,
+              23248250,
+              50273167
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 5600000,
+            "bytes_written_per_pass": 6400000,
+            "bytes_per_second_at_median": 252918179395.37964
+          },
+          {
+            "pass": "D2",
+            "n": 100000,
+            "threads": 7,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 48004.95758978068,
+              "p50": 42052.30125523012,
+              "p90": 48475.666,
+              "p99": 124597.84789915972,
+              "p99_9": 141097.54865546222,
+              "max": 142930.8487394958,
+              "q1": 41782.776150627615,
+              "q3": 43660.100840336134,
+              "iqr": 1877.3246897085191
+            },
+            "passes_per_sample": [
+              500,
+              476,
+              478
+            ],
+            "pace_batch_ns": [
+              20509500,
+              21514166,
+              42925375
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 5600000,
+            "bytes_written_per_pass": 6400000,
+            "bytes_per_second_at_median": 285358937366.30023
+          },
+          {
+            "pass": "D2",
+            "n": 100000,
+            "threads": 8,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 72247.39265726837,
+              "p50": 81955.7494033413,
+              "p90": 86852.05314009661,
+              "p99": 88441.30763377261,
+              "p99_9": 88596.87467745841,
+              "max": 88614.15990453461,
+              "q1": 52453.70289855073,
+              "q3": 85801.31264916468,
+              "iqr": 33347.609750613956
+            },
+            "passes_per_sample": [
+              414,
+              419,
+              345
+            ],
+            "pace_batch_ns": [
+              24790083,
+              12224375,
+              59375833
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 5600000,
+            "bytes_written_per_pass": 6400000,
+            "bytes_per_second_at_median": 146420477969.6733
+          },
+          {
+            "pass": "D2",
+            "n": 100000,
+            "threads": 9,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 93913.1716053208,
+              "p50": 84887.23404255319,
+              "p90": 117596.09787234043,
+              "p99": 167322.83156387886,
+              "p99_9": 176838.44675085795,
+              "max": 177895.73732718895,
+              "q1": 79035.836,
+              "q3": 97870.38723404256,
+              "iqr": 18834.551234042563
+            },
+            "passes_per_sample": [
+              217,
+              235,
+              250
+            ],
+            "pace_batch_ns": [
+              23679459,
+              87484541,
+              40982333
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 5600000,
+            "bytes_written_per_pass": 6400000,
+            "bytes_per_second_at_median": 141364012331.75427
+          },
+          {
+            "pass": "D2",
+            "n": 100000,
+            "threads": 10,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 101798.48460875059,
+              "p50": 102615.83011583012,
+              "p90": 117498.36470588236,
+              "p99": 121430.54498468137,
+              "p99_9": 122124.08508670343,
+              "max": 122201.14509803921,
+              "q1": 91219.5625,
+              "q3": 111556.30888030888,
+              "iqr": 20336.746380308876
+            },
+            "passes_per_sample": [
+              255,
+              259,
+              256
+            ],
+            "pace_batch_ns": [
+              10065375,
+              19843333,
+              40110792
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 5600000,
+            "bytes_written_per_pass": 6400000,
+            "bytes_per_second_at_median": 116941021540.77698
+          },
+          {
+            "pass": "D2",
+            "n": 100000,
+            "threads": 11,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 185988.2723815854,
+              "p50": 170974.41228070174,
+              "p90": 253798.97368421053,
+              "p99": 521814.78557692317,
+              "p99_9": 541870.0030769232,
+              "max": 544098.3605769231,
+              "q1": 109980.37019230769,
+              "q3": 205722.63681592038,
+              "iqr": 95742.2666236127
+            },
+            "passes_per_sample": [
+              201,
+              114,
+              208
+            ],
+            "pace_batch_ns": [
+              51106292,
+              11247125,
+              24625833
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 5600000,
+            "bytes_written_per_pass": 6400000,
+            "bytes_per_second_at_median": 70185940924.88345
+          },
+          {
+            "pass": "D2",
+            "n": 100000,
+            "threads": 12,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 974573.5438878495,
+              "p50": 912322.5979381443,
+              "p90": 1420555.6,
+              "p99": 2670210.5158075606,
+              "p99_9": 2885113.5515807564,
+              "max": 2908991.6666666665,
+              "q1": 711601.8041237113,
+              "q3": 1260611.347972973,
+              "iqr": 549009.5438492617
+            },
+            "passes_per_sample": [
+              296,
+              15,
+              194
+            ],
+            "pace_batch_ns": [
+              2167750,
+              5439250,
+              6629791
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 5600000,
+            "bytes_written_per_pass": 6400000,
+            "bytes_per_second_at_median": 13153242095.636003
+          },
+          {
+            "pass": "D1",
+            "n": 100000,
+            "fastest_threads": 7,
+            "fewest_threads_in_the_noise_of_the_fastest": 5
+          },
+          {
+            "pass": "D2",
+            "n": 100000,
+            "fastest_threads": 7,
+            "fewest_threads_in_the_noise_of_the_fastest": 7
+          },
+          {
+            "pass": "D1",
+            "n": 1000000,
+            "threads": 1,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 2616361.6329365084,
+              "p50": 2571578.125,
+              "p90": 2819447.875,
+              "p99": 2929007.291666667,
+              "p99_9": 2932900.729166667,
+              "max": 2933333.3333333335,
+              "q1": 2509067.75,
+              "q3": 2674437.5,
+              "iqr": 165369.75
+            },
+            "passes_per_sample": [
+              9,
+              9,
+              8
+            ],
+            "pace_batch_ns": [
+              79635875,
+              19977625,
+              20128125
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000000,
+            "bytes_written_per_pass": 40000000,
+            "bytes_per_second_at_median": 55996743244.96752
+          },
+          {
+            "pass": "D1",
+            "n": 1000000,
+            "threads": 2,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1574780.8744588743,
+              "p50": 1384375.0,
+              "p90": 2109020.9,
+              "p99": 2202122.5,
+              "p99_9": 2211518.5,
+              "max": 2212562.5,
+              "q1": 1340045.4545454546,
+              "q3": 1882283.3,
+              "iqr": 542237.8454545455
+            },
+            "passes_per_sample": [
+              11,
+              10,
+              10
+            ],
+            "pace_batch_ns": [
+              30595083,
+              32946666,
+              65031417
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000000,
+            "bytes_written_per_pass": 40000000,
+            "bytes_per_second_at_median": 104018058690.74492
+          },
+          {
+            "pass": "D1",
+            "n": 1000000,
+            "threads": 3,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1340370.1999999997,
+              "p50": 1325966.6666666667,
+              "p90": 1402578.125,
+              "p99": 1444978.4858333333,
+              "p99_9": 1446747.8685833332,
+              "max": 1446944.4666666666,
+              "q1": 1311625.0,
+              "q3": 1346721.3125,
+              "iqr": 35096.3125
+            },
+            "passes_per_sample": [
+              16,
+              16,
+              15
+            ],
+            "pace_batch_ns": [
+              21106333,
+              20812292,
+              22500584
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000000,
+            "bytes_written_per_pass": 40000000,
+            "bytes_per_second_at_median": 108600015083.33542
+          },
+          {
+            "pass": "D1",
+            "n": 1000000,
+            "threads": 4,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1354181.882010582,
+              "p50": 1332846.375,
+              "p90": 1575421.3333333333,
+              "p99": 1842039.5875000001,
+              "p99_9": 1896784.4275000002,
+              "max": 1902867.1875,
+              "q1": 1181191.6666666667,
+              "q3": 1483148.4375,
+              "iqr": 301956.77083333326
+            },
+            "passes_per_sample": [
+              16,
+              15,
+              18
+            ],
+            "pace_batch_ns": [
+              83382542,
+              44917792,
+              17913375
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000000,
+            "bytes_written_per_pass": 40000000,
+            "bytes_per_second_at_median": 108039458035.81451
+          },
+          {
+            "pass": "D1",
+            "n": 1000000,
+            "threads": 5,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1293865.7815126048,
+              "p50": 1249507.3529411764,
+              "p90": 1418421.5294117648,
+              "p99": 1536358.3529411766,
+              "p99_9": 1550947.617647059,
+              "max": 1552568.6470588236,
+              "q1": 1246176.4705882352,
+              "q3": 1314980.4117647058,
+              "iqr": 68803.9411764706
+            },
+            "passes_per_sample": [
+              17,
+              17,
+              17
+            ],
+            "pace_batch_ns": [
+              79059125,
+              19124083,
+              19422042
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000000,
+            "bytes_written_per_pass": 40000000,
+            "bytes_per_second_at_median": 115245420253.86476
+          },
+          {
+            "pass": "D1",
+            "n": 1000000,
+            "threads": 6,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1129808.5900793648,
+              "p50": 1104791.625,
+              "p90": 1288469.888888889,
+              "p99": 1320869.25,
+              "p99_9": 1321533.0,
+              "max": 1321606.75,
+              "q1": 1061952.1,
+              "q3": 1166631.9444444445,
+              "iqr": 104679.8444444444
+            },
+            "passes_per_sample": [
+              20,
+              16,
+              18
+            ],
+            "pace_batch_ns": [
+              67214083,
+              84410167,
+              18685375
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000000,
+            "bytes_written_per_pass": 40000000,
+            "bytes_per_second_at_median": 130341321151.8507
+          },
+          {
+            "pass": "D1",
+            "n": 1000000,
+            "threads": 7,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 3777487.2490949593,
+              "p50": 1135861.111111111,
+              "p90": 7254769.736842105,
+              "p99": 29478317.978947382,
+              "p99_9": 32789812.718947377,
+              "max": 33157756.57894737,
+              "q1": 1117562.5,
+              "q3": 1865263.1578947369,
+              "iqr": 747700.6578947369
+            },
+            "passes_per_sample": [
+              19,
+              18,
+              19
+            ],
+            "pace_batch_ns": [
+              70721666,
+              18022375,
+              17702250
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000000,
+            "bytes_written_per_pass": 40000000,
+            "bytes_per_second_at_median": 126776063192.38954
+          },
+          {
+            "pass": "D1",
+            "n": 1000000,
+            "threads": 8,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1331364.7282913167,
+              "p50": 1308076.0,
+              "p90": 1442610.294117647,
+              "p99": 1684653.4588235295,
+              "p99_9": 1712552.145882353,
+              "max": 1715652.0,
+              "q1": 1262892.1176470588,
+              "q3": 1379323.5294117648,
+              "iqr": 116431.41176470602
+            },
+            "passes_per_sample": [
+              17,
+              17,
+              17
+            ],
+            "pace_batch_ns": [
+              38071750,
+              79140167,
+              19250500
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000000,
+            "bytes_written_per_pass": 40000000,
+            "bytes_per_second_at_median": 110085346722.97328
+          },
+          {
+            "pass": "D1",
+            "n": 1000000,
+            "threads": 9,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1920759.7486085342,
+              "p50": 1753979.142857143,
+              "p90": 2275102.272727273,
+              "p99": 3768373.5090909097,
+              "p99_9": 3914699.878181819,
+              "max": 3930958.3636363638,
+              "q1": 1625169.642857143,
+              "q3": 1862916.6666666667,
+              "iqr": 237747.0238095238
+            },
+            "passes_per_sample": [
+              14,
+              12,
+              11
+            ],
+            "pace_batch_ns": [
+              12063083,
+              54863542,
+              58338958
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000000,
+            "bytes_written_per_pass": 40000000,
+            "bytes_per_second_at_median": 82099037828.59773
+          },
+          {
+            "pass": "D1",
+            "n": 1000000,
+            "threads": 10,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1709331.565295815,
+              "p50": 1714701.4166666667,
+              "p90": 1865826.3333333333,
+              "p99": 2135984.0909090913,
+              "p99_9": 2191021.1363636367,
+              "max": 2197136.3636363638,
+              "q1": 1623837.0909090908,
+              "q3": 1787517.3333333333,
+              "iqr": 163680.24242424243
+            },
+            "passes_per_sample": [
+              12,
+              12,
+              11
+            ],
+            "pace_batch_ns": [
+              13826459,
+              54000292,
+              59497875
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000000,
+            "bytes_written_per_pass": 40000000,
+            "bytes_per_second_at_median": 83979635521.57793
+          },
+          {
+            "pass": "D1",
+            "n": 1000000,
+            "threads": 11,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 2876367.0365079367,
+              "p50": 2390864.5833333335,
+              "p90": 4530212.5,
+              "p99": 7271992.500000001,
+              "p99_9": 7452179.25,
+              "max": 7472200.0,
+              "q1": 2035479.2,
+              "q3": 2843034.75,
+              "iqr": 807555.55
+            },
+            "passes_per_sample": [
+              10,
+              10,
+              12
+            ],
+            "pace_batch_ns": [
+              32393917,
+              32939292,
+              7212250
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000000,
+            "bytes_written_per_pass": 40000000,
+            "bytes_per_second_at_median": 60229258069.99734
+          },
+          {
+            "pass": "D1",
+            "n": 1000000,
+            "threads": 12,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 6123910.961904762,
+              "p50": 5271225.0,
+              "p90": 9050798.666666666,
+              "p99": 13285244.433333337,
+              "p99_9": 14037105.693333335,
+              "max": 14120645.833333334,
+              "q1": 4365743.0,
+              "q3": 6707770.833333333,
+              "iqr": 2342027.833333333
+            },
+            "passes_per_sample": [
+              6,
+              6,
+              5
+            ],
+            "pace_batch_ns": [
+              13545541,
+              27438833,
+              39773542
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 104000000,
+            "bytes_written_per_pass": 40000000,
+            "bytes_per_second_at_median": 27318128139.094803
+          },
+          {
+            "pass": "D2",
+            "n": 1000000,
+            "threads": 1,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 2956584.387755102,
+              "p50": 2910071.4285714286,
+              "p90": 3040273.8571428573,
+              "p99": 3131179.2,
+              "p99_9": 3136535.145,
+              "max": 3137130.25,
+              "q1": 2901672.5714285714,
+              "q3": 3003062.5,
+              "iqr": 101389.92857142864
+            },
+            "passes_per_sample": [
+              7,
+              7,
+              8
+            ],
+            "pace_batch_ns": [
+              94669167,
+              23342500,
+              22837750
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000000,
+            "bytes_written_per_pass": 64000000,
+            "bytes_per_second_at_median": 41236101224.81039
+          },
+          {
+            "pass": "D2",
+            "n": 1000000,
+            "threads": 2,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1946940.267903525,
+              "p50": 1887279.7857142857,
+              "p90": 2248629.2,
+              "p99": 2395392.48,
+              "p99_9": 2421326.718,
+              "max": 2424208.3,
+              "q1": 1822479.2,
+              "q3": 2084424.2727272727,
+              "iqr": 261945.07272727275
+            },
+            "passes_per_sample": [
+              11,
+              14,
+              10
+            ],
+            "pace_batch_ns": [
+              30535042,
+              23402750,
+              69130542
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000000,
+            "bytes_written_per_pass": 64000000,
+            "bytes_per_second_at_median": 63583577224.92278
+          },
+          {
+            "pass": "D2",
+            "n": 1000000,
+            "threads": 3,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1602387.8667582418,
+              "p50": 1477218.75,
+              "p90": 2077003.2307692308,
+              "p99": 2116905.107692308,
+              "p99_9": 2119471.2569230767,
+              "max": 2119756.3846153845,
+              "q1": 1295809.9375,
+              "q3": 1904479.1666666667,
+              "iqr": 608669.2291666667
+            },
+            "passes_per_sample": [
+              12,
+              13,
+              16
+            ],
+            "pace_batch_ns": [
+              26806500,
+              49830333,
+              84733542
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000000,
+            "bytes_written_per_pass": 64000000,
+            "bytes_per_second_at_median": 81233737386.55835
+          },
+          {
+            "pass": "D2",
+            "n": 1000000,
+            "threads": 4,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1605648.9557823131,
+              "p50": 1575925.5714285714,
+              "p90": 1975446.4285714286,
+              "p99": 2247463.128571429,
+              "p99_9": 2308468.677142857,
+              "max": 2315247.0714285714,
+              "q1": 1290520.857142857,
+              "q3": 1972934.5,
+              "iqr": 682413.642857143
+            },
+            "passes_per_sample": [
+              14,
+              14,
+              14
+            ],
+            "pace_batch_ns": [
+              92530958,
+              46012334,
+              23103792
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000000,
+            "bytes_written_per_pass": 64000000,
+            "bytes_per_second_at_median": 76145728056.9541
+          },
+          {
+            "pass": "D2",
+            "n": 1000000,
+            "threads": 5,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1294223.81355042,
+              "p50": 1267080.75,
+              "p90": 1394283.8125,
+              "p99": 1501643.7375,
+              "p99_9": 1518365.9175,
+              "max": 1520223.9375,
+              "q1": 1262723.9375,
+              "q3": 1291272.0588235294,
+              "iqr": 28548.121323529398
+            },
+            "passes_per_sample": [
+              17,
+              16,
+              16
+            ],
+            "pace_batch_ns": [
+              19932375,
+              40138042,
+              20467250
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000000,
+            "bytes_written_per_pass": 64000000,
+            "bytes_per_second_at_median": 94705882004.75778
+          },
+          {
+            "pass": "D2",
+            "n": 1000000,
+            "threads": 6,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1243431.6620964177,
+              "p50": 1314571.0588235294,
+              "p90": 1321815.7894736843,
+              "p99": 1366722.5869969039,
+              "p99_9": 1376199.4822291022,
+              "max": 1377252.4705882352,
+              "q1": 1130539.4736842106,
+              "q3": 1318763.1578947369,
+              "iqr": 188223.6842105263
+            },
+            "passes_per_sample": [
+              19,
+              19,
+              17
+            ],
+            "pace_batch_ns": [
+              16914459,
+              67518166,
+              19437291
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000000,
+            "bytes_written_per_pass": 64000000,
+            "bytes_per_second_at_median": 91284529044.32079
+          },
+          {
+            "pass": "D2",
+            "n": 1000000,
+            "threads": 7,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1355358.669623405,
+              "p50": 1195974.5,
+              "p90": 1363169.1176470588,
+              "p99": 3682784.8000000017,
+              "p99_9": 4176297.5976470597,
+              "max": 4231132.352941177,
+              "q1": 1141837.9444444445,
+              "q3": 1258867.6470588236,
+              "iqr": 117029.70261437912
+            },
+            "passes_per_sample": [
+              17,
+              18,
+              18
+            ],
+            "pace_batch_ns": [
+              18844917,
+              75198916,
+              18614416
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000000,
+            "bytes_written_per_pass": 64000000,
+            "bytes_per_second_at_median": 100336587443.96306
+          },
+          {
+            "pass": "D2",
+            "n": 1000000,
+            "threads": 8,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1267289.4100706952,
+              "p50": 1246247.5294117648,
+              "p90": 1423438.4761904762,
+              "p99": 1482013.7411764706,
+              "p99_9": 1492492.5682352942,
+              "max": 1493656.8823529412,
+              "q1": 1194508.35,
+              "q3": 1327683.35,
+              "iqr": 133175.0
+            },
+            "passes_per_sample": [
+              20,
+              21,
+              17
+            ],
+            "pace_batch_ns": [
+              16485500,
+              15856791,
+              19133584
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000000,
+            "bytes_written_per_pass": 64000000,
+            "bytes_per_second_at_median": 96289057484.94492
+          },
+          {
+            "pass": "D2",
+            "n": 1000000,
+            "threads": 9,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1549168.0297619049,
+              "p50": 1426320.3125,
+              "p90": 1669736.9375,
+              "p99": 3710090.6375000016,
+              "p99_9": 4131246.582500001,
+              "max": 4178041.6875,
+              "q1": 1299739.5625,
+              "q3": 1504283.875,
+              "iqr": 204544.3125
+            },
+            "passes_per_sample": [
+              16,
+              16,
+              16
+            ],
+            "pace_batch_ns": [
+              83454292,
+              20253958,
+              40145084
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000000,
+            "bytes_written_per_pass": 64000000,
+            "bytes_per_second_at_median": 84132574533.46407
+          },
+          {
+            "pass": "D2",
+            "n": 1000000,
+            "threads": 10,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1869410.0174603176,
+              "p50": 1572309.5714285714,
+              "p90": 2763547.6428571427,
+              "p99": 3797750.1066666674,
+              "p99_9": 3945967.530666667,
+              "max": 3962436.1333333333,
+              "q1": 1402723.2142857143,
+              "q3": 1979571.4285714286,
+              "iqr": 576848.2142857143
+            },
+            "passes_per_sample": [
+              14,
+              14,
+              15
+            ],
+            "pace_batch_ns": [
+              12197416,
+              45819292,
+              43440292
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000000,
+            "bytes_written_per_pass": 64000000,
+            "bytes_per_second_at_median": 76320848120.87624
+          },
+          {
+            "pass": "D2",
+            "n": 1000000,
+            "threads": 11,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 1994388.4694749694,
+              "p50": 1733441.6666666667,
+              "p90": 2587302.0833333335,
+              "p99": 4198250.661538462,
+              "p99_9": 4424516.435384616,
+              "max": 4449657.076923077,
+              "q1": 1593855.6,
+              "q3": 2109736.0833333335,
+              "iqr": 515880.4833333334
+            },
+            "passes_per_sample": [
+              15,
+              13,
+              12
+            ],
+            "pace_batch_ns": [
+              11358417,
+              13146500,
+              13948208
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000000,
+            "bytes_written_per_pass": 64000000,
+            "bytes_per_second_at_median": 69226442578.1081
+          },
+          {
+            "pass": "D2",
+            "n": 1000000,
+            "threads": 12,
+            "ns_per_pass": {
+              "count": 21,
+              "mean": 4255545.126984127,
+              "p50": 3949073.0,
+              "p90": 5495052.0,
+              "p99": 10090912.350000005,
+              "p99_9": 11121697.335000003,
+              "max": 11236229.0,
+              "q1": 3227340.1666666665,
+              "q3": 5005479.166666667,
+              "iqr": 1778139.0000000005
+            },
+            "passes_per_sample": [
+              4,
+              6,
+              4
+            ],
+            "pace_batch_ns": [
+              47392250,
+              55665750,
+              10879416
+            ],
+            "pace_under_least_batch": [
+              false,
+              false,
+              false
+            ],
+            "bytes_read_per_pass": 56000000,
+            "bytes_written_per_pass": 64000000,
+            "bytes_per_second_at_median": 30386878135.704254
+          },
+          {
+            "pass": "D1",
+            "n": 1000000,
+            "fastest_threads": 6,
+            "fewest_threads_in_the_noise_of_the_fastest": 2
+          },
+          {
+            "pass": "D2",
+            "n": 1000000,
+            "fastest_threads": 7,
+            "fewest_threads_in_the_noise_of_the_fastest": 3
+          }
+        ]
+      },
+      "conditions_after": {
+        "load_percent": 345,
+        "load_averages_1_5_15_minutes": [
+          32.35,
+          67.37,
+          58.35
+        ],
+        "thermal_pressure_level": 0,
+        "thermal_pressure_unread": null,
+        "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+        "thermal_zones": null,
+        "power": [
+          "Now drawing from 'AC Power'",
+          " -InternalBattery-0 (id=38797411)\t100%; charged; 0:00 remaining present: true"
+        ],
+        "energy_mode": [
+          " powermode            2"
+        ],
+        "thermal": [
+          "Note: No thermal warning level has been recorded",
+          "Note: No performance warning level has been recorded",
+          "Note: No CPU power status has been recorded"
+        ],
+        "busiest_processes": [
+          "196.2 node",
+          "71.1 corespotlightd",
+          "32.2 com.apple.Virtualization.VirtualMachine",
+          "9.1 WindowServer",
+          "8.1 Docker.app",
+          "7.8 claude",
+          "6.1 Warp.app"
+        ],
+        "compilers_running": [],
+        "benches_or_measured_programs_running": []
+      }
+    }
+  }
+}

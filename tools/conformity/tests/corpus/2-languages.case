@@ -1,0 +1,160 @@
+# Section 2, languages: Rust, and Slang for the shaders.
+
+### case swift | tool: 2
+=== app/a.swift
+x
+
+### case objective-c | tool: 2
+=== app/a.m
+x
+
+### case objective-cpp | tool: 2
+=== app/a.mm
+x
+
+### case metal | tool: 2
+=== shaders/a.metal
+x
+
+### case wgsl | tool: 2
+=== shaders/a.wgsl
+x
+
+### case wgsl-in-capitals | tool: 2
+=== shaders/A.WGSL
+x
+
+### case hlsl | tool: 2
+=== shaders/a.hlsl
+x
+
+### case hlsl-include | tool: 2
+=== shaders/a.hlsli
+x
+
+### case effect | tool: 2
+=== shaders/a.fx
+x
+
+### case glsl | tool: 2
+=== shaders/a.glsl
+x
+
+### case glsl-vertex | tool: 2
+=== shaders/a.vert
+x
+
+### case glsl-fragment | tool: 2
+=== shaders/a.frag
+x
+
+### case glsl-compute | tool: 2
+=== shaders/a.comp
+x
+
+### case glsl-geometry | tool: 2
+=== shaders/a.geom
+x
+
+### case glsl-tessellation | tool: 2
+=== shaders/a.tesc
+x
+
+### case ray-generation | tool: 2
+=== shaders/a.rgen
+x
+
+### case ray-closest-hit | tool: 2
+=== shaders/a.rchit
+x
+
+### case ray-miss | tool: 2
+=== shaders/a.rmiss
+x
+
+### case python | tool: 2 | change: the scripting languages are refused | report: languages
+=== tools/a.py
+x
+
+### case javascript | tool: 2 | change: the scripting languages are refused | report: languages
+=== web/a.js
+x
+
+### case typescript | tool: 2 | change: the scripting languages are refused | report: languages
+=== web/a.ts
+x
+
+### case ruby | tool: 2 | change: the scripting languages are refused | report: languages
+=== tools/a.rb
+x
+
+### case perl | tool: 2 | change: the scripting languages are refused | report: languages
+=== tools/a.pl
+x
+
+### case lua | tool: 2 | change: the scripting languages are refused | report: languages
+=== tools/a.lua
+x
+
+### case php | tool: 2 | change: the scripting languages are refused | report: languages
+=== tools/a.php
+x
+
+### case powershell | tool: 2 | change: the scripting languages are refused | report: languages
+=== tools/a.ps1
+x
+
+### case windows-command-file | tool: 2 | change: the scripting languages are refused | report: languages
+=== tools/a.bat
+x
+
+### case shell | tool: 2 | change: the scripting languages are refused | report: languages
+=== tools/other.sh
+x
+
+### case the-list-of-the-steps-is-the-one-script | tool: - | report: languages
+=== tools/check.sh
+x
+
+### case rust-in-capitals | tool: 2
+=== src/a.RS
+fn f() {}
+
+### case slang-with-a-capital | tool: 2
+=== shaders/a.Slang
+x
+
+### case rust-and-slang | tool: -
+=== src/a.rs
+fn f() {}
+=== shaders/a.slang
+x
+
+### case a-mesh-stage-in-glsl | tool: 2 | change: a mesh stage whose first line is a version directive is refused | report: shader-stages
+=== shaders/a.mesh
+#version 460
+void main() {}
+
+### case a-task-stage-after-a-comment | tool: 2 | change: a task stage whose first line is a version directive is refused | report: shader-stages
+=== shaders/a.task
+
+// The task stage.
+#version 460
+void main() {}
+
+### case a-mesh-file-of-data | tool: - | report: shader-stages
+=== models/a.mesh
+vertices 3
+#version is not its first line
+
+### case a-mesh-stage-after-a-block-comment | tool: 2 | change: a block comment before the version directive is no useful line (review of LT4, M2) | report: shader-stages
+=== shaders/a.mesh
+/* The licence of the shader,
+   over two lines. */
+#version 460
+void main() {}
+
+### case a-task-stage-after-a-block-comment-on-its-line | tool: 2 | change: a block comment before the version directive is no useful line (review of LT4, M2) | report: shader-stages
+=== shaders/a.task
+/* The licence. */ #version 460
+void main() {}

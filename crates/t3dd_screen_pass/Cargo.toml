@@ -1,0 +1,87 @@
+[package]
+name = "t3dd_screen_pass"
+description = "The module screen_pass: the final pass that draws the linear image of the engine into the output of a window, in the colours of its screen."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P3"
+couche = 2
+design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md"
+# The crates whose types its public signatures name: the output a plan is made for (`t3dd_present`),
+# the contribution it is declared in (`t3dd_render_graph`), the space of the source and the codes
+# (`t3dd_base`), the format of a refusal (`t3dd_gpu`), the contract of a module, the world.
+public-deps = ["t3dd_base", "t3dd_ecs", "t3dd_gpu", "t3dd_module", "t3dd_present", "t3dd_reflect", "t3dd_render_graph"]
+# A module a project chooses: without it, a window keeps the copy of the image it is given.
+kind = "module"
+
+# The module `screen_pass` (PF.3): it draws into the outputs of `present`, by a pass of
+# `render_graph`, with pipelines of `shader`; a new project takes it, switched on.
+[package.metadata.t3dd.module]
+name = "screen_pass"
+hosts = ["game", "editor"]
+requires = ["present", "render_graph", "shader"]
+active-by-default = true
+initial-state = { development = "on", shipped = "on" }
+
+[dependencies]
+# The block of pushed data, read as its bytes.
+bytemuck = { workspace = true }
+t3dd_base = { path = "../t3dd_base" }
+# The hash of the block of pushed data, which a recipe names.
+t3dd_collections = { path = "../t3dd_collections" }
+# The command of the module and its event.
+t3dd_command = { path = "../t3dd_command" }
+# The world its state lives in.
+t3dd_ecs = { path = "../t3dd_ecs" }
+# The device of the pipelines and of the sampler, the recorder of the pass.
+t3dd_gpu = { path = "../t3dd_gpu" }
+# The matrix between two spaces of colour.
+t3dd_math = { path = "../t3dd_math" }
+t3dd_module = { path = "../t3dd_module" }
+# The outputs the pass draws, and the settings of their final pass.
+t3dd_present = { path = "../t3dd_present" }
+# The zone of its point of service.
+t3dd_profiling = { path = "../t3dd_profiling" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+# The contribution the pass is declared in.
+t3dd_render_graph = { path = "../t3dd_render_graph" }
+# The system its pipelines are asked from while the game loads.
+t3dd_shader = { path = "../t3dd_shader" }
+# The stages of the entry points a recipe names.
+t3dd_shader_package = { path = "../t3dd_shader_package" }
+
+[dev-dependencies]
+# The counter of the allocations of one thread, for the test that proves an image allocates nothing.
+allocation-counter = { workspace = true }
+# The account and the names of the objects of the tests.
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+# The host of the modules the module is tried in: its world, its commands, its settings.
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
+# The context of a service of the main track without a board of the outputs.
+t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
+t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
+t3dd_settings = { path = "../t3dd_settings" }
+# The reference device the tests record on, and its pipelines that run nothing.
+t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "reference-backend", "test-support"] }
+# The window of an output, and its settings given by hand.
+t3dd_platform = { path = "../t3dd_platform" }
+t3dd_present = { path = "../t3dd_present", features = ["test-support"] }
+# The image of an output played on the thread of a test.
+t3dd_render_graph = { path = "../t3dd_render_graph", features = ["test-support"] }
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
+
+# For the sealed tests only: the final pass drawn on the card through the realization of Metal, the
+# package of the sealed test shaders read through the layer.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+t3dd_gpu_metal = { path = "../t3dd_gpu_metal" }
+
+[lints]
+workspace = true

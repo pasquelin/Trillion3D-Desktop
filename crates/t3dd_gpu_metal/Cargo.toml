@@ -1,0 +1,105 @@
+[package]
+name = "t3dd_gpu_metal"
+description = "Metal backend of t3dd_gpu."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P2"
+couche = 2
+design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md"
+
+# The realization exists only on the Apple systems that have Metal, as its boundary does: the
+# target alone chooses (DEC-117), and the crate is empty everywhere else.
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
+# The contract the realization fills.
+t3dd_gpu = { path = "../t3dd_gpu" }
+# Every native call goes through the boundary: this crate holds no `unsafe` (§10).
+t3dd_metal_bridge = { path = "../t3dd_metal_bridge" }
+# The durations of the contract.
+t3dd_base = { path = "../t3dd_base" }
+# The name of the range of a whole commit (§3.21), and those of the objects the tests make.
+t3dd_collections = { path = "../t3dd_collections" }
+# The line that says a card times whole commits (§3.21); in the tests, the history the line of a
+# refused adapter is read in.
+t3dd_journal = { path = "../t3dd_journal" }
+# The cells taken and given back by possession, without a lock (§3.10): a batch open, the
+# service point, the watcher, the scratch of a submission.
+crossbeam-queue = { workspace = true }
+# The objects of the table, read on the path of an image without a lock (§3.12).
+arc-swap = { workspace = true }
+# The handle of the window a surface is made on, read once, at its making (§3.20).
+raw-window-handle = { workspace = true }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dev-dependencies]
+# The conformance suite of the contract (§3.23), played on this realization.
+t3dd_gpu = { path = "../t3dd_gpu", features = ["conformance", "test-support"] }
+# The brake that holds a batch on the GPU, for the tests of a stop in slices
+# (`src/tests/stop_in_slices.rs`;
+# `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`
+# `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/022-gpu-suite-toute-maniere-dont-un-appelant.md`
+# "Frontières non Rust"): a dev-dependency alone asks it, never a shipped build. The time of the
+# boundary's table, which the measure of the opening subtracts from each opening
+# (`tests/opening/mod.rs`; `docs/regles/07-conventions-rust.md`), likewise.
+t3dd_metal_bridge = { path = "../t3dd_metal_bridge", features = ["hold-on-gpu", "table-measure"] }
+# The allocations counted on the path of an image.
+allocation-counter = { workspace = true }
+# The accounts of the objects the tests make.
+t3dd_alloc = { path = "../t3dd_alloc" }
+# The scheduler the images of the tests run on: their encoding node and their submission node;
+# its configuration of the tests (`SchedulerConfig::for_tests`), under the profile `bridge-alloc`
+# too: exception (1) of the rule of the aids of tests.
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+# Its machine given rather than read (`CpuTopology::given_one_level`), under the profile
+# `bridge-alloc` too: exception (1) of the rule of the aids of tests.
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
+# The window of the test of the surface on the main thread (`tests/surface_on_main.rs`).
+winit = { workspace = true }
+# The harness of the tests of a window on the main thread (`test_support`): the run of the loop of
+# winit and how the test ended (`run_window_test`, `run_once_on_main`), and what a test says where
+# the system sees no screen (`skipped_without_screen`).
+t3dd_platform = { path = "../t3dd_platform", features = ["test-support"] }
+# The module `gpu` installed by a host of the modules and served with the board of the outputs of a
+# conductor (`tests/readiness.rs`): the conductor and its board, the host and its aids, the registry
+# of the commands and its aids, the world of the module's state, the copies of the settings; the
+# stage drawn only when the system asks it (`t3dd_frame::test_support::OnDemandStage`).
+t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
+# The bound of a wait of the tests (`t3dd_base::test_support::TEST_WAIT_LIMIT`), in `src/tests.rs`,
+# opened by the option alone; the wait for a fact
+# (`t3dd_base::test_support::until_within`), in `tests/presents_alone.rs` and
+# `tests/readiness.rs`, built with the debug assertions only.
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
+t3dd_settings = { path = "../t3dd_settings" }
+# The multiple of two steps an essay of a reading computes as the recording does.
+t3dd_math = { path = "../t3dd_math" }
+
+# The harness of the two programs of tests of a window, without the standard one: their `main`
+# reads the arguments with it and runs their test on the main thread, on every target, since off
+# the systems of Apple it says the test ignored
+# (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`).
+[dev-dependencies]
+libtest-mimic = { workspace = true }
+
+# The test of the surface needs the main thread, which the standard harness does not give: its
+# `main` runs on it.
+[[test]]
+name = "surface_on_main"
+path = "tests/surface_on_main.rs"
+harness = false
+
+# The presents alone on the card, the module `gpu` installed by a host, need a surface on a window,
+# hence the main thread, like the test above.
+[[test]]
+name = "presents_alone"
+path = "tests/presents_alone.rs"
+harness = false
+
+[lints]
+workspace = true

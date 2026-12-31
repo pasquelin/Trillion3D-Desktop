@@ -1,0 +1,17 @@
+[package]
+name = "t3dd_player"
+description = "Game process launched by the editor in Play mode."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P8"
+couche = 5
+design = "docs/specs/P8-editeur-complet-export-web-et-ia/000-presentation-du-chantier/001-chantier-editeur.md"
+
+[lints]
+workspace = true

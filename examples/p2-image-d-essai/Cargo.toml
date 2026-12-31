@@ -1,0 +1,67 @@
+[package]
+name = "p2-image-d-essai"
+description = "P2 example: the first image of the engine, a test pattern sent, cleared and copied, written to a PNG file without a window, or shown in a window under Metal."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[package.metadata.t3dd]
+chantier = "P2"
+design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md"
+
+# The test pattern, written once (DEC-265): the library this example and `p2-fenetre` draw it with
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md); the program writes it to a file or shows it.
+[lib]
+path = "src/test_pattern.rs"
+
+# A game without a window: the facade starts it with the module `gpu` and the module of the
+# example (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md), which draws the test pattern and calls
+# `gpu.texture.export` through the registry. The module `gpu` takes the reference backend under its
+# option; the realization of the platform joins it with its lot.
+[dependencies]
+# The allocator of the engine.
+t3dd_alloc = { path = "../../crates/t3dd_alloc" }
+# The kinds of host, the errors, the names of the modules.
+t3dd_base = { path = "../../crates/t3dd_base" }
+# The interned name of the objects of the example.
+t3dd_collections = { path = "../../crates/t3dd_collections" }
+# The registry of the commands the module calls.
+t3dd_command = { path = "../../crates/t3dd_command" }
+# The facade that starts the engine.
+t3dd_engine = { path = "../../crates/t3dd_engine" }
+# The layer: the device, its passes, its background submissions.
+t3dd_gpu = { path = "../../crates/t3dd_gpu", features = ["reference-backend"] }
+# The module `gpu`, with the reference backend.
+t3dd_gpu_module = { path = "../../crates/t3dd_gpu_module", features = ["reference-backend"] }
+# The contract of the modules.
+t3dd_module = { path = "../../crates/t3dd_module" }
+# The declaration of the settings of a drawing of the test pattern.
+t3dd_reflect = { path = "../../crates/t3dd_reflect" }
+# The derive of those settings.
+t3dd_settings = { path = "../../crates/t3dd_settings" }
+# The thread of the module that draws.
+t3dd_tasks = { path = "../../crates/t3dd_tasks" }
+
+# The window the test pattern is shown in under Metal (`--window`), and the handles of the window
+# the surface owns.
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = { workspace = true }
+raw-window-handle = { workspace = true }
+# The latencies a display link of Metal admits, read from the boundary, never copied.
+t3dd_metal_bridge = { path = "../../crates/t3dd_metal_bridge" }
+
+# For the tests only: the reader of the file written.
+[dev-dependencies]
+# The folder of a test, removed at its end (`t3dd_base::test_support::TestFolder`), and the
+# launch of the engine with the folders of the user given as facts
+# (`t3dd_engine::test_support::launch_arguments`).
+t3dd_base = { path = "../../crates/t3dd_base", features = ["test-support"] }
+t3dd_engine = { path = "../../crates/t3dd_engine", features = ["test-support"] }
+# The device of the reference and its service points, for the test of the library
+# (`t3dd_gpu::conformance`).
+t3dd_gpu = { path = "../../crates/t3dd_gpu", features = ["conformance", "reference-backend"] }
+png = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,66 @@
+//! The measured program of the bench `gpu-encodage-copies`, for one launch of one build. The
+//! bench's command (`bench/gpu-encodage-copies/`) owns the settings and their defaults, builds this
+//! program twice — against the crates `t3dd_gpu`, `t3dd_gpu_metal` and `t3dd_metal_bridge` of the
+//! head and against those of the reference — and runs the two builds in turn; launched alone, it
+//! is not a measure.
+//!
+//! ```text
+//! gpu-encodage-copies-timed --describe
+//! gpu-encodage-copies-timed --params <json>
+//! ```
+//!
+//! `--describe` prints what the build was compiled for; `--params` plays the shapes it names — the
+//! encoding of copies on Metal (`encode.rs`), then a turn of a surface on a window (`surface.rs`),
+//! on the main thread — and prints their lots, one JSON object on the standard output. Nothing is
+//! written to a file. Off the systems of Apple, it measures nothing and says so.
+
+#[cfg(target_os = "macos")]
+mod device;
+#[cfg(target_os = "macos")]
+mod encode;
+// Read on the systems of Apple alone, where the shapes are played; its tests run everywhere.
+mod fields;
+#[cfg(any(target_os = "macos", test))]
+mod setup;
+#[cfg(target_os = "macos")]
+mod surface;
+
+use bench_runner::ParamsReader;
+use serde_json::Value;
+use std::process::ExitCode;
+
+/// Plays every shape `params` names, the encoding shapes first, then the surface, which keeps the
+/// main thread to its end; then reads the step of the clock once, outside any lot: each path's
+/// resolution (`resolution_ns`), the finest one reading of its time is read to.
+#[cfg(target_os = "macos")]
+fn measure(params: &ParamsReader) -> Result<Value, String> {
+    use setup::{Setup, Shape};
+
+    let setup = &Setup::read(params)?;
+    let topology = timed_gpu::machine()?;
+    let mut paths = Vec::new();
+    for &shape in &setup.shapes {
+        paths.push(match shape {
+            Shape::Buffer | Shape::Rows => encode::play(shape, setup, &topology)?,
+            Shape::Surface => surface::play(setup)?,
+        });
+    }
+    timed_gpu::with_clock_step(paths, setup.clock_step_changes)
+}
+
+/// Off the systems of Apple: the realization measured does not exist there.
+#[cfg(not(target_os = "macos"))]
+fn measure(_: &ParamsReader) -> Result<Value, String> {
+    Err(
+        "the realization of Metal exists on the systems of Apple alone: nothing is measured on \
+         this system"
+            .to_owned(),
+    )
+}
+
+fn main() -> ExitCode {
+    bench_runner::program_exit(
+        env!("CARGO_PKG_NAME"),
+        bench_runner::printed_launch(&[bench_runner::PARAMS], &|_, params| measure(params)),
+    )
+}

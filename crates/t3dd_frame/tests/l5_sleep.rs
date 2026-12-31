@@ -1,0 +1,842 @@
+//! The sleep of a track and its wake (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/005-scene-immobile-et-latence.md` §3.10, §12): a
+//! step that changes nothing ends the play of its track, unless a system
+//! keeps it awake or `frame.idle.sleep` is off; a track does not fall asleep before its last
+//! write; `frame.idle.verify` says a step the sleep would have skipped that wrote, and only
+//! such a step; a track asleep until a step plays that step at its instant. The cycles of the
+//! conductor are led by hand, at instants given: no test waits for a delay, and none depends
+//! on the machine.
+
+#[expect(
+    dead_code,
+    reason = "the helpers of the tests of the conductor, shared whole: this program uses the scheduler, the conductor, the worlds and the probe of their test tracks, not their stages nor their scripts"
+)]
+mod l2_common;
+
+#[path = "l2_common/asleep.rs"]
+mod asleep;
+
+#[path = "l3_cases/commands.rs"]
+#[expect(
+    dead_code,
+    reason = "the commands of the tests of the step, shared whole for the settings the tracks of the step are given"
+)]
+mod commands;
+
+#[path = "l3_cases/trial.rs"]
+#[expect(
+    dead_code,
+    reason = "the tracks and the settings of the tests of the step, shared whole: this program uses its own systems"
+)]
+mod trial;
+
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::time::Duration;
+use std::sync::Arc;
+use t3dd_base::test_support::allocations_of;
+
+use t3dd_base::{NanoDuration, Nanos, Rate, TickIndex, TrackId};
+use t3dd_ecs::{Resource, ResourceRead, ResourceSet, ResourceWrite, TypeRegistry, World, system};
+use t3dd_frame::clock::{ClockMode, SimClock, StepMode, TrackClock};
+use t3dd_frame::conductor::{FrameSettings, TrackGraphs};
+use t3dd_frame::settings::FrameIdleSettings;
+use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
+use t3dd_frame::track::TrackState;
+use t3dd_reflect::Reflect;
+use t3dd_settings::SettingValue;
+use t3dd_tasks::TaskFault;
+
+use asleep::put_to_sleep;
+use l2_common::facts::test_rules;
+use l2_common::journal::journal_holds;
+use l2_common::source::{TestSource, cycle_until, external};
+use l2_common::{
+    Probe, Rig, STEP_120, graph_of, idle_service, main_graph, spec, wait_for, within, world_of,
+};
+use trial::{TestSettings, add_track_in, idle};
+
+/// A level the systems of the tests raise.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
+#[reflect(name = "idle_test.level")]
+struct Level {
+    value: u64,
+}
+
+/// The echo of the level, which the raise of the level follows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
+#[reflect(name = "idle_test.echo")]
+struct Echo {
+    value: u64,
+}
+
+/// The resources of the tests.
+static IDLE_RESOURCES: ResourceSet = ResourceSet {
+    module: "idle_test",
+    resources: &[Level::DECL, Echo::DECL],
+    events: &[],
+};
+
+/// The level the raise stops at: a few steps that write, then none.
+const LEVEL_TOP: u64 = 40;
+
+/// The steps a track kept awake plays in `sleep_waits_for_the_last_write`.
+const PLAYED_STEPS: u64 = 10_000;
+
+/// The steps the raise of the level writes for, with a few more: past them, nothing writes.
+const RAISE_STEPS: u64 = 2 * LEVEL_TOP + 4;
+
+/// The step a track is put to sleep until in `an_early_wake_plays_the_last_step_due`.
+const EARLY_UNTIL: u64 = 50;
+
+/// The step due when that track is woken sooner, by its mailbox.
+const EARLY_WAKE: u64 = 17;
+
+/// The beats a source gives before it falls silent, in `a_mode_change_wakes_the_track_first`.
+const BEATS_HEARD: u64 = 4;
+
+/// The real time between two beats of the sources of the tests.
+const BEAT_PERIOD: Duration = Duration::from_millis(1);
+
+/// The steps a track sleeps through without a deadline in
+/// `a_sleep_without_deadline_keeps_game_time`: ten seconds at 120 steps a second.
+const SLEPT_STEPS: u64 = 1_200;
+
+/// A sleep of 2⁴⁰ steps, some 290 years at 120 steps a second: its instants still fit the
+/// nanoseconds of a `u64`, and walking through its steps would never end.
+const LONG_UNTIL: u64 = 1 << 40;
+
+/// The steps ahead an entry of the mailbox is dated at, in
+/// `verify_says_a_skipped_step_that_wrote`.
+const DATED_AHEAD: u64 = 5;
+
+/// The text of a step said by `frame.idle.verify`.
+const VERIFY_SAID: &str = "frame.idle.verify: the step";
+
+/// Reads the clock and writes nothing: it runs at each step.
+#[system(module = "idle_test")]
+fn clock_reader(clock: ResourceRead<'_, SimClock>) {
+    let _ = clock.tick;
+}
+
+/// Reads the level and writes nothing: it runs when the level changed.
+#[system(module = "idle_test")]
+fn level_reader(level: ResourceRead<'_, Level>) {
+    let _ = level.value;
+}
+
+/// Writes the level into its echo when they differ.
+#[system(module = "idle_test")]
+fn echo_level(level: ResourceRead<'_, Level>, mut echo: ResourceWrite<'_, Echo>) {
+    if echo.value != level.value {
+        echo.value = level.value;
+    }
+}
+
+/// Raises the level one above its echo, up to `LEVEL_TOP`: a step raises it, the next echoes
+/// it, and so on, then nothing is written.
+#[system(module = "idle_test", after = "idle_test.echo_level")]
+fn raise_level(echo: ResourceRead<'_, Echo>, mut level: ResourceWrite<'_, Level>) {
+    if echo.value == level.value && level.value < LEVEL_TOP {
+        level.value += 1;
+    }
+}
+
+/// Declared to run at each step: it keeps its track awake.
+#[system(module = "idle_test", always)]
+fn keeper() {}
+
+/// A world of the tests: the resources of the step and those of the tests, at their start.
+fn idle_world() -> World {
+    let mut types = TypeRegistry::new();
+    types.declare_resources(&STEP_RESOURCES);
+    types.declare_resources(&IDLE_RESOURCES);
+    let mut world = world_of(&types, &test_rules());
+    for placed in [
+        world.insert_resource(Level::default()),
+        world.insert_resource(Echo::default()),
+    ] {
+        if let Err(error) = placed {
+            panic!("a resource of the tests: {error}");
+        }
+    }
+    world
+}
+
+/// Adds a track `name`, awake, whose steps are the template's with `systems`, in a world of
+/// the tests.
+fn add_track(rig: &mut Rig, name: &str, systems: &[StepSystem]) -> TrackId {
+    let service = idle(rig);
+    let (track, _) = add_track_in(
+        rig,
+        name,
+        StepTemplate::ordinary(),
+        systems,
+        false,
+        service,
+        idle_world(),
+    );
+    track
+}
+
+/// The steps `track` played.
+fn steps_of(rig: &Rig, track: TrackId) -> u64 {
+    rig.conductor.track_steps(track).unwrap_or(0)
+}
+
+/// The level and its echo in the world of `track`, at home.
+fn levels_of(rig: &mut Rig, track: TrackId) -> (u64, u64) {
+    let world = &rig.home_lot(track).world;
+    let level = world.resource::<Level>().map(|level| level.value);
+    let echo = world.resource::<Echo>().map(|echo| echo.value);
+    match (level, echo) {
+        (Ok(level), Ok(echo)) => (level, echo),
+        _ => panic!("the resources of the tests"),
+    }
+}
+
+/// Changes the echo in the world of `track`, at home, from outside its systems: a change that
+/// nothing declared, which the steps after it see.
+fn poke_echo(rig: &mut Rig, track: TrackId) {
+    match rig.home_lot(track).world.resource_mut::<Echo>() {
+        Ok(mut echo) => echo.value = 0,
+        Err(error) => panic!("the echo: {error}"),
+    }
+}
+
+/// The step the world of `track`, at home, played last.
+fn tick_played(rig: &mut Rig, track: TrackId) -> u64 {
+    match rig.home_lot(track).world.resource::<SimClock>() {
+        Ok(clock) => clock.tick.0,
+        Err(error) => panic!("the clock of the world: {error}"),
+    }
+}
+
+/// The instant halfway through the step `tick` of `clock`: that step is the last due then.
+fn within_step(clock: &TrackClock, tick: u64) -> Nanos {
+    clock
+        .due_at(TickIndex(tick))
+        .saturating_add(NanoDuration(STEP_120 / 2))
+}
+
+/// Gives the conductor of `rig` a source of the tests that beats while `beating`.
+fn drive_by(rig: &mut Rig, beating: &Arc<AtomicBool>) {
+    let source = TestSource {
+        clock: rig.scheduler.clock(),
+        beating: Arc::clone(beating),
+        given: Arc::new(AtomicU64::new(0)),
+        limit: Arc::new(AtomicU64::new(u64::MAX)),
+        period: BEAT_PERIOD,
+    };
+    if let Err(error) = rig
+        .conductor
+        .set_clock_source(&rig.scheduler, None, Box::new(source))
+    {
+        panic!("{error}");
+    }
+}
+
+/// The source of `rig` beats, then falls silent until it is lost: `track`, back to real time,
+/// falls asleep there; the step it sleeps from.
+fn asleep_once_lost(rig: &mut Rig, track: TrackId, beating: &AtomicBool) -> TickIndex {
+    beating.store(true, Ordering::Release);
+    cycle_until(rig, |rig| {
+        rig.conductor
+            .clock_source()
+            .is_some_and(|state| state.beats >= BEATS_HEARD)
+    });
+    beating.store(false, Ordering::Release);
+    cycle_until(rig, |rig| {
+        rig.conductor
+            .clock_source()
+            .is_some_and(|state| state.standing.lost)
+            && matches!(rig.track_state(track), TrackState::Asleep { .. })
+    });
+    match rig.track_state(track) {
+        TrackState::Asleep { since, .. } => since,
+        state => panic!("not asleep: {state:?}"),
+    }
+}
+
+/// `track`, asleep in real time from the step `slept_since`, was woken and is driven by the
+/// source again: awake, or asleep again under the source from a later step, which it played.
+fn awake_in_external(rig: &Rig, track: TrackId, slept_since: TickIndex, change: &str) {
+    match rig.track_state(track) {
+        TrackState::Asleep { since, .. } => assert!(
+            since > slept_since,
+            "{change}: still in the sleep of real time, from {}",
+            slept_since.0
+        ),
+        TrackState::Awake | TrackState::Paused { .. } => {}
+    }
+    assert_eq!(
+        rig.track_clock(track).mode(),
+        ClockMode::External,
+        "{change}"
+    );
+}
+
+/// Writes `value` to `name` for `track`, at home, as `TestSettings::write` does, its buffer
+/// dated `ahead` steps past the next step of the track.
+fn write_dated(
+    settings: &mut TestSettings,
+    rig: &mut Rig,
+    track: TrackId,
+    name: &str,
+    value: SettingValue,
+    ahead: u64,
+) {
+    settings.write(rig, track, name, value);
+    let mailbox = &mut rig.home_lot(track).mailbox;
+    let Some((delta, at)) = mailbox.pop() else {
+        panic!("the buffer written");
+    };
+    assert!(mailbox.push(delta, TickIndex(at.0 + ahead)).is_ok());
+}
+
+/// A rig in real time with a track `l5.<name>` of `systems`, in a world of the tests born
+/// `name` with the settings of the sleep: the rig, the instant it starts at, the track and
+/// its settings.
+fn idle_track(name: &str, systems: &[StepSystem]) -> (Rig, Nanos, TrackId, TestSettings) {
+    let mut rig = Rig::new(2, &FrameSettings::default());
+    let start = rig.conductor.time();
+    let track = add_track(&mut rig, &format!("l5.{name}"), systems);
+    let mut settings = TestSettings::new(&[("frame", FrameIdleSettings::DECL)]);
+    settings.born(&mut rig, track, name);
+    (rig, start, track, settings)
+}
+
+/// A rig under `settings` with a track `l5.<name>` of the probe at 120 steps a second, its
+/// service idle: the rig, the instant it starts at, the probe and the track.
+fn probed_idle_track(name: &str, settings: &FrameSettings) -> (Rig, Nanos, Arc<Probe>, TrackId) {
+    let mut rig = Rig::new(2, settings);
+    let probe = Arc::new(Probe::default());
+    let service = idle_service(&rig.scheduler);
+    let track = rig.add_track(
+        &format!("l5.{name}"),
+        Rate::whole(120),
+        false,
+        &probe,
+        service,
+    );
+    let start = rig.conductor.time();
+    (rig, start, probe, track)
+}
+
+#[test]
+fn clock_reader_keeps_awake() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let start = rig.conductor.time();
+        let reads_the_clock = add_track(&mut rig, "l5.clock", &[StepSystem::core(&CLOCK_READER)]);
+        let reads_a_level = add_track(&mut rig, "l5.level", &[StepSystem::core(&LEVEL_READER)]);
+        let kept = add_track(
+            &mut rig,
+            "l5.kept",
+            &[StepSystem::core(&LEVEL_READER), StepSystem::core(&KEEPER)],
+        );
+        // Named for the status: the systems that run at each step, those that read the clock
+        // or are declared `always`, not one that runs on a change.
+        let systems = [
+            StepSystem::core(&CLOCK_READER),
+            StepSystem::core(&LEVEL_READER),
+            StepSystem::core(&KEEPER),
+        ];
+        let world = idle_world();
+        match StepTemplate::ordinary().assemble(&StepTarget::of(&world), &systems) {
+            Ok(graph) => assert_eq!(
+                graph.systems_keeping_awake(),
+                ["idle_test.clock_reader", "idle_test.keeper"]
+            ),
+            Err(error) => panic!("the graph of the steps: {error}"),
+        }
+        rig.play_steps(start, 0, 12);
+        // The reader of the clock, and the system declared `always`, play every step.
+        assert_eq!(rig.track_state(reads_the_clock), TrackState::Awake);
+        assert_eq!(steps_of(&rig, reads_the_clock), 12);
+        assert_eq!(rig.track_state(kept), TrackState::Awake);
+        assert_eq!(steps_of(&rig, kept), 12);
+        // The reader of a level that never changes runs once, writes nothing, and its track
+        // sleeps after its first step, until something wakes it.
+        assert_eq!(steps_of(&rig, reads_a_level), 1);
+        assert_eq!(
+            rig.track_state(reads_a_level),
+            TrackState::Asleep {
+                since: TickIndex(1),
+                until: None
+            }
+        );
+    });
+}
+
+#[test]
+fn sleep_waits_for_the_last_write() {
+    within(|| {
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let start = rig.conductor.time();
+        let raising = [
+            StepSystem::core(&ECHO_LEVEL),
+            StepSystem::core(&RAISE_LEVEL),
+        ];
+        let sleeps = add_track(&mut rig, "l5.sleeps", &raising);
+        let kept = add_track(
+            &mut rig,
+            "l5.played",
+            &[
+                StepSystem::core(&ECHO_LEVEL),
+                StepSystem::core(&RAISE_LEVEL),
+                StepSystem::core(&KEEPER),
+            ],
+        );
+        rig.play_steps(start, 0, PLAYED_STEPS);
+        // The track kept awake played every step; the other slept once its steps wrote nothing.
+        assert_eq!(steps_of(&rig, kept), PLAYED_STEPS);
+        let slept = steps_of(&rig, sleeps);
+        assert!(slept < PLAYED_STEPS, "{slept}");
+        assert!(matches!(rig.track_state(sleeps), TrackState::Asleep { .. }));
+        // It fell asleep only after its last write: both worlds are at the top.
+        assert_eq!(levels_of(&mut rig, sleeps), (LEVEL_TOP, LEVEL_TOP));
+        assert_eq!(levels_of(&mut rig, kept), (LEVEL_TOP, LEVEL_TOP));
+    });
+}
+
+#[test]
+fn sleep_off_keeps_awake() {
+    within(|| {
+        let (mut rig, start, track, mut settings) =
+            idle_track("sleep_off", &[StepSystem::core(&LEVEL_READER)]);
+        settings.write(
+            &mut rig,
+            track,
+            FrameIdleSettings::SLEEP_NAME,
+            SettingValue::Bool(false),
+        );
+        rig.play_steps(start, 0, 12);
+        // Its steps write nothing, and it plays them all.
+        assert_eq!(rig.track_state(track), TrackState::Awake);
+        assert_eq!(steps_of(&rig, track), 12);
+    });
+}
+
+#[test]
+fn verify_says_a_skipped_step_that_wrote() {
+    within(|| {
+        let (mut rig, start, track, mut settings) = idle_track(
+            "verify",
+            &[
+                StepSystem::core(&ECHO_LEVEL),
+                StepSystem::core(&RAISE_LEVEL),
+            ],
+        );
+        settings.write(
+            &mut rig,
+            track,
+            FrameIdleSettings::VERIFY_NAME,
+            SettingValue::Bool(true),
+        );
+        // Its steps stop writing, and it plays on: the steps the sleep would skip.
+        rig.play_steps(start, 0, RAISE_STEPS);
+        assert_eq!(rig.track_state(track), TrackState::Awake);
+        let mut at = RAISE_STEPS;
+        // A step that wrote, but where a version of its settings arrived: the sleep would have
+        // woken the track for it, nothing is said.
+        poke_echo(&mut rig, track);
+        settings.write(
+            &mut rig,
+            track,
+            FrameIdleSettings::SLEEP_NAME,
+            SettingValue::Bool(false),
+        );
+        rig.play_steps(start, at, 1);
+        at += 1;
+        settings.write(
+            &mut rig,
+            track,
+            FrameIdleSettings::SLEEP_NAME,
+            SettingValue::Bool(true),
+        );
+        rig.play_steps(start, at, LEVEL_TOP);
+        at += LEVEL_TOP;
+        // A step that wrote, where its mailbox received an entry dated further on, which
+        // applies nothing yet: the sleep would have woken the track for it, nothing is said.
+        write_dated(
+            &mut settings,
+            &mut rig,
+            track,
+            FrameIdleSettings::SLEEP_NAME,
+            SettingValue::Bool(false),
+            DATED_AHEAD,
+        );
+        poke_echo(&mut rig, track);
+        rig.play_steps(start, at, 1);
+        at += 1;
+        // The entry applies at its step; then the sleep is on again.
+        rig.play_steps(start, at, DATED_AHEAD);
+        at += DATED_AHEAD;
+        settings.write(
+            &mut rig,
+            track,
+            FrameIdleSettings::SLEEP_NAME,
+            SettingValue::Bool(true),
+        );
+        rig.play_steps(start, at, LEVEL_TOP);
+        at += LEVEL_TOP;
+        assert!(
+            !journal_holds(VERIFY_SAID),
+            "a step the sleep would have played was said"
+        );
+        // A step that wrote, from a change no system declared: the sleep would have skipped
+        // it, and it is said.
+        poke_echo(&mut rig, track);
+        rig.play_steps(start, at, 1);
+        assert!(
+            journal_holds(VERIFY_SAID),
+            "a step the sleep would have skipped wrote, unsaid"
+        );
+    });
+}
+
+#[test]
+fn an_entry_dated_at_the_next_step_keeps_awake() {
+    within(|| {
+        let (mut rig, start, track, mut settings) =
+            idle_track("dated_next", &[StepSystem::core(&LEVEL_READER)]);
+        // Its first step writes nothing, but an entry waits for the step after it: the track
+        // stays awake for that step, which plays at its instant and applies it.
+        write_dated(
+            &mut settings,
+            &mut rig,
+            track,
+            FrameIdleSettings::SLEEP_NAME,
+            SettingValue::Bool(false),
+            1,
+        );
+        rig.play_steps(start, 0, 1);
+        assert_eq!(rig.track_state(track), TrackState::Awake);
+        rig.play_steps(start, 1, 1);
+        assert_eq!(steps_of(&rig, track), 2);
+        assert_eq!(tick_played(&mut rig, track), 1);
+    });
+}
+
+#[test]
+fn asleep_track_plays_its_deadline_step_on_time() {
+    within(|| {
+        let (mut rig, start, probe, track) =
+            probed_idle_track("deadline", &FrameSettings::default());
+        rig.settle(start);
+        assert_eq!(probe.steps_of(track), vec![0]);
+        // Asleep after its first step, until the step 9, set by hand: the closing node of the
+        // probe's graph decides nothing.
+        let until = TickIndex(9);
+        let after = TickIndex(until.0 + 1);
+        let clock = put_to_sleep(&mut rig, track, Some(until));
+        let (due, due_after) = (clock.due_at(until), clock.due_at(after));
+        // Up to its instant, nothing plays; at it, the step 9 plays: the steps between were
+        // skipped, counted, and the simulated time moved on as if they were played.
+        rig.settle(Nanos(due.0 - 1));
+        assert_eq!(probe.steps_of(track), vec![0]);
+        // The conductor sleeps until that instant, not past it.
+        let report = rig.cycle(Nanos(due.0 - 1));
+        assert_eq!(report.deadline, Some(due), "the instant it wakes");
+        rig.settle(due);
+        assert_eq!(probe.steps_of(track), vec![0, 9]);
+        assert_eq!(rig.track_state(track), TrackState::Awake);
+        assert_eq!(rig.conductor.steps_slept(track), Some(8));
+        // Its next step keeps its instant: the real anchor was kept.
+        let next = rig.track_clock(track);
+        assert_eq!((next.next_tick(), next.due_at(after)), (after, due_after));
+    });
+}
+
+#[test]
+fn asleep_track_jumps_at_once_as_fast_as_possible() {
+    within(|| {
+        let settings = FrameSettings {
+            clock_mode: ClockMode::AsFastAsPossible,
+            ..FrameSettings::default()
+        };
+        let (mut rig, start, probe, track) = probed_idle_track("fast", &settings);
+        // Put asleep at home, before its first lot, until the step 50.
+        let until = TickIndex(50);
+        let _ = put_to_sleep(&mut rig, track, Some(until));
+        // At the next cycle, whatever the real time, it plays from the step 50.
+        rig.cycle(start);
+        wait_for("the first lot back", || probe.count_of(track) > 0);
+        assert_eq!(probe.steps_of(track).first(), Some(&until.0));
+        assert_eq!(rig.conductor.steps_slept(track), Some(until.0));
+    });
+}
+
+#[test]
+fn an_early_wake_plays_the_last_step_due() {
+    within(|| {
+        let (mut rig, start, track, mut settings) =
+            idle_track("early", &[StepSystem::core(&LEVEL_READER)]);
+        rig.play_steps(start, 0, 1);
+        let clock = put_to_sleep(&mut rig, track, Some(TickIndex(EARLY_UNTIL)));
+        // Its mailbox wakes it halfway through a step it slept through: it plays that step,
+        // the last due, the steps before it skipped, and its next step keeps its instant.
+        let at = within_step(&clock, EARLY_WAKE);
+        settings.write(
+            &mut rig,
+            track,
+            FrameIdleSettings::SLEEP_NAME,
+            SettingValue::Bool(false),
+        );
+        rig.settle(at);
+        assert_eq!(tick_played(&mut rig, track), EARLY_WAKE);
+        assert_eq!(steps_of(&rig, track), 2);
+        assert_eq!(rig.conductor.steps_slept(track), Some(EARLY_WAKE - 1));
+        let after = rig.track_clock(track);
+        assert_eq!(after.next_tick(), TickIndex(EARLY_WAKE + 1));
+        assert_eq!(
+            after.due_at(TickIndex(EARLY_WAKE + 1)),
+            clock.due_at(TickIndex(EARLY_WAKE + 1))
+        );
+    });
+}
+
+#[test]
+fn a_mode_change_wakes_the_track_first() {
+    within(|| {
+        let mut rig = Rig::new(2, &external());
+        let track = add_track(
+            &mut rig,
+            "l5.mode_change",
+            &[StepSystem::core(&LEVEL_READER)],
+        );
+        let first = Arc::new(AtomicBool::new(true));
+        drive_by(&mut rig, &first);
+        let since = asleep_once_lost(&mut rig, track, &first);
+        // A new source: the track, fallen back to real time and asleep there, is woken before
+        // it follows the source.
+        let second = Arc::new(AtomicBool::new(false));
+        drive_by(&mut rig, &second);
+        awake_in_external(&rig, track, since, "a new source");
+        // The source lost, then found again: woken before it follows the source again, under
+        // which it may fall asleep again once its step wrote nothing.
+        let since = asleep_once_lost(&mut rig, track, &second);
+        second.store(true, Ordering::Release);
+        cycle_until(&mut rig, |rig| {
+            rig.conductor
+                .clock_source()
+                .is_some_and(|state| state.tally.restorations >= 1)
+        });
+        awake_in_external(&rig, track, since, "a source found again");
+        second.store(false, Ordering::Release);
+    });
+}
+
+#[test]
+fn a_pause_wakes_the_track_first() {
+    // Paused halfway through a step, and right at the start of one.
+    let halfway: fn(&TrackClock, u64) -> Nanos = within_step;
+    let at_its_start: fn(&TrackClock, u64) -> Nanos = |clock, tick| clock.due_at(TickIndex(tick));
+    for paused_at in [halfway, at_its_start] {
+        within(move || pause_beside_an_awake_track(paused_at));
+    }
+}
+
+/// A track asleep since its first step and a track kept awake, born together, both paused at
+/// the instant `paused_at` gives in the step `SLEPT_STEPS`, the awake one having played every
+/// step due by then, then resumed together: the asleep one pauses at the same step, the first
+/// whose instant has not come, the steps before it counted as slept, and its game goes on at
+/// the same step and the same instants.
+fn pause_beside_an_awake_track(paused_at: fn(&TrackClock, u64) -> Nanos) {
+    let mut rig = Rig::new(2, &FrameSettings::default());
+    let asleep = add_track(&mut rig, "l5.pause", &[StepSystem::core(&LEVEL_READER)]);
+    let awake = add_track(
+        &mut rig,
+        "l5.pause_awake",
+        &[StepSystem::core(&LEVEL_READER), StepSystem::core(&KEEPER)],
+    );
+    let clock = rig.track_clock(awake);
+    assert_eq!(
+        rig.track_clock(asleep).due_at(TickIndex(SLEPT_STEPS)),
+        clock.due_at(TickIndex(SLEPT_STEPS))
+    );
+    for tick in 0..=SLEPT_STEPS {
+        rig.settle(clock.due_at(TickIndex(tick)));
+    }
+    assert!(matches!(rig.track_state(asleep), TrackState::Asleep { .. }));
+    let pause = paused_at(&clock, SLEPT_STEPS);
+    for track in [asleep, awake] {
+        let _ = rig.sim_mut(track).pause(pause);
+    }
+    let at = TickIndex(SLEPT_STEPS + 1);
+    for track in [asleep, awake] {
+        assert_eq!(rig.track_state(track), TrackState::Paused { at });
+    }
+    assert_eq!(rig.conductor.steps_slept(asleep), Some(at.0 - 1));
+    // Resumed later, together: the time of the pause is not counted, and both play on alike.
+    let resumed = within_step(&clock, 2 * SLEPT_STEPS);
+    for track in [asleep, awake] {
+        rig.sim_mut(track).resume(resumed);
+    }
+    rig.settle(resumed);
+    assert_eq!(tick_played(&mut rig, asleep), at.0);
+    assert_eq!(tick_played(&mut rig, awake), at.0);
+    let next = TickIndex(at.0 + 1);
+    assert_eq!(
+        rig.track_clock(asleep).due_at(next),
+        rig.track_clock(awake).due_at(next)
+    );
+}
+
+/// The fault of a lot that fails, in `a_failed_lot_pauses_an_asleep_track_at_its_step`.
+fn failed(
+    _: &t3dd_tasks::TaskContext<'_>,
+    _: &mut dyn t3dd_tasks::RunInput,
+) -> Result<t3dd_tasks::ExclusiveOutcome, TaskFault> {
+    Err(TaskFault {
+        code: t3dd_frame::track::codes::UNKNOWN_TRACK,
+    })
+}
+
+#[test]
+fn a_failed_lot_pauses_an_asleep_track_at_its_step() {
+    within(|| {
+        // Its lot of service fails while it sleeps: paused at the first step whose instant
+        // has not come, then resumed at that step.
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let probe = Arc::new(Probe::default());
+        let service = graph_of(&rig.scheduler, "l5.failing_service", failed);
+        let track = rig.add_track(
+            "l5.failed_service",
+            Rate::whole(120),
+            false,
+            &probe,
+            service,
+        );
+        let clock = rig.track_clock(track);
+        rig.settle(clock.due_at(TickIndex(0)));
+        let _ = put_to_sleep(&mut rig, track, None);
+        rig.ask_service(track);
+        rig.settle(within_step(&clock, SLEPT_STEPS));
+        let at = TickIndex(SLEPT_STEPS + 1);
+        assert_eq!(rig.track_state(track), TrackState::Paused { at });
+        assert_eq!(rig.conductor.steps_slept(track), Some(SLEPT_STEPS));
+        let resumed = within_step(&clock, 2 * SLEPT_STEPS);
+        rig.sim_mut(track).resume(resumed);
+        rig.settle(resumed);
+        assert_eq!(probe.steps_of(track).last(), Some(&at.0));
+        // Its lot of steps fails, the track put to sleep while the lot is out: paused the same
+        // way when the lot comes back.
+        let mut rig = Rig::new(2, &FrameSettings::default());
+        let graphs = TrackGraphs {
+            step: graph_of(&rig.scheduler, "l5.failing_steps", failed),
+            service: main_graph(idle_service(&rig.scheduler)),
+            more: Vec::new(),
+        };
+        let added = rig.conductor.add_track(
+            &rig.scheduler,
+            spec("l5.failed_steps", Rate::whole(120), StepMode::Fixed, false),
+            l2_common::world(),
+            graphs,
+        );
+        let Ok(track) = added else {
+            panic!("the track was not added");
+        };
+        let clock = rig.track_clock(track);
+        rig.cycle(clock.due_at(TickIndex(0)));
+        let _ = put_to_sleep(&mut rig, track, None);
+        rig.settle(within_step(&clock, SLEPT_STEPS));
+        assert_eq!(rig.conductor.status().stage_failed[0], 1);
+        assert_eq!(rig.track_state(track), TrackState::Paused { at });
+        assert_eq!(rig.conductor.steps_slept(track), Some(at.0));
+    });
+}
+
+#[test]
+fn a_sleep_without_deadline_keeps_game_time() {
+    within(|| {
+        let (mut rig, start, track, mut settings) =
+            idle_track("game_time", &[StepSystem::core(&LEVEL_READER)]);
+        rig.play_steps(start, 0, 1);
+        assert_eq!(
+            rig.track_state(track),
+            TrackState::Asleep {
+                since: TickIndex(1),
+                until: None
+            }
+        );
+        // Woken ten seconds on, by its mailbox: it plays the step it would play awake then, at
+        // the same simulated instant, and its next step keeps its real instant.
+        let clock = rig.track_clock(track);
+        settings.write(
+            &mut rig,
+            track,
+            FrameIdleSettings::SLEEP_NAME,
+            SettingValue::Bool(false),
+        );
+        rig.settle(within_step(&clock, SLEPT_STEPS));
+        assert_eq!(tick_played(&mut rig, track), SLEPT_STEPS);
+        assert_eq!(rig.conductor.steps_slept(track), Some(SLEPT_STEPS - 1));
+        let next = TickIndex(SLEPT_STEPS + 1);
+        assert_eq!(rig.track_clock(track).due_at(next), clock.due_at(next));
+        // Asleep again, then resumed by the host ten seconds on: the steps it skipped are
+        // counted by this way out of its sleep too.
+        let _ = put_to_sleep(&mut rig, track, None);
+        rig.sim_mut(track)
+            .resume(within_step(&clock, 2 * SLEPT_STEPS));
+        assert_eq!(
+            rig.conductor.steps_slept(track),
+            Some(2 * (SLEPT_STEPS - 1))
+        );
+    });
+}
+
+#[test]
+fn a_very_long_sleep_is_skipped_at_once() {
+    within(|| {
+        // In real time, woken by its mailbox halfway through its sleep of 2⁴⁰ steps.
+        let (mut rig, start, track, mut settings) =
+            idle_track("long", &[StepSystem::core(&LEVEL_READER)]);
+        rig.play_steps(start, 0, 1);
+        let clock = put_to_sleep(&mut rig, track, Some(TickIndex(LONG_UNTIL)));
+        let half = LONG_UNTIL / 2;
+        settings.write(
+            &mut rig,
+            track,
+            FrameIdleSettings::SLEEP_NAME,
+            SettingValue::Bool(false),
+        );
+        rig.settle(within_step(&clock, half));
+        assert_eq!(tick_played(&mut rig, track), half);
+        assert_eq!(rig.conductor.steps_slept(track), Some(half - 1));
+        // As fast as possible, to its deadline at once.
+        let fast = FrameSettings {
+            clock_mode: ClockMode::AsFastAsPossible,
+            ..FrameSettings::default()
+        };
+        let (mut rig, start, probe, track) = probed_idle_track("long_fast", &fast);
+        let _ = put_to_sleep(&mut rig, track, Some(TickIndex(LONG_UNTIL)));
+        rig.cycle(start);
+        wait_for("the first lot back", || probe.count_of(track) > 0);
+        assert_eq!(probe.steps_of(track).first(), Some(&LONG_UNTIL));
+        assert_eq!(rig.conductor.steps_slept(track), Some(LONG_UNTIL));
+    });
+}
+
+#[test]
+fn sleep_and_wake_allocate_nothing() {
+    within(|| {
+        let (mut rig, start, _probe, track) =
+            probed_idle_track("allocation", &FrameSettings::default());
+        rig.settle(start);
+        let mut now = start;
+        let mut rounds = 0_u64;
+        let counted = allocations_of!(|| {
+            for _ in 0..PLAYED_STEPS / 100 {
+                // Asleep until three steps on, then woken at that step's instant.
+                let until = TickIndex(rig.track_clock(track).next_tick().0 + 3);
+                now = put_to_sleep(&mut rig, track, Some(until)).due_at(until);
+                rig.cycle(now);
+                rig.settle(now);
+                rounds += 1;
+            }
+        });
+        assert_eq!(rounds, PLAYED_STEPS / 100);
+        assert_eq!(counted, 0);
+        assert!(now > start);
+    });
+}

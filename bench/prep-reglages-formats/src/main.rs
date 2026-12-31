@@ -1,0 +1,1124 @@
+//! The command of the preparatory bench `prep-reglages-formats`: the formats and the readers of
+//! the settings files, compared on the measuring machine (README.md of the bench).
+//!
+//! From the root of the repository:
+//!
+//! ```text
+//! cargo run --locked --manifest-path bench/prep-reglages-formats/Cargo.toml --target-dir target/bench/prep-reglages-formats -- [--trial] [--output <file>]
+//! ```
+//!
+//! The machine side (lock, refusals, pause, wait, conditions, result file) is `bench-runner`'s.
+//! This command does what is the bench's own:
+//!
+//! - it reads and checks every setting before anything is built;
+//! - it builds the measured program (`work/`) three times: without and with the `span` option
+//!   of kdl, the parser of TOML with its `simd` option (the chain the engine links), then
+//!   without that option, for information; at the level of the measuring machine, the release
+//!   profile restated by `--config`, and checks each build;
+//! - it copies the minimal program (`minimal/`) into a scratch folder outside the repository,
+//!   with the toolchain file and the Cargo configuration of the root, and builds it there in
+//!   release twice per set of candidates, with and without the common part of the standard
+//!   library, for its size (F6);
+//! - it runs the measured program several times, the two builds in turn, and puts the samples
+//!   of the runs of a build together (F1 to F4), then reads F7 from each build;
+//! - it times the cold and the incremental builds of the minimal program, one set of
+//!   candidates after the other in an order drawn again at every round (F5);
+//! - it removes its scratch folder, whatever the end of the run.
+//!
+//! Settings, besides those of `bench-runner` (a trial takes the second default):
+//!
+//! | Variable | Default (trial) | Meaning |
+//! |----------|-----------------|---------|
+//! | `T3DD_PREP_REGLAGES_FORMATS_FLAT_SIZES` | `100,1000,10000` | keys of the flat files of F1 (C1) |
+//! | `T3DD_PREP_REGLAGES_FORMATS_PROFILES` | 50 | profiles of the profile file of F2 (C2) |
+//! | `T3DD_PREP_REGLAGES_FORMATS_PROFILE_KEYS` | 200 | keys of each profile |
+//! | `T3DD_PREP_REGLAGES_FORMATS_USER_KEYS` | 200 | keys of the user file of F3, F5, F6 (C3) |
+//! | `T3DD_PREP_REGLAGES_FORMATS_EDIT_KEYS` | 1000 | keys of the file of F4 (C4) |
+//! | `T3DD_PREP_REGLAGES_FORMATS_SAMPLES` | 30 (3) | samples kept per case of F1 to F4, over all runs; at least 10 for a measure |
+//! | `T3DD_PREP_REGLAGES_FORMATS_WARMUP_SAMPLES` | 5 (1) | warm-up samples per case in each run, not kept |
+//! | `T3DD_PREP_REGLAGES_FORMATS_RUNS` | 3 (1) | runs of each build of the measured program, alternated; at most the samples |
+//! | `T3DD_PREP_REGLAGES_FORMATS_SAMPLE_MS` | 20 (2) | least duration of a sample, in ms |
+//! | `T3DD_PREP_REGLAGES_FORMATS_BUILD_SAMPLES` | 30 (1) | builds kept per set of candidates of F5, cold and incremental each; at least 5 for a measure |
+//! | `T3DD_PREP_REGLAGES_FORMATS_BUILD_WARMUP` | 5 (0) | rounds of builds before them, not kept |
+//! | `T3DD_PREP_REGLAGES_FORMATS_SEED` | 20261117 | seed of the files and of the orders |
+//! | `T3DD_PREP_REGLAGES_FORMATS_SCRATCH` | the system's temporary folder | folder of the builds of F5 and F6, in its `t3dd-prep-reglages-formats`; outside the repository |
+
+mod summary;
+// What the measured program writes of each fault, one file for both.
+#[path = "../work/src/verdicts.rs"]
+mod verdicts;
+// The names both sides write, one file for both.
+#[path = "../work/src/fields.rs"]
+mod fields;
+
+use bench_runner::{
+    Bench, CheckedBuild, Context, CpuLevel, PINNED_DEV, REPOSITORY_CARGO_CONFIG, Replays, Resolved,
+    RunFolder, SplitMix64, Stop, TimedProgram, bench_folder, command_line, config_args,
+    mode_setting, named_level, noise_rule_text, output_of, pinned_release_stripped,
+    recorded_versions, text_in, whole_setting,
+};
+use serde_json::{Map, Value, json};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+/// One build of the measured program.
+struct Variant {
+    name: &'static str,
+    features: &'static str,
+}
+
+/// The option of the parser of TOML the engine links (`toml_parser/simd`): on in the main
+/// measure, off in the variant published beside it without a verdict.
+const SIMD: &str = "simd";
+
+const VARIANTS: [Variant; 3] = [
+    // Every candidate, kdl without its positions, the parser of TOML with `simd`.
+    Variant {
+        name: fields::BASE,
+        features: SIMD,
+    },
+    // kdl with its positions, `toml_edit` beside it.
+    Variant {
+        name: fields::KDL_SPAN_OPTION,
+        features: "simd,kdl-span",
+    },
+    // Every candidate, the parser of TOML without `simd`: for information, no rule reads it.
+    Variant {
+        name: "no-simd",
+        features: "",
+    },
+];
+
+/// The folder of the measured program, relative to the root.
+const WORK: &str = WORK_PROGRAM.folder;
+const PROGRAM: &str = WORK_PROGRAM.program;
+/// The minimal program of F5 and F6, and the files of the root its copy takes.
+const MINIMAL: &str = bench_runner::timed_folder!("minimal");
+const MINIMAL_PROGRAM: &str = bench_runner::timed_program_name!("minimal");
+const ROOT_FILES: [&str; 2] = ["rust-toolchain.toml", REPOSITORY_CARGO_CONFIG];
+/// The programs the bench runs, as `ps` names them.
+const MEASURED_PROGRAMS: &[&str] = &[PROGRAM, MINIMAL_PROGRAM];
+/// The common part of the standard library of the minimal program (F6), an option of its own.
+const COMMON_STD: &str = "common-std";
+
+/// The sets of candidates of F5, each with the file of the minimal program that holds its
+/// `MARK`, the line an incremental build changes.
+/// `toml_edit` and `toml` with the parser's `simd`, the chain the engine links; `toml_edit`
+/// also without it, for information.
+const BUILD_SETS: [(&str, &str, &str); 8] = [
+    ("none", "", "src/main.rs"),
+    (fields::SERDE_JSON, fields::JSON, "src/with_json.rs"),
+    (fields::TOML_EDIT, "toml-edit,simd", "src/with_toml_edit.rs"),
+    ("toml_edit-no-simd", "toml-edit", "src/with_toml_edit.rs"),
+    (fields::TOML, "toml,simd", "src/with_toml.rs"),
+    (fields::RON, fields::RON, "src/with_ron.rs"),
+    (fields::KDL, fields::KDL, "src/with_kdl.rs"),
+    (
+        fields::KDL_SPAN_OPTION,
+        fields::KDL_SPAN_OPTION,
+        "src/with_kdl.rs",
+    ),
+];
+/// The sets of candidates of F6: `serde_json` alone, then with each candidate (the first three
+/// are the demand's; the others are written for information, `toml_edit` without the parser's
+/// `simd` among them).
+const SIZE_SETS: [(&str, &str); 8] = [
+    (fields::SERDE_JSON, fields::JSON),
+    (summary::F6_TOML_EDIT, "json,toml-edit,simd"),
+    ("serde_json+kdl", "json,kdl"),
+    (summary::F6_TOML_EDIT_NO_SIMD, "json,toml-edit"),
+    ("serde_json+kdl-span", "json,kdl-span"),
+    ("serde_json+toml", "json,toml,simd"),
+    ("serde_json+ron", "json,ron"),
+    ("none", ""),
+];
+
+/// The two builds of each set of F6: with the common part of the standard library, and
+/// without it: the option each adds to the set.
+const BASES: [(&str, Option<&str>); 2] = [
+    (summary::F6_INFORMATION_BASE, Some(COMMON_STD)),
+    (summary::F6_JUDGED_BASE, None),
+];
+
+/// The least samples of a measure of build times; those of a measure of reading,
+/// `bench_runner::least_samples` (the demand: median and p95 of 30; the noise rule needs
+/// quartiles).
+const LEAST_BUILD_SAMPLES: u64 = 5;
+
+/// The settings of the bench, as read.
+struct Params {
+    flat_sizes: Vec<u64>,
+    profiles: u64,
+    profile_keys: u64,
+    user_keys: u64,
+    edit_keys: u64,
+    samples: u64,
+    warmup_samples: u64,
+    runs: u64,
+    sample_ms: u64,
+    build_samples: u64,
+    build_warmup: u64,
+    seed: u64,
+    /// The bench's own folder in the scratch folder, and the folders making it makes.
+    scratch: Resolved,
+    recorded: Map<String, Value>,
+}
+
+impl Params {
+    /// The settings of a run of the measured program.
+    fn work_settings(&self, samples: u64, run: u64) -> String {
+        json!({
+            fields::SEED: self.seed,
+            fields::ORDER_SEED: self.seed.wrapping_add(run),
+            fields::SAMPLES: samples,
+            fields::WARMUP_SAMPLES: self.warmup_samples,
+            fields::SAMPLE_MS: self.sample_ms,
+            fields::FLAT_SIZES: self.flat_sizes,
+            fields::PROFILES: self.profiles,
+            fields::PROFILE_KEYS: self.profile_keys,
+            fields::USER_KEYS: self.user_keys,
+            fields::EDIT_KEYS: self.edit_keys,
+        })
+        .to_string()
+    }
+}
+
+#[derive(Default)]
+struct PrepReglagesFormats {
+    params: Option<Params>,
+    run_folder: Option<RunFolder>,
+    removed_left_runs: Vec<String>,
+    versions: Value,
+    toolchain: Value,
+    /// The build of each variant of the measured program, by its name, as a line that runs again
+    /// from the root: built for the host and at the level read in the build.
+    replays: Replays,
+    /// The level the minimal program is built at (F5, F6): the floor of the host's target in
+    /// the root's configuration, none when it has none (the target's default), written `null`.
+    floor_cpu: Option<String>,
+    sizes: Value,
+    loads: Value,
+}
+
+fn main() -> ExitCode {
+    bench_runner::main(&mut PrepReglagesFormats::default())
+}
+
+/// The fewest keys of C4: two values of each kind, one with a comment at the end of its line
+/// and one without, as the edit checks of F4 need (`EDIT_KEYS_LEAST` of `work/src/data.rs`,
+/// held equal by a test).
+const EDIT_KEYS_LEAST: u64 = 12;
+
+/// The setting of the scratch folder.
+const SCRATCH_SETTING: &str = "T3DD_PREP_REGLAGES_FORMATS_SCRATCH";
+
+// The variables of the settings named more than once: each written here once.
+/// The variable of the setting `runs`.
+const RUNS_VAR: &str = "T3DD_PREP_REGLAGES_FORMATS_RUNS";
+/// The variable of the setting `samples`.
+const SAMPLES_VAR: &str = "T3DD_PREP_REGLAGES_FORMATS_SAMPLES";
+
+fn read_params(root: &Path, trial: bool) -> Result<Params, Stop> {
+    let name = "T3DD_PREP_REGLAGES_FORMATS_FLAT_SIZES";
+    // At least one size (an empty list is not read), none of them 0.
+    let flat_sizes = bench_runner::sorted_wholes_setting(name, "100,1000,10000", 1)?;
+    let least = bench_runner::least_samples(trial);
+    let samples = mode_setting(SAMPLES_VAR, trial, 30, 3, least)?;
+    let runs = mode_setting(RUNS_VAR, trial, 3, 1, 1)?;
+    if runs > samples {
+        return Err(Stop::Usage(format!(
+            "{RUNS_VAR} ({runs}) must not exceed {SAMPLES_VAR} ({samples})"
+        )));
+    }
+    let least_builds = bench_runner::least_in(trial, LEAST_BUILD_SAMPLES);
+    // The bench's own folder in the scratch folder, resolved and compared with the repository
+    // (bench/shared, `bench_folder`).
+    let own = bench_folder(root, SCRATCH_SETTING, BENCH)?;
+    Ok(Params {
+        flat_sizes,
+        profiles: whole_setting("T3DD_PREP_REGLAGES_FORMATS_PROFILES", 50, 1)?,
+        profile_keys: whole_setting("T3DD_PREP_REGLAGES_FORMATS_PROFILE_KEYS", 200, 1)?,
+        user_keys: whole_setting("T3DD_PREP_REGLAGES_FORMATS_USER_KEYS", 200, 6)?,
+        edit_keys: whole_setting(
+            "T3DD_PREP_REGLAGES_FORMATS_EDIT_KEYS",
+            1000,
+            EDIT_KEYS_LEAST,
+        )?,
+        samples,
+        warmup_samples: mode_setting("T3DD_PREP_REGLAGES_FORMATS_WARMUP_SAMPLES", trial, 5, 1, 0)?,
+        runs,
+        sample_ms: mode_setting("T3DD_PREP_REGLAGES_FORMATS_SAMPLE_MS", trial, 20, 2, 1)?,
+        build_samples: mode_setting(
+            "T3DD_PREP_REGLAGES_FORMATS_BUILD_SAMPLES",
+            trial,
+            30,
+            1,
+            least_builds,
+        )?,
+        build_warmup: mode_setting("T3DD_PREP_REGLAGES_FORMATS_BUILD_WARMUP", trial, 5, 0, 0)?,
+        seed: whole_setting("T3DD_PREP_REGLAGES_FORMATS_SEED", 20_261_117, 0)?,
+        scratch: own,
+        recorded: bench_runner::rust_build_environment_or_stop()?,
+    })
+}
+
+/// The build of `variant` of the measured program at `cpu`, for the host read, run in its folder.
+fn work_build_args(variant: &Variant, cpu: &CpuLevel) -> Vec<String> {
+    // The release profile of `work/Cargo.toml` and `minimal/Cargo.toml`, `strip` with it: F6
+    // reads a size, which it changes.
+    let mut args = WORK_PROGRAM.variant_build_args(
+        cpu,
+        variant.name,
+        &pinned_release_stripped(),
+        variant.features,
+    );
+    // The options of the variant alone, the default one left out (`work/Cargo.toml`).
+    args.push("--no-default-features".to_owned());
+    args
+}
+
+/// `features`, a list of options, with `option` added when there is one.
+fn with_option(features: &str, option: Option<&str>) -> String {
+    match option {
+        Some(o) if features.is_empty() => o.to_owned(),
+        Some(o) => format!("{features},{o}"),
+        None => features.to_owned(),
+    }
+}
+
+/// The build of the minimal program as a result writes it: [`minimal_build_args`] run in the
+/// copy, into a target folder the line does not name.
+fn minimal_build_line(features: &str, release: bool) -> String {
+    format!(
+        "(cd <minimal copy> && cargo {})",
+        command_line(&minimal_build_args(
+            features,
+            release,
+            Path::new("<target>")
+        ))
+    )
+}
+
+/// The build of the minimal program with the candidates `features`, in release or dev, into
+/// `target`, run in its copy.
+fn minimal_build_args(features: &str, release: bool, target: &Path) -> Vec<String> {
+    let mut args: Vec<String> = [fields::BUILD, "--frozen", "--no-default-features"]
+        .map(str::to_owned)
+        .to_vec();
+    if release {
+        args.push("--release".into());
+    }
+    if !features.is_empty() {
+        args.extend(["--features".to_owned(), features.to_owned()]);
+    }
+    args.extend(["--target-dir".to_owned(), target.display().to_string()]);
+    args.extend(if release {
+        config_args(&pinned_release_stripped())
+    } else {
+        config_args(&PINNED_DEV)
+    });
+    args
+}
+
+/// The name of the bench: its folder, the head of its messages, its own folders outside the
+/// repository.
+const BENCH: &str = env!("CARGO_PKG_NAME");
+
+/// The measured program, each variant built into a folder of its own. Its versions are read with
+/// the variants, not by `TimedBuild::build_at_machine_level`.
+const WORK_PROGRAM: TimedProgram<'static> = bench_runner::timed_program!("work", &[]);
+
+fn work_program(root: &Path, variant: &Variant) -> PathBuf {
+    WORK_PROGRAM.variant_path(root, variant.name)
+}
+
+/// Whether the build of `variant` is the one asked for, or why not: at the level `cpu`, its
+/// extensions on exactly as the compiler sets them there, no debug assertions
+/// (`CpuLevel::check_release_with`, DEC-148); the `span` option of kdl and the `simd`
+/// option of the parser of TOML as asked.
+fn built_as_asked(cpu: &CpuLevel, variant: &Variant, compiled: &Value) -> Result<(), String> {
+    let has = |option: &str| bench_runner::list_items(variant.features).any(|f| f == option);
+    cpu.check_release_with(
+        compiled,
+        &json!({ fields::KDL_SPAN: has(fields::KDL_SPAN_OPTION), fields::TOML_PARSER_SIMD: has(SIMD) }),
+    )
+}
+
+/// The crates a build compiled, from Cargo's progress lines.
+fn compiled(log: &str) -> Vec<String> {
+    bench_runner::compiled_crates(log)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `text` with the `MARK` of the minimal program set to `mark`; `None` when it holds none.
+fn with_mark(text: &str, mark: u64) -> Option<String> {
+    let start = text.find("const MARK: i64 = ")? + "const MARK: i64 = ".len();
+    let end = start + text[start..].find(';')?;
+    Some(format!("{}{mark}{}", &text[..start], &text[end..]))
+}
+
+/// The sizes of the sections of the program at `path`, segment by segment, as `size -m` gives
+/// them (bytes, sections filled with zeros left out: they take no room in the file); and their
+/// total.
+fn section_sizes(path: &Path) -> Result<(Map<String, Value>, u64), Stop> {
+    let text = output_of(fields::SIZE, Command::new(fields::SIZE).arg("-m").arg(path))
+        .map_err(Stop::Failed)?;
+    let sizes = sections_of(&text);
+    let total = sizes.values().filter_map(Value::as_u64).sum();
+    Ok((sizes, total))
+}
+
+/// The bytes of the sections of each segment, in the output of `size -m`.
+fn sections_of(text: &str) -> Map<String, Value> {
+    let mut bytes_of = std::collections::BTreeMap::<&str, u64>::new();
+    let mut segment = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("Segment ") {
+            segment = rest.split(':').next();
+        } else if let (Some(segment), Some(rest)) =
+            (segment, line.trim_start().strip_prefix("Section "))
+        {
+            let Some((_, value)) = rest.split_once(": ") else {
+                continue;
+            };
+            if value.contains("zerofill") {
+                continue;
+            }
+            let bytes = value
+                .split_whitespace()
+                .next()
+                .and_then(|n| n.parse::<u64>().ok())
+                .unwrap_or_default();
+            *bytes_of.entry(segment).or_default() += bytes;
+        }
+    }
+    bytes_of
+        .into_iter()
+        .map(|(segment, bytes)| (segment.to_owned(), json!(bytes)))
+        .collect()
+}
+
+/// One build, timed: its wall time in seconds, and its log.
+fn timed_build(folder: &Path, args: &[String]) -> Result<(f64, String), Stop> {
+    let (seconds, output) = bench_runner::timed_cargo(
+        Command::new(bench_runner::CARGO)
+            .args(args)
+            .current_dir(folder),
+    )?;
+    let mut log = String::from_utf8_lossy(&output.stdout).into_owned();
+    log.push_str(&String::from_utf8_lossy(&output.stderr));
+    if !output.status.success() {
+        return Err(Stop::Failed(format!(
+            "cargo {} failed:\n{log}",
+            command_line(args)
+        )));
+    }
+    Ok((seconds, log))
+}
+
+impl PrepReglagesFormats {
+    fn params(&self) -> Result<&Params, Stop> {
+        bench_runner::read_before(&self.params, bench_runner::THE_SETTINGS)
+    }
+
+    fn run_folder(&self) -> Result<&Path, Stop> {
+        self.run_folder
+            .as_ref()
+            .map(RunFolder::path)
+            .ok_or_else(|| Stop::Failed("no run folder".into()))
+    }
+
+    /// The copy of the minimal program in the run folder.
+    fn minimal_copy(&self) -> Result<PathBuf, Stop> {
+        Ok(self.run_folder()?.join("minimal"))
+    }
+
+    /// F6: the minimal program built in release twice per set, with and without the common part
+    /// of the standard library, all builds in one build folder (the dependencies of the sets
+    /// built once); after each build, its size and the sizes of its sections, and a run of it
+    /// on the user file in each format.
+    fn sizes(&self, loads: &Path) -> Result<Value, Stop> {
+        let copy = self.minimal_copy()?;
+        let target = self.run_folder()?.join("f6");
+        let program = bench_runner::released_program(&target, MINIMAL_PROGRAM);
+        let mut sets = Vec::new();
+        for (set, features) in SIZE_SETS {
+            let mut of_set = json!({ "set": set, "features": features });
+            for (base, common) in BASES {
+                bench_runner::say!("F6, release build of {set}, {base}");
+                let features = with_option(features, common);
+                timed_build(&copy, &minimal_build_args(&features, true, &target))?;
+                let bytes = std::fs::metadata(&program)
+                    .map_err(bench_runner::failed_on(&program))?
+                    .len();
+                let (sections, section_bytes) = section_sizes(&program)?;
+                let printed = output_of(MINIMAL_PROGRAM, Command::new(&program).arg(loads))
+                    .map_err(Stop::Failed)?;
+                of_set[base] = json!({
+                    "features": features,
+                    fields::BYTES: bytes,
+                    "section_bytes": section_bytes,
+                    "section_bytes_by_segment": sections,
+                    "output_bytes": printed.len(),
+                    fields::BUILD: minimal_build_line(&features, true),
+                });
+            }
+            sets.push(of_set);
+        }
+        for (base, _) in BASES {
+            let alone = sets
+                .iter()
+                .find(|s| s["set"] == fields::SERDE_JSON)
+                .map(|s| {
+                    (
+                        s[base][fields::BYTES].as_u64(),
+                        s[base]["section_bytes"].as_u64(),
+                    )
+                });
+            let Some((Some(alone), Some(alone_sections))) = alone else {
+                continue;
+            };
+            for s in &mut sets {
+                let one = &mut s[base];
+                if let (Some(bytes), Some(sections)) =
+                    (one[fields::BYTES].as_u64(), one["section_bytes"].as_u64())
+                {
+                    one[summary::BYTES_ADDED] = json!(bytes as i64 - alone as i64);
+                    one[summary::SECTION_BYTES_ADDED] =
+                        json!(sections as i64 - alone_sections as i64);
+                }
+            }
+        }
+        Ok(json!({
+            "cpu": self.floor_cpu,
+            fields::SIZE: "bytes: the length of the file, which the linker lays out in whole pages of 16 KiB; section_bytes: the sections of its segments, from `size -m`, to the byte",
+            (summary::F6_JUDGED_BASE): "each set does only its candidates' work: against serde_json alone, the letter of the demand, which the rule 2 reads",
+            (summary::F6_INFORMATION_BASE): "each set also does what a game already takes from the standard library (a float read and written as text, a hash map with a random seed): for information, no rule reads these",
+            "sets": sets,
+        }))
+    }
+
+    /// F5: the cold and the incremental builds of each set, in rounds whose order is drawn
+    /// again each time; the first rounds are the warm-up, not kept.
+    fn build_times(&self, context: &Context) -> Result<Value, Stop> {
+        let p = self.params()?;
+        let copy = self.minimal_copy()?;
+        // The kept build times of each set, in ms.
+        let mut cold: Vec<Vec<f64>> = vec![Vec::new(); BUILD_SETS.len()];
+        let mut incremental: Vec<Vec<f64>> = vec![Vec::new(); BUILD_SETS.len()];
+        let mut crates: Vec<usize> = vec![0; BUILD_SETS.len()];
+        let mut order: Vec<usize> = (0..BUILD_SETS.len()).collect();
+        let f5 = self.run_folder()?.join("f5");
+        // The order of the sets of F5, on the generator every bench shares.
+        let mut draw = SplitMix64::new(p.seed ^ 0xf5);
+        let mut mark = 0u64;
+        let rounds = p.build_warmup + p.build_samples;
+        let mut conditions_after_rounds = Vec::new();
+        for round in 0..rounds {
+            bench_runner::say!("F5, round {} of {rounds}", round + 1);
+            draw.shuffle(&mut order);
+            for &k in &order {
+                let (set, features, file) = BUILD_SETS[k];
+                let target = f5.join(set);
+                if target.exists() {
+                    std::fs::remove_dir_all(&target).map_err(bench_runner::failed_on(&target))?;
+                }
+                let args = minimal_build_args(features, false, &target);
+                let (seconds, log) = timed_build(&copy, &args)?;
+                let built = compiled(&log);
+                if !built.iter().any(|c| c == MINIMAL_PROGRAM) {
+                    return Err(Stop::Failed(format!(
+                        "F5 {set}: the cold build compiled nothing:\n{log}"
+                    )));
+                }
+                let keep = round >= p.build_warmup;
+                if keep {
+                    cold[k].push(seconds * 1e3);
+                    crates[k] = built.len();
+                }
+                mark += 1;
+                let path = copy.join(file);
+                let text =
+                    std::fs::read_to_string(&path).map_err(bench_runner::failed_on(&path))?;
+                let changed = with_mark(&text, mark)
+                    .ok_or_else(|| Stop::Failed(format!("{file}: no MARK")))?;
+                std::fs::write(&path, changed).map_err(bench_runner::failed_on(&path))?;
+                let (seconds, log) = timed_build(&copy, &args)?;
+                if compiled(&log) != [MINIMAL_PROGRAM] {
+                    return Err(Stop::Failed(format!(
+                        "F5 {set}: the incremental build compiled something else than the program:\n{log}"
+                    )));
+                }
+                if keep {
+                    incremental[k].push(seconds * 1e3);
+                }
+            }
+            conditions_after_rounds.push(json!({
+                "round": round,
+                "kept": round >= p.build_warmup,
+                "conditions": context.machine.conditions(),
+            }));
+        }
+        let sets: Vec<Value> = BUILD_SETS
+            .iter()
+            .enumerate()
+            .map(|(k, (set, features, file))| {
+                json!({
+                    "set": set,
+                    "features": features,
+                    "changed_file": file,
+                    "crates_compiled_cold": crates[k],
+                    "cold_ms": summary::statistics(&cold[k]),
+                    "incremental_ms": summary::statistics(&incremental[k]),
+                    "cold_samples_ms": cold[k],
+                    "incremental_samples_ms": incremental[k],
+                    fields::BUILD: minimal_build_line(features, false),
+                })
+            })
+            .collect();
+        Ok(json!({
+            "cpu": self.floor_cpu,
+            "profile": "dev (the root's [profile.dev] and [profile.dev.package.\"*\"], restated)",
+            "cold": "an empty build folder; the sources of the dependencies already in Cargo's cache, never fetched",
+            "incremental": "the MARK line of the candidate's file changed, right after the cold build",
+            "rounds_of_warmup": p.build_warmup,
+            "sets": sets,
+            "conditions_after_each_round": conditions_after_rounds,
+        }))
+    }
+}
+
+/// The versions of the candidates a project resolves, with their licence.
+fn resolved_versions(folder: &Path) -> Result<Value, Stop> {
+    let wanted = [
+        fields::TOML_EDIT,
+        fields::TOML,
+        "toml_parser",
+        "toml_writer",
+        "toml_datetime",
+        "winnow",
+        fields::SERDE_JSON,
+        fields::RON,
+        fields::KDL,
+        "miette",
+        "serde",
+        "serde_core",
+    ];
+    Ok(json!(recorded_versions(folder, &wanted)?))
+}
+
+impl Bench for PrepReglagesFormats {
+    bench_runner::bench_identity! {
+        default_output: bench_runner::result_file!("P1"),
+        programs: MEASURED_PROGRAMS,
+    }
+
+    fn settings(&mut self, root: &Path, trial: bool) -> Result<Value, Stop> {
+        let p = read_params(root, trial)?;
+        let written = json!({
+            fields::FLAT_SIZES: p.flat_sizes,
+            fields::PROFILES: p.profiles,
+            fields::PROFILE_KEYS: p.profile_keys,
+            fields::USER_KEYS: p.user_keys,
+            fields::EDIT_KEYS: p.edit_keys,
+            fields::SAMPLES: p.samples,
+            fields::WARMUP_SAMPLES: p.warmup_samples,
+            "runs": p.runs,
+            fields::SAMPLE_MS: p.sample_ms,
+            "build_samples": p.build_samples,
+            "build_warmup": p.build_warmup,
+            fields::SEED: p.seed,
+            "scratch": bench_runner::hide_personal(&p.scratch.folder.display().to_string()),
+            "build_environment": p.recorded,
+        });
+        self.params = Some(p);
+        Ok(written)
+    }
+
+    fn build(&mut self, context: &Context) -> Result<(), Stop> {
+        let root = &context.root;
+        let p = self.params()?;
+        // The bench's folder in the scratch folder: its run folder, marked, removed at the end
+        // whatever happens; the run folders an interrupted run left, removed first.
+        let (folder, removed) = RunFolder::make_marked(&p.scratch, BENCH)?;
+        self.removed_left_runs = removed;
+        self.run_folder = Some(folder);
+
+        let work = root.join(WORK);
+        let minimal = root.join(MINIMAL);
+        let mut versions = Map::new();
+        versions.insert("work".into(), resolved_versions(&work)?);
+        versions.insert("minimal".into(), resolved_versions(&minimal)?);
+        self.versions = Value::Object(versions);
+        // The level of the builds, read by the compiler on this machine, never assumed; the
+        // toolchain, as that read printed it (`rustc -vV`).
+        let cpu = named_level(&work, bench_runner::PREPARATORY_CPU_LEVEL)?;
+        let mut replays = Replays::default();
+        for variant in &VARIANTS {
+            bench_runner::say!("building the measured program, {}", variant.name);
+            let built = CheckedBuild {
+                folder: &work,
+                from_root: Some(WORK),
+                args: &work_build_args(variant, &cpu),
+                log: &context.raw.join(format!("build-{}.log", variant.name)),
+                what: &cpu.build_named(&format!(
+                    "the build {} (options '{}')",
+                    variant.name, variant.features
+                )),
+                program: &work_program(root, variant),
+                describe: &[bench_runner::DESCRIBE_OPTION],
+            }
+            .run(&|compiled| built_as_asked(&cpu, variant, compiled))?;
+            replays.keep(variant.name, built.replay);
+        }
+        self.replays = replays;
+
+        // The minimal program, copied with the files of the root that set its toolchain and
+        // its level; its dependencies fetched now, so that no build of F5 reaches the network.
+        text_in(&minimal, bench_runner::CARGO, &["fetch", "--locked"]).map_err(Stop::Failed)?;
+        let copy = self.minimal_copy()?;
+        for file in ["Cargo.toml", "Cargo.lock"] {
+            copy_file(&minimal.join(file), &copy.join(file))?;
+        }
+        let sources_folder = minimal.join("src");
+        let sources =
+            std::fs::read_dir(&sources_folder).map_err(bench_runner::failed_on(&sources_folder))?;
+        for entry in sources.flatten() {
+            copy_file(&entry.path(), &copy.join("src").join(entry.file_name()))?;
+        }
+        for file in ROOT_FILES {
+            copy_file(&root.join(file), &copy.join(file))?;
+        }
+        let config = copy.join(REPOSITORY_CARGO_CONFIG);
+        let config = std::fs::read_to_string(&config).map_err(bench_runner::failed_on(&config))?;
+        // The level the minimal program is built at: the floor of the host in the root's
+        // configuration, which its copy takes; none for a host it does not name, which then
+        // builds at its target's default.
+        self.floor_cpu = bench_runner::floor_cpu(&config, &cpu.host).map_err(Stop::Usage)?;
+        let copied_toolchain = text_in(&copy, "rustc", &["-vV"]).map_err(Stop::Failed)?;
+        if copied_toolchain != cpu.version {
+            return Err(Stop::Failed(format!(
+                "the copy of the minimal program does not build with the toolchain of the \
+                 repository:\n{copied_toolchain}\nagainst\n{}",
+                cpu.version
+            )));
+        }
+        self.toolchain = cpu.toolchain()?;
+
+        let loads = self.run_folder()?.join(fields::LOADS);
+        std::fs::create_dir_all(&loads).map_err(bench_runner::failed_on(&loads))?;
+        let printed = bench_runner::printed_json(
+            PROGRAM,
+            bench_runner::add_part(
+                &mut Command::new(work_program(root, &VARIANTS[0])),
+                fields::LOADS,
+                &self.params()?.work_settings(1, 0),
+            )
+            .arg(fields::FOLDER_OPTION)
+            .arg(&loads)
+            .args([bench_runner::OUTPUT_OPTION, "-"]),
+        )?;
+        self.loads = printed["result"].clone();
+        self.sizes = self.sizes(&loads)?;
+        Ok(())
+    }
+
+    fn run(&mut self, context: &Context) -> Result<Value, Stop> {
+        let p = self.params()?;
+        let mut outputs: Vec<(usize, PathBuf)> = Vec::new();
+        let mut runs_log = Vec::new();
+        for run in 0..p.runs {
+            let samples = bench_runner::share_of_run(p.samples, p.runs, run);
+            for k in bench_runner::variant_order(VARIANTS.len(), run as usize) {
+                let variant = &VARIANTS[k];
+                bench_runner::say!("F1 to F4, run {run}, {}", variant.name);
+                let output = context.raw.join(format!("{}-run{run}.json", variant.name));
+                let status = bench_runner::add_part(
+                    &mut Command::new(work_program(&context.root, variant)),
+                    fields::MEASURE,
+                    &p.work_settings(samples, run),
+                )
+                .arg(bench_runner::OUTPUT_OPTION)
+                .arg(&output)
+                .status()
+                .map_err(bench_runner::not_run(PROGRAM))?;
+                if !status.success() {
+                    return Err(Stop::Failed(format!(
+                        "the measured program, {}, failed ({status})",
+                        variant.name
+                    )));
+                }
+                runs_log.push(json!({
+                    "run": run,
+                    fields::BUILD: variant.name,
+                    fields::SAMPLES: samples,
+                    "conditions_after": context.machine.conditions(),
+                }));
+                outputs.push((k, output));
+            }
+        }
+        let mut merged: Vec<Option<Value>> = vec![None; VARIANTS.len()];
+        for (k, output) in outputs {
+            // The result of the launch (`bench_runner::launch_result`): what it measured.
+            let mut result =
+                bench_runner::read_json(&output).map_err(Stop::Failed)?["result"].take();
+            match &mut merged[k] {
+                Some(base) => summary::merge_run(base, &result).map_err(Stop::Failed)?,
+                None => {
+                    summary::first_run(&mut result);
+                    merged[k] = Some(result);
+                }
+            }
+        }
+        for result in merged.iter_mut().flatten() {
+            summary::summarise(result);
+        }
+
+        let mut faults = Vec::new();
+        for variant in &VARIANTS {
+            let output = context.raw.join(format!("{}-faults.json", variant.name));
+            output_of(
+                PROGRAM,
+                Command::new(work_program(&context.root, variant))
+                    .args([
+                        bench_runner::PART_OPTION,
+                        fields::FAULTS,
+                        bench_runner::OUTPUT_OPTION,
+                    ])
+                    .arg(&output),
+            )
+            .map_err(Stop::Failed)?;
+            faults.push((
+                variant.name.to_owned(),
+                bench_runner::read_json(&output).map_err(Stop::Failed)?,
+            ));
+        }
+
+        let build_times = self.build_times(context)?;
+
+        let comparisons: Vec<Value> = VARIANTS
+            .iter()
+            .zip(&merged)
+            .filter_map(|(v, r)| r.as_ref().map(|r| summary::compare(v.name, r)))
+            .flatten()
+            .collect();
+        let rules = summary::rules(
+            [merged[0].as_ref(), merged[1].as_ref(), merged[2].as_ref()],
+            &faults,
+            &self.sizes,
+            &comparisons,
+            p.user_keys,
+        );
+        let builds: Vec<Value> = VARIANTS
+            .iter()
+            .zip(merged)
+            .map(|(v, result)| {
+                Ok(json!({
+                    fields::NAME: v.name,
+                    "features": v.features,
+                    "cpu": bench_runner::PREPARATORY_CPU_LEVEL,
+                    fields::BUILD: self.replays.line(v.name)?,
+                    "result": result,
+                }))
+            })
+            .collect::<Result<_, Stop>>()?;
+        Ok(json!({
+            "toolchain": self.toolchain,
+            "resolved_versions": self.versions,
+            "removed_left_runs": self.removed_left_runs,
+            // The rule `summary::compare` applies: between two medians, no step of the clock
+            // given.
+            "noise_rule": noise_rule_text(),
+            "loads_c3": self.loads,
+            "runs": runs_log,
+            "f1_to_f4": builds,
+            "comparisons": comparisons,
+            "f5_build_times": build_times,
+            "f6_sizes": self.sizes,
+            "f7_faults": faults.into_iter().map(|(b, f)| json!({ fields::BUILD: b, "record": f })).collect::<Vec<_>>(),
+            "rules": rules,
+        }))
+    }
+}
+
+/// Copies `from` to `to`, making its folder.
+fn copy_file(from: &Path, to: &Path) -> Result<(), Stop> {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(bench_runner::failed_on(parent))?;
+    }
+    std::fs::copy(from, to)
+        .map(|_| ())
+        .map_err(|e| Stop::Failed(format!("{} → {}: {e}", from.display(), to.display())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bench_runner::test_support::{self, profile_table};
+
+    #[test]
+    fn a_mark_is_changed_on_its_line_only() {
+        let text = "a\nconst MARK: i64 = 0;\nb\n";
+        assert_eq!(
+            with_mark(text, 17).as_deref(),
+            Some("a\nconst MARK: i64 = 17;\nb\n")
+        );
+        assert_eq!(with_mark("nothing", 1), None);
+        for (_, _, file) in BUILD_SETS {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("minimal")
+                .join(file);
+            let source = std::fs::read_to_string(&path).unwrap_or_default();
+            assert!(with_mark(&source, 1).is_some(), "{file}");
+        }
+    }
+
+    /// The lines of the table `header` of `manifest`, comments and blank lines left out.
+    fn table(manifest: &str, header: &str) -> Vec<String> {
+        manifest
+            .split(&format!("\n{header}\n"))
+            .nth(1)
+            .unwrap_or("")
+            .lines()
+            .take_while(|l| !l.starts_with('['))
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .map(ToOwned::to_owned)
+            .collect()
+    }
+
+    /// The options of a build, sorted.
+    fn options(set: &str) -> Vec<String> {
+        let mut all: Vec<String> = bench_runner::list_items(set)
+            .filter(|o| !o.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
+        all.sort();
+        all
+    }
+
+    /// The default options a `[features]` table names, sorted.
+    fn defaults(features: &[String]) -> Vec<String> {
+        let line = features
+            .iter()
+            .find_map(|l| l.strip_prefix("default = "))
+            .unwrap_or("");
+        options(&line.replace(['[', ']', '"'], ""))
+    }
+
+    #[test]
+    fn the_build_with_kdl_positions_is_checked_as_the_bench_builds_it() {
+        let read = |path: &str| {
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+                .unwrap_or_default()
+        };
+        let (work, span) = (read("work/Cargo.toml"), read("work-kdl-span/Cargo.toml"));
+        let variant = |name: &str| {
+            VARIANTS
+                .iter()
+                .find(|v| v.name == name)
+                .map_or_else(Vec::new, |v| options(v.features))
+        };
+        // The same sources, edition, toolchain, dependencies, options and lints as the
+        // measured program.
+        assert!(span.contains("\npath = \"../work/src/main.rs\"\n"));
+        let package = |manifest: &str| -> Vec<String> {
+            table(manifest, "[package]")
+                .into_iter()
+                .filter(|l| l.starts_with("edition = ") || l.starts_with("rust-version = "))
+                .collect()
+        };
+        assert_eq!(package(&work).len(), 2);
+        assert_eq!(package(&span), package(&work));
+        for header in [
+            "[dependencies]",
+            "[lints.rust]",
+            "[lints.clippy]",
+            "[lints.cargo]",
+        ] {
+            assert!(!table(&work, header).is_empty(), "{header}");
+            assert_eq!(table(&span, header), table(&work, header), "{header}");
+        }
+        let without_default = |manifest: &str| -> Vec<String> {
+            table(manifest, "[features]")
+                .into_iter()
+                .filter(|l| !l.starts_with("default = "))
+                .collect()
+        };
+        assert_eq!(without_default(&span), without_default(&work));
+        // The checks build each project with its defaults: those of the measured program are
+        // the build `base`, those of this one the build `kdl-span`.
+        assert_eq!(defaults(&table(&work, "[features]")), variant("base"));
+        assert_eq!(defaults(&table(&span, "[features]")), variant("kdl-span"));
+        assert_eq!(VARIANTS.len(), 3);
+        // The build `no-simd` compiles no item the build `base` does not: no source of the
+        // measured program, in any of its folders, names the parser's option but through
+        // `cfg!(…)`, a value both builds compile.
+        let mut folders = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("work/src")];
+        let mut read_sources = 0;
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap_or_default();
+                read_sources += 1;
+                let named = source.matches("feature = \"simd\"").count();
+                let as_a_value = source.matches("cfg!(feature = \"simd\")").count();
+                assert_eq!(named, as_a_value, "{}", path.display());
+            }
+        }
+        assert!(read_sources > 0);
+        assert!(variant("no-simd").is_empty());
+        // The same locked versions.
+        let lock = |path: &str| {
+            read(path).replace(
+                "prep-reglages-formats-work-kdl-span",
+                "prep-reglages-formats-work",
+            )
+        };
+        assert!(!lock("work/Cargo.lock").is_empty());
+        assert_eq!(lock("work-kdl-span/Cargo.lock"), lock("work/Cargo.lock"));
+    }
+
+    #[test]
+    fn the_least_keys_of_the_edit_file_are_those_of_the_measured_program() {
+        assert_eq!(
+            bench_runner::whole_in_source(include_str!("../work/src/data.rs"), "EDIT_KEYS_LEAST"),
+            Some(EDIT_KEYS_LEAST)
+        );
+    }
+
+    #[test]
+    fn the_crates_compiled_are_read_from_the_log() {
+        let log = "   Compiling serde v1.0.229\n   Compiling prep-reglages-formats-minimal v0.0.0 (/x)\n    Finished `dev`";
+        assert_eq!(compiled(log), vec!["serde", MINIMAL_PROGRAM]);
+    }
+
+    #[test]
+    fn the_pinned_profiles_are_those_of_the_root_and_of_the_projects() {
+        let read = |path: &str| {
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+                .unwrap_or_default()
+        };
+        let root = std::fs::read_to_string(
+            bench_runner::test_support::repository_root().join("Cargo.toml"),
+        )
+        .unwrap_or_default();
+        let release = pinned_release_stripped();
+        for (header, pinned, prefix) in [
+            ("[profile.release]", &release[..], "profile.release."),
+            ("[profile.dev]", &PINNED_DEV[..], "profile.dev."),
+            (
+                "[profile.dev.package.\"*\"]",
+                &PINNED_DEV[..],
+                "profile.dev.package.\"*\".",
+            ),
+        ] {
+            let of_root = profile_table(&root, header);
+            assert!(of_root.len() >= 2, "{header}");
+            for manifest in ["work/Cargo.toml", "minimal/Cargo.toml"] {
+                if manifest.starts_with("work") && header != "[profile.release]" {
+                    continue;
+                }
+                let ours = profile_table(&read(manifest), header);
+                assert_eq!(ours, of_root, "{manifest} {header}");
+            }
+            for (key, value) in of_root {
+                let given = pinned
+                    .iter()
+                    .find_map(|s| s.strip_prefix(&format!("{prefix}{key}=")));
+                assert_eq!(given, Some(value.as_str()), "{header} {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_sections_are_read_segment_by_segment() {
+        let text = "Segment __PAGEZERO: 4294967296 (zero fill) \nSegment __TEXT: 32768\n\tSection __text: 15384\n\tSection __const: 269\n\ttotal 15653\nSegment __DATA: 16384\n\tSection __data: 32\n\tSection __bss: 344 (zerofill)\n\ttotal 376\nSegment __LINKEDIT: 32768\ntotal 4295065600\n";
+        let sections = sections_of(text);
+        assert_eq!(sections.get("__TEXT"), Some(&json!(15653)));
+        assert_eq!(sections.get("__DATA"), Some(&json!(32)));
+        assert_eq!(sections.len(), 2);
+    }
+
+    #[test]
+    fn an_option_is_added_to_a_set() {
+        assert_eq!(with_option("", Some(COMMON_STD)), COMMON_STD);
+        assert_eq!(with_option("json", Some(COMMON_STD)), "json,common-std");
+        assert_eq!(with_option("json", None), "json");
+    }
+
+    #[test]
+    fn the_root_files_of_the_copy_exist() {
+        for file in ROOT_FILES {
+            assert!(
+                bench_runner::test_support::repository_root()
+                    .join(file)
+                    .is_file(),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_build_is_checked_against_what_was_asked() {
+        let at_m2 = test_support::M2_FEATURES;
+        let cpu = test_support::aarch64_level(bench_runner::PREPARATORY_CPU_LEVEL, &at_m2);
+        let compiled = |m2: bool, span: bool, simd: bool, debug: bool| {
+            let on: &[&str] = if m2 { &at_m2 } else { &["neon"] };
+            let mut described = test_support::described("aarch64", &at_m2, on, debug);
+            described["kdl_span"] = json!(span);
+            described["toml_parser_simd"] = json!(simd);
+            described
+        };
+        let built_as_asked =
+            |variant, compiled: &Value| built_as_asked(&cpu, variant, compiled).is_ok();
+        let (base, span, no_simd) = (&VARIANTS[0], &VARIANTS[1], &VARIANTS[2]);
+        assert!(built_as_asked(base, &compiled(true, false, true, false)));
+        assert!(built_as_asked(span, &compiled(true, true, true, false)));
+        assert!(built_as_asked(
+            no_simd,
+            &compiled(true, false, false, false)
+        ));
+        assert!(!built_as_asked(base, &compiled(true, true, true, false)));
+        assert!(!built_as_asked(base, &compiled(true, false, false, false)));
+        assert!(!built_as_asked(
+            no_simd,
+            &compiled(true, false, true, false)
+        ));
+        assert!(!built_as_asked(span, &compiled(true, false, true, false)));
+        assert!(!built_as_asked(base, &compiled(false, false, true, false)));
+        assert!(!built_as_asked(base, &compiled(true, false, true, true)));
+        assert!(!built_as_asked(base, &json!({})));
+    }
+
+    #[test]
+    fn a_level_and_the_profile_are_given_by_config() {
+        // Built for the host read, never for a host written here.
+        let cpu = test_support::x86_64_level("x86-64-v3", &[]);
+        let args = work_build_args(&VARIANTS[1], &cpu);
+        let line = command_line(&args);
+        assert!(line.contains(
+            "--config 'target.\"x86_64-unknown-linux-gnu\".rustflags=[\"-C\",\"target-cpu=x86-64-v3\"]'"
+        ));
+        assert!(line.contains("--features simd,kdl-span"));
+        assert!(line.contains("--no-default-features"));
+        let dev = minimal_build_args("json", false, Path::new("/t"));
+        assert_eq!(
+            dev.iter().filter(|a| *a == "--config").count(),
+            PINNED_DEV.len()
+        );
+        assert!(!dev.contains(&"--release".to_owned()));
+        let release = minimal_build_args("", true, Path::new("/t"));
+        assert_eq!(
+            release.iter().filter(|a| *a == "--config").count(),
+            pinned_release_stripped().len()
+        );
+        assert!(release.contains(&"profile.release.strip=\"symbols\"".to_owned()));
+        assert!(!release.contains(&"--features".to_owned()));
+    }
+}

@@ -1,0 +1,40 @@
+settings: T3DD_BENCH_LOAD_LIMIT_PERCENT=400 T3DD_BENCH_WAIT_LIMIT_SECONDS=600 T3DD_BENCH_POLL_SECONDS=10
+waited for a quieter machine: 20 s (total load then at 394 %, limit 400 %)
+date_utc: 2026-11-17T02:42:46Z
+commit: 25c918e4ca107c8f374f8642e14a03178627f5ba
+env: RUSTUP_TOOLCHAIN=nightly-2026-11-16 SDKROOT= CI=
+command: bench/temps-de-build/measure.sh <results folder> nightly-moteur-cold-threads8-final cold -- --config target.aarch64-apple-darwin.rustflags=\[\"-Z\"\,\"threads=8\"\] 
+-- pmset -g batt
+Now drawing from 'AC Power'
+ -InternalBattery-0 (id=22610019)	80%; AC attached; not charging present: true
+-- pmset -g | grep -i powermode
+ powermode            2
+-- total load of the other programs (before): 496 %
+-- pmset -g therm (before)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- LC_ALL=C ps -Ao %cpu,comm -r | head -8 (before)
+ %CPU COMM
+183.1 /opt/homebrew/Cellar/node/26.9.0/bin/node
+111.0 /opt/homebrew/Cellar/node/26.9.0/bin/node
+ 90.4 /opt/homebrew/Cellar/node/26.9.0/bin/node
+ 41.9 /opt/homebrew/Cellar/node/26.9.0/bin/node
+ 28.4 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+  7.1 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+  5.9 /usr/libexec/sysmond
+-- exit status: 0, wall time of the whole measure: 5 s
+-- total load of the other programs (after): 586 %
+-- pmset -g therm (after)
+Note: No thermal warning level has been recorded
+Note: No performance warning level has been recorded
+Note: No CPU power status has been recorded
+-- LC_ALL=C ps -Ao %cpu,comm -r | head -8 (after)
+ %CPU COMM
+149.4 /opt/homebrew/Cellar/node/26.9.0/bin/node
+138.5 /opt/homebrew/Cellar/node/26.9.0/bin/node
+117.9 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/FSEvents.framework/Versions/A/Support/fseventsd
+ 60.9 <home>/Library/pnpm/store/v11/links/@/pnpm/12.16.1/177199dddaba12854fdefa96d317163806bbf4fbcf69b3f3dd606d954eaf25be/bin/../node_modules/pnpm/pnpm
+ 20.9 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine
+ 15.0 /opt/homebrew/Cellar/node/26.9.0/bin/node
+ 13.2 /System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds

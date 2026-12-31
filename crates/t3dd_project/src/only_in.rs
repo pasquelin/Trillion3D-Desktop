@@ -1,0 +1,145 @@
+//! The mark of a module a project takes, `only_in`, and the three outputs of a game it
+//! decides between (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/003-core-architecture.md §3.2).
+//!
+//! | Mark | Development | Output "test" | Output "production" |
+//! |------|:-----------:|:-------------:|:-------------------:|
+//! | `all` | present | present | present |
+//! | `test` | present | present | absent |
+//! | `development` | present | absent | absent |
+//!
+//! A marked module is an optional dependency of the game, turned on by one of the game's
+//! two features: `t3dd-test` for `test`, `t3dd-development` for `development`. The
+//! development feature implies the test feature; the production output turns on neither.
+
+use core::fmt;
+
+use t3dd_base::{EngineError, MessageTemplate, ShippedOutput};
+
+use crate::codes;
+use crate::error::word_among;
+
+/// The feature of a game that every build for development turns on; it implies
+/// [`TEST_FEATURE`].
+pub const DEVELOPMENT_FEATURE: &str = "t3dd-development";
+
+/// The feature of a game that the output "test" turns on alone; it also turns on the
+/// explanations of the commands, through the entries that turn on the option
+/// `descriptions` of each dependency that offers it.
+pub const TEST_FEATURE: &str = "t3dd-test";
+
+/// What a feature list writes to turn on an optional dependency without making a feature
+/// of its name.
+pub(crate) const DEPENDENCY_PREFIX: &str = "dep:";
+
+/// The mark of a module a project takes: in which outputs of the game it stays.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub enum OnlyIn {
+    /// In every output.
+    All,
+    /// In development and in the output "test"; absent from the output "production".
+    Test,
+    /// In development only.
+    Development,
+}
+
+impl OnlyIn {
+    /// Fixed (structure): every mark, widest first, each variant of the enumeration once.
+    pub const ALL: [OnlyIn; 3] = [Self::All, Self::Test, Self::Development];
+
+    /// The text form.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Test => "test",
+            Self::Development => "development",
+        }
+    }
+
+    /// Reads the text form.
+    pub fn parse(text_form: &str) -> Result<Self, EngineError> {
+        static TEMPLATE: MessageTemplate = MessageTemplate::checked(
+            "unknown mark {mark}: expected \"all\", \"test\" or \"development\"",
+            &["mark"],
+            None,
+            None,
+        );
+        word_among(
+            &Self::ALL,
+            Self::as_str,
+            text_form,
+            (codes::ONLY_IN_INVALID, &TEMPLATE, "mark"),
+        )
+    }
+
+    /// The feature of the game that turns the module on; none for `all`, which is never
+    /// optional.
+    pub const fn feature(self) -> Option<&'static str> {
+        match self {
+            Self::All => None,
+            Self::Test => Some(TEST_FEATURE),
+            Self::Development => Some(DEVELOPMENT_FEATURE),
+        }
+    }
+
+    /// Whether a module of this mark is kept in at least every output a module of mark
+    /// `other` is kept in.
+    pub fn covers(self, other: OnlyIn) -> bool {
+        self <= other
+    }
+
+    /// The wider of two marks.
+    pub fn wider(self, other: OnlyIn) -> OnlyIn {
+        self.min(other)
+    }
+
+    /// Whether a module of this mark is kept in `output`.
+    pub const fn keeps(self, output: ShippedOutput) -> bool {
+        match (self, output) {
+            (Self::All, _) | (Self::Test, ShippedOutput::Development | ShippedOutput::Test) => true,
+            (Self::Development, ShippedOutput::Development) => true,
+            (Self::Test | Self::Development, _) => false,
+        }
+    }
+}
+
+impl fmt::Display for OnlyIn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_keep_their_outputs() {
+        let kept = |mark: OnlyIn| -> Vec<&str> {
+            ShippedOutput::ALL
+                .into_iter()
+                .filter(|output| mark.keeps(*output))
+                .map(ShippedOutput::as_str)
+                .collect()
+        };
+        assert_eq!(kept(OnlyIn::All), ["development", "test", "production"]);
+        assert_eq!(kept(OnlyIn::Test), ["development", "test"]);
+        assert_eq!(kept(OnlyIn::Development), ["development"]);
+        assert!(OnlyIn::All.covers(OnlyIn::Test) && OnlyIn::Test.covers(OnlyIn::Test));
+        assert!(!OnlyIn::Development.covers(OnlyIn::Test));
+        assert_eq!(OnlyIn::Development.wider(OnlyIn::Test), OnlyIn::Test);
+    }
+
+    #[test]
+    fn mark_texts_stable() {
+        for mark in OnlyIn::ALL {
+            assert_eq!(OnlyIn::parse(mark.as_str()), Ok(mark));
+            assert_eq!(mark.to_string(), mark.as_str());
+        }
+        assert_eq!(
+            OnlyIn::parse("shipped").map_err(|error| error.code),
+            Err(codes::ONLY_IN_INVALID)
+        );
+        assert_eq!(OnlyIn::Test.feature(), Some(TEST_FEATURE));
+        assert_eq!(OnlyIn::All.feature(), None);
+    }
+}

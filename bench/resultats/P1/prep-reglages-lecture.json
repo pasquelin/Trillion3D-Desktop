@@ -1,0 +1,4585 @@
+{
+  "format": "t3dd.bench-run.v1",
+  "bench": "prep-reglages-lecture",
+  "trial": false,
+  "machine_at_rest": true,
+  "not_at_rest_because": [],
+  "not_read": [],
+  "date_utc": "2026-12-06T11:42:22Z",
+  "commit": "f931467e8b42807d93650e67380cd74606d9db0e",
+  "tree_changes": {
+    "start": [],
+    "end": []
+  },
+  "integrity_problems": [],
+  "command": "cargo run --manifest-path bench/prep-reglages-lecture/Cargo.toml --target-dir target/bench/prep-reglages-lecture --",
+  "environment": {},
+  "machine": {
+    "model": "Mac14,6",
+    "chip": "Apple M2 Max",
+    "performance_cores": "8",
+    "efficiency_cores": "4",
+    "memory_bytes": "103079215104",
+    "os": {
+      "name": "macOS",
+      "version": "27.2.1",
+      "build": "26B131"
+    }
+  },
+  "settings": {
+    "load_limit_percent": 400,
+    "load_limit_setting": "auto",
+    "core_levels": {
+      "logical_cores": [
+        8,
+        4
+      ],
+      "read_with": "sysctl hw.nperflevels, hw.perflevel<n>.logicalcpu"
+    },
+    "wait_limit_seconds": 600,
+    "poll_seconds": 10,
+    "cooldown_seconds": 60,
+    "allow_compilers": false,
+    "compilers": [
+      "rustc",
+      "cargo",
+      "clippy-driver"
+    ],
+    "tools": [
+      "xtask"
+    ],
+    "listed_processes": 7,
+    "thermal_pressure_limit": 0,
+    "same_level_percent": 10,
+    "clock_step_changes": 1000,
+    "noise_iqr_permille": 2000
+  },
+  "measured_programs": [
+    "prep-reglages-lecture-timed"
+  ],
+  "bench_settings": {
+    "forms": [
+      "R0",
+      "R1",
+      "R2-relaxed",
+      "R2-acquire",
+      "R3",
+      "R4"
+    ],
+    "writers": [
+      "none",
+      "rate",
+      "continuous"
+    ],
+    "readers": [
+      1,
+      4,
+      8
+    ],
+    "readers_from": "auto",
+    "topology": {
+      "logical_processors": 12,
+      "fastest_level_logical_processors": 8,
+      "read_with": "gdt-cpus CpuInfo::detect: the logical processors of the performance kind (every one on a machine of one kind)",
+      "levels_read": true,
+      "cache_line_bytes": 128,
+      "cache_line_unread": null,
+      "cache_line_read_with": "sysctl -n hw.cachelinesize, read by the bench (gdt-cpus writes 64 when that reading fails: not taken)",
+      "caches": {
+        "per_kind": [
+          {
+            "kind": "Performance",
+            "l1d": {
+              "size_bytes": 131072,
+              "line_bytes": 128
+            },
+            "l1i": {
+              "size_bytes": 196608,
+              "line_bytes": 128
+            },
+            "l2": {
+              "size_bytes": 16777216,
+              "line_bytes": 128
+            }
+          },
+          {
+            "kind": "Efficiency",
+            "l1d": {
+              "size_bytes": 65536,
+              "line_bytes": 128
+            },
+            "l1i": {
+              "size_bytes": 131072,
+              "line_bytes": 128
+            },
+            "l2": {
+              "size_bytes": 4194304,
+              "line_bytes": 128
+            }
+          }
+        ],
+        "l3_domain_bytes": []
+      },
+      "page_bytes": 16384,
+      "page_unread": null
+    },
+    "column_length": 1000000,
+    "rate_hz": 120,
+    "passes": 100,
+    "warmup_passes": 10,
+    "warmup_limit_ms": 1000,
+    "rounds": 5,
+    "series_limit_s": 60,
+    "seed": 20261118,
+    "clock_changes": 1000,
+    "build_environment": {
+      "CARGO_HOME": "<home>/.cargo",
+      "RUSTUP_TOOLCHAIN": "1.100.0-aarch64-apple-darwin"
+    }
+  },
+  "wait": {
+    "waited_seconds": 0,
+    "load_percent_at_start": 146,
+    "quiet": true
+  },
+  "conditions": {
+    "before": {
+      "load_percent": 142,
+      "load_averages_1_5_15_minutes": [
+        2.78,
+        11.8,
+        15.06
+      ],
+      "thermal_pressure_level": 0,
+      "thermal_pressure_unread": null,
+      "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+      "thermal_zones": null,
+      "power": [
+        "Now drawing from 'AC Power'",
+        " -InternalBattery-0 (id=38797411)\t100%; charged; 0:00 remaining present: true"
+      ],
+      "energy_mode": [
+        " powermode            2"
+      ],
+      "thermal": [
+        "Note: No thermal warning level has been recorded",
+        "Note: No performance warning level has been recorded",
+        "Note: No CPU power status has been recorded"
+      ],
+      "busiest_processes": [
+        "80.3 com.apple.Virtualization.VirtualMachine",
+        "15.6 Docker.app",
+        "10.1 WindowServer",
+        "7.6 WallpaperSonomaExtension",
+        "7.3 Warp.app",
+        "5.8 Docker Desktop Helper (Renderer).app",
+        "4.7 claude"
+      ],
+      "compilers_running": [],
+      "benches_or_measured_programs_running": []
+    },
+    "after": {
+      "load_percent": 77,
+      "load_averages_1_5_15_minutes": [
+        14.33,
+        13.37,
+        14.23
+      ],
+      "thermal_pressure_level": 0,
+      "thermal_pressure_unread": null,
+      "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+      "thermal_zones": null,
+      "power": [
+        "Now drawing from 'AC Power'",
+        " -InternalBattery-0 (id=38797411)\t100%; charged; 0:00 remaining present: true"
+      ],
+      "energy_mode": [
+        " powermode            2"
+      ],
+      "thermal": [
+        "Note: No thermal warning level has been recorded",
+        "Note: No performance warning level has been recorded",
+        "Note: No CPU power status has been recorded"
+      ],
+      "busiest_processes": [
+        "25.6 com.apple.Virtualization.VirtualMachine",
+        "8.6 Docker.app",
+        "8.2 WindowServer",
+        "7.0 Warp.app",
+        "4.2 Docker.app",
+        "4.2 WallpaperSonomaExtension",
+        "4.0 Docker.app"
+      ],
+      "compilers_running": [],
+      "benches_or_measured_programs_running": []
+    }
+  },
+  "compiler_or_cargo_running": {
+    "before": [],
+    "after": []
+  },
+  "seconds": {
+    "build_cooldown_and_wait": 67.551104917,
+    "run": 394.696728416
+  },
+  "result": {
+    "toolchain": {
+      "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)\nbinary: rustc\ncommit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a\ncommit-date: 2026-11-09\nhost: aarch64-apple-darwin\nrelease: 1.100.0\nLLVM version: 23.1.5",
+      "cargo": "cargo 1.100.0 (3acc79c0c 2026-11-05)"
+    },
+    "resolved_versions": [
+      {
+        "name": "allocation-counter",
+        "version": "0.8.1",
+        "license": "MIT/Apache-2.0"
+      },
+      {
+        "name": "arc-swap",
+        "version": "1.9.5",
+        "license": "MIT OR Apache-2.0"
+      },
+      {
+        "name": "rustversion",
+        "version": "1.0.23",
+        "license": "MIT OR Apache-2.0"
+      },
+      {
+        "name": "serde_json",
+        "version": "1.0.154",
+        "license": "MIT OR Apache-2.0"
+      }
+    ],
+    "cpu_level": {
+      "host": "aarch64-apple-darwin",
+      "level": "apple-m2",
+      "target_arch": "aarch64",
+      "target_features": [
+        "aes",
+        "bf16",
+        "bti",
+        "crc",
+        "dit",
+        "dotprod",
+        "dpb",
+        "dpb2",
+        "fcma",
+        "fhm",
+        "flagm",
+        "fp16",
+        "frintts",
+        "i8mm",
+        "jsconv",
+        "lor",
+        "lse",
+        "neon",
+        "paca",
+        "pacg",
+        "pan",
+        "pmuv3",
+        "ras",
+        "rcpc",
+        "rcpc2",
+        "rdm",
+        "sb",
+        "sha2",
+        "sha3",
+        "ssbs",
+        "vh"
+      ],
+      "level_target_features": [
+        "aes",
+        "bf16",
+        "bti",
+        "crc",
+        "dit",
+        "dotprod",
+        "dpb",
+        "dpb2",
+        "fcma",
+        "fhm",
+        "flagm",
+        "fp16",
+        "frintts",
+        "i8mm",
+        "jsconv",
+        "lor",
+        "lse",
+        "neon",
+        "paca",
+        "pacg",
+        "pan",
+        "pmuv3",
+        "ras",
+        "rcpc",
+        "rcpc2",
+        "rdm",
+        "sb",
+        "sha2",
+        "sha3",
+        "ssbs",
+        "vh"
+      ],
+      "feature_gap": [],
+      "default_target_features": [
+        "aes",
+        "crc",
+        "dit",
+        "dotprod",
+        "dpb",
+        "dpb2",
+        "fcma",
+        "fhm",
+        "flagm",
+        "fp16",
+        "frintts",
+        "jsconv",
+        "lor",
+        "lse",
+        "neon",
+        "paca",
+        "pacg",
+        "pan",
+        "pmuv3",
+        "ras",
+        "rcpc",
+        "rcpc2",
+        "rdm",
+        "sb",
+        "sha2",
+        "sha3",
+        "ssbs",
+        "vh"
+      ],
+      "host_read_with": "rustc -vV (the line host:)",
+      "level_read_with": "rustc --print target-cpus (what native stands for)",
+      "native_features_read_with": "rustc --print cfg -C target-cpu=native (the features detected on this machine)",
+      "level_features_read_with": "rustc --print cfg -C target-cpu=<level> (target_arch and target_feature)",
+      "default_features_read_with": "rustc --print cfg (no target-cpu: the default level)",
+      "read_in": "the folder of the timed program (its toolchain)",
+      "level_checked_against_default": true,
+      "features_differing_from_default": [
+        "bf16",
+        "i8mm"
+      ]
+    },
+    "build": "(cd bench/prep-reglages-lecture/timed && cargo build --release --locked --target-dir ../../../target/bench/prep-reglages-lecture-timed --config 'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]' --config profile.release.opt-level=3 --config 'profile.release.lto=\"fat\"' --config profile.release.codegen-units=1 --config 'profile.release.panic=\"abort\"' --config profile.release.debug-assertions=false --config profile.release.overflow-checks=false --config profile.release.incremental=false)",
+    "compiled": {
+      "debug_assertions": false,
+      "target_arch": "aarch64",
+      "target_features": {
+        "neon": true,
+        "bf16": true,
+        "i8mm": true,
+        "rcpc": true,
+        "lse": true,
+        "sse2": false,
+        "sse4.2": false,
+        "avx2": false,
+        "fma": false,
+        "avx512f": false
+      },
+      "available_parallelism": 12,
+      "own_line_bytes": 128
+    },
+    "noise_rule": "DEC-103, the noise rule of bench_runner between two medians (noise_gap), the step of the clock given: a gap is read only past 2 times the larger interquartile range of the two; otherwise: in the noise; both ranges zero and the gap under 1.5 steps of the clock: below the clock's resolution; read on the medians of the time of a pass, pooled over the readers and the rounds, the step of the clock in ns (clock_step_ns of each launch)",
+    "readings": {
+      "decision_rule": "published without a threshold (reglages.md §12); the published copy must cost one load only: a gap beyond the noise between R1 and R0 is said, and its cause sought and corrected by the architect before the gate; R2 to R4 are published, the figures T-REG-5 asks for, with the effect of their writer",
+      "r1_costs_one_load_only": true,
+      "control_holds": true,
+      "r1_dearer_than_r0": [],
+      "r1_cheaper_than_r0": [],
+      "r1_against_r0": [
+        {
+          "readers": 1,
+          "r1_writer": "none",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.084,
+            "second_read_ns_p50": 0.082938,
+            "gap_per_read_ns": 0.0010620000000000074,
+            "threshold_per_read_ns": 0.02633250000000001,
+            "ratio_first_to_second": 1.0128047457136655
+          }
+        },
+        {
+          "readers": 1,
+          "r1_writer": "rate",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.0835625,
+            "second_read_ns_p50": 0.082938,
+            "gap_per_read_ns": 0.0006245000000000001,
+            "threshold_per_read_ns": 0.021625000000000005,
+            "ratio_first_to_second": 1.007529720996407
+          }
+        },
+        {
+          "readers": 1,
+          "r1_writer": "continuous",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.081084,
+            "second_read_ns_p50": 0.082938,
+            "gap_per_read_ns": -0.0018539999999999945,
+            "threshold_per_read_ns": 0.021625000000000005,
+            "ratio_first_to_second": 0.977645952398177
+          }
+        },
+        {
+          "readers": 4,
+          "r1_writer": "none",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.238729,
+            "second_read_ns_p50": 0.24125,
+            "gap_per_read_ns": -0.0025209999999999955,
+            "threshold_per_read_ns": 0.16645849999999995,
+            "ratio_first_to_second": 0.9895502590673575
+          }
+        },
+        {
+          "readers": 4,
+          "r1_writer": "rate",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.228771,
+            "second_read_ns_p50": 0.24125,
+            "gap_per_read_ns": -0.01247899999999999,
+            "threshold_per_read_ns": 0.1727915,
+            "ratio_first_to_second": 0.9482735751295337
+          }
+        },
+        {
+          "readers": 4,
+          "r1_writer": "continuous",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.2302705,
+            "second_read_ns_p50": 0.24125,
+            "gap_per_read_ns": -0.010979500000000003,
+            "threshold_per_read_ns": 0.21789499999999995,
+            "ratio_first_to_second": 0.9544891191709844
+          }
+        },
+        {
+          "readers": 8,
+          "r1_writer": "none",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.4715625,
+            "second_read_ns_p50": 0.4765625,
+            "gap_per_read_ns": -0.0050000000000000044,
+            "threshold_per_read_ns": 0.19162499999999993,
+            "ratio_first_to_second": 0.9895081967213115
+          }
+        },
+        {
+          "readers": 8,
+          "r1_writer": "rate",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.4602085,
+            "second_read_ns_p50": 0.4765625,
+            "gap_per_read_ns": -0.01635399999999998,
+            "threshold_per_read_ns": 0.21937650000000009,
+            "ratio_first_to_second": 0.9656834098360656
+          }
+        },
+        {
+          "readers": 8,
+          "r1_writer": "continuous",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.4543545,
+            "second_read_ns_p50": 0.4765625,
+            "gap_per_read_ns": -0.022208000000000006,
+            "threshold_per_read_ns": 0.24614650000000016,
+            "ratio_first_to_second": 0.9533996065573771
+          }
+        }
+      ],
+      "rivals_against_r1": [
+        {
+          "readers": 1,
+          "writer": "none",
+          "form": "R2-relaxed",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 0.268292,
+            "second_read_ns_p50": 0.084,
+            "gap_per_read_ns": 0.18429199999999996,
+            "threshold_per_read_ns": 0.03910349999999996,
+            "ratio_first_to_second": 3.193952380952381
+          }
+        },
+        {
+          "readers": 1,
+          "writer": "none",
+          "form": "R2-acquire",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 0.8437085,
+            "second_read_ns_p50": 0.084,
+            "gap_per_read_ns": 0.7597085,
+            "threshold_per_read_ns": 0.09089599999999987,
+            "ratio_first_to_second": 10.04414880952381
+          }
+        },
+        {
+          "readers": 1,
+          "writer": "none",
+          "form": "R3",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 60.9110205,
+            "second_read_ns_p50": 0.084,
+            "gap_per_read_ns": 60.827020499999996,
+            "threshold_per_read_ns": 34.237978,
+            "ratio_first_to_second": 725.1311964285715
+          }
+        },
+        {
+          "readers": 1,
+          "writer": "none",
+          "form": "R4",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 6.883479,
+            "second_read_ns_p50": 0.084,
+            "gap_per_read_ns": 6.799479000000001,
+            "threshold_per_read_ns": 0.4231669999999994,
+            "ratio_first_to_second": 81.94617857142858
+          }
+        },
+        {
+          "readers": 1,
+          "writer": "rate",
+          "form": "R2-relaxed",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 0.268354,
+            "second_read_ns_p50": 0.0835625,
+            "gap_per_read_ns": 0.1847915,
+            "threshold_per_read_ns": 0.030935999999999964,
+            "ratio_first_to_second": 3.2114166043380705
+          }
+        },
+        {
+          "readers": 1,
+          "writer": "rate",
+          "form": "R2-acquire",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 0.8467915,
+            "second_read_ns_p50": 0.0835625,
+            "gap_per_read_ns": 0.763229,
+            "threshold_per_read_ns": 0.06731149999999997,
+            "ratio_first_to_second": 10.133630516080778
+          }
+        },
+        {
+          "readers": 1,
+          "writer": "rate",
+          "form": "R3",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 58.561979,
+            "second_read_ns_p50": 0.0835625,
+            "gap_per_read_ns": 58.4784165,
+            "threshold_per_read_ns": 45.313833500000015,
+            "ratio_first_to_second": 700.816502617801
+          }
+        },
+        {
+          "readers": 1,
+          "writer": "rate",
+          "form": "R4",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 6.884021,
+            "second_read_ns_p50": 0.0835625,
+            "gap_per_read_ns": 6.8004584999999995,
+            "threshold_per_read_ns": 0.44631299999999996,
+            "ratio_first_to_second": 82.38170231862378
+          }
+        },
+        {
+          "readers": 1,
+          "writer": "continuous",
+          "form": "R2-relaxed",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 2.6020625,
+            "second_read_ns_p50": 0.081084,
+            "gap_per_read_ns": 2.5209785,
+            "threshold_per_read_ns": 4.6242505000000005,
+            "ratio_first_to_second": 32.09094889250654
+          }
+        },
+        {
+          "readers": 1,
+          "writer": "continuous",
+          "form": "R2-acquire",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 1.357271,
+            "second_read_ns_p50": 0.081084,
+            "gap_per_read_ns": 1.276187,
+            "threshold_per_read_ns": 0.21431349999999982,
+            "ratio_first_to_second": 16.739073060036507
+          }
+        },
+        {
+          "readers": 1,
+          "writer": "continuous",
+          "form": "R3",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 24.8171045,
+            "second_read_ns_p50": 0.081084,
+            "gap_per_read_ns": 24.7360205,
+            "threshold_per_read_ns": 6.391458,
+            "ratio_first_to_second": 306.066603768931
+          }
+        },
+        {
+          "readers": 1,
+          "writer": "continuous",
+          "form": "R4",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 52.8358125,
+            "second_read_ns_p50": 0.081084,
+            "gap_per_read_ns": 52.754728500000006,
+            "threshold_per_read_ns": 14.373832499999992,
+            "ratio_first_to_second": 651.6182292437472
+          }
+        },
+        {
+          "readers": 4,
+          "writer": "none",
+          "form": "R2-relaxed",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.29,
+            "second_read_ns_p50": 0.238729,
+            "gap_per_read_ns": 0.05127099999999998,
+            "threshold_per_read_ns": 0.16645849999999995,
+            "ratio_first_to_second": 1.2147665344386311
+          }
+        },
+        {
+          "readers": 4,
+          "writer": "none",
+          "form": "R2-acquire",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.822104,
+            "second_read_ns_p50": 0.238729,
+            "gap_per_read_ns": 0.583375,
+            "threshold_per_read_ns": 0.6236035,
+            "ratio_first_to_second": 3.443670438028057
+          }
+        },
+        {
+          "readers": 4,
+          "writer": "none",
+          "form": "R3",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 286.9758125,
+            "second_read_ns_p50": 0.238729,
+            "gap_per_read_ns": 286.73708350000004,
+            "threshold_per_read_ns": 209.64754300000004,
+            "ratio_first_to_second": 1202.0986662701223
+          }
+        },
+        {
+          "readers": 4,
+          "writer": "none",
+          "form": "R4",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 7.071146,
+            "second_read_ns_p50": 0.238729,
+            "gap_per_read_ns": 6.8324169999999995,
+            "threshold_per_read_ns": 0.16645849999999995,
+            "ratio_first_to_second": 29.61997076182617
+          }
+        },
+        {
+          "readers": 4,
+          "writer": "rate",
+          "form": "R2-relaxed",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.288625,
+            "second_read_ns_p50": 0.228771,
+            "gap_per_read_ns": 0.05985400000000002,
+            "threshold_per_read_ns": 0.1727915,
+            "ratio_first_to_second": 1.2616328118511524
+          }
+        },
+        {
+          "readers": 4,
+          "writer": "rate",
+          "form": "R2-acquire",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.8260835,
+            "second_read_ns_p50": 0.228771,
+            "gap_per_read_ns": 0.5973124999999999,
+            "threshold_per_read_ns": 0.6281865,
+            "ratio_first_to_second": 3.6109624908751545
+          }
+        },
+        {
+          "readers": 4,
+          "writer": "rate",
+          "form": "R3",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 341.6228755,
+            "second_read_ns_p50": 0.228771,
+            "gap_per_read_ns": 341.3941045,
+            "threshold_per_read_ns": 498.63579300000004,
+            "ratio_first_to_second": 1493.2962460276872
+          }
+        },
+        {
+          "readers": 4,
+          "writer": "rate",
+          "form": "R4",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 7.0744995,
+            "second_read_ns_p50": 0.228771,
+            "gap_per_read_ns": 6.8457285,
+            "threshold_per_read_ns": 0.1727915,
+            "ratio_first_to_second": 30.92393485188245
+          }
+        },
+        {
+          "readers": 4,
+          "writer": "continuous",
+          "form": "R2-relaxed",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.4435625,
+            "second_read_ns_p50": 0.2302705,
+            "gap_per_read_ns": 0.21329200000000004,
+            "threshold_per_read_ns": 1.7378749999999998,
+            "ratio_first_to_second": 1.926267151024556
+          }
+        },
+        {
+          "readers": 4,
+          "writer": "continuous",
+          "form": "R2-acquire",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 1.0725625,
+            "second_read_ns_p50": 0.2302705,
+            "gap_per_read_ns": 0.842292,
+            "threshold_per_read_ns": 1.7537695,
+            "ratio_first_to_second": 4.657837195819699
+          }
+        },
+        {
+          "readers": 4,
+          "writer": "continuous",
+          "form": "R3",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 335.2640625,
+            "second_read_ns_p50": 0.2302705,
+            "gap_per_read_ns": 335.033792,
+            "threshold_per_read_ns": 18.66620850000004,
+            "ratio_first_to_second": 1455.9575043264335
+          }
+        },
+        {
+          "readers": 4,
+          "writer": "continuous",
+          "form": "R4",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 19.7723545,
+            "second_read_ns_p50": 0.2302705,
+            "gap_per_read_ns": 19.542084,
+            "threshold_per_read_ns": 31.010063499999998,
+            "ratio_first_to_second": 85.86577307992123
+          }
+        },
+        {
+          "readers": 8,
+          "writer": "none",
+          "form": "R2-relaxed",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.455646,
+            "second_read_ns_p50": 0.4715625,
+            "gap_per_read_ns": -0.0159165,
+            "threshold_per_read_ns": 0.1966865000000001,
+            "ratio_first_to_second": 0.9662473161033798
+          }
+        },
+        {
+          "readers": 8,
+          "writer": "none",
+          "form": "R2-acquire",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.922083,
+            "second_read_ns_p50": 0.4715625,
+            "gap_per_read_ns": 0.4505205,
+            "threshold_per_read_ns": 0.7065000000000001,
+            "ratio_first_to_second": 1.9553781312127236
+          }
+        },
+        {
+          "readers": 8,
+          "writer": "none",
+          "form": "R3",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 1819.3405415,
+            "second_read_ns_p50": 0.4715625,
+            "gap_per_read_ns": 1818.868979,
+            "threshold_per_read_ns": 282.5232504999999,
+            "ratio_first_to_second": 3858.1111549370444
+          }
+        },
+        {
+          "readers": 8,
+          "writer": "none",
+          "form": "R4",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 7.1077295,
+            "second_read_ns_p50": 0.4715625,
+            "gap_per_read_ns": 6.6361669999999995,
+            "threshold_per_read_ns": 0.33920750000000055,
+            "ratio_first_to_second": 15.072719946984758
+          }
+        },
+        {
+          "readers": 8,
+          "writer": "rate",
+          "form": "R2-relaxed",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.4868125,
+            "second_read_ns_p50": 0.4602085,
+            "gap_per_read_ns": 0.02660399999999996,
+            "threshold_per_read_ns": 0.21937650000000009,
+            "ratio_first_to_second": 1.057808580241347
+          }
+        },
+        {
+          "readers": 8,
+          "writer": "rate",
+          "form": "R2-acquire",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.9080835,
+            "second_read_ns_p50": 0.4602085,
+            "gap_per_read_ns": 0.447875,
+            "threshold_per_read_ns": 0.7096880000000001,
+            "ratio_first_to_second": 1.9732001907830907
+          }
+        },
+        {
+          "readers": 8,
+          "writer": "rate",
+          "form": "R3",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 1990.2647295,
+            "second_read_ns_p50": 0.4602085,
+            "gap_per_read_ns": 1989.804521,
+            "threshold_per_read_ns": 284.3497484999998,
+            "ratio_first_to_second": 4324.702237138166
+          }
+        },
+        {
+          "readers": 8,
+          "writer": "rate",
+          "form": "R4",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 7.0780625,
+            "second_read_ns_p50": 0.4602085,
+            "gap_per_read_ns": 6.6178539999999995,
+            "threshold_per_read_ns": 0.21937650000000009,
+            "ratio_first_to_second": 15.380121184202379
+          }
+        },
+        {
+          "readers": 8,
+          "writer": "continuous",
+          "form": "R2-relaxed",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 1.0636875,
+            "second_read_ns_p50": 0.4543545,
+            "gap_per_read_ns": 0.6093329999999999,
+            "threshold_per_read_ns": 4.5016455,
+            "ratio_first_to_second": 2.341095994427259
+          }
+        },
+        {
+          "readers": 8,
+          "writer": "continuous",
+          "form": "R2-acquire",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 1.6987495,
+            "second_read_ns_p50": 0.4543545,
+            "gap_per_read_ns": 1.244395,
+            "threshold_per_read_ns": 3.6709175,
+            "ratio_first_to_second": 3.7388195781047617
+          }
+        },
+        {
+          "readers": 8,
+          "writer": "continuous",
+          "form": "R3",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 1094.6053125,
+            "second_read_ns_p50": 0.4543545,
+            "gap_per_read_ns": 1094.1509580000002,
+            "threshold_per_read_ns": 224.47508400000015,
+            "ratio_first_to_second": 2409.1437687972716
+          }
+        },
+        {
+          "readers": 8,
+          "writer": "continuous",
+          "form": "R4",
+          "reading": {
+            "verdict": "R1 lower",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 18.065229,
+            "second_read_ns_p50": 0.4543545,
+            "gap_per_read_ns": 17.610874499999998,
+            "threshold_per_read_ns": 14.466522000000001,
+            "ratio_first_to_second": 39.76020706298716
+          }
+        }
+      ],
+      "writer_effect": [
+        {
+          "readers": 1,
+          "form": "R1",
+          "writer": "rate",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.0835625,
+            "second_read_ns_p50": 0.084,
+            "gap_per_read_ns": -0.00043750000000000733,
+            "threshold_per_read_ns": 0.02633250000000001,
+            "ratio_first_to_second": 0.9947916666666666
+          }
+        },
+        {
+          "readers": 1,
+          "form": "R1",
+          "writer": "continuous",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.081084,
+            "second_read_ns_p50": 0.084,
+            "gap_per_read_ns": -0.002916000000000002,
+            "threshold_per_read_ns": 0.02633250000000001,
+            "ratio_first_to_second": 0.9652857142857143
+          }
+        },
+        {
+          "readers": 1,
+          "form": "R2-relaxed",
+          "writer": "rate",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.268354,
+            "second_read_ns_p50": 0.268292,
+            "gap_per_read_ns": 0.0000620000000000065,
+            "threshold_per_read_ns": 0.03910349999999996,
+            "ratio_first_to_second": 1.0002310914973238
+          }
+        },
+        {
+          "readers": 1,
+          "form": "R2-relaxed",
+          "writer": "continuous",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 2.6020625,
+            "second_read_ns_p50": 0.268292,
+            "gap_per_read_ns": 2.3337705,
+            "threshold_per_read_ns": 4.6242505000000005,
+            "ratio_first_to_second": 9.698621278308709
+          }
+        },
+        {
+          "readers": 1,
+          "form": "R2-acquire",
+          "writer": "rate",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.8467915,
+            "second_read_ns_p50": 0.8437085,
+            "gap_per_read_ns": 0.003083000000000058,
+            "threshold_per_read_ns": 0.09089599999999987,
+            "ratio_first_to_second": 1.003654105653789
+          }
+        },
+        {
+          "readers": 1,
+          "form": "R2-acquire",
+          "writer": "continuous",
+          "reading": {
+            "verdict": "lower without a writer",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 1.357271,
+            "second_read_ns_p50": 0.8437085,
+            "gap_per_read_ns": 0.5135624999999999,
+            "threshold_per_read_ns": 0.21431349999999982,
+            "ratio_first_to_second": 1.608696605521931
+          }
+        },
+        {
+          "readers": 1,
+          "form": "R3",
+          "writer": "rate",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 58.561979,
+            "second_read_ns_p50": 60.9110205,
+            "gap_per_read_ns": -2.3490414999999985,
+            "threshold_per_read_ns": 45.313833500000015,
+            "ratio_first_to_second": 0.9614348687525273
+          }
+        },
+        {
+          "readers": 1,
+          "form": "R3",
+          "writer": "continuous",
+          "reading": {
+            "verdict": "lower with the writer",
+            "first_lower_beyond_the_noise": true,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 24.8171045,
+            "second_read_ns_p50": 60.9110205,
+            "gap_per_read_ns": -36.093916,
+            "threshold_per_read_ns": 34.237978,
+            "ratio_first_to_second": 0.4074320918658718
+          }
+        },
+        {
+          "readers": 1,
+          "form": "R4",
+          "writer": "rate",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 6.884021,
+            "second_read_ns_p50": 6.883479,
+            "gap_per_read_ns": 0.0005419999999993763,
+            "threshold_per_read_ns": 0.44631299999999996,
+            "ratio_first_to_second": 1.0000787392537989
+          }
+        },
+        {
+          "readers": 1,
+          "form": "R4",
+          "writer": "continuous",
+          "reading": {
+            "verdict": "lower without a writer",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": true,
+            "first_read_ns_p50": 52.8358125,
+            "second_read_ns_p50": 6.883479,
+            "gap_per_read_ns": 45.9523335,
+            "threshold_per_read_ns": 14.373832499999992,
+            "ratio_first_to_second": 7.675742527869991
+          }
+        },
+        {
+          "readers": 4,
+          "form": "R1",
+          "writer": "rate",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.228771,
+            "second_read_ns_p50": 0.238729,
+            "gap_per_read_ns": -0.009957999999999995,
+            "threshold_per_read_ns": 0.1727915,
+            "ratio_first_to_second": 0.9582874305174487
+          }
+        },
+        {
+          "readers": 4,
+          "form": "R1",
+          "writer": "continuous",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.2302705,
+            "second_read_ns_p50": 0.238729,
+            "gap_per_read_ns": -0.008458500000000008,
+            "threshold_per_read_ns": 0.21789499999999995,
+            "ratio_first_to_second": 0.9645686112705202
+          }
+        },
+        {
+          "readers": 4,
+          "form": "R2-relaxed",
+          "writer": "rate",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.288625,
+            "second_read_ns_p50": 0.29,
+            "gap_per_read_ns": -0.0013749999999999596,
+            "threshold_per_read_ns": 0.07331200000000004,
+            "ratio_first_to_second": 0.9952586206896552
+          }
+        },
+        {
+          "readers": 4,
+          "form": "R2-relaxed",
+          "writer": "continuous",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.4435625,
+            "second_read_ns_p50": 0.29,
+            "gap_per_read_ns": 0.15356250000000005,
+            "threshold_per_read_ns": 1.7378749999999998,
+            "ratio_first_to_second": 1.5295258620689656
+          }
+        },
+        {
+          "readers": 4,
+          "form": "R2-acquire",
+          "writer": "rate",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.8260835,
+            "second_read_ns_p50": 0.822104,
+            "gap_per_read_ns": 0.003979500000000025,
+            "threshold_per_read_ns": 0.6281865,
+            "ratio_first_to_second": 1.004840628436305
+          }
+        },
+        {
+          "readers": 4,
+          "form": "R2-acquire",
+          "writer": "continuous",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 1.0725625,
+            "second_read_ns_p50": 0.822104,
+            "gap_per_read_ns": 0.25045850000000014,
+            "threshold_per_read_ns": 1.7537695,
+            "ratio_first_to_second": 1.304655493708825
+          }
+        },
+        {
+          "readers": 4,
+          "form": "R3",
+          "writer": "rate",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 341.6228755,
+            "second_read_ns_p50": 286.9758125,
+            "gap_per_read_ns": 54.647063,
+            "threshold_per_read_ns": 498.63579300000004,
+            "ratio_first_to_second": 1.1904239333759181
+          }
+        },
+        {
+          "readers": 4,
+          "form": "R3",
+          "writer": "continuous",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 335.2640625,
+            "second_read_ns_p50": 286.9758125,
+            "gap_per_read_ns": 48.288250000000005,
+            "threshold_per_read_ns": 209.64754300000004,
+            "ratio_first_to_second": 1.1682659231080668
+          }
+        },
+        {
+          "readers": 4,
+          "form": "R4",
+          "writer": "rate",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 7.0744995,
+            "second_read_ns_p50": 7.071146,
+            "gap_per_read_ns": 0.0033535000000002313,
+            "threshold_per_read_ns": 0.07712500000000055,
+            "ratio_first_to_second": 1.0004742512741216
+          }
+        },
+        {
+          "readers": 4,
+          "form": "R4",
+          "writer": "continuous",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 19.7723545,
+            "second_read_ns_p50": 7.071146,
+            "gap_per_read_ns": 12.7012085,
+            "threshold_per_read_ns": 31.010063499999998,
+            "ratio_first_to_second": 2.7962022704664844
+          }
+        },
+        {
+          "readers": 8,
+          "form": "R1",
+          "writer": "rate",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.4602085,
+            "second_read_ns_p50": 0.4715625,
+            "gap_per_read_ns": -0.011353999999999975,
+            "threshold_per_read_ns": 0.21937650000000009,
+            "ratio_first_to_second": 0.9759225977468522
+          }
+        },
+        {
+          "readers": 8,
+          "form": "R1",
+          "writer": "continuous",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.4543545,
+            "second_read_ns_p50": 0.4715625,
+            "gap_per_read_ns": -0.017208,
+            "threshold_per_read_ns": 0.24614650000000016,
+            "ratio_first_to_second": 0.9635085487077535
+          }
+        },
+        {
+          "readers": 8,
+          "form": "R2-relaxed",
+          "writer": "rate",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.4868125,
+            "second_read_ns_p50": 0.455646,
+            "gap_per_read_ns": 0.031166499999999986,
+            "threshold_per_read_ns": 0.1966865000000001,
+            "ratio_first_to_second": 1.0684006882536004
+          }
+        },
+        {
+          "readers": 8,
+          "form": "R2-relaxed",
+          "writer": "continuous",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 1.0636875,
+            "second_read_ns_p50": 0.455646,
+            "gap_per_read_ns": 0.6080414999999999,
+            "threshold_per_read_ns": 4.5016455,
+            "ratio_first_to_second": 2.3344603047102357
+          }
+        },
+        {
+          "readers": 8,
+          "form": "R2-acquire",
+          "writer": "rate",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 0.9080835,
+            "second_read_ns_p50": 0.922083,
+            "gap_per_read_ns": -0.013999499999999943,
+            "threshold_per_read_ns": 0.7096880000000001,
+            "ratio_first_to_second": 0.9848175272724906
+          }
+        },
+        {
+          "readers": 8,
+          "form": "R2-acquire",
+          "writer": "continuous",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 1.6987495,
+            "second_read_ns_p50": 0.922083,
+            "gap_per_read_ns": 0.7766664999999999,
+            "threshold_per_read_ns": 3.6709175,
+            "ratio_first_to_second": 1.8422956501746588
+          }
+        },
+        {
+          "readers": 8,
+          "form": "R3",
+          "writer": "rate",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 1990.2647295,
+            "second_read_ns_p50": 1819.3405415,
+            "gap_per_read_ns": 170.92418799999996,
+            "threshold_per_read_ns": 284.3497484999998,
+            "ratio_first_to_second": 1.0939484302697269
+          }
+        },
+        {
+          "readers": 8,
+          "form": "R3",
+          "writer": "continuous",
+          "reading": {
+            "verdict": "lower with the writer",
+            "first_lower_beyond_the_noise": true,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 1094.6053125,
+            "second_read_ns_p50": 1819.3405415,
+            "gap_per_read_ns": -724.7352289999999,
+            "threshold_per_read_ns": 282.5232504999999,
+            "ratio_first_to_second": 0.6016494919623601
+          }
+        },
+        {
+          "readers": 8,
+          "form": "R4",
+          "writer": "rate",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 7.0780625,
+            "second_read_ns_p50": 7.1077295,
+            "gap_per_read_ns": -0.029666999999999888,
+            "threshold_per_read_ns": 0.33920750000000055,
+            "ratio_first_to_second": 0.9958260932693064
+          }
+        },
+        {
+          "readers": 8,
+          "form": "R4",
+          "writer": "continuous",
+          "reading": {
+            "verdict": "in the noise",
+            "first_lower_beyond_the_noise": false,
+            "second_lower_beyond_the_noise": false,
+            "first_read_ns_p50": 18.065229,
+            "second_read_ns_p50": 7.1077295,
+            "gap_per_read_ns": 10.957499499999999,
+            "threshold_per_read_ns": 14.466522000000001,
+            "ratio_first_to_second": 2.541631473172973
+          }
+        }
+      ],
+      "series_with_allocations": [],
+      "series_cut_short": [
+        {
+          "series": {
+            "readers": 8,
+            "form": "R3",
+            "writer": "none"
+          },
+          "kept_passes_per_reader": [
+            35,
+            35,
+            35,
+            35,
+            35,
+            35,
+            35,
+            35
+          ]
+        },
+        {
+          "series": {
+            "readers": 8,
+            "form": "R3",
+            "writer": "rate"
+          },
+          "kept_passes_per_reader": [
+            32,
+            32,
+            32,
+            32,
+            32,
+            32,
+            32,
+            32
+          ]
+        },
+        {
+          "series": {
+            "readers": 8,
+            "form": "R3",
+            "writer": "continuous"
+          },
+          "kept_passes_per_reader": [
+            56,
+            56,
+            56,
+            56,
+            56,
+            56,
+            56,
+            56
+          ]
+        }
+      ]
+    },
+    "designed_not_measured": [
+      {
+        "what": "the same series on x86_64",
+        "measured": false,
+        "why": "this machine is aarch64; the order of memory differs there (the published copy depends on no order, the atomic rivals do): the bench builds and runs unchanged on a x86_64 Mac; on another system, the machine side of bench/shared reads tools of macOS (sysctl, pmset, notifyutil) that it would first have to read otherwise; no x86_64 machine has run it"
+      },
+      {
+        "what": "more than 8 readers",
+        "measured": false,
+        "why": "this run launched 8 readers at most; the fastest level read on this machine has 8 logical processors (of 12 in all); by default the counts follow that level (T3DD_PREP_REGLAGES_LECTURE_READERS=auto); this machine can launch more, up to its 12 logical processors, by setting T3DD_PREP_REGLAGES_LECTURE_READERS (the readers past its fastest level then run on its other cores); past its 12 logical processors, a machine with more measures them"
+      }
+    ],
+    "launches": [
+      {
+        "launch": "readers-1",
+        "readers": 1,
+        "result": {
+          "readers": 1,
+          "clock_step_ns": 41.66599799398195,
+          "run_limit_ns": 12000000000,
+          "series": [
+            {
+              "form": "R0",
+              "writer": "none",
+              "written_by": "nobody",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 100,
+                "mean": 86219.6,
+                "p50": 82938.0,
+                "q1": 81405.75,
+                "q3": 92218.25,
+                "iqr": 10812.5,
+                "p99": 105723.42000000001,
+                "min": 71875.0,
+                "max": 107250.0
+              },
+              "read_ns": {
+                "count": 100,
+                "mean": 0.08621960000000001,
+                "p50": 0.082938,
+                "q1": 0.08140575,
+                "q3": 0.09221825,
+                "iqr": 0.010812500000000003,
+                "p99": 0.10572342000000001,
+                "min": 0.071875,
+                "max": 0.10725
+              },
+              "pass_p50_ns_per_reader": [
+                82938.0
+              ],
+              "allocations": {
+                "passes": 100,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 0,
+                "span_ns": 13665125,
+                "per_second": 0.0
+              }
+            },
+            {
+              "form": "R1",
+              "writer": "none",
+              "written_by": "nobody",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 100,
+                "mean": 87217.42,
+                "p50": 84000.0,
+                "q1": 79687.25,
+                "q3": 92853.5,
+                "iqr": 13166.25,
+                "p99": 110906.25000000007,
+                "min": 72416.0,
+                "max": 126375.0
+              },
+              "read_ns": {
+                "count": 100,
+                "mean": 0.08721742,
+                "p50": 0.084,
+                "q1": 0.07968725,
+                "q3": 0.0928535,
+                "iqr": 0.013166250000000004,
+                "p99": 0.11090625000000007,
+                "min": 0.072416,
+                "max": 0.126375
+              },
+              "pass_p50_ns_per_reader": [
+                84000.0
+              ],
+              "allocations": {
+                "passes": 100,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 0,
+                "span_ns": 14349542,
+                "per_second": 0.0
+              }
+            },
+            {
+              "form": "R1",
+              "writer": "rate",
+              "written_by": "the leader, between two passes, in exclusive",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 100,
+                "mean": 85977.03,
+                "p50": 83562.5,
+                "q1": 81312.25,
+                "q3": 88187.5,
+                "iqr": 6875.25,
+                "p99": 109959.67,
+                "min": 78541.0,
+                "max": 110125.0
+              },
+              "read_ns": {
+                "count": 100,
+                "mean": 0.08597703,
+                "p50": 0.0835625,
+                "q1": 0.08131225,
+                "q3": 0.0881875,
+                "iqr": 0.006875249999999999,
+                "p99": 0.10995967,
+                "min": 0.078541,
+                "max": 0.110125
+              },
+              "pass_p50_ns_per_reader": [
+                83562.5
+              ],
+              "allocations": {
+                "passes": 100,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 0,
+                "span_ns": 13805666,
+                "per_second": 0.0
+              }
+            },
+            {
+              "form": "R1",
+              "writer": "continuous",
+              "written_by": "the leader, between two passes, in exclusive",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 100,
+                "mean": 80340.04,
+                "p50": 81084.0,
+                "q1": 76874.5,
+                "q3": 82354.0,
+                "iqr": 5479.5,
+                "p99": 99464.82,
+                "min": 70000.0,
+                "max": 100041.0
+              },
+              "read_ns": {
+                "count": 100,
+                "mean": 0.08034003999999999,
+                "p50": 0.081084,
+                "q1": 0.0768745,
+                "q3": 0.082354,
+                "iqr": 0.005479499999999998,
+                "p99": 0.09946482000000001,
+                "min": 0.07,
+                "max": 0.100041
+              },
+              "pass_p50_ns_per_reader": [
+                81084.0
+              ],
+              "allocations": {
+                "passes": 100,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 150,
+                "span_ns": 12818375,
+                "per_second": 11701.951300379338
+              }
+            },
+            {
+              "form": "R2-relaxed",
+              "writer": "none",
+              "written_by": "nobody",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 100,
+                "mean": 269806.22,
+                "p50": 268292.0,
+                "q1": 257041.75,
+                "q3": 276593.5,
+                "iqr": 19551.75,
+                "p99": 315445.0900000001,
+                "min": 249292.0,
+                "max": 326542.0
+              },
+              "read_ns": {
+                "count": 100,
+                "mean": 0.26980622,
+                "p50": 0.268292,
+                "q1": 0.25704175,
+                "q3": 0.2765935,
+                "iqr": 0.01955174999999998,
+                "p99": 0.3154450900000001,
+                "min": 0.249292,
+                "max": 0.326542
+              },
+              "pass_p50_ns_per_reader": [
+                268292.0
+              ],
+              "allocations": {
+                "passes": 100,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 0,
+                "span_ns": 41031541,
+                "per_second": 0.0
+              }
+            },
+            {
+              "form": "R2-relaxed",
+              "writer": "rate",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 100,
+                "mean": 277167.06,
+                "p50": 268354.0,
+                "q1": 267834.0,
+                "q3": 283302.0,
+                "iqr": 15468.0,
+                "p99": 331371.08,
+                "min": 249500.0,
+                "max": 335042.0
+              },
+              "read_ns": {
+                "count": 100,
+                "mean": 0.27716706,
+                "p50": 0.268354,
+                "q1": 0.267834,
+                "q3": 0.283302,
+                "iqr": 0.015467999999999982,
+                "p99": 0.33137108000000004,
+                "min": 0.2495,
+                "max": 0.335042
+              },
+              "pass_p50_ns_per_reader": [
+                268354.0
+              ],
+              "allocations": {
+                "passes": 100,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 1,
+                "span_ns": 42527583,
+                "per_second": 23.51415080419689
+              }
+            },
+            {
+              "form": "R2-relaxed",
+              "writer": "continuous",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 100,
+                "mean": 2428594.57,
+                "p50": 2602062.5,
+                "q1": 1049552.0,
+                "q3": 3361677.25,
+                "iqr": 2312125.25,
+                "p99": 4522427.080000001,
+                "min": 764750.0,
+                "max": 4663708.0
+              },
+              "read_ns": {
+                "count": 100,
+                "mean": 2.42859457,
+                "p50": 2.6020625,
+                "q1": 1.049552,
+                "q3": 3.36167725,
+                "iqr": 2.3121252500000002,
+                "p99": 4.522427080000001,
+                "min": 0.76475,
+                "max": 4.663708
+              },
+              "pass_p50_ns_per_reader": [
+                2602062.5
+              ],
+              "allocations": {
+                "passes": 100,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 107130085,
+                "span_ns": 386423625,
+                "per_second": 277234822.27568257
+              }
+            },
+            {
+              "form": "R2-acquire",
+              "writer": "none",
+              "written_by": "nobody",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 100,
+                "mean": 861878.35,
+                "p50": 843708.5,
+                "q1": 827427.0,
+                "q3": 872875.0,
+                "iqr": 45448.0,
+                "p99": 1013074.1700000014,
+                "min": 820916.0,
+                "max": 1292667.0
+              },
+              "read_ns": {
+                "count": 100,
+                "mean": 0.86187835,
+                "p50": 0.8437085,
+                "q1": 0.827427,
+                "q3": 0.872875,
+                "iqr": 0.04544799999999993,
+                "p99": 1.0130741700000014,
+                "min": 0.820916,
+                "max": 1.292667
+              },
+              "pass_p50_ns_per_reader": [
+                843708.5
+              ],
+              "allocations": {
+                "passes": 100,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 0,
+                "span_ns": 132062207,
+                "per_second": 0.0
+              }
+            },
+            {
+              "form": "R2-acquire",
+              "writer": "rate",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 100,
+                "mean": 852699.6,
+                "p50": 846791.5,
+                "q1": 828343.75,
+                "q3": 861999.5,
+                "iqr": 33655.75,
+                "p99": 969749.5000000001,
+                "min": 820084.0,
+                "max": 1002667.0
+              },
+              "read_ns": {
+                "count": 100,
+                "mean": 0.8526996,
+                "p50": 0.8467915,
+                "q1": 0.82834375,
+                "q3": 0.8619995,
+                "iqr": 0.033655749999999984,
+                "p99": 0.9697495000000002,
+                "min": 0.820084,
+                "max": 1.002667
+              },
+              "pass_p50_ns_per_reader": [
+                846791.5
+              ],
+              "allocations": {
+                "passes": 100,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 10,
+                "span_ns": 129228541,
+                "per_second": 77.3822866266052
+              }
+            },
+            {
+              "form": "R2-acquire",
+              "writer": "continuous",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 100,
+                "mean": 1372647.08,
+                "p50": 1357271.0,
+                "q1": 1306353.75,
+                "q3": 1413510.5,
+                "iqr": 107156.75,
+                "p99": 1785816.6700000009,
+                "min": 1204917.0,
+                "max": 1940917.0
+              },
+              "read_ns": {
+                "count": 100,
+                "mean": 1.3726470800000001,
+                "p50": 1.357271,
+                "q1": 1.30635375,
+                "q3": 1.4135105,
+                "iqr": 0.10715674999999991,
+                "p99": 1.7858166700000009,
+                "min": 1.204917,
+                "max": 1.940917
+              },
+              "pass_p50_ns_per_reader": [
+                1357271.0
+              ],
+              "allocations": {
+                "passes": 100,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 59819060,
+                "span_ns": 217530791,
+                "per_second": 274991231.0115215
+              }
+            },
+            {
+              "form": "R3",
+              "writer": "none",
+              "written_by": "nobody",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 100,
+                "mean": 58211394.62,
+                "p50": 60911020.5,
+                "q1": 48891896.25,
+                "q3": 66010885.25,
+                "iqr": 17118989.0,
+                "p99": 82379583.51000004,
+                "min": 33303917.0,
+                "max": 88261917.0
+              },
+              "read_ns": {
+                "count": 100,
+                "mean": 58.21139462,
+                "p50": 60.9110205,
+                "q1": 48.89189625,
+                "q3": 66.01088525,
+                "iqr": 17.118989,
+                "p99": 82.37958351000003,
+                "min": 33.303917,
+                "max": 88.261917
+              },
+              "pass_p50_ns_per_reader": [
+                60911020.5
+              ],
+              "allocations": {
+                "passes": 100,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 0,
+                "span_ns": 8648625916,
+                "per_second": 0.0
+              }
+            },
+            {
+              "form": "R3",
+              "writer": "rate",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 100,
+                "mean": 54446491.29,
+                "p50": 58561979.0,
+                "q1": 42136719.0,
+                "q3": 64793635.75,
+                "iqr": 22656916.75,
+                "p99": 75258751.17000002,
+                "min": 17302750.0,
+                "max": 77704959.0
+              },
+              "read_ns": {
+                "count": 100,
+                "mean": 54.44649129,
+                "p50": 58.561979,
+                "q1": 42.136719,
+                "q3": 64.79363575,
+                "iqr": 22.656916750000008,
+                "p99": 75.25875117000001,
+                "min": 17.30275,
+                "max": 77.704959
+              },
+              "pass_p50_ns_per_reader": [
+                58561979.0
+              ],
+              "allocations": {
+                "passes": 100,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 943,
+                "span_ns": 7891096374,
+                "per_second": 119.50177203601848
+              }
+            },
+            {
+              "form": "R3",
+              "writer": "continuous",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 100,
+                "mean": 25532735.81,
+                "p50": 24817104.5,
+                "q1": 23650604.25,
+                "q3": 26846333.25,
+                "iqr": 3195729.0,
+                "p99": 32818039.160000004,
+                "min": 22837916.0,
+                "max": 33453041.0
+              },
+              "read_ns": {
+                "count": 100,
+                "mean": 25.53273581,
+                "p50": 24.8171045,
+                "q1": 23.65060425,
+                "q3": 26.84633325,
+                "iqr": 3.195729,
+                "p99": 32.818039160000005,
+                "min": 22.837916,
+                "max": 33.453041
+              },
+              "pass_p50_ns_per_reader": [
+                24817104.5
+              ],
+              "allocations": {
+                "passes": 100,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 33390459,
+                "span_ns": 3811148125,
+                "per_second": 8761259.836889703
+              }
+            },
+            {
+              "form": "R4",
+              "writer": "none",
+              "written_by": "nobody",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 100,
+                "mean": 6920021.64,
+                "p50": 6883479.0,
+                "q1": 6794197.75,
+                "q3": 7005781.25,
+                "iqr": 211583.5,
+                "p99": 7583604.500000001,
+                "min": 6531167.0,
+                "max": 7688792.0
+              },
+              "read_ns": {
+                "count": 100,
+                "mean": 6.92002164,
+                "p50": 6.883479,
+                "q1": 6.79419775,
+                "q3": 7.00578125,
+                "iqr": 0.2115834999999997,
+                "p99": 7.583604500000001,
+                "min": 6.531167,
+                "max": 7.688792
+              },
+              "pass_p50_ns_per_reader": [
+                6883479.0
+              ],
+              "allocations": {
+                "passes": 100,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 0,
+                "span_ns": 1033463544,
+                "per_second": 0.0
+              }
+            },
+            {
+              "form": "R4",
+              "writer": "rate",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 100,
+                "mean": 6866600.86,
+                "p50": 6884021.0,
+                "q1": 6783750.25,
+                "q3": 7006906.75,
+                "iqr": 223156.5,
+                "p99": 7241882.83,
+                "min": 6368250.0,
+                "max": 7325125.0
+              },
+              "read_ns": {
+                "count": 100,
+                "mean": 6.86660086,
+                "p50": 6.884021,
+                "q1": 6.78375025,
+                "q3": 7.00690675,
+                "iqr": 0.22315649999999998,
+                "p99": 7.24188283,
+                "min": 6.36825,
+                "max": 7.325125
+              },
+              "pass_p50_ns_per_reader": [
+                6884021.0
+              ],
+              "allocations": {
+                "passes": 100,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 120,
+                "span_ns": 1031311750,
+                "per_second": 116.356669067331
+              }
+            },
+            {
+              "form": "R4",
+              "writer": "continuous",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 100,
+                "mean": 53987244.59,
+                "p50": 52835812.5,
+                "q1": 50637219.25,
+                "q3": 57824135.5,
+                "iqr": 7186916.25,
+                "p99": 64767674.250000015,
+                "min": 45682458.0,
+                "max": 67202208.0
+              },
+              "read_ns": {
+                "count": 100,
+                "mean": 53.98724459,
+                "p50": 52.8358125,
+                "q1": 50.63721925,
+                "q3": 57.8241355,
+                "iqr": 7.186916249999996,
+                "p99": 64.76767425000001,
+                "min": 45.682458,
+                "max": 67.202208
+              },
+              "pass_p50_ns_per_reader": [
+                52835812.5
+              ],
+              "allocations": {
+                "passes": 100,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 75020058,
+                "span_ns": 8058112874,
+                "per_second": 9309879.269879287
+              }
+            }
+          ]
+        },
+        "conditions_after": {
+          "load_percent": 147,
+          "load_averages_1_5_15_minutes": [
+            2.51,
+            10.73,
+            14.54
+          ],
+          "thermal_pressure_level": 0,
+          "thermal_pressure_unread": null,
+          "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+          "thermal_zones": null,
+          "power": [
+            "Now drawing from 'AC Power'",
+            " -InternalBattery-0 (id=38797411)\t100%; charged; 0:00 remaining present: true"
+          ],
+          "energy_mode": [
+            " powermode            2"
+          ],
+          "thermal": [
+            "Note: No thermal warning level has been recorded",
+            "Note: No performance warning level has been recorded",
+            "Note: No CPU power status has been recorded"
+          ],
+          "busiest_processes": [
+            "48.3 mds",
+            "20.1 Warp.app",
+            "18.9 com.apple.Virtualization.VirtualMachine",
+            "14.9 claude",
+            "10.8 WindowServer",
+            "7.8 com.macpaw.CleanMyMac5.HealthMonitor",
+            "6.0 WallpaperSonomaExtension"
+          ],
+          "compilers_running": [],
+          "benches_or_measured_programs_running": []
+        }
+      },
+      {
+        "launch": "readers-4",
+        "readers": 4,
+        "result": {
+          "readers": 4,
+          "clock_step_ns": 41.666332665330664,
+          "run_limit_ns": 12000000000,
+          "series": [
+            {
+              "form": "R0",
+              "writer": "none",
+              "written_by": "nobody",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 400,
+                "mean": 225469.8925,
+                "p50": 241250.0,
+                "q1": 202812.25,
+                "q3": 285573.25,
+                "iqr": 82761.0,
+                "p99": 335298.66,
+                "min": 62458.0,
+                "max": 347375.0
+              },
+              "read_ns": {
+                "count": 400,
+                "mean": 0.2254698925,
+                "p50": 0.24125,
+                "q1": 0.20281225,
+                "q3": 0.28557325,
+                "iqr": 0.082761,
+                "p99": 0.33529865999999997,
+                "min": 0.062458,
+                "max": 0.347375
+              },
+              "pass_p50_ns_per_reader": [
+                244416.5,
+                241500.0,
+                240437.5,
+                237728.5
+              ],
+              "allocations": {
+                "passes": 400,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 0,
+                "span_ns": 44412207,
+                "per_second": 0.0
+              }
+            },
+            {
+              "form": "R1",
+              "writer": "none",
+              "written_by": "nobody",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 400,
+                "mean": 227595.4625,
+                "p50": 238729.0,
+                "q1": 201791.5,
+                "q3": 285020.75,
+                "iqr": 83229.25,
+                "p99": 349085.24,
+                "min": 62750.0,
+                "max": 371084.0
+              },
+              "read_ns": {
+                "count": 400,
+                "mean": 0.22759546249999998,
+                "p50": 0.238729,
+                "q1": 0.2017915,
+                "q3": 0.28502075,
+                "iqr": 0.08322924999999998,
+                "p99": 0.34908523999999996,
+                "min": 0.06275,
+                "max": 0.371084
+              },
+              "pass_p50_ns_per_reader": [
+                241604.0,
+                240125.0,
+                234437.5,
+                238104.0
+              ],
+              "allocations": {
+                "passes": 400,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 0,
+                "span_ns": 44752751,
+                "per_second": 0.0
+              }
+            },
+            {
+              "form": "R1",
+              "writer": "rate",
+              "written_by": "the leader, between two passes, in exclusive",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 400,
+                "mean": 221333.785,
+                "p50": 228771.0,
+                "q1": 197042.0,
+                "q3": 283437.75,
+                "iqr": 86395.75,
+                "p99": 344515.83999999997,
+                "min": 63625.0,
+                "max": 353084.0
+              },
+              "read_ns": {
+                "count": 400,
+                "mean": 0.221333785,
+                "p50": 0.228771,
+                "q1": 0.197042,
+                "q3": 0.28343775,
+                "iqr": 0.08639575,
+                "p99": 0.34451583999999996,
+                "min": 0.063625,
+                "max": 0.353084
+              },
+              "pass_p50_ns_per_reader": [
+                228938.0,
+                230749.5,
+                216687.5,
+                229833.0
+              ],
+              "allocations": {
+                "passes": 400,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 4,
+                "span_ns": 45377667,
+                "per_second": 88.14908884584128
+              }
+            },
+            {
+              "form": "R1",
+              "writer": "continuous",
+              "written_by": "the leader, between two passes, in exclusive",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 400,
+                "mean": 218969.68,
+                "p50": 230270.5,
+                "q1": 163302.0,
+                "q3": 272249.5,
+                "iqr": 108947.5,
+                "p99": 349328.7499999996,
+                "min": 63250.0,
+                "max": 424000.0
+              },
+              "read_ns": {
+                "count": 400,
+                "mean": 0.21896968,
+                "p50": 0.2302705,
+                "q1": 0.163302,
+                "q3": 0.2722495,
+                "iqr": 0.10894749999999997,
+                "p99": 0.3493287499999996,
+                "min": 0.06325,
+                "max": 0.424
+              },
+              "pass_p50_ns_per_reader": [
+                232708.0,
+                228125.0,
+                228354.0,
+                237645.5
+              ],
+              "allocations": {
+                "passes": 400,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 150,
+                "span_ns": 43176041,
+                "per_second": 3474.1490077795693
+              }
+            },
+            {
+              "form": "R2-relaxed",
+              "writer": "none",
+              "written_by": "nobody",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 400,
+                "mean": 303154.08,
+                "p50": 290000.0,
+                "q1": 280229.25,
+                "q3": 316885.25,
+                "iqr": 36656.0,
+                "p99": 419964.9999999997,
+                "min": 242375.0,
+                "max": 771834.0
+              },
+              "read_ns": {
+                "count": 400,
+                "mean": 0.30315408,
+                "p50": 0.29,
+                "q1": 0.28022925,
+                "q3": 0.31688525,
+                "iqr": 0.03665600000000002,
+                "p99": 0.4199649999999997,
+                "min": 0.242375,
+                "max": 0.771834
+              },
+              "pass_p50_ns_per_reader": [
+                294000.0,
+                289833.5,
+                290104.0,
+                286312.5
+              ],
+              "allocations": {
+                "passes": 400,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 0,
+                "span_ns": 53901917,
+                "per_second": 0.0
+              }
+            },
+            {
+              "form": "R2-relaxed",
+              "writer": "rate",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 400,
+                "mean": 299324.8925,
+                "p50": 288625.0,
+                "q1": 277520.5,
+                "q3": 311603.5,
+                "iqr": 34083.0,
+                "p99": 403400.83999999997,
+                "min": 241625.0,
+                "max": 415834.0
+              },
+              "read_ns": {
+                "count": 400,
+                "mean": 0.2993248925,
+                "p50": 0.288625,
+                "q1": 0.2775205,
+                "q3": 0.3116035,
+                "iqr": 0.034082999999999974,
+                "p99": 0.40340084,
+                "min": 0.241625,
+                "max": 0.415834
+              },
+              "pass_p50_ns_per_reader": [
+                291521.0,
+                285854.0,
+                288708.5,
+                284729.0
+              ],
+              "allocations": {
+                "passes": 400,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 1,
+                "span_ns": 52447666,
+                "per_second": 19.066625386151596
+              }
+            },
+            {
+              "form": "R2-relaxed",
+              "writer": "continuous",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 400,
+                "mean": 744263.8375,
+                "p50": 443562.5,
+                "q1": 425479.25,
+                "q3": 1294416.75,
+                "iqr": 868937.5,
+                "p99": 2228984.17,
+                "min": 390459.0,
+                "max": 2378208.0
+              },
+              "read_ns": {
+                "count": 400,
+                "mean": 0.7442638375,
+                "p50": 0.4435625,
+                "q1": 0.42547925,
+                "q3": 1.29441675,
+                "iqr": 0.8689374999999999,
+                "p99": 2.22898417,
+                "min": 0.390459,
+                "max": 2.378208
+              },
+              "pass_p50_ns_per_reader": [
+                439854.0,
+                447437.0,
+                444271.0,
+                441958.0
+              ],
+              "allocations": {
+                "passes": 400,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 39343487,
+                "span_ns": 227615917,
+                "per_second": 172850332.78230715
+              }
+            },
+            {
+              "form": "R2-acquire",
+              "writer": "none",
+              "written_by": "nobody",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 400,
+                "mean": 781787.945,
+                "p50": 822104.0,
+                "q1": 614239.5,
+                "q3": 926041.25,
+                "iqr": 311801.75,
+                "p99": 1027064.34,
+                "min": 513250.0,
+                "max": 1098625.0
+              },
+              "read_ns": {
+                "count": 400,
+                "mean": 0.7817879449999999,
+                "p50": 0.822104,
+                "q1": 0.6142395,
+                "q3": 0.92604125,
+                "iqr": 0.31180175,
+                "p99": 1.02706434,
+                "min": 0.51325,
+                "max": 1.098625
+              },
+              "pass_p50_ns_per_reader": [
+                926437.5,
+                696271.0,
+                925437.0,
+                584271.0
+              ],
+              "allocations": {
+                "passes": 400,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 0,
+                "span_ns": 144441750,
+                "per_second": 0.0
+              }
+            },
+            {
+              "form": "R2-acquire",
+              "writer": "rate",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 400,
+                "mean": 782386.5925,
+                "p50": 826083.5,
+                "q1": 613917.0,
+                "q3": 928010.25,
+                "iqr": 314093.25,
+                "p99": 1011770.6599999998,
+                "min": 524250.0,
+                "max": 1057292.0
+              },
+              "read_ns": {
+                "count": 400,
+                "mean": 0.7823865925,
+                "p50": 0.8260835,
+                "q1": 0.613917,
+                "q3": 0.92801025,
+                "iqr": 0.31409325,
+                "p99": 1.0117706599999998,
+                "min": 0.52425,
+                "max": 1.057292
+              },
+              "pass_p50_ns_per_reader": [
+                928020.5,
+                696708.0,
+                928604.0,
+                583958.5
+              ],
+              "allocations": {
+                "passes": 400,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 15,
+                "span_ns": 144489792,
+                "per_second": 103.81356213731694
+              }
+            },
+            {
+              "form": "R2-acquire",
+              "writer": "continuous",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 400,
+                "mean": 1305572.6975,
+                "p50": 1072562.5,
+                "q1": 871573.0,
+                "q3": 1748457.75,
+                "iqr": 876884.75,
+                "p99": 2517925.5,
+                "min": 651416.0,
+                "max": 2959375.0
+              },
+              "read_ns": {
+                "count": 400,
+                "mean": 1.3055726975,
+                "p50": 1.0725625,
+                "q1": 0.871573,
+                "q3": 1.74845775,
+                "iqr": 0.87688475,
+                "p99": 2.5179255,
+                "min": 0.651416,
+                "max": 2.959375
+              },
+              "pass_p50_ns_per_reader": [
+                1083792.0,
+                909542.0,
+                1081333.5,
+                778104.0
+              ],
+              "allocations": {
+                "passes": 400,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 46141464,
+                "span_ns": 296065001,
+                "per_second": 155849100.1778356
+              }
+            },
+            {
+              "form": "R3",
+              "writer": "none",
+              "written_by": "nobody",
+              "warmup_passes_per_run": [
+                3,
+                4,
+                4,
+                3,
+                4
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 400,
+                "mean": 325175944.6,
+                "p50": 286975812.5,
+                "q1": 264139155.75,
+                "q3": 368962927.25,
+                "iqr": 104823771.5,
+                "p99": 566270671.6699995,
+                "min": 79940875.0,
+                "max": 619283417.0
+              },
+              "read_ns": {
+                "count": 400,
+                "mean": 325.17594460000004,
+                "p50": 286.9758125,
+                "q1": 264.13915575,
+                "q3": 368.96292725,
+                "iqr": 104.82377150000002,
+                "p99": 566.2706716699995,
+                "min": 79.940875,
+                "max": 619.283417
+              },
+              "pass_p50_ns_per_reader": [
+                288935208.5,
+                287254791.5,
+                286569917.0,
+                286314041.5
+              ],
+              "allocations": {
+                "passes": 400,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 0,
+                "span_ns": 41390488043,
+                "per_second": 0.0
+              }
+            },
+            {
+              "form": "R3",
+              "writer": "rate",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                3,
+                4,
+                2,
+                3,
+                2
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 400,
+                "mean": 402994289.0775,
+                "p50": 341622875.5,
+                "q1": 300491239.25,
+                "q3": 549809135.75,
+                "iqr": 249317896.5,
+                "p99": 604514169.34,
+                "min": 104178875.0,
+                "max": 609761041.0
+              },
+              "read_ns": {
+                "count": 400,
+                "mean": 402.9942890775,
+                "p50": 341.6228755,
+                "q1": 300.49123925,
+                "q3": 549.80913575,
+                "iqr": 249.31789650000002,
+                "p99": 604.5141693400001,
+                "min": 104.178875,
+                "max": 609.761041
+              },
+              "pass_p50_ns_per_reader": [
+                329482125.0,
+                337634000.0,
+                339750667.0,
+                352478542.0
+              ],
+              "allocations": {
+                "passes": 400,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 5749,
+                "span_ns": 47962318624,
+                "per_second": 119.86493074009232
+              }
+            },
+            {
+              "form": "R3",
+              "writer": "continuous",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                3,
+                3,
+                3,
+                3,
+                3
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 400,
+                "mean": 334011596.1175,
+                "p50": 335264062.5,
+                "q1": 330579437.5,
+                "q3": 339912541.75,
+                "iqr": 9333104.25,
+                "p99": 351669398.75,
+                "min": 279169750.0,
+                "max": 352837250.0
+              },
+              "read_ns": {
+                "count": 400,
+                "mean": 334.0115961175,
+                "p50": 335.2640625,
+                "q1": 330.5794375,
+                "q3": 339.91254175,
+                "iqr": 9.33310425000002,
+                "p99": 351.66939875,
+                "min": 279.16975,
+                "max": 352.83725
+              },
+              "pass_p50_ns_per_reader": [
+                330947187.5,
+                337226187.5,
+                336808978.5,
+                335304854.5
+              ],
+              "allocations": {
+                "passes": 400,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 294574166,
+                "span_ns": 38935650041,
+                "per_second": 7565667.086328535
+              }
+            },
+            {
+              "form": "R4",
+              "writer": "none",
+              "written_by": "nobody",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 400,
+                "mean": 7063743.4275,
+                "p50": 7071146.0,
+                "q1": 7063708.0,
+                "q3": 7083625.0,
+                "iqr": 19917.0,
+                "p99": 7454795.0,
+                "min": 6704500.0,
+                "max": 7534958.0
+              },
+              "read_ns": {
+                "count": 400,
+                "mean": 7.0637434275,
+                "p50": 7.071146,
+                "q1": 7.063708,
+                "q3": 7.083625,
+                "iqr": 0.01991699999999952,
+                "p99": 7.454795,
+                "min": 6.7045,
+                "max": 7.534958
+              },
+              "pass_p50_ns_per_reader": [
+                7070646.0,
+                7070479.5,
+                7073500.0,
+                7069708.0
+              ],
+              "allocations": {
+                "passes": 400,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 0,
+                "span_ns": 1080261124,
+                "per_second": 0.0
+              }
+            },
+            {
+              "form": "R4",
+              "writer": "rate",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 400,
+                "mean": 7071679.9825,
+                "p50": 7074499.5,
+                "q1": 7064573.5,
+                "q3": 7103136.0,
+                "iqr": 38562.5,
+                "p99": 7461894.67,
+                "min": 6584958.0,
+                "max": 7575750.0
+              },
+              "read_ns": {
+                "count": 400,
+                "mean": 7.0716799825,
+                "p50": 7.0744995,
+                "q1": 7.0645735,
+                "q3": 7.103136,
+                "iqr": 0.03856250000000028,
+                "p99": 7.4618946699999995,
+                "min": 6.584958,
+                "max": 7.57575
+              },
+              "pass_p50_ns_per_reader": [
+                7079395.5,
+                7072958.5,
+                7073000.0,
+                7074416.0
+              ],
+              "allocations": {
+                "passes": 400,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 125,
+                "span_ns": 1082583127,
+                "per_second": 115.46457438921455
+              }
+            },
+            {
+              "form": "R4",
+              "writer": "continuous",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 400,
+                "mean": 22999735.43,
+                "p50": 19772354.5,
+                "q1": 13708010.0,
+                "q3": 29213041.75,
+                "iqr": 15505031.75,
+                "p99": 66294112.08999999,
+                "min": 9974625.0,
+                "max": 96101125.0
+              },
+              "read_ns": {
+                "count": 400,
+                "mean": 22.99973543,
+                "p50": 19.7723545,
+                "q1": 13.70801,
+                "q3": 29.21304175,
+                "iqr": 15.505031749999999,
+                "p99": 66.29411208999998,
+                "min": 9.974625,
+                "max": 96.101125
+              },
+              "pass_p50_ns_per_reader": [
+                18885437.0,
+                21802875.0,
+                21433333.5,
+                19399416.5
+              ],
+              "allocations": {
+                "passes": 400,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 23056517,
+                "span_ns": 5827075792,
+                "per_second": 3956790.3049509535
+              }
+            }
+          ]
+        },
+        "conditions_after": {
+          "load_percent": 156,
+          "load_averages_1_5_15_minutes": [
+            5.8,
+            8.97,
+            13.26
+          ],
+          "thermal_pressure_level": 0,
+          "thermal_pressure_unread": null,
+          "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+          "thermal_zones": null,
+          "power": [
+            "Now drawing from 'AC Power'",
+            " -InternalBattery-0 (id=38797411)\t100%; charged; 0:00 remaining present: true"
+          ],
+          "energy_mode": [
+            " powermode            2"
+          ],
+          "thermal": [
+            "Note: No thermal warning level has been recorded",
+            "Note: No performance warning level has been recorded",
+            "Note: No CPU power status has been recorded"
+          ],
+          "busiest_processes": [
+            "98.1 corespotlightd",
+            "17.5 Warp.app",
+            "11.9 claude",
+            "8.3 com.apple.Virtualization.VirtualMachine",
+            "7.6 WindowServer",
+            "4.2 WallpaperSonomaExtension",
+            "2.3 VTDecoderXPCService"
+          ],
+          "compilers_running": [],
+          "benches_or_measured_programs_running": []
+        }
+      },
+      {
+        "launch": "readers-8",
+        "readers": 8,
+        "result": {
+          "readers": 8,
+          "clock_step_ns": 41.666332665330664,
+          "run_limit_ns": 12000000000,
+          "series": [
+            {
+              "form": "R0",
+              "writer": "none",
+              "written_by": "nobody",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 800,
+                "mean": 460360.3125,
+                "p50": 476562.5,
+                "q1": 421020.5,
+                "q3": 516833.0,
+                "iqr": 95812.5,
+                "p99": 609343.42,
+                "min": 141459.0,
+                "max": 631000.0
+              },
+              "read_ns": {
+                "count": 800,
+                "mean": 0.4603603125,
+                "p50": 0.4765625,
+                "q1": 0.4210205,
+                "q3": 0.516833,
+                "iqr": 0.09581249999999997,
+                "p99": 0.6093434200000001,
+                "min": 0.141459,
+                "max": 0.631
+              },
+              "pass_p50_ns_per_reader": [
+                478958.5,
+                466979.0,
+                489250.0,
+                481062.0,
+                467250.0,
+                469458.0,
+                477687.0,
+                477875.0
+              ],
+              "allocations": {
+                "passes": 800,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 0,
+                "span_ns": 86761249,
+                "per_second": 0.0
+              }
+            },
+            {
+              "form": "R1",
+              "writer": "none",
+              "written_by": "nobody",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 800,
+                "mean": 456616.10375,
+                "p50": 471562.5,
+                "q1": 420167.0,
+                "q3": 508635.25,
+                "iqr": 88468.25,
+                "p99": 610016.25,
+                "min": 136209.0,
+                "max": 641458.0
+              },
+              "read_ns": {
+                "count": 800,
+                "mean": 0.45661610375,
+                "p50": 0.4715625,
+                "q1": 0.420167,
+                "q3": 0.50863525,
+                "iqr": 0.08846824999999997,
+                "p99": 0.61001625,
+                "min": 0.136209,
+                "max": 0.641458
+              },
+              "pass_p50_ns_per_reader": [
+                476646.0,
+                452770.5,
+                459021.0,
+                477604.0,
+                476979.5,
+                471374.5,
+                473521.0,
+                473562.5
+              ],
+              "allocations": {
+                "passes": 800,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 0,
+                "span_ns": 85307792,
+                "per_second": 0.0
+              }
+            },
+            {
+              "form": "R1",
+              "writer": "rate",
+              "written_by": "the leader, between two passes, in exclusive",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 800,
+                "mean": 438003.245,
+                "p50": 460208.5,
+                "q1": 395749.5,
+                "q3": 505437.75,
+                "iqr": 109688.25,
+                "p99": 608919.5,
+                "min": 133875.0,
+                "max": 648541.0
+              },
+              "read_ns": {
+                "count": 800,
+                "mean": 0.438003245,
+                "p50": 0.4602085,
+                "q1": 0.3957495,
+                "q3": 0.50543775,
+                "iqr": 0.10968825000000004,
+                "p99": 0.6089195,
+                "min": 0.133875,
+                "max": 0.648541
+              },
+              "pass_p50_ns_per_reader": [
+                455979.0,
+                465625.0,
+                460937.0,
+                456979.0,
+                462604.5,
+                461229.0,
+                460646.0,
+                464354.0
+              ],
+              "allocations": {
+                "passes": 800,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 8,
+                "span_ns": 87172584,
+                "per_second": 91.77197271105328
+              }
+            },
+            {
+              "form": "R1",
+              "writer": "continuous",
+              "written_by": "the leader, between two passes, in exclusive",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 800,
+                "mean": 437081.71375,
+                "p50": 454354.5,
+                "q1": 385625.25,
+                "q3": 508698.5,
+                "iqr": 123073.25,
+                "p99": 608416.84,
+                "min": 111291.0,
+                "max": 612500.0
+              },
+              "read_ns": {
+                "count": 800,
+                "mean": 0.43708171375,
+                "p50": 0.4543545,
+                "q1": 0.38562525,
+                "q3": 0.5086985,
+                "iqr": 0.12307325000000008,
+                "p99": 0.60841684,
+                "min": 0.111291,
+                "max": 0.6125
+              },
+              "pass_p50_ns_per_reader": [
+                453667.0,
+                453791.5,
+                451771.0,
+                463604.0,
+                464812.5,
+                438687.5,
+                444771.0,
+                441437.5
+              ],
+              "allocations": {
+                "passes": 800,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 150,
+                "span_ns": 85850292,
+                "per_second": 1747.2276040715155
+              }
+            },
+            {
+              "form": "R2-relaxed",
+              "writer": "none",
+              "written_by": "nobody",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 800,
+                "mean": 448753.94125,
+                "p50": 455646.0,
+                "q1": 403625.25,
+                "q3": 501968.5,
+                "iqr": 98343.25,
+                "p99": 606140.7499999999,
+                "min": 276000.0,
+                "max": 661041.0
+              },
+              "read_ns": {
+                "count": 800,
+                "mean": 0.44875394124999995,
+                "p50": 0.455646,
+                "q1": 0.40362525,
+                "q3": 0.5019685,
+                "iqr": 0.09834325000000005,
+                "p99": 0.6061407499999999,
+                "min": 0.276,
+                "max": 0.661041
+              },
+              "pass_p50_ns_per_reader": [
+                451646.0,
+                446145.5,
+                467124.5,
+                450958.5,
+                462604.5,
+                447771.5,
+                461625.0,
+                442354.0
+              ],
+              "allocations": {
+                "passes": 800,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 0,
+                "span_ns": 97916208,
+                "per_second": 0.0
+              }
+            },
+            {
+              "form": "R2-relaxed",
+              "writer": "rate",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 800,
+                "mean": 474459.11875,
+                "p50": 486812.5,
+                "q1": 449708.75,
+                "q3": 519291.25,
+                "iqr": 69582.5,
+                "p99": 600829.9099999999,
+                "min": 277667.0,
+                "max": 657625.0
+              },
+              "read_ns": {
+                "count": 800,
+                "mean": 0.47445911875,
+                "p50": 0.4868125,
+                "q1": 0.44970875,
+                "q3": 0.51929125,
+                "iqr": 0.06958249999999999,
+                "p99": 0.60082991,
+                "min": 0.277667,
+                "max": 0.657625
+              },
+              "pass_p50_ns_per_reader": [
+                489146.0,
+                490292.0,
+                497729.5,
+                474979.0,
+                484292.0,
+                488146.0,
+                484145.5,
+                484062.5
+              ],
+              "allocations": {
+                "passes": 800,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 6,
+                "span_ns": 90149418,
+                "per_second": 66.55617011304498
+              }
+            },
+            {
+              "form": "R2-relaxed",
+              "writer": "continuous",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 800,
+                "mean": 1548152.1375,
+                "p50": 1063687.5,
+                "q1": 428031.5,
+                "q3": 2678854.25,
+                "iqr": 2250822.75,
+                "p99": 2943269.17,
+                "min": 340333.0,
+                "max": 3020959.0
+              },
+              "read_ns": {
+                "count": 800,
+                "mean": 1.5481521375,
+                "p50": 1.0636875,
+                "q1": 0.4280315,
+                "q3": 2.67885425,
+                "iqr": 2.25082275,
+                "p99": 2.9432691699999998,
+                "min": 0.340333,
+                "max": 3.020959
+              },
+              "pass_p50_ns_per_reader": [
+                825604.0,
+                813104.0,
+                2377354.0,
+                1121520.5,
+                2312812.5,
+                934083.5,
+                811479.0,
+                1280583.5
+              ],
+              "allocations": {
+                "passes": 800,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 68463251,
+                "span_ns": 419913751,
+                "per_second": 163041221.7674672
+              }
+            },
+            {
+              "form": "R2-acquire",
+              "writer": "none",
+              "written_by": "nobody",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 800,
+                "mean": 779985.465,
+                "p50": 922083.0,
+                "q1": 582625.0,
+                "q3": 935875.0,
+                "iqr": 353250.0,
+                "p99": 1278041.3299999994,
+                "min": 459750.0,
+                "max": 1597417.0
+              },
+              "read_ns": {
+                "count": 800,
+                "mean": 0.779985465,
+                "p50": 0.922083,
+                "q1": 0.582625,
+                "q3": 0.935875,
+                "iqr": 0.35325000000000006,
+                "p99": 1.2780413299999993,
+                "min": 0.45975,
+                "max": 1.597417
+              },
+              "pass_p50_ns_per_reader": [
+                934938.0,
+                709833.0,
+                934292.0,
+                503375.0,
+                935042.0,
+                472438.0,
+                935958.5,
+                586708.0
+              ],
+              "allocations": {
+                "passes": 800,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 0,
+                "span_ns": 170844002,
+                "per_second": 0.0
+              }
+            },
+            {
+              "form": "R2-acquire",
+              "writer": "rate",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 800,
+                "mean": 759377.845,
+                "p50": 908083.5,
+                "q1": 578791.25,
+                "q3": 933635.25,
+                "iqr": 354844.0,
+                "p99": 1054125.84,
+                "min": 458667.0,
+                "max": 1163917.0
+              },
+              "read_ns": {
+                "count": 800,
+                "mean": 0.7593778449999999,
+                "p50": 0.9080835,
+                "q1": 0.57879125,
+                "q3": 0.93363525,
+                "iqr": 0.35484400000000005,
+                "p99": 1.05412584,
+                "min": 0.458667,
+                "max": 1.163917
+              },
+              "pass_p50_ns_per_reader": [
+                933875.0,
+                706500.0,
+                933562.5,
+                501271.0,
+                933041.5,
+                471479.5,
+                933458.5,
+                586604.5
+              ],
+              "allocations": {
+                "passes": 800,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 18,
+                "span_ns": 176101459,
+                "per_second": 102.21380391856947
+              }
+            },
+            {
+              "form": "R2-acquire",
+              "writer": "continuous",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 800,
+                "mean": 1903601.47375,
+                "p50": 1698749.5,
+                "q1": 1038260.25,
+                "q3": 2873719.0,
+                "iqr": 1835458.75,
+                "p99": 3543142.7399999998,
+                "min": 470542.0,
+                "max": 4132375.0
+              },
+              "read_ns": {
+                "count": 800,
+                "mean": 1.90360147375,
+                "p50": 1.6987495,
+                "q1": 1.03826025,
+                "q3": 2.873719,
+                "iqr": 1.83545875,
+                "p99": 3.54314274,
+                "min": 0.470542,
+                "max": 4.132375
+              },
+              "pass_p50_ns_per_reader": [
+                1093146.0,
+                1807541.5,
+                1684271.0,
+                1244625.0,
+                2454104.0,
+                2046229.0,
+                1614187.5,
+                2228000.0
+              ],
+              "allocations": {
+                "passes": 800,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 68966215,
+                "span_ns": 479908041,
+                "per_second": 143707146.17803204
+              }
+            },
+            {
+              "form": "R3",
+              "writer": "none",
+              "written_by": "nobody",
+              "warmup_passes_per_run": [
+                1,
+                1,
+                1,
+                1,
+                1
+              ],
+              "kept_passes_per_reader": [
+                35,
+                35,
+                35,
+                35,
+                35,
+                35,
+                35,
+                35
+              ],
+              "cut_short": true,
+              "pass_ns": {
+                "count": 280,
+                "mean": 1802531095.125,
+                "p50": 1819340541.5,
+                "q1": 1746597916.5,
+                "q3": 1887859541.75,
+                "iqr": 141261625.25,
+                "p99": 2148099093.68,
+                "min": 1182823250.0,
+                "max": 2148680083.0
+              },
+              "read_ns": {
+                "count": 280,
+                "mean": 1802.531095125,
+                "p50": 1819.3405415,
+                "q1": 1746.5979165,
+                "q3": 1887.85954175,
+                "iqr": 141.26162524999995,
+                "p99": 2148.09909368,
+                "min": 1182.82325,
+                "max": 2148.680083
+              },
+              "pass_p50_ns_per_reader": [
+                1825338709.0,
+                1808465167.0,
+                1808570000.0,
+                1819386000.0,
+                1810852167.0,
+                1822633917.0,
+                1814665459.0,
+                1845912667.0
+              ],
+              "allocations": {
+                "passes": 280,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 0,
+                "span_ns": 75094646459,
+                "per_second": 0.0
+              }
+            },
+            {
+              "form": "R3",
+              "writer": "rate",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                1,
+                1,
+                1,
+                1,
+                1
+              ],
+              "kept_passes_per_reader": [
+                32,
+                32,
+                32,
+                32,
+                32,
+                32,
+                32,
+                32
+              ],
+              "cut_short": true,
+              "pass_ns": {
+                "count": 256,
+                "mean": 1958121948.4101562,
+                "p50": 1990264729.5,
+                "q1": 1906562052.5,
+                "q3": 2048736926.75,
+                "iqr": 142174874.25,
+                "p99": 2268548858.15,
+                "min": 1263328542.0,
+                "max": 2271997375.0
+              },
+              "read_ns": {
+                "count": 256,
+                "mean": 1958.1219484101562,
+                "p50": 1990.2647295,
+                "q1": 1906.5620525,
+                "q3": 2048.73692675,
+                "iqr": 142.1748742499999,
+                "p99": 2268.54885815,
+                "min": 1263.328542,
+                "max": 2271.997375
+              },
+              "pass_p50_ns_per_reader": [
+                1999387249.5,
+                1998516833.5,
+                1985672542.0,
+                1996504125.0,
+                1981435062.5,
+                1988359625.0,
+                1992435270.5,
+                1965210542.0
+              ],
+              "allocations": {
+                "passes": 256,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 8530,
+                "span_ns": 73710978499,
+                "per_second": 115.72224617959348
+              }
+            },
+            {
+              "form": "R3",
+              "writer": "continuous",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                1,
+                1,
+                1,
+                1,
+                1
+              ],
+              "kept_passes_per_reader": [
+                56,
+                56,
+                56,
+                56,
+                56,
+                56,
+                56,
+                56
+              ],
+              "cut_short": true,
+              "pass_ns": {
+                "count": 448,
+                "mean": 1089486675.330357,
+                "p50": 1094605312.5,
+                "q1": 1044012385.5,
+                "q3": 1156249927.5,
+                "iqr": 112237542.0,
+                "p99": 1275181329.9999998,
+                "min": 775496667.0,
+                "max": 1298762791.0
+              },
+              "read_ns": {
+                "count": 448,
+                "mean": 1089.486675330357,
+                "p50": 1094.6053125,
+                "q1": 1044.0123855,
+                "q3": 1156.2499275,
+                "iqr": 112.23754200000008,
+                "p99": 1275.1813299999997,
+                "min": 775.496667,
+                "max": 1298.762791
+              },
+              "pass_p50_ns_per_reader": [
+                1120110000.0,
+                1096913625.5,
+                1112326958.0,
+                1092222291.5,
+                1089129374.5,
+                1110911021.0,
+                1108858854.5,
+                1028633500.0
+              ],
+              "allocations": {
+                "passes": 448,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 160876335,
+                "span_ns": 68147667834,
+                "per_second": 2360701.988978941
+              }
+            },
+            {
+              "form": "R4",
+              "writer": "none",
+              "written_by": "nobody",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 800,
+                "mean": 7555143.225,
+                "p50": 7107729.5,
+                "q1": 7074625.0,
+                "q3": 7244228.75,
+                "iqr": 169603.75,
+                "p99": 11931764.58,
+                "min": 7052625.0,
+                "max": 12271334.0
+              },
+              "read_ns": {
+                "count": 800,
+                "mean": 7.555143224999999,
+                "p50": 7.1077295,
+                "q1": 7.074625,
+                "q3": 7.24422875,
+                "iqr": 0.16960375000000028,
+                "p99": 11.93176458,
+                "min": 7.052625,
+                "max": 12.271334
+              },
+              "pass_p50_ns_per_reader": [
+                7107520.5,
+                7096333.0,
+                7101584.0,
+                7112916.5,
+                7115520.5,
+                7128666.5,
+                7098874.5,
+                7108208.0
+              ],
+              "allocations": {
+                "passes": 800,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": null
+              },
+              "writes": {
+                "count": 0,
+                "span_ns": 1362065668,
+                "per_second": 0.0
+              }
+            },
+            {
+              "form": "R4",
+              "writer": "rate",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 800,
+                "mean": 7346252.5475,
+                "p50": 7078062.5,
+                "q1": 7072500.0,
+                "q3": 7108583.0,
+                "iqr": 36083.0,
+                "p99": 11567071.01,
+                "min": 7056125.0,
+                "max": 12562208.0
+              },
+              "read_ns": {
+                "count": 800,
+                "mean": 7.346252547500001,
+                "p50": 7.0780625,
+                "q1": 7.0725,
+                "q3": 7.108583,
+                "iqr": 0.03608300000000053,
+                "p99": 11.56707101,
+                "min": 7.056125,
+                "max": 12.562208
+              },
+              "pass_p50_ns_per_reader": [
+                7079792.0,
+                7076916.5,
+                7079354.0,
+                7077396.0,
+                7078417.0,
+                7076020.5,
+                7078979.0,
+                7080438.0
+              ],
+              "allocations": {
+                "passes": 800,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 158,
+                "span_ns": 1368373833,
+                "per_second": 115.46552279036456
+              }
+            },
+            {
+              "form": "R4",
+              "writer": "continuous",
+              "written_by": "a thread of its own, during the reads",
+              "warmup_passes_per_run": [
+                10,
+                10,
+                10,
+                10,
+                10
+              ],
+              "kept_passes_per_reader": [
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100,
+                100
+              ],
+              "cut_short": false,
+              "pass_ns": {
+                "count": 800,
+                "mean": 17809296.13375,
+                "p50": 18065229.0,
+                "q1": 13536677.0,
+                "q3": 20769938.0,
+                "iqr": 7233261.0,
+                "p99": 34039246.339999996,
+                "min": 7055833.0,
+                "max": 40701250.0
+              },
+              "read_ns": {
+                "count": 800,
+                "mean": 17.80929613375,
+                "p50": 18.065229,
+                "q1": 13.536677,
+                "q3": 20.769938,
+                "iqr": 7.233261000000001,
+                "p99": 34.03924634,
+                "min": 7.055833,
+                "max": 40.70125
+              },
+              "pass_p50_ns_per_reader": [
+                17867499.5,
+                17219875.0,
+                18798833.5,
+                17906083.5,
+                18166104.5,
+                17383375.0,
+                17651541.5,
+                19417562.5
+              ],
+              "allocations": {
+                "passes": 800,
+                "passes_with_any": 0,
+                "total": 0,
+                "most_in_a_pass": 0,
+                "writer_after_its_first_write": 0
+              },
+              "writes": {
+                "count": 10040701,
+                "span_ns": 4167116709,
+                "per_second": 2409507.9886566238
+              }
+            }
+          ]
+        },
+        "conditions_after": {
+          "load_percent": 79,
+          "load_averages_1_5_15_minutes": [
+            14.33,
+            13.37,
+            14.23
+          ],
+          "thermal_pressure_level": 0,
+          "thermal_pressure_unread": null,
+          "thermal_pressure_read_with": "notifyutil -g com.apple.system.thermalpressurelevel",
+          "thermal_zones": null,
+          "power": [
+            "Now drawing from 'AC Power'",
+            " -InternalBattery-0 (id=38797411)\t100%; charged; 0:00 remaining present: true"
+          ],
+          "energy_mode": [
+            " powermode            2"
+          ],
+          "thermal": [
+            "Note: No thermal warning level has been recorded",
+            "Note: No performance warning level has been recorded",
+            "Note: No CPU power status has been recorded"
+          ],
+          "busiest_processes": [
+            "25.6 com.apple.Virtualization.VirtualMachine",
+            "8.6 Docker.app",
+            "8.2 WindowServer",
+            "7.0 Warp.app",
+            "4.2 WallpaperSonomaExtension",
+            "4.2 Docker.app",
+            "4.0 Docker.app"
+          ],
+          "compilers_running": [],
+          "benches_or_measured_programs_running": []
+        }
+      }
+    ]
+  }
+}

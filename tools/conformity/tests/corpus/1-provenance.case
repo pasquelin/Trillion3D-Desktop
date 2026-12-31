@@ -1,0 +1,99 @@
+# Section 1, provenance: no C or C++ file, no file of a refused kind, in any case; no
+# symbolic link git follows. The grammar of a case is in tests/corpus/mod.rs.
+
+### case c-file | tool: 1
+=== src/a.c
+int x;
+
+### case cpp-file-in-capitals | tool: 1
+=== x/B.CPP
+int x;
+
+### case header-hpp | tool: 1
+=== inc/x.hpp
+int x;
+
+### case header-hh | tool: 1
+=== inc/x.hh
+int x;
+
+### case header-hp | tool: 1
+=== inc/x.hp
+int x;
+
+### case header-ipp | tool: 1
+=== inc/x.ipp
+int x;
+
+### case source-cp | tool: 1
+=== src/x.cp
+int x;
+
+### case source-cpp-module | tool: 1
+=== src/x.cppm
+int x;
+
+### case source-cuda | tool: 1
+=== src/x.cu
+int x;
+
+### case source-opencl | tool: 1
+=== src/x.cl
+int x;
+
+### case inline-file | tool: 1
+=== inc/x.inl
+int x;
+
+### case a-file-named-as-its-extension | tool: 1
+=== src/.cpp
+int x;
+
+### case a-refused-ending | tool: 1
+=== shaders/a.{ending}
+x
+
+### case a-refused-ending-in-capitals | tool: 1
+=== shaders/a.{ENDING}
+x
+
+### case a-refused-ending-of-two-parts | tool: 1
+=== src/module.{Pair-ending}
+x
+
+### case a-refused-ending-of-two-parts-in-small-letters | tool: 1
+=== src/module.{pair-ending}
+x
+
+### case a-refused-ending-that-is-not-at-the-end | tool: -
+=== src/a.{ending}.toml.txt
+x
+
+### case a-plain-c-sharp-file | tool: -
+=== tools/tool.cs
+x
+
+### case an-extension-that-only-starts-like-c | tool: -
+=== data/a.ccc
+x
+
+### case a-symbolic-link-git-follows | tool: 1 | change: a link git follows is refused, the script did not read links | report: links
+=== data/x.txt
+x
+=== link data/link.txt -> x.txt
+
+### case a-symbolic-link-git-does-not-follow | tool: - | report: links
+=== data/x.txt
+x
+=== untracked-link data/link.txt -> x.txt
+
+### case a-followed-file-replaced-by-a-link | tool: 1 | change: a file git follows that a link has replaced on the disk is not read through the link, and is refused as a link (review of LT4, zone B, F3) | report: links
+=== tools/a.rs
+//! A file.
+=== data/outside.txt
+static mut COUNT: u32 = 0;
+=== untracked-link tools/a.rs -> ../data/outside.txt
+
+### case header-h | tool: 1
+=== src/a.h
+x

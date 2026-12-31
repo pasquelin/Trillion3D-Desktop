@@ -1,0 +1,83 @@
+# The measured program of the bench `ordonnanceur` (README.md of the bench): the part a run
+# names of the scheduler of `t3dd_tasks` — the round of the table of the timers, the wait of the
+# conductor on its inbox, a batch of a node of fine grain, a burst taken from a global shelf, a
+# task posted then taken back — each in a file of src/. Built twice by the bench's command (`bench/ordonnanceur/`),
+# once against the crate `t3dd_tasks` of the head and once against the crate of the reference,
+# each in a temporary copy of the repository where only `crates/t3dd_tasks` differs; launched
+# alone, it is not a measure. Its usage is at the head of src/main.rs.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table): its
+# dependencies enter neither the engine's Cargo.lock nor its crate checks.
+
+[package]
+name = "ordonnanceur-timed"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+[dependencies]
+# The crate measured, and the crates it pulls itself that this program names: the instants and
+# durations of the clock and the module of a timer (`t3dd_base`), the topology of the machine
+# the scheduler starts from (`t3dd_topology`, read through `bench/timed-tasks`). Never a crate that
+# uses the interface the head adds (`t3dd_engine`).
+t3dd_tasks = { path = "../../../crates/t3dd_tasks" }
+t3dd_base = { path = "../../../crates/t3dd_base" }
+t3dd_topology = { path = "../../../crates/t3dd_topology" }
+# What every measured program of the scheduler shares (`bench/timed-tasks`): the topology read,
+# the base settings of a scheduler, the busy threads checked, one run of a graph; built against
+# the `t3dd_tasks` of each copy.
+timed-tasks = { path = "../../timed-tasks" }
+serde_json = "=1.0.157"
+# The step of the clock, read in the measured process (`clock_step_ns`); the reading of the
+# settings a launch is given (`ParamsReader`) and the description of the build
+# (`build_description`), shared by the measured programs. Nothing else of the machine side is
+# used here: the common side only, so that what this program times keeps the features its crates
+# declare, never one the driver side would add.
+bench-runner = { path = "../../shared", default-features = false }
+
+# The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
+# the root do not apply to a project outside the workspace. The program is built with
+# `game-release`, the profile of a shipped game, which unwinds (DEC-204): the cleanup pads the
+# measure looks at exist only there. Built without instrumentation (DEC-094): no profiler
+# client is turned on.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[profile.game-release]
+inherits = "release"
+panic = "unwind"
+
+# The lints of the engine's workspace (root Cargo.toml), restated.
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] and never used is
+# refused when Cargo compiles every non-test target of this project (check, build,
+# clippy, test, or run without a target filter): the bench step of tools/check.sh
+# (clippy --all-targets) does, and so does the bench command (a full build). A
+# command that selects its targets (--lib, --bin) does not lint [dependencies], nor do
+# doc, fmt, tree or metadata; Cargo never checks [dev-dependencies]. In the workspace,
+# tools/check.sh refuses it through CARGO_BUILD_WARNINGS=deny.
+[lints.cargo]
+unused_dependencies = "deny"

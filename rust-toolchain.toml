@@ -1,0 +1,18 @@
+# Toolchain of the project.
+#
+# The stable channel is the default in force, pinned to an exact version so that every
+# build of the project, on every machine and in CI, uses the same compiler and the same
+# Cargo. The maintainer decides on the figures of a nightly toolchain at the gate of P0
+# (DEC-045).
+#
+# 1.100.0, the latest stable release (2026-11-12), chosen by the maintainer (DEC-118).
+# Cargo 1.100 changes the layout of its build directory. The build-time measure
+# (`dev.build_time.measure`) relies on no layout: it pins Cargo's build directory to its
+# own and tells what a build compiled from the files Cargo reports in its JSON messages;
+# its tests pass with this Cargo. The build-time figures published in P0 were taken with
+# 1.99.1 and are to be retaken with this toolchain.
+# What a nightly toolchain would gain is measured in `bench/temps-de-build/README.md`;
+# no nightly is ever written here.
+[toolchain]
+channel = "1.100.0"
+components = ["rustfmt", "clippy", "llvm-tools"]

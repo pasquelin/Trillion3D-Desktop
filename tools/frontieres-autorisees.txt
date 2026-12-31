@@ -1,0 +1,77 @@
+# Crates-frontière autorisées à contenir `unsafe` (DEC-042).
+#
+# SEUL L'AGENT QUI CONDUIT LE CHANTIER ÉCRIT DANS CE FICHIER (DEC-086), et seulement
+# quand le dossier est fait (DEC-083) : la recherche sur le web d'une solution sans
+# `unsafe`, la raison qui écarte chaque piste, et les appels enveloppés. Ni un
+# implémenteur ni un architecte ne l'édite. Le rapport de chantier cite chaque
+# inscription : le mainteneur la relit à la porte.
+#
+# Une crate-frontière ne fait qu'une chose : envelopper une bibliothèque qui n'est pas du
+# Rust (API graphique du système, bibliothèque C ou C++, chargement à chaud) et offrir
+# une interface sûre. Aucune logique du moteur n'y vit.
+# Règle : docs/regles/07-conventions-rust.md, « Code propre ».
+#
+# Une ligne par crate : son nom, puis la bibliothèque enveloppée et le design qui la
+# demande. Exemple de forme :
+#   t3dd_exemple    bibliotheque-enveloppee    docs/specs/P#-<chantier>/NNN-<sujet>/NNN-<nom>.md
+#
+# Inscrite le 2026-11-27 par l'agent qui conduit le chantier : design validé par le
+# mainteneur (DEC-241), dossier fait (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md, §10 et son annexe : la recherche
+# sur le web, la raison qui écarte chaque piste, chaque appel natif et ce qui le tient).
+# Complétée le 2026-11-28 par l'agent qui conduit le chantier (DEC-249) : l'ancien texte `005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface` (archive) du
+# design fait envelopper aussi la vue d'AppKit, les espaces de couleur de Core Graphics et la
+# file du fil principal ; le dossier est au même endroit (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md, §10, son annexe,
+# l'ancien texte `005-la-seconde-partie-de-metal-pont-l1-premier-temps-et-surface` (archive) : la recherche, ce qui écarte chaque piste, chaque appel natif et ce qui le tient).
+# Complétée le 2026-12-02 par l'agent qui conduit le chantier : l'ancien texte `015-quatre-fonctions-neuves-de-la-frontiere-metal-sous-macos` (archive) de
+# docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md (ligne 7) et l'ancien texte `016-le-plein-ecran-du-systeme-l-en-tete-entier-ses-trois-boutons` (archive) de docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md font envelopper
+# aussi, sous macOS, les boutons que fait AppKit pour son plein écran, leur mise en relief au
+# survol, la fenêtre où AppKit montre sa barre en plein écran et la barre de menus lue ; aucun
+# unsafe neuf ; le dossier est dans docs/specs/P2-fenetre-carte-graphique-et-affichage/011-affichage-a-l-ecran-et-latence/011-presentation-sommaire-et-validation.md, 16.5. Lot lancé sur le mot du
+# mainteneur (« lance le full screen et je test ») ; les deux amendements restent en brouillon
+# jusqu'à son accord après son essai en fenêtre.
+# Complétée le 2026-12-25 par l'agent qui conduit le chantier : la spec 405 (précision 20) fait
+# envelopper aussi, sous macOS, le centre de notifications du système : l'accord de la personne,
+# l'envoi, le retrait, et la classe qui reçoit son acte (fonction F40). Cinq lignes d'audit neuves,
+# P216 à P220, dans l'annexe de docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md ;
+# le dossier (recherche, sources, raison, DEC-083 et DEC-086) est dans
+# docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md,
+# « Dossier de l'`unsafe` des notifications ». Bibliothèque accordée par le mainteneur le 2026-12-24.
+# Complétée le 2026-12-25 par l'agent qui conduit le chantier : la spec
+# docs/specs/P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif/001-fenetre-menu-natif.md
+# (précisions 12, 13 et 19) fait envelopper aussi, sous macOS, l'ouverture d'un menu du système en un
+# point d'une fenêtre (F37, pop_up_menu) ; aucun unsafe neuf : la vue vient de la conversion de F21
+# (P169, P170), les autres appels sont des méthodes sûres d'objc2-app-kit.
+# Complétée le 2026-12-28 par l'agent qui conduit le chantier : la demande 194 fait lire aussi, sous
+# Metal, le début et la fin de chaque envoi, repli d'une carte qui ne donne aucun temps entre deux
+# passes (fonction F16k). Deux lignes d'audit neuves, P224 et P225, dans
+# docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/029-gpu-suite-p194-f3-et-surfaces-amendement.md ;
+# le dossier (recherche, sources, raison, DEC-083 et DEC-086) est dans
+# docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/021-gpu-frontieres-non-rust.md,
+# « Le dossier du repli par envoi ».
+t3dd_metal_bridge    Metal, QuartzCore, AppKit et UIKit (la vue ; sous macOS, sa fenêtre, ses trois boutons standard, ceux que fait AppKit pour son plein écran et leur mise en relief au survol, la fenêtre où AppKit montre sa barre en plein écran, et la barre de menus lue, et un menu du système ouvert en un point de cette fenêtre, et les fenêtres de l'application, que leur fermeture ne libère plus à la fin de la boucle (setReleasedWhenClosed), et l'état de vue d'une fenêtre (occlusionState), et le lien d'affichage d'une vue (CADisplayLink, displayLinkWithTarget:selector:) ; pour les essais seuls, la saisie composée d'une vue (setMarkedText, insertText) et une fenêtre que sa fermeture libère, et les événements de l'application, servis (nextEventMatchingMask, sendEvent)), Core Graphics (les espaces de couleur, et l'écran d'une fenêtre, à qui l'on demande sa carte graphique), UserNotifications (sous macOS, le centre de notifications : l'accord, l'envoi, le retrait et l'acte d'une personne) et la file du fil principal (objc2-metal, objc2-quartz-core, objc2-app-kit, objc2-ui-kit, objc2-core-graphics, objc2-user-notifications, dispatch2)    docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md
+# Complétée le 2026-12-08 par l'agent qui conduit le chantier : la crate-frontière neuve
+# t3dd_apple_pressure_signal (couche 0) prend la pression mémoire des systèmes d'Apple de la source
+# de la file du système, sans allocation au niveau Normal (réveils inchangés jusqu'au lot de t3dd_engine, l'ancien texte `045-la-pression-des-systemes-d-apple-sans-allocation-le-signal` (archive) point 5) ; un seul unsafe (DispatchSource::new) ; le dossier
+# (recherche, sources, raison, DEC-083 et DEC-086) est dans docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md, l'ancien texte `045-la-pression-des-systemes-d-apple-sans-allocation-le-signal` (archive), sur
+# la décision du mainteneur du 2026-12-08 (DEC-311).
+t3dd_apple_pressure_signal    la source de pression mémoire de la file du système, sous les systèmes d'Apple (dispatch2)    docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
+# t3dd_unix_signal_disposition (couche 0) lit, sous les systèmes de la famille Unix, si le programme
+# qui a lancé le moteur ignore un signal (nohup, une tâche de fond d'un script), pour que l'écoute de
+# l'arrêt sur un signal ne l'écrase pas ; un seul unsafe : sigaction avec une action neuve nulle, qui
+# n'installe rien. Le dossier (recherche, sources, raison, DEC-083 et DEC-086) est dans
+# docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md, l'ancien texte `051-l-arret-sur-un-signal-du-systeme` (archive), point 12 ; inscrite par l'agent qui conduit le 2026-12-10.
+t3dd_unix_signal_disposition    la disposition d'un signal sous les systèmes de la famille Unix, lue par sigaction sans action neuve (libc)    docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
+# Ajoutée le 2026-12-25 par l'agent qui conduit le chantier : t3dd_win32_bridge ouvre, sous Windows,
+# un menu du système au-dessus d'une fenêtre, et le ferme depuis un autre fil. Appels du menu :
+# show_context_menu_for_hwnd de muda, et PostMessageW avec WM_CANCELMODE, sans pointeur. Aucun paquet
+# neuf. Le dossier (recherche, sources, raison, DEC-083 et DEC-086) est dans
+# docs/specs/P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif/001-fenetre-menu-natif.md,
+# « Frontière non Rust de la part Windows ». Complétée le même jour : l'alerte du système sur son
+# propre fil, sa fermeture depuis un autre fil et la fenêtre rendue. Ce dossier est dans
+# docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md,
+# « Dossier de l'unsafe des alertes de Windows ».
+t3dd_win32_bridge    le menu du système ouvert en un point d'une fenêtre de Windows (muda, show_context_menu_for_hwnd) et sa fermeture depuis un autre fil (user32, PostMessageW avec WM_CANCELMODE) ; l'alerte du système sur son propre fil (user32, MessageBoxW), sa fermeture depuis un autre fil (PeekMessageW, GetCurrentThreadId, PostThreadMessageW avec WM_QUIT) et la fenêtre rendue (EnableWindow), dossier dans docs/specs/P2-fenetre-carte-graphique-et-affichage/405-fenetre-alertes-et-notifications/001-fenetre-alertes-et-notifications.md ; la boîte de fichiers du système sur son propre fil : COM entré et quitté sur ce fil (ole32, CoInitializeEx, CoUninitialize), la boîte faite, réglée, montrée et lue (CoCreateInstance ; IFileDialog : GetOptions, SetOptions, SetTitle, SetFileTypes, SetDefaultExtension, SetFileName, SetFolder, Show, GetResult ; IFileOpenDialog : GetResults ; IShellItemArray : GetCount, GetItemAt ; IShellItem : GetDisplayName), le premier dossier (shell32, SHCreateItemFromParsingName), chaque chemin lu puis rendu (PWSTR::as_wide, CoTaskMemFree) ; fermée par le même message que l'alerte ; dossier dans docs/specs/P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers/001-fenetre-boites-de-fichiers.md ; les trois boutons de Windows dans l'en-tête d'une fenêtre et son menu d'ancrage au-dessus de notre bouton (dwmapi : DwmDefWindowProc, DwmExtendFrameIntoClientArea, DwmGetWindowAttribute ; comctl32 : SetWindowSubclass, DefSubclassProc, RemoveWindowSubclass ; user32 et gdi32 : GetWindowRect, IsZoomed, ClientToScreen, ScreenToClient, TrackMouseEvent ; pour les essais seuls : FindWindowW, SendMessageTimeoutW, SendInput, SetCursorPos, SetForegroundWindow, GetDC, GetPixel, ReleaseDC), dossier dans docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md ; le menu de fenêtre de Windows, les menus de l'application en tête (user32 : GetSystemMenu, EnableMenuItem, InsertMenuW, RemoveMenu, TrackPopupMenu, SetForegroundWindow, SendMessageW avec WM_COMMAND, PostMessageW avec WM_SYSCOMMAND ; gdi32 : ClientToScreen ; muda : attach_menu_subclass_for_hwnd, detach_menu_subclass_from_hwnd ; pour les essais seuls : PostMessageW des touches, SendMessageTimeoutW avec MN_GETHMENU, GetMenuItemCount, GetMenuStringW, GetMenuState), dossier dans docs/specs/P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif/001-fenetre-menu-natif.md ; la fenêtre d'une surface mise au-dessus d'une autre fenêtre, jamais activée, et ce que Windows dit du bureau (user32 : GetWindow, SetWindowLongPtrW avec GWLP_HWNDPARENT, SetWindowPos, GetWindowLongPtrW, SetLayeredWindowAttributes, GetForegroundWindow, GetWindowThreadProcessId, MonitorFromPoint, GetMonitorInfoW ; kernel32 : GetCurrentProcessId ; comctl32 : SetWindowSubclass, DefSubclassProc, RemoveWindowSubclass ; pour les essais seuls : GetWindow, IsWindowVisible, GetLayeredWindowAttributes, SetWindowPos), dossier dans docs/specs/P2-fenetre-carte-graphique-et-affichage/407-fenetre-surfaces/001-fenetre-surfaces.md    docs/specs/P2-fenetre-carte-graphique-et-affichage/404-fenetre-menu-natif/001-fenetre-menu-natif.md
+#
+# Inscrite le 2026-12-28 par l'agent qui conduit le chantier : banc gardé par choix du
+# mainteneur. Dossier : bench/prep-boutons-windows/README.md, « Le dossier de l'`unsafe` ».
+t3dd_window_frame_probe    pour le banc du retard des boutons de Windows seul, aucune crate du moteur n'en dépend : une fenêtre ouverte, montrée et fermée (user32), sa bordure étendue et ses boutons lus (dwmapi), une image dessinée et présentée (d3d12, dxgi, dcomp), l'horloge et l'instant d'affichage lus (kernel32, dxgi, dwmapi), les pixels de l'écran lus (gdi32), dossier dans bench/prep-boutons-windows/README.md    docs/specs/P2-fenetre-carte-graphique-et-affichage/403-fenetre-en-tete/001-fenetre-en-tete.md

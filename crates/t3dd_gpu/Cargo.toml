@@ -1,0 +1,162 @@
+[package]
+name = "t3dd_gpu"
+description = "Thin bindless GPU abstraction: types and backend interface."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P2"
+couche = 2
+design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md"
+# t3dd_base through the handles of the model and the codes of its refusals; t3dd_collections
+# through the interned names of an adapter and of the extensions a runtime asks;
+# t3dd_settings and t3dd_reflect through the set of settings `gpu.*` the module declares;
+# t3dd_module through the definition of the module `gpu`; t3dd_alloc through the account of
+# the module that asks a resource; t3dd_tasks through the nodes of an image, which the graph of
+# the scheduler runs; t3dd_frame through the handle that wakes the conductor, which `arm_wake`
+# takes; t3dd_ecs through the world `module_device` reads the device of the module from;
+# raw-window-handle through the window a surface owns, whose trait `SurfaceWindow` inherits its
+# two traits of handles; t3dd_gpu_words through the words it shares with its boundaries, which it
+# re-exports.
+public-deps = ["t3dd_gpu_words", "t3dd_base", "t3dd_collections", "t3dd_settings", "t3dd_reflect", "t3dd_module", "t3dd_alloc", "t3dd_tasks", "t3dd_frame", "t3dd_ecs", "raw-window-handle"]
+
+[features]
+# The reference backend, named by `gpu.backend = reference`: it runs on the processor,
+# compiles everywhere and serves the tests (those of this crate always have it) and the
+# integration on a machine without a graphics card; a shipped game never takes it, and without
+# this option its code is not compiled. It verifies the seal of the shaders as the boundaries do
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md
+# `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/008-ecarts-risques-et-questions.md`
+# §13.6, G-S9), by `ed25519-compact`, which only it takes.
+reference-backend = ["dep:ed25519-compact"]
+# The conformance suite (`t3dd_gpu::conformance`): the same tapes played on a realization and on
+# the reference backend, their results compared by footprint. Only the tests of the
+# realizations turn it on; it takes the reference backend, its point of comparison, and a
+# shipped game never has it, so that it weighs nothing in its binary.
+conformance = ["reference-backend"]
+# The aids of the tests of the crate and of its backends: the graph of the images they run
+# (`test_images`, under `cfg(any(test, feature = "test-support"))`, exception (4) of
+# docs/regles/07-conventions-rust.md, for the profile `bridge-alloc`), the levers of the
+# tests of the reference backend, the device and the surface of a test of a window, and the bound
+# of a wait a test hands to the card (`test_support::TEST_DEVICE_WAIT_LIMIT`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`),
+# under the two barriers of the rule. Asked only by a `[dev-dependencies]`.
+test-support = []
+
+[dependencies]
+# The words the layer shares with its boundaries, written once
+# (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`).
+t3dd_gpu_words = { path = "../t3dd_gpu_words" }
+# The handles, the codes of the refusals, the profile of the host.
+t3dd_base = { path = "../t3dd_base" }
+# The one conversion to floats of 16 bits, which the reference backend clears a texture of half
+# floats with; in no public signature.
+t3dd_math = { path = "../t3dd_math" }
+# The account of the module that asks a resource, through which the memory of the GPU reads
+# by module.
+t3dd_alloc = { path = "../t3dd_alloc" }
+# The interned names: an adapter's, and the extensions a runtime asks for.
+t3dd_collections = { path = "../t3dd_collections" }
+# The set of settings `gpu.*` of the module, and its reflection.
+t3dd_settings = { path = "../t3dd_settings" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+# The contract of the modules: the module `gpu` declares, prepares, installs, serves and stops.
+t3dd_module = { path = "../t3dd_module" }
+# The folder of the engine in the folders of the person, under which the rule of
+# `gpu.pipeline_cache.folder` names the folder of the cache of pipelines.
+t3dd_user_folders = { path = "../t3dd_user_folders" }
+# The commands `gpu.*` and their results.
+t3dd_command = { path = "../t3dd_command" }
+# The state the commands read, a resource of the world of the main track.
+t3dd_ecs = { path = "../t3dd_ecs" }
+# The channel `gpu` of the journal: what the preparation says it chose.
+t3dd_journal = { path = "../t3dd_journal" }
+# The timelines of the card in the profiler, one per native queue, fed by the ranges of timing
+# at the service point; in no public signature, and nothing without the option
+# `instrumentation` of the profiler.
+t3dd_profiling = { path = "../t3dd_profiling" }
+# The lowest bound of `task.max_participants`, read from its declaration by the rule of
+# `gpu.pools.max_per_queue`; the nodes of an image and the output ranged by block their parts
+# write; the tests take from it the scheduler the preparations run on.
+t3dd_tasks = { path = "../t3dd_tasks" }
+# The handle that wakes the conductor, which the watcher of a device wakes once a value armed by
+# `arm_wake` is reached.
+t3dd_frame = { path = "../t3dd_frame" }
+# The class of a thread, which the watcher of a device takes (`gpu.watch.thread_class`); in no
+# public signature the crate ships, so not in `public-deps`: only aids of the tests take a machine
+# (`test_images::TestImages::new` and `test_support::watched_device`, under `test-support`).
+t3dd_topology = { path = "../t3dd_topology" }
+# The borrows checked at run time, without waiting, of the work of an image on a device: the
+# tapes lent and the lists of batches, which the nodes of an image change through `&self`.
+atomic_refcell = { workspace = true }
+# The PNG file `gpu.texture.export` writes, off the frame, in the job of the command; in no
+# public signature.
+png = { workspace = true }
+# The signature of the table of a package of shaders the reference backend verifies, as the
+# boundaries do
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md
+# `docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/008-ecarts-risques-et-questions.md`
+# §13.6, G-S9): without option, so without `getrandom`; in no public signature; under the option
+# `reference-backend` alone.
+ed25519-compact = { workspace = true, optional = true }
+# The handles of a window and of its display, which the window a surface owns gives
+# (`SurfaceWindow`); read by a realization only during the calls the window is lent to.
+raw-window-handle = { workspace = true }
+
+# For the tests only: the count of the allocations of one thread, for the test that proves the
+# module switched off costs nothing; the allocator that counts every allocation of the process,
+# for the test that proves the objects allocate nothing in their steady state.
+[dev-dependencies]
+# The context of the main track without a board (`ServiceContext::main`, `002-boucle-d-image` A60).
+t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
+# Its own aids of the tests, for its programs of tests (`test_images::TestImages`), and the
+# levers of the tests of the reference (`refuse_next_retire`, `serve_from_inside_service`).
+t3dd_gpu = { path = ".", features = ["test-support"] }
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+t3dd_module = { path = "../t3dd_module", features = ["test-support"] }
+# The machines given to the tests (`CpuTopology::given_one_level`).
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
+# The test aids of the settings: a project file that gives values, the effective common value of
+# a setting (`test_support`).
+t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
+# The test aids of the journal: the sinks of a read (`test_support`).
+t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
+# The test aids of the commands: a world of one resource (`test_support::OneResource`).
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+allocation-counter = { workspace = true }
+# The harness of the programs of allocation without the standard one (`*_no_allocation`): the
+# runner written once in `t3dd_base` (`tests/common/`) reads its arguments with it.
+libtest-mimic = { workspace = true }
+# The reference backend of the tests of the crate, compiled without its option: the seal it checks.
+ed25519-compact = { workspace = true }
+# The writer of the signed table, for the packages the tests of the reference verify
+# (docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/042-gpu-suite-metal-pont-l1-frontiere-metal.md`): never in the shipped crate.
+t3dd_gpu_words = { path = "../t3dd_gpu_words", features = ["write"] }
+t3dd_alloc = { path = "../t3dd_alloc", features = ["counting"] }
+
+# Each its own program without the standard harness, so that no other test and no thread of the
+# harness allocates while its window is open. The first is on the reference
+# backend, whose levers of the tests (a `retire` refused, a service point asked from inside)
+# the option `test-support` opens, with the debug assertions: the program is empty without them.
+[[test]]
+name = "objects_no_allocation"
+required-features = ["reference-backend", "test-support"]
+harness = false
+
+[[test]]
+name = "image_no_allocation"
+required-features = ["reference-backend"]
+harness = false
+
+[[test]]
+name = "surface_no_allocation"
+required-features = ["reference-backend"]
+harness = false
+
+[lints]
+workspace = true

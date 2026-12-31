@@ -1,0 +1,108 @@
+[package]
+name = "t3dd_ecs"
+description = "Archetype ECS with SoA storage, change detection and deferred structural commands."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 1
+design = "docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md"
+kind = "socle"
+# A central crate of the web export (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md §15.18): compiled for wasm32-unknown-unknown.
+web-target = true
+# t3dd_base is public: the handles of entities and assets, the stable identities, the asset
+# identities and the names of modules are its types. t3dd_collections through the content
+# hashes of the fingerprints and the interned names of the component `Name`. t3dd_reflect
+# through the reflection every component carries and every reflected read and write takes.
+# t3dd_alloc through the trim of the world (`TrimScope`, `TrimReport`). t3dd_tasks through the
+# ranks of the nodes of a step (`NodeRank`) and the plan of a query (`WorkPlan`).
+# t3dd_command through the commands systems send and their drain (`SystemSendable`,
+# `SentCommandSink`), the players and the reads of the boundary the world holds, and the
+# world as the commands see it (`WorldRead`, `WorldAccess`). t3dd_settings through the copies of
+# the settings a world reads and their application (`SettingsPublisher`, lot L5).
+# t3dd_ecs_macros through the derivations and the attribute of the systems it re-exports, as
+# t3dd_reflect re-exports its own (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md, `011-api-publique.md` precision 24 point 8).
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_reflect", "t3dd_alloc", "t3dd_tasks", "t3dd_command", "t3dd_settings", "t3dd_ecs_macros"]
+
+[features]
+# The mechanism of the photo of a step and of going back (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md §3.17.2, lot
+# L10): off by default, turned on by the network module; a solo game without it pays
+# nothing, not even the code. It turns on the full photo.
+rollback = ["full-photo"]
+# The row marks that a type declared `replicated` imposes (§3.6, §3.17): off by default,
+# turned on by the network module; without it the flag is static data and costs nothing.
+replication = []
+# The key of a cell on 128 bits (level 8, x, y and z 40 bits each) instead of 64 (§3.22.1):
+# chosen when the game is built, never at run time.
+cell-key-128 = []
+# The full photo of the world (`capture_full`, `restore_full`, lot L10), also the photo of a
+# reload of the game code without the option `rollback` (§3.22.6): off by default.
+full-photo = []
+# The build setting `ecs.change.default_tracking` (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md §9, `013-surface-de-commande.md` precision 25 point
+# 21 (d)): a type that does not say its marks is marked row by row rather than per chunk. A
+# choice of the build, chosen by the project: off by default (`chunks`).
+row-tracking-default = []
+# The aids the tests of this crate and of other crates share (`test_support`; the head of
+# `src/test_support.rs` lists them). Asked only by a `[dev-dependencies]`; what it opens is under
+# `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds
+# it (docs/regles/07-conventions-rust.md).
+test-support = []
+
+# What the world is built of (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md §3.1): the foundation types, the engine's
+# memory (the trim of what the world keeps), its containers (tables, sets of bits, content
+# hashes, interned names), its log (the fallback of the chunk rule), its maths (the one
+# generator, for the identity of generated objects) and the reflection. One third-party
+# dependency, `atomic_refcell`: the borrows checked at run time, without waiting, of form B
+# (§3.9). Lot L4 (DEC-234): the scheduler, whose nodes the queries and the step serve (the
+# rank of a node, the plan of its blocks). Lot L5 (DEC-234): the commands (what systems send,
+# the players, the reads of the boundary) and the settings (the copies a world reads). Lot
+# L6a (`011-api-publique.md` precision 24 point 8): the derivations and the attribute of the systems, re-exported,
+# and the zones of the profiler around the systems and the walks, compiled to nothing without
+# the option `instrumentation` of `t3dd_profiling`.
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_alloc = { path = "../t3dd_alloc" }
+t3dd_collections = { path = "../t3dd_collections" }
+t3dd_command = { path = "../t3dd_command" }
+t3dd_ecs_macros = { path = "../t3dd_ecs_macros" }
+t3dd_journal = { path = "../t3dd_journal" }
+t3dd_math = { path = "../t3dd_math" }
+t3dd_profiling = { path = "../t3dd_profiling" }
+t3dd_reflect = { path = "../t3dd_reflect" }
+t3dd_settings = { path = "../t3dd_settings" }
+t3dd_tasks = { path = "../t3dd_tasks" }
+atomic_refcell = { workspace = true }
+
+# For the tests only, never in what the crate ships: counts the allocations of one thread,
+# for the tests that prove the paths of a frame allocate nothing; and the topology of a
+# machine given rather than read, for the tests that run the nodes of the world on a
+# scheduler of 0, 1, 2, 3, 8 and 64 workers (lot L5).
+[dev-dependencies]
+# The list of the Rust files of a folder, which the gate of the storage reads
+# (`test_support::rust_files`).
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+# The host of the tests (`test_support::test_host`).
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+# The crate's own integration tests reach its test aids (`test_support`) by this dependency
+# on itself, never renamed.
+t3dd_ecs = { path = ".", features = ["test-support"] }
+# The test aids of the settings: a project file that gives values, the effective common value of
+# a setting (`test_support`).
+t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
+allocation-counter = { workspace = true }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
+
+# The same fingerprints on every architecture: only the portable maths of `t3dd_math` give
+# the same bits from one architecture to the next (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md §3.16, point 2).
+[[test]]
+name = "l5_architectures"
+required-features = ["t3dd_math/deterministic"]
+
+[lints]
+workspace = true

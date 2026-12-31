@@ -1,0 +1,186 @@
+//! What the conductor reserves when a track or a stage is added
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` and
+//! `007-temps-du-film-et-horloges.md`, `002-architecture-conducteur-et-lots.md` A9.4 to 6): room for every track and stage,
+//! what is in flight included; nothing kept by an `add_track` that fails; the steps per image of
+//! lockstep that follow a stage added after its track.
+
+use core::sync::atomic::Ordering;
+use std::sync::Arc;
+use t3dd_base::test_support::allocations_of;
+
+use t3dd_base::sync::MutexThroughPoison;
+use t3dd_base::{NanoDuration, Rate};
+use t3dd_frame::clock::{ClockMode, StepMode};
+use t3dd_frame::conductor::{
+    ConductorDrive, FrameSettings, MAIN_OUTPUT, TrackClockSettings, TrackGraphs, codes,
+};
+
+use crate::l2_common::{
+    Probe, Rig, STEP_120, ServiceScript, config, idle_service, main_graph, main_service, spec,
+    step_graph, wait_for, within,
+};
+use t3dd_base::test_support::Lift;
+
+/// The tracks added past the room of the start: name, and the address of its setting.
+const MORE: [(&str, &str); 5] = [
+    ("more0", "trial.track.weight@more0"),
+    ("more1", "trial.track.weight@more1"),
+    ("more2", "trial.track.weight@more2"),
+    ("more3", "trial.track.weight@more3"),
+    ("more4", "trial.track.weight@more4"),
+];
+
+#[test]
+fn tracks_added_past_the_initial_room_are_reserved() {
+    within(|| {
+        let settings = FrameSettings {
+            tracks_initial: 2,
+            ..FrameSettings::default()
+        };
+        let mut rig = Rig::new(2, &settings);
+        let main_probe = Arc::new(Probe::default());
+        let script = Arc::new(ServiceScript::new(rig.scheduler.clock()));
+        let service = main_service(&rig.scheduler, &script);
+        let main = rig.add_track("l2.main", Rate::whole(120), false, &main_probe, service);
+        let start = rig.conductor.time();
+        let (images, stage) = rig.add_image_stage(MAIN_OUTPUT, 120, start);
+        rig.settle(start);
+        // The main service lot and an image in flight while five tracks are added.
+        let held = (Lift::holding(&script.hold), Lift::holding(&images.hold));
+        rig.ask_service(main);
+        rig.cycle(start.saturating_add(NanoDuration(STEP_120)));
+        assert!(rig.conductor.in_flight_of(main));
+        assert!(
+            rig.conductor.image_input(stage).is_none(),
+            "the image is in flight"
+        );
+        let probes: Vec<Arc<Probe>> = MORE.iter().map(|_| Arc::new(Probe::default())).collect();
+        let mut tracks = Vec::new();
+        for ((name, _), probe) in MORE.iter().zip(&probes) {
+            let service = idle_service(&rig.scheduler);
+            let track = rig.add_track(
+                &format!("l2.{name}"),
+                Rate::whole(120),
+                false,
+                probe,
+                service,
+            );
+            let _ = script.settings.locked().track_born(track, name);
+            tracks.push(track);
+        }
+        drop(held);
+        rig.settle(start.saturating_add(NanoDuration(STEP_120)));
+        // Every container sized for every track and stage, from the one rule.
+        let owners = rig.conductor.tracks().capacity() + 1;
+        let image_slots = rig.conductor.tracks().capacity() * settings.pipeline_slots;
+        let Some(load) = rig.conductor.main_service_load() else {
+            panic!("the main service load is home");
+        };
+        assert!(
+            load.returned.capacity() >= owners,
+            "{} < {owners}",
+            load.returned.capacity()
+        );
+        assert!(load.first_unplanned.capacity() >= owners);
+        assert!(load.route.capacity() >= owners);
+        assert!(
+            rig.conductor
+                .image_input(stage)
+                .is_some_and(|input| input.taken.capacity() >= image_slots)
+        );
+        // A version for each new track, all applied at once, all given back by one lot: no
+        // buffer refused, nothing allocated on the conductor.
+        for (_, address) in MORE {
+            script.write(address, 7);
+        }
+        let mut step = 1;
+        let allocations = allocations_of!(|| {
+            for _ in 0..MORE.len() {
+                rig.ask_service(main);
+                rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
+            }
+            rig.play_steps(start, step + 1, 3);
+            step += 3;
+            rig.ask_service(main);
+            rig.settle(start.saturating_add(NanoDuration(step * STEP_120)));
+        });
+        assert_eq!(allocations, 0, "nothing allocated on the conductor");
+        assert_eq!(script.route_refused.load(Ordering::Acquire), 0);
+        assert_eq!(script.route_leftovers.load(Ordering::Acquire), 0);
+        for (track, probe) in tracks.iter().zip(&probes) {
+            assert_eq!(
+                probe.applied.locked().len(),
+                1,
+                "{track:?} applied its version"
+            );
+        }
+        assert_eq!(script.given_back.load(Ordering::Acquire), 5);
+        assert_eq!(rig.conductor.port_lost(), 0);
+    });
+}
+
+#[test]
+fn failed_add_track_gives_back_its_slots() {
+    within(|| {
+        // Room for three graphs: a track takes two, the second track's graph of service
+        // finds none.
+        let mut config = config(2, None);
+        config.graph.graphs_initial = 3;
+        config.graph.graphs_limit = 3;
+        let mut rig = Rig::with(&config, &FrameSettings::default(), ConductorDrive::Owned);
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let _first = rig.add_track("l2.first", Rate::whole(120), false, &probe, service);
+        let graphs = TrackGraphs {
+            step: step_graph(&rig.scheduler, &probe),
+            service: main_graph(idle_service(&rig.scheduler)),
+            more: Vec::new(),
+        };
+        let spec = spec("l2.refused", Rate::whole(120), StepMode::Fixed, false);
+        let refused =
+            rig.conductor
+                .add_track(&rig.scheduler, spec, crate::l2_common::world(), graphs);
+        assert!(refused.is_err_and(|error| error.code == codes::SCHEDULER_REFUSED));
+        assert_eq!(rig.conductor.tracks().len(), 1, "the track is gone");
+        // The slot its graph of steps took is the scheduler's again.
+        let slot = rig.scheduler.reserve_graph_slot();
+        assert!(
+            slot.is_ok(),
+            "the slot of the graph of steps was given back"
+        );
+        if let Ok(slot) = slot {
+            assert!(rig.scheduler.release_graph_slot(slot).is_ok());
+        }
+    });
+}
+
+#[test]
+fn lockstep_track_added_before_its_stage_follows_it() {
+    within(|| {
+        let settings = FrameSettings {
+            track_clock: TrackClockSettings {
+                max_pending_ticks: Some(1),
+                ..FrameSettings::default().track_clock
+            },
+            clock_mode: ClockMode::Lockstep,
+            ..FrameSettings::default()
+        };
+        let mut rig = Rig::new(2, &settings);
+        let probe = Arc::new(Probe::default());
+        let service = idle_service(&rig.scheduler);
+        let track = rig.add_track("l2.before", Rate::whole(120), false, &probe, service);
+        let start = rig.conductor.time();
+        let (images, _) = rig.add_image_stage(MAIN_OUTPUT, 60, start);
+        // Two steps of 120 per image of 60, from the first image: the stage added after the
+        // track set them, and the slots hold them.
+        let limit = rig.track_clock(track).limits().max_pending_ticks;
+        assert_eq!(limit, 2);
+        wait_for("twenty images", || {
+            rig.cycle(start);
+            images.images_count() >= 20
+        });
+        rig.wait_lots_back("the lots back");
+        let seen = images.images.locked().clone();
+        assert!(seen.iter().all(|image| image.ticks() == 2), "{seen:?}");
+    });
+}

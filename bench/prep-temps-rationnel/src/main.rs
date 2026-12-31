@@ -1,0 +1,207 @@
+//! The command of the preparatory bench `prep-temps-rationnel`: what a rational rate costs per
+//! step against a whole one, whether it drifts over a day, and whether the timecode with dropped
+//! numbers makes its round trip (README.md of the bench).
+//!
+//! From the root of the repository:
+//!
+//! ```text
+//! cargo run --locked --manifest-path bench/prep-temps-rationnel/Cargo.toml --target-dir target/bench/prep-temps-rationnel -- [--trial] [--output <file>]
+//! ```
+//!
+//! The machine side (lock, refusals, pause, wait, conditions, result file) is `bench-runner`'s.
+//! This command does what is the bench's own: it reads and checks every setting before anything
+//! is built (`settings.rs`, the table in README.md); it refuses an environment that would change
+//! the build behind its level and profile; it builds the timed program (`timed/`) once, for the
+//! host and at the CPU level of the machine, both read on it (`bench_runner::machine_cpu`), with
+//! the release profile restated by `--config`, and checks what it was compiled for against the
+//! architecture and the features of that level; it runs the parts in turn, one launch each,
+//! reading the conditions of the machine after each; then it reads the figures against the
+//! demand's rule (`rules.rs`). Nothing is written but the result.
+
+// The checks of the measured program the rules read, one file for both.
+#[path = "../timed/src/fields.rs"]
+mod fields;
+mod rules;
+mod settings;
+// The placement of the groups of T1, one source with the timed program: a setting that would
+// leave 64 bits there is refused here, before the lock and the build.
+#[path = "../timed/src/span.rs"]
+mod span;
+
+use bench_runner::{Bench, Context, Stop, TimedBuild, TimedProgram, VariantOutput};
+use serde_json::{Map, Value, json};
+use settings::Settings;
+use std::path::Path;
+use std::process::ExitCode;
+
+/// The timed program, its folders and the packages its result records.
+const TIMED_BUILD: TimedProgram<'static> =
+    bench_runner::timed_program!("timed", &RECORDED_PACKAGES);
+/// The timed program, as `ps` names it.
+const TIMED_PROGRAM: &str = TIMED_BUILD.program;
+
+/// The packages whose version and licence the result writes.
+const RECORDED_PACKAGES: [&str; 2] = ["serde_json", "serde_core"];
+
+/// The parts of the demand and the part of the timed program that runs each.
+const PART_PROGRAMS: [(&str, &str); 3] = [
+    ("T1", fields::COST),
+    ("T2", fields::DRIFT),
+    ("T3", fields::TIMECODE),
+];
+
+/// The result file: `bench/resultats/P1/prep-temps-rationnel.json` with every part; otherwise
+/// named after the parts run and the coverage settings that differ from their defaults
+/// (`settings::variant_parts`).
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
+
+#[derive(Default)]
+struct PrepTime {
+    settings: Option<Settings>,
+    built: TimedBuild,
+}
+
+fn main() -> ExitCode {
+    bench_runner::main(&mut PrepTime::default())
+}
+
+/// The machines the demand names that this run does not measure (DEC-142, DEC-148), each said
+/// blocked here and why: their figures come only from this bench run on them. `arch` and `os`
+/// are those of the machine read, so that the same bench run on one of them leaves it out.
+fn designed_not_measured_here(arch: &str, os: &str) -> Vec<Value> {
+    let mut blocked = Vec::new();
+    if arch != "x86_64" {
+        blocked.push(bench_runner::machine_blocked_here(
+            "x86-64",
+            "not this machine's architecture; the same bench, run on an x86-64 machine, \
+                    measures it (its 128-bit division also goes through a function of the \
+                    compiler's library, of another cost)",
+        ));
+    }
+    if !matches!(os, "android" | "ios") {
+        blocked.push(bench_runner::machine_blocked_here(
+            "the slower cores of a phone (Android, iOS)",
+            "no phone here; the timed program, built for the phone and run on it, \
+                    measures it",
+        ));
+    }
+    blocked.push(bench_runner::machine_blocked_here(
+        "wasm32, the web export (P8b)",
+        "this bench builds no web target and has no runner for one; the cost there is \
+                measured with the web export, P8b",
+    ));
+    blocked
+}
+
+impl PrepTime {
+    fn read_settings(&self) -> Result<&Settings, Stop> {
+        bench_runner::read_before(&self.settings, bench_runner::THE_SETTINGS)
+    }
+}
+
+/// One launch of the timed program for the part `part` of the demand: its result, and the
+/// conditions of the machine read after it.
+fn run_part(context: &Context, part: &str, params: &Value) -> Result<Value, Stop> {
+    let Some((_, timed_part)) = PART_PROGRAMS.iter().find(|(p, _)| *p == part) else {
+        return Err(Stop::Failed(bench_runner::unknown(fields::PART, part)));
+    };
+    bench_runner::say!("part {part}");
+    let read = bench_runner::printed_json(
+        &format!("{TIMED_PROGRAM} part {part}"),
+        &mut TIMED_BUILD.part_command(&context.root, timed_part, params),
+    )?;
+    Ok(json!({
+        fields::PART: part,
+        "result": read["result"],
+        "conditions_after": context.machine.conditions(),
+    }))
+}
+
+impl Bench for PrepTime {
+    bench_runner::bench_identity! {
+        variant_output: OUTPUT,
+        programs: &[TIMED_PROGRAM],
+    }
+
+    fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
+        let s = settings::read(trial)?;
+        OUTPUT.name(&settings::variant_parts(&s.parts, &s.coverage));
+        let written = TimedBuild::with_build_environment(s.written())?;
+        self.settings = Some(s);
+        Ok(written)
+    }
+
+    fn build(&mut self, context: &Context) -> Result<(), Stop> {
+        self.built.build_at_machine_level(&TIMED_BUILD, context)
+    }
+
+    fn run(&mut self, context: &Context) -> Result<Value, Stop> {
+        let s = self.read_settings()?;
+        let mut ran: Map<String, Value> = Map::new();
+        for part in &s.parts {
+            let params = match part.as_str() {
+                "T1" => &s.t1,
+                "T2" => &s.t2,
+                _ => &s.t3,
+            };
+            ran.insert(part.to_lowercase(), run_part(context, part, params)?);
+        }
+        let result_of = |part: &str| ran.get(part).map(|r| &r["result"]);
+        let rules = rules::read(result_of("t1"), result_of("t2"), result_of("t3"));
+        let cpu = self.built.cpu_level()?;
+        self.built.result_with(json!({
+            "noise_rule": rules::noise_rule(),
+            "rules": rules,
+            bench_runner::DESIGNED_NOT_MEASURED_HERE: designed_not_measured_here(&cpu.arch, std::env::consts::OS),
+            "t1": ran.get("t1"),
+            "t2": ran.get("t2"),
+            "t3": ran.get("t3"),
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bench_runner::PINNED_RELEASE;
+    use bench_runner::test_support::pinned_profile_mismatch;
+
+    #[test]
+    fn the_pinned_profile_is_the_one_of_the_timed_program() {
+        let manifest = include_str!("../timed/Cargo.toml");
+        assert_eq!(
+            pinned_profile_mismatch(manifest, "release", &PINNED_RELEASE),
+            None
+        );
+    }
+
+    /// Every part of the demand has its part of the timed program (the families of T1 are one
+    /// list, `span.rs`, shared by both).
+    #[test]
+    fn every_part_has_its_part_of_the_timed_program() {
+        assert_eq!(
+            PART_PROGRAMS.map(|(p, _)| p),
+            settings::PARTS,
+            "every part of the demand has its part of the timed program"
+        );
+    }
+
+    /// Every machine the demand names but this one is said blocked: the web export always.
+    #[test]
+    fn the_machines_not_measured_here_are_said_blocked() {
+        let named = |arch: &str, os: &str| -> Vec<String> {
+            designed_not_measured_here(arch, os)
+                .iter()
+                .map(|b| b["machine"].as_str().unwrap_or("").to_owned())
+                .collect()
+        };
+        assert_eq!(named("aarch64", "macos").len(), 3);
+        assert!(!named("x86_64", "linux").iter().any(|m| m == "x86-64"));
+        assert_eq!(named("aarch64", "android").len(), 2);
+        assert!(
+            named("x86_64", "android")
+                .iter()
+                .all(|m| m.starts_with("wasm32"))
+        );
+    }
+}

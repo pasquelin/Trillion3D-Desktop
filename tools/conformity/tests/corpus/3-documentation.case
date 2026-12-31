@@ -1,0 +1,253 @@
+# Section 3, documentation: no C, C++ or shader block, no directive of C, no name of a C, C++ or
+# shader source file in docs/; no dead relative link in docs/specs/; no local path in any file.
+
+### case a-cpp-block | tool: 3
+=== docs/notes/a.md
+```cpp
+int x;
+```
+
+### case a-c-block | tool: 3
+=== docs/notes/a.md
+```c
+int x;
+```
+
+### case a-shader-block-with-blanks | tool: 3
+=== docs/notes/a.md
+  ```hlsl
+x
+```
+
+### case a-block-of-a-refused-ending | tool: 3
+=== docs/notes/a.md
+```{ending}
+x
+```
+
+### case a-rust-block | tool: -
+=== docs/notes/a.md
+```rust
+fn f() {}
+```
+
+### case a-block-in-capitals | tool: -
+=== docs/notes/a.md
+```C
+x
+```
+
+### case a-block-with-words-after-its-language | tool: -
+=== docs/notes/a.md
+```cpp like this
+x
+```
+
+### case an-include-directive | tool: 3
+=== docs/notes/a.md
+#include <vector>
+
+### case an-include-directive-with-blanks | tool: 3
+=== docs/notes/a.md
+# include "file.hpp"
+
+### case the-word-include-alone | tool: -
+=== docs/notes/a.md
+# include the list below
+
+### case a-source-file | tool: 3
+=== docs/notes/a.md
+see Thing.cpp here
+
+### case a-file-name-of-a-refused-ending | tool: 3
+=== docs/notes/a.md
+see Thing.{ending}
+
+### case a-header-file | tool: 3
+=== docs/notes/a.md
+see Thing.h, then
+
+### case a-short-header-name | tool: -
+=== docs/notes/a.md
+see x.h here
+
+### case an-extension-alone | tool: -
+=== docs/notes/a.md
+files ending in .cpp
+
+### case a-local-path-in-the-documentation | tool: 3
+=== docs/notes/a.md
+see {home}/ann/notes
+
+### case a-local-path-of-linux | tool: 3
+=== docs/notes/a.md
+see {home-linux}/ann/notes
+
+### case a-local-path-of-windows | tool: 3
+=== docs/notes/a.md
+see {home-windows}\ann
+
+### case a-local-path-in-the-rules-for-the-agents | tool: 3
+=== docs/notes/a.md
+x
+=== AGENTS.md
+see {home}/ann/x
+
+### case a-local-path-in-the-code | tool: 3 | change: a local path is refused in every file | report: local-paths
+=== src/a.rs
+const P: &str = "{home}/ann/x";
+
+### case a-local-path-in-a-study | tool: 3,4 | change: a study of Trillion3D carries its note | report: studies
+=== docs/specs/P1/001-x/002-etudes-trillion3d-x.md
+# Study
+
+see {home}/ann/x
+
+### case a-home-folder-without-a-user | tool: -
+=== docs/notes/a.md
+the folder {home}/ holds the homes
+
+### case an-identifier-with-a-one-letter-prefix-is-a-warning | tool: -
+=== docs/specs/P1/001-more/002-more-part.md
+the type FAbcd, and Abcd
+
+### case a-local-path-that-ends-a-text | tool: 3 | change: a home followed by a quote or by the end of the line is a local path (review of LT4, F8) | report: local-paths
+=== src/a.rs
+const ROOT: &str = "{home}/ann";
+
+### case a-local-path-that-ends-the-line | tool: 3 | change: a home followed by a quote or by the end of the line is a local path (review of LT4, F8) | report: local-paths
+=== docs/notes/a.md
+the folder is {home-linux}/ann
+
+### case a-local-path-of-windows-in-a-text | tool: 3 | change: the home of Windows written with doubled separators is a local path (review of LT4, F8) | report: local-paths
+=== src/a.rs
+const ROOT: &str = "{home-windows-doubled}\\ann";
+
+### case code-blocks-directives-and-source-files-outside-the-documentation | tool: - | change: the code blocks, the directives of C and the names of source files are refused in `docs/` only
+=== bench/x/README.md
+```cpp
+int x;
+```
+#include <vector>
+see Thing.cpp
+
+### case a-dead-link-in-a-spec | tool: 3 | change: a relative link of docs/specs/ aims at a file or a folder the repository holds
+=== docs/specs/P1/033-lot/001-lot.md
+See [the other lot](../034-other/001-other.md).
+
+### case a-link-of-a-spec-that-leaves-the-repository | tool: 3 | change: a relative link of docs/specs/ aims at a file or a folder the repository holds
+=== docs/specs/P1/033-lot/001-lot.md
+See [outside](../../../../../a.md).
+
+### case the-links-of-a-spec-that-aim-at-something | tool: -
+=== docs/specs/P1/033-lot/001-lot.md
+See [the other lot](../034-other/001-other.md#part), [its folder](../034-other/),
+[here](#part) and [a site](https://example.org/a.md); a link is written `[a](b.md)`.
+
+```
+[a](b.md)
+```
+=== docs/specs/P1/034-other/001-other.md
+# The other lot
+
+### case a-dead-link-outside-the-specs | tool: -
+=== docs/notes/a.md
+See [nothing](absent.md).
+
+### case a-retired-design-named-in-a-comment | tool: 3 | change: a name of a document that leads to no file is refused in docs/ and in comments
+=== crates/a/src/lib.rs
+// See `core.md` §3.
+
+### case a-numbered-part-that-is-gone | tool: 3 | change: a name of a document that leads to no file is refused in docs/ and in comments
+=== docs/notes/a.md
+See `001-a/002-gone.md`.
+
+### case a-rule-that-is-gone | tool: 3 | change: a name of a document that leads to no file is refused in docs/ and in comments
+=== docs/regles/01-a.md
+The first rule.
+=== crates/a/src/lib.rs
+// See `docs/regles/01-a.md` and `docs/regles/99-gone.md`.
+
+### case the-names-that-lead-to-a-file | tool: - | change: a name of a document that leads to no file is refused in docs/ and in comments
+=== docs/specs/P1/001-a/001-a.md
+The part `001-a.md`, the help page `gpu.md`, and the file README.md of another repository.
+=== docs/help/en/gpu.md
+# The card
+=== crates/a/src/lib.rs
+const NAME: &str = "core.md";
+
+### case a-former-number-in-a-comment | tool: 3 | change: a former text cited by its number is refused in docs/ and in comments
+=== crates/a/src/lib.rs
+// The rule of amendment 12.
+
+### case a-former-number-in-a-text | tool: 3 | change: a former text cited by its number is refused in docs/ and in comments
+=== docs/regles/01-a.md
+Les amendements 3 et 4.
+
+### case a-former-text-said-without-a-number | tool: - | change: a former text cited by its number is refused in docs/ and in comments
+=== docs/regles/01-a.md
+Un amendement change la spec, 3 fois au plus.
+=== crates/a/src/lib.rs
+const NOTE: &str = "amendment 12";
+
+### case a-point-the-spec-does-not-hold | tool: 3 | change: a point of a spec cited by a number the spec does not hold is refused in docs/ and in comments
+=== docs/specs/P1/001-a/001-a.md
+1. The one point.
+
+## 2. A section
+=== crates/a/src/lib.rs
+// The rule of `001-a/001-a.md`, point 2.
+
+### case a-line-the-spec-does-not-hold | tool: 3 | change: a point of a spec cited by a number the spec does not hold is refused in docs/ and in comments
+=== docs/specs/P1/001-a/001-a.md
+| 1 | the one row |
+=== docs/regles/01-a.md
+La règle de `001-a.md` lignes 1 et 7.
+
+### case a-point-cited-on-the-line-after-the-name | tool: 3 | change: a point of a spec cited by a number the spec does not hold is refused in docs/ and in comments
+=== docs/specs/P1/001-a/001-a.md
+1. The one point.
+=== crates/a/src/lib.rs
+// The rule of `001-a.md`
+// point 2.
+
+### case a-point-in-a-parenthesis-after-the-name | tool: 3 | change: a point of a spec cited by a number the spec does not hold is refused in docs/ and in comments
+=== docs/specs/P1/001-a/001-a.md
+1. The one point.
+=== crates/a/src/lib.rs
+// The rule of `001-a.md` (point 2).
+
+### case the-end-of-a-range-the-spec-does-not-hold | tool: 3 | change: a point of a spec cited by a number the spec does not hold is refused in docs/ and in comments
+=== docs/specs/P1/001-a/001-a.md
+1. The one point.
+=== crates/a/src/lib.rs
+// The rules of `001-a.md` points 1-3.
+
+### case the-last-of-a-list-the-spec-does-not-hold | tool: 3 | change: a point of a spec cited by a number the spec does not hold is refused in docs/ and in comments
+=== docs/specs/P1/001-a/001-a.md
+1. The first point.
+2. The second point.
+=== crates/a/src/lib.rs
+// The rules of `001-a.md` points 1, 2, and 7.
+
+### case a-point-of-a-name-a-file-outside-the-specs-has-too | tool: - | change: a point of a spec cited by a number the spec does not hold is refused in docs/ and in comments
+=== docs/specs/P1/001-a/rapport.md
+1. The one point.
+=== docs/regles/gabarits/rapport.md
+2. Another point.
+=== crates/a/src/lib.rs
+// The form of `rapport.md`, point 2.
+
+### case the-points-a-spec-holds | tool: - | change: a point of a spec cited by a number the spec does not hold is refused in docs/ and in comments
+=== docs/specs/P1/001-a/001-a.md
+1. The first point.
+| 2 | a row |
+**Point 3 — a bold start.** Then `001-a.md` point 1.
+- (4) A dash.
+=== docs/regles/01-a.md
+The first rule.
+=== crates/a/src/lib.rs
+// See `001-a.md` points 1, 2 (b) and 3, `001-a.md` point 1, 2026-11-27, `001-a.md`
+// line 4, and `docs/regles/01-a.md` line 9. See `001-a.md` (points 1 to 3), `001-a.md` points 2-4,
+// `001-a.md` point 3, 16 bytes each, `001-a.md` points 1 and 2, 2026-11-27, and the row at
+// `001-a.md` (line 68).

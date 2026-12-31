@@ -1,0 +1,111 @@
+[package]
+name = "xtask"
+description = "Workspace tooling: build-time measurement and series, crate-graph verification, checks of the benches."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Tooling outside `crates/`: it sits above every layer of the engine and has no design
+# gate (work package P0). A plain `cargo build`, the build it times, leaves it out (it is
+# not a default member).
+[package.metadata.t3dd]
+chantier = "P1"
+design = "docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md"
+
+[dependencies]
+# The machine side of a series (lock, refusals, quiet machine, conditions, one result) and
+# the lists of variables shared with the benches: written once, in the member that the
+# benches outside the workspace take by its path (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md, §15.5).
+bench-runner = { path = "../bench/shared" }
+# The one JSON of the workspace: the answers of Cargo read, the results written
+# (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md, §15.1).
+serde_json = { workspace = true }
+# The commands of the tooling, declared with the macro of the command registry: its catalogue,
+# its gate, its envelopes (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md, §15.8; docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md §3.14).
+# The foundation for the facts of the host, the error codes and the messages the registry
+# takes, which are its types.
+t3dd_command = { path = "../crates/t3dd_command" }
+# The search of a program in the path of the system, on every system, and, under Unix, the wait
+# for the end of a timed build without taking it back, its number its own while the stop signals
+# it: both written once in `t3dd_process_transport`, as the whole tree of a timed build held, the
+# programs whose parent ended included (option `held`); without its option `provider`, nothing more
+# (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md, and ).
+t3dd_process_transport = { path = "../crates/t3dd_process_transport", default-features = false, features = [
+    "held",
+] }
+t3dd_base = { path = "../crates/t3dd_base" }
+# The names of the format of a project, each written once by the tooling of a game project: the
+# features of development and of test, the ignore file of git
+# (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, `050-les-noms-du-format-d-un-projet-et-du-depot-ecrits-une-fois.md`).
+t3dd_project = { path = "../crates/t3dd_project" }
+# The source of the maths crate read item by item, for `dev.math_api.check` and
+# `dev.math_usage.measure` (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md §3.11.4); the code of the engine walked as a
+# tree for `dev.hardcoded.check`, by the option `visit`, the one option the tooling adds to the
+# key of the workspace (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md §15.13, `001-corrections-de-la-pile-des-fichiers-de-lt1-et-de-dev-target.md`, point 1).
+syn = { workspace = true, features = ["visit"] }
+# The settings of the tooling, `dev.*`, declared with the derivation of the settings registry
+# and resolved by it, the repository being the project (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md §15.4, §15.13):
+# the registry, the reflection the derivation names, and the hash of the content of the
+# project file that the registry keeps with it. The reflection with its texts (`descriptions`),
+# as the editor takes it: the schema `dev.setting.describe` answers gives a title and a sentence
+# to each setting (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, `044-reglages-de-l-outillage-liste-lecture-et-ecriture.md`, point 11).
+t3dd_settings = { path = "../crates/t3dd_settings" }
+t3dd_reflect = { path = "../crates/t3dd_reflect", features = ["descriptions"] }
+# The one reading of the folders of the person, without the facade: the folder of data under
+# which the tool keeps the copies of what it writes (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, `044-reglages-de-l-outillage-liste-lecture-et-ecriture.md`,
+# point 5; docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md).
+t3dd_user_folders = { path = "../crates/t3dd_user_folders" }
+t3dd_collections = { path = "../crates/t3dd_collections" }
+# The tokens of the source of the crates that use the maths crate, for the identifiers they
+# name (`dev.math_usage.measure`): the reader `syn` stands on, never a second one written here.
+# The option `span-locations` keeps the line of each token: `dev.math_api.check` says the line
+# of a signature it refuses (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, `014-ce-que-le-code-de-lt4-conformite-en-rust-precise.md`).
+proc-macro2 = { workspace = true, features = ["span-locations"] }
+
+# The key of development of the machine, the signature, the needs a source declares and the search of
+# `slangc`, written once for the build of the engine and for the seal of the test shaders
+# (`dev.test_shaders.generate`; docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/004-chaine-de-compilation-et-rechargement.md
+# §3.11): the option `signing` alone, which launches no process and takes no layer of the GPU.
+t3dd_shader_build = { path = "../crates/t3dd_shader_build", default-features = false, features = ["signing"] }
+# The form of the signed table and the variable of the key of the build, written once for the
+# writer of the tooling and for the readers of the engine (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md):
+# words without state, nothing of the GPU layer itself.
+t3dd_gpu_words = { path = "../crates/t3dd_gpu_words", features = ["write"] }
+
+# The conformity check (`dev.conformity.check`), the generators of the crate map and of the
+# index of the specs, the lists of the maintainer, and the reader of TOML the checks of the
+# manifests share (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md, §15.7, §15.12).
+conformity-check = { path = "../tools/conformity" }
+
+# The signals that freeze and end the tree of a timed build past its limit, through the safe
+# interface of `rustix`, a key of the workspace (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, `041-temps-limite-d-un-essai-l-essai-froid-reveille.md` and `042-arret-d-un-essai-l-heure-de-depart-du-programme.md`).
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
+[dev-dependencies]
+# The aids of the tests of the machine side (`bench_runner::test_support`, docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md):
+# a list of the processes written by a test (`process_list`, `windows_process_list`), for
+# the tests of the stop of a timed build, and the root of the repository (`repository_root`).
+# The module also holds the folder of a test of what has no dependency on the engine
+# (`TestFolder`); xtask takes the engine's, below.
+bench-runner = { path = "../bench/shared", features = ["test-support"] }
+# The folder of a test, removed at its end (`t3dd_base::test_support::TestFolder`), a file written
+# with its folders (`write_file`), and the one wait for a fact (`until_within`).
+t3dd_base = { path = "../crates/t3dd_base", features = ["test-support"] }
+# The examples of each command validated against the schema of its arguments in the
+# catalogue, by a validator that is not ours.
+jsonschema = { workspace = true }
+# A signature read back and another key made, by the tests of the seal: the crate of the signature
+# itself, so that they do not judge the shared writing by itself.
+ed25519-compact = { workspace = true }
+# The arguments compared with their form kept from before (`test_support::written_as_kept`), and
+# read back from the JSON they are written as (`test_support::read_back`).
+t3dd_command = { path = "../crates/t3dd_command", features = ["test-support"] }
+# The level "texts" of the reflection, for the tests that compare the form of the arguments, their
+# documentation included, with their form kept from before (`written_as_kept`): the tool itself
+# is built without it.
+t3dd_reflect = { path = "../crates/t3dd_reflect", features = ["descriptions"] }
+
+[lints]
+workspace = true

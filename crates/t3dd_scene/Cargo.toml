@@ -1,0 +1,111 @@
+[package]
+name = "t3dd_scene"
+description = "Scene document: the editable source of truth, serialized through reflection and projected into the ECS."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 1
+design = "docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md"
+# A module, not the foundation (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md §3.2, DEC-101): a project without the
+# scene document still has a world, a loop and its commands.
+kind = "module"
+# A central crate of the web export (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md §15.18): compiled for wasm32-unknown-unknown.
+web-target = true
+# Shown by the interface: the identities and the field paths (t3dd_base), the hash of a cell
+# (t3dd_collections), the values and their descriptors (t3dd_reflect), the keys and the
+# frozen types of the components (t3dd_ecs), the declarations of the settings and their lists
+# (t3dd_settings), the jobs in steps and the exclusive node (t3dd_tasks), the template of the
+# service batch (t3dd_frame).
+public-deps = ["t3dd_base", "t3dd_collections", "t3dd_reflect", "t3dd_ecs", "t3dd_command", "t3dd_settings", "t3dd_tasks", "t3dd_frame"]
+
+# The module "scene" (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md §3.2). It owns the domain `scene`; the domain
+# `history` belongs to the foundation. It lives in the editor, the tools and the game, and
+# on a dedicated server, which loads the same levels as its clients (§3.18, DEC-136). It
+# needs the foundation only. A new project takes it, switched on.
+[package.metadata.t3dd.module]
+name = "scene"
+hosts = ["editor", "tool", "game", "server"]
+requires = []
+active-by-default = true
+initial-state = { development = "on", shipped = "on" }
+
+# Each lot of docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md adds the lines of the dependencies its code starts to
+# use (DEC-234), and names in `public-deps` those its interface shows. A dependency that
+# only the engine side uses (the world, the reflection, the commands, the settings, the
+# frame, the scheduler) is written `optional = true` and turned on by the option `engine`.
+[features]
+default = ["engine"]
+# The engine side of the crate (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md §3.19): the document, the world, the
+# reflection, the projection, the commands. On by default. Without it only `format::syntax`,
+# `merge` and `diff::tree` compile, with their own dependencies: the `t3dd` tool links the
+# crate so, for its merge driver, on a machine where no game is built.
+engine = ["dep:unicode-normalization", "dep:t3dd_reflect", "dep:t3dd_ecs", "dep:t3dd_command", "dep:ryu", "dep:t3dd_settings", "dep:t3dd_math", "dep:t3dd_journal", "dep:t3dd_tasks", "dep:t3dd_frame", "dep:t3dd_profiling"]
+# The aids the tests of this crate share (`test_support`; the head of `src/test_support.rs` lists
+# them). Asked only by a `[dev-dependencies]`; what it opens is under
+# `cfg(any(test, all(feature = "test-support", debug_assertions)))`, so no shipped build holds
+# it (docs/regles/07-conventions-rust.md).
+test-support = []
+
+[dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_collections = { path = "../t3dd_collections" }
+toml_parser = { workspace = true }
+toml_writer = { workspace = true }
+memchr = { workspace = true }
+zmij = { workspace = true }
+ryu = { workspace = true, optional = true }
+unicode-normalization = { workspace = true, optional = true }
+t3dd_reflect = { path = "../t3dd_reflect", optional = true }
+t3dd_ecs = { path = "../t3dd_ecs", optional = true }
+t3dd_command = { path = "../t3dd_command", optional = true }
+# Lot levee-scene (DEC-234, DEC-236): the settings the merged lots read, declared by the
+# derivation of t3dd_settings (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md `004-monde-entites-et-composants` 19.1).
+t3dd_settings = { path = "../t3dd_settings", optional = true }
+# Lot levee-scene (DEC-234): the dimensions of the maths, which the arrays of the values read
+# (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/001-scene-sommaire-et-validation.md `010-reglages-et-editeur.md` A19.8 (f)); the tests of the engine side read its
+# positions of the world, a kind of field they write and read.
+t3dd_math = { path = "../t3dd_math", optional = true }
+# Lot ecs-verdicts-par-type (`004-monde-entites-et-composants` point (d)): a refusal of a walk of the
+# references that the document says cannot come, written to the journal as an internal fault.
+t3dd_journal = { path = "../t3dd_journal", optional = true }
+# Lot scene-L4 (DEC-234): the jobs in steps of the loading and of the filling of a batch, and the
+# exclusive node of a service batch (t3dd_tasks); the template of the service batch, and the lot
+# of a track node S4 receives (t3dd_frame).
+t3dd_tasks = { path = "../t3dd_tasks", optional = true }
+t3dd_frame = { path = "../t3dd_frame", optional = true }
+# Lot scene-L6: the zones of the profiler around the long work of a save and of a reload (the copy
+# by pages, the job that writes, the job that reads again), compiled to nothing without the
+# option `instrumentation` of `t3dd_profiling`.
+t3dd_profiling = { path = "../t3dd_profiling", optional = true }
+
+# For the tests only, never in what the crate ships: counts the allocations of one thread,
+# for the tests that prove a warm reader allocates nothing.
+[dev-dependencies]
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
+# The crate's own integration tests reach its test aids (`test_support`) by this dependency on
+# itself, never renamed; without the default features, which would turn `engine` back on under
+# `--no-default-features` and leave the code built without it untested.
+t3dd_scene = { path = ".", default-features = false, features = ["test-support"] }
+# The test aids of the world: the frozen types of a list of modules (`test_support`).
+t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
+# The test aids of the settings: a project file that gives values, the effective common value of
+# a setting (`test_support`).
+t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
+allocation-counter = { workspace = true }
+# The scheduler of the tests of the loading (`SchedulerConfig::for_tests`), on a machine of the
+# tests (`CpuTopology::given_one_level`): the jobs in steps played by one worker, then by several.
+t3dd_tasks = { path = "../t3dd_tasks", features = ["test-support"] }
+t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
+# The registry of the tests (`test_registry_after`), whose boundary calls an edit through its
+# command (lot scene-L5, tests/edit/track.rs); the storage in memory and its point of failure
+# (`MemoryStorage::fail_writes_after`): the saves proved without a disk (lot scene-L6).
+t3dd_command = { path = "../t3dd_command", features = ["test-support"] }
+
+[lints]
+workspace = true

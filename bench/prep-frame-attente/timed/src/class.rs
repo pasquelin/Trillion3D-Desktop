@@ -1,0 +1,85 @@
+//! The class of service of a waiting thread of part A (a conductor), posed at its birth: by
+//! `gdt-cpus` through its safe interface (the call to the system, `pthread_set_qos_class_self_np`
+//! on macOS, is that library's), then read back on the same thread by the one reading of the
+//! benches (`bench_runner::thread_class`, macOS only; elsewhere the class is posed and not read).
+//! The waiting threads are made by the timed
+//! program, as the engine makes its conductor: a thread made by `std::thread` starts in the class
+//! the system gives a new thread, which `unset` keeps, and not in that of the thread that made it.
+
+use crate::fields::{self, CRITICAL, UNSET};
+use serde_json::{Value, json};
+
+/// The level of `gdt-cpus` that poses the highest class: on macOS, `Highest` is the class
+/// `USER_INTERACTIVE` at its own priority (read in its source), the path of the class `critical`
+/// of `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`.
+const HIGHEST: gdt_cpus::ThreadPriority = gdt_cpus::ThreadPriority::Highest;
+
+/// Poses the class `asked` on the calling thread, just born, and reads it back: what was asked,
+/// the class read at birth, what `gdt-cpus` applied and whether it was degraded, the class read
+/// after. `unset` poses nothing and only reads.
+pub fn pose_at_birth(asked: &str) -> Result<Value, String> {
+    let read_at_birth = bench_runner::thread_class();
+    match asked {
+        UNSET => {
+            Ok(json!({ fields::ASKED: UNSET, "posed": "nothing", "read_at_birth": read_at_birth }))
+        }
+        CRITICAL => {
+            let applied = gdt_cpus::set_thread_priority(HIGHEST)
+                .map_err(|e| format!("the class {CRITICAL}: {e}"))?;
+            Ok(json!({
+                fields::ASKED: CRITICAL,
+                "posed_by": "gdt-cpus, set_thread_priority(Highest)",
+                "applied": format!("{applied:?}"),
+                fields::DEGRADED: applied.degraded(),
+                "read_at_birth": read_at_birth,
+                "read_after": bench_runner::thread_class(),
+            }))
+        }
+        _ => Err(bench_runner::unknown_among(
+            fields::CLASS,
+            asked,
+            &format!("{UNSET}, {CRITICAL}"),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+
+    /// The highest class is read back on the thread that posed it; a thread made after it starts
+    /// in the class of any new thread, read on a new thread before the pose, not in the posed one.
+    #[test]
+    fn the_highest_class_reads_back_and_is_not_inherited() {
+        let fresh = thread::scope(|scope| scope.spawn(bench_runner::thread_class).join());
+        let seen = thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    let posed = pose_at_birth(CRITICAL);
+                    let made_after =
+                        thread::scope(|inner| inner.spawn(bench_runner::thread_class).join());
+                    (posed, made_after)
+                })
+                .join()
+        });
+        let (Ok(fresh), Ok((Ok(posed), Ok(made_after)))) = (fresh, seen) else {
+            panic!("the class could not be posed or read");
+        };
+        assert_eq!(posed["asked"], CRITICAL);
+        assert_eq!(made_after, fresh);
+        if cfg!(target_os = "macos") {
+            assert_eq!(posed["read_after"], "interactive", "{posed}");
+        }
+    }
+
+    #[test]
+    fn unset_poses_nothing_and_an_unknown_class_is_refused() {
+        let read = thread::scope(|scope| scope.spawn(|| pose_at_birth(UNSET)).join());
+        assert!(
+            matches!(read, Ok(Ok(ref v)) if v["posed"] == "nothing"),
+            "{read:?}"
+        );
+        assert!(pose_at_birth("standard").is_err());
+    }
+}

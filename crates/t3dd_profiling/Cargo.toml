@@ -1,0 +1,53 @@
+[package]
+name = "t3dd_profiling"
+description = "Tracy CPU and GPU instrumentation wrappers."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Work package P0: exempt from the "validated design before code" gate (DEC-013). The
+# choices made here are recorded in docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, delivered with the P0 report.
+[package.metadata.t3dd]
+chantier = "P1"
+couche = 0
+design = "docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md"
+
+[features]
+# Build-time setting, off by default. Off: every call of this crate compiles to nothing
+# and no third-party code is built. On: the Tracy client is compiled in and records.
+instrumentation = ["dep:tracy-client", "dep:t3dd_base"]
+# Build-time setting, off by default (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md, §15.9): the client records
+# only while a profiler is connected, so that a long session without one does not grow in
+# memory; a capture then lacks what came before the connection. Features add up in Cargo:
+# if any crate of a build turns it on, the whole process records on demand.
+instrumentation-on-demand = ["instrumentation", "tracy-client/ondemand"]
+# Reserved for the tracer of each platform (Instruments under Apple, Perfetto under Linux
+# and Android, PIX under Windows), beside the Tracy client: off by default, and compiled
+# to nothing until it is wired to each tracer (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md, §15.17).
+sink-platform = []
+
+[dependencies]
+# Only built with `instrumentation`: the reading of the numeric build settings
+# (`build_setting!`) `profiling.zone_text_max_bytes` and `profiling.zone_call_stack_depth`,
+# which act there only (the text of a zone is cut, its call stack taken).
+t3dd_base = { path = "../t3dd_base", optional = true }
+# Only built with `instrumentation`. Options kept to the minimum:
+#   - `enable` compiles the Tracy client in;
+#   - `only-localhost` keeps its listening socket on the loopback interface: the capture
+#     protocol has no authentication, so it is not exposed to the network.
+# Everything else stays off: no network announcement, no call-stack sampling, no system
+# tracing, no crash handler. `ondemand` is turned on by `instrumentation-on-demand` only.
+tracy-client = { workspace = true, optional = true, features = ["enable", "only-localhost"] }
+
+# Under Apple's systems one option more, `manual-lifetime`: the client starts at the first call
+# of `src/sink_tracy.rs`, which makes it once, and not when the program is loaded. Loaded there,
+# the client makes itself on first use under a lock whose taking does not acquire what the last
+# holder wrote: on ARM, one of its own threads could make a second client, and the process
+# stopped on `Assertion failed: (!s_instance)`. Started by hand, it makes its data before its
+# threads, without that lock.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+tracy-client = { workspace = true, optional = true, features = ["manual-lifetime"] }
+
+[lints]
+workspace = true

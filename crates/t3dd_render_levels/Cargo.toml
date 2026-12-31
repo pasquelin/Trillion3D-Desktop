@@ -1,0 +1,17 @@
+[package]
+name = "t3dd_render_levels"
+description = "Render levels: named sets of setting values, device detection and runtime adaptation."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P3"
+couche = 3
+design = "docs/specs/P3-rendu-3d-editeur-et-personnages/369-niveaux-de-rendu/004-niveaux-de-rendu-sommaire-et-validation.md"
+
+[lints]
+workspace = true

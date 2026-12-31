@@ -1,0 +1,268 @@
+[package]
+name = "t3dd_metal_bridge"
+description = "Boundary crate to Metal and its presentation layer: safe calls over the native API, sole owner of the native objects."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+# The test binaries are those `[[test]]` names. `tests/common.rs` is the helpers of a device the
+# tests share, included by `#[path]` by those of `src/` and as a module by the binary of the
+# surface; `tests/fault_delay.rs` is the bound of the waits of the tests, included by `#[path]` by
+# `tests/common.rs` and by the binary of the buttons of a window (`t3dd_platform`);
+# `tests/main_thread_aids.rs` is the check of a fact, the reading of the screens and the binary
+# run again as a child, shared by that binary and by the one of the surface; none is a binary of its
+# own. The runner of the two binaries without the harness, on
+# `libtest-mimic`, with how a test ends, is written once in `t3dd_base`
+# (`tests/common/main_thread_runner.rs`), included by path by each; what a test says without a
+# screen in `t3dd_platform` (`src/test_support/no_screen.rs`, included by
+# `tests/main_thread_aids.rs`), and
+# without an adapter at the floor in `t3dd_gpu` (`src/conformance/no_adapter.rs`, included by
+# `tests/common.rs`)
+# (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`).
+autotests = false
+
+# Porte de validation : le contrôle de conformité (`tools/check.sh conformity`) refuse
+# tout code dans cette crate tant que son design ne porte pas « Statut : VALIDÉ ».
+[package.metadata.t3dd]
+chantier = "P2"
+couche = 2
+design = "docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md"
+# The crates whose types its public signatures name: the rectangles of the plane (`t3dd_math`),
+# the plans of the buttons of a window it is handed (`t3dd_window_buttons_plan`), and the words of
+# the GPU it shares with the layer (`t3dd_gpu_words`,
+# `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`).
+public-deps = ["t3dd_math", "t3dd_window_buttons_plan", "t3dd_gpu_words"]
+
+[features]
+# For the tests of the other crates only
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md
+# `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/022-gpu-suite-toute-maniere-dont-un-appelant.md`
+# "Frontières non Rust"): opens `NativeBatch::hold_until_released` and `GpuHold`, a brake that holds
+# a batch on the GPU until the test lets it go. Asked by a dev-dependency alone; a shipped game
+# never has it, and it builds nothing without the debug assertions, which no profile of delivery
+# has.
+hold-on-gpu = []
+# For the tests of the other crates only
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md
+# `docs/regles/07-conventions-rust.md`): counts the time the places of the tables of the native
+# objects take to be written and closed (nothing else of a table), read by `take_table_time`, which
+# the measure of the opening of `t3dd_gpu_metal` subtracts from each opening. Asked by a
+# dev-dependency alone; a shipped game never has it. Unlike `hold-on-gpu`, it is not held behind the
+# debug assertions too: the measure that reads it runs under the profile `bridge-alloc`, without
+# them, as a game shipped.
+table-measure = []
+# The aid of the tests of the other crates: a window its close releases (`HeldWindow`), for the test
+# of the end of the loop of `t3dd_platform`. Asked by a dev-dependency alone; it builds nothing
+# without the debug assertions, which no profile of delivery has.
+test-support = []
+
+# A boundary crate (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md §10, "Frontières non Rust"; DEC-083, DEC-086): it wraps
+# Metal and the presentation layer of the system, and nothing of the engine. Its library uses
+# four crates of the foundation, of layer 0, without state and without `unsafe`: `t3dd_alloc`,
+# its arrays asked of the allocator at zero, those of the table of its native objects,
+# of the table of the records of the check of the declared accesses (`access.rs`,
+# `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`) and of the sets of declared resources of a batch (`draw.rs`, `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`);
+# `t3dd_collections`, the ranks of those two tables (`RankStock`); `t3dd_base`, the digits of the
+# key of the build (§3.14); and `t3dd_math`, the one crate of the maths, for the rectangle of the
+# plane of the frames it reads and writes (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`). It also uses
+# `t3dd_window_buttons_plan`, of layer 2, data and traits only, without state and without
+# `unsafe`, over `t3dd_math` alone: the plans of the buttons of a window (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`);
+# and `t3dd_gpu_words`, of layer 2, data only, without state and without `unsafe`, over
+# `t3dd_base` and `t3dd_math`: the words of the GPU it shares with the layer (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`);
+# its tests borrow files of `t3dd_platform` by path. Its code exists only on the Apple
+# systems that have Metal (macOS, iOS and iPadOS, tvOS, visionOS; not watchOS): the crate is
+# behind the same condition, at the root of `src/lib.rs`, and empty on every other system. No
+# Cargo feature is tied to a platform (DEC-117): the target alone chooses.
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
+objc2 = { workspace = true }
+block2 = { workspace = true }
+arc-swap = { workspace = true }
+# Arrays made at zero by the allocator: the words of the table of the native objects, flat, of the
+# table of the records of the declared accesses (`access.rs`,
+# `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`)
+# and of the sets of declared resources (`draw.rs`,
+# `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`).
+t3dd_alloc = { path = "../t3dd_alloc" }
+# The lowercase hexadecimal digits of the key of the build (`gpu.shader.trust_key`), read as every
+# hexadecimal text of the engine is (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md §3.14).
+t3dd_base = { path = "../t3dd_base" }
+t3dd_collections = { path = "../t3dd_collections" }
+# The rectangle of the plane of the frames of a window the buttons read and write (`Rect`),
+# written once for every crate (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`).
+t3dd_math = { path = "../t3dd_math" }
+# The readings, writings and plans of the three buttons of a window, written once for the bridge
+# that reads and writes them and for the platform that decides (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`).
+t3dd_window_buttons_plan = { path = "../t3dd_window_buttons_plan" }
+# The words of the GPU the boundary shares with the layer, written once (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`): the kinds
+# of memory, the uses, the formats, the room of a resource in a heap, what opening a region gave,
+# what a batch is for, the words of a surface, and the codes of its refusals. Data only, without
+# state and without `unsafe`, over `t3dd_base` and `t3dd_math`.
+t3dd_gpu_words = { path = "../t3dd_gpu_words" }
+# The bounded queues without a lock of the boundary (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md §10):
+# the reservoirs of command pools and the way back of a service point let go (P183). Its default
+# features are `std` alone, the one it needs.
+crossbeam-queue = { workspace = true }
+# A line of cache for each region of the upload ring (`CachePadded`, docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md §3.8):
+# the size of the line comes from the library, by target, never written here. No feature.
+crossbeam-utils = { workspace = true }
+# The queue of the main thread, in safe Rust (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md §10): the end
+# of a surface let go off the main thread, asked of the main queue without waiting: `alloc`
+# (`exec_async` boxes its closure; `main` and `exec_async` are under no other feature); and the data
+# a library of Metal is made of (`DispatchData::from_boxed`, under `block2`: the one copy of the
+# bytes of an artifact, hashed, then read by Metal).
+dispatch2 = { workspace = true, features = ["alloc", "block2"] }
+# The files of Foundation the surface names: the geometry of a view, the main run loop and its
+# modes (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md §3.20); the list of the children of a view and its walk, which the
+# buttons of a window read (`NSArray`, `NSEnumerator`; F35, P210); the range of a fill (`NSRange`,
+# F16h, which `objc2-metal` takes already); the page of the system, the rounding of a heap
+# (`NSPageSize`, under `NSZone`; the bytes of the timestamps read from their heap: `NSData`, F16k):
+# declared here because the code uses them, even where another crate pulls them too.
+objc2-foundation = { workspace = true, features = ["NSArray", "NSData", "NSEnumerator", "NSGeometry", "NSRange", "NSRunLoop", "NSString", "NSZone", "objc2-core-foundation"] }
+# The times of a presentation (`CFTimeInterval`, F21 `present`, P158). The drawing
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md
+# `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/042-gpu-suite-metal-pont-l1-frontiere-metal.md`
+# §14, lot `metal-pont-dessin`): a library made of the bytes of a `metallib` (`dispatch2`,
+# `MTLLibrary`); the pipelines of render and of compute, by the compiler of Metal 4 and by the
+# device under Metal 3; the states of depth and stencil; the argument tables of Metal 4; the passes
+# of compute; the samples of the clock of the card by the passes of copy of Metal 3 (F16k); the
+# addresses on the GPU of the indirect arguments; the samplers.
+objc2-metal = { workspace = true, features = [
+    "objc2-core-foundation",
+    "dispatch2",
+    "MTLArgument",
+    "MTLBlitPass",
+    "MTLComputeCommandEncoder",
+    "MTLComputePipeline",
+    "MTLCounters",
+    "MTLDepthStencil",
+    "MTLGPUAddress",
+    "MTLLibrary",
+    "MTLPipeline",
+    "MTLRenderPipeline",
+    "MTLSampler",
+    "MTL4ArgumentTable",
+    "MTL4Compiler",
+    "MTL4CompilerTask",
+    "MTL4ComputePipeline",
+    "MTL4FunctionDescriptor",
+    "MTL4LibraryFunctionDescriptor",
+    "MTL4PipelineState",
+    "MTL4RenderPipeline",
+] }
+# The verification of the signed table of a package of shaders
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md
+# §3.14, P18, P94): Ed25519, without the default features (no drawing of keys, no keys in PEM, no
+# X25519). Signing is compiled with verifying, the crate putting both behind one switch
+# (`disable-signatures` removes Ed25519 whole, the verification with it): the boundary only calls
+# the verification, and the tests sign a forged table with it. And the BLAKE3 hash of the table and
+# of each artifact.
+ed25519-compact = { workspace = true }
+blake3 = { workspace = true }
+# The color space of the layer (`setColorspace`).
+objc2-quartz-core = { workspace = true, features = ["objc2-core-graphics"] }
+# The color spaces made from their names, and the names read (P191); under macOS, which device of
+# Metal drives a display, by the one safe question `CGDirectDisplayCopyCurrentMetalDevice`
+# (`display.rs`;
+# `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`):
+# never the list of the displays.
+objc2-core-graphics = { workspace = true, features = ["CGColorSpace", "CGDirectDisplay", "CGDirectDisplayMetal", "objc2", "objc2-metal"] }
+raw-window-handle = { workspace = true }
+
+# The views of AppKit, in safe Rust (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md §10): the child view
+# that hosts the layer, the weak reference to the view received, the constants of the resizing and
+# of the order of the subviews; the color spaces of the layer (P191); the window of the view, its
+# style and its three standard buttons (F35, P210); in full screen, the application and its main
+# menu, the screen of the window and the heights read on them (`CGFloat`, under
+# `objc2-core-foundation`), for the head of the window (F36, P211); a menu opened at a point of the
+# window (`NSMenuItem`, F37).
+# The alert or the box of files attached to the window, and the block of its end (`NSAlert`,
+# `NSSavePanel`, `block2`, F38).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { workspace = true, features = [
+    "std",
+    "block2",
+    "NSAlert",
+    "NSPanel",
+    "NSSavePanel",
+    "NSResponder",
+    "NSView",
+    "NSGraphics",
+    "NSColorSpace",
+    "NSWindow",
+    "NSButton",
+    "NSControl",
+    "NSApplication",
+    "NSMenu",
+    "NSMenuItem",
+    "NSScreen",
+    "NSEvent",
+    "NSGraphicsContext",
+    "NSTextInputContext",
+    "objc2-core-foundation",
+    "objc2-core-graphics",
+    "objc2-quartz-core",
+] }
+# The notifications of the system and the class that receives a click on one (F40), for macOS alone;
+# the bundle the program runs from, which their centre asks for, and the set of their categories.
+objc2-user-notifications = { workspace = true }
+objc2-foundation = { workspace = true, features = ["NSBundle", "NSError", "NSSet"] }
+
+# The views of UIKit, in safe Rust (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md §10, P170): the view received, checked by its
+# class, and its layer, which hosts the layer of Metal. The features named alone, no default.
+[target.'cfg(any(target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dependencies]
+objc2-ui-kit = { workspace = true, features = ["UIResponder", "UIView", "objc2-quartz-core"] }
+
+# For the tests only: the allocations counted on the path of an image
+# (docs/regles/07-conventions-rust.md, "Tout système chaud a un test d'allocation").
+[target.'cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos", target_os = "visionos"))'.dev-dependencies]
+allocation-counter = { workspace = true }
+# The writer of the signed table, for the tables its tests read (docs/specs/P3-rendu-3d-editeur-et-personnages/013-shaders-et-pipelines/001-shaders-et-pipelines-sommaire-et-validation.md
+# `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/042-gpu-suite-metal-pont-l1-frontiere-metal.md`): never in the shipped crate.
+t3dd_gpu_words = { path = "../t3dd_gpu_words", features = ["write"] }
+# The dates the test binary of the surface runs the main run loop until.
+objc2-foundation = { workspace = true, features = ["NSDate"] }
+
+# The screens the tests of the display link look for (without one, they say "skipped",
+# docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md §12) come with the
+# features of the code above. No crate of the engine above this one: the tests of the buttons of a
+# window (F35, F36) and of the end of the loop (F42) need the loop of `t3dd_platform`, which calls
+# this crate, and live there.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# The reading of the arguments of the test binary without the harness, the choice, the run on
+# the main thread and the report of their tests (the runner they include;
+# `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md`).
+libtest-mimic = { workspace = true }
+# The window on the screen that a display link and an image are shown in, and its events, served for the
+# system to say it is in sight.
+objc2-app-kit = { workspace = true, features = ["NSViewController", "NSEvent"] }
+
+# The tests of the surface, without the harness: the calls of the presentation layer need the
+# main thread, and the harness runs each test on a thread of its own (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md §12).
+# Its `main` runs on the main thread of the process.
+[[test]]
+name = "surface"
+path = "tests/surface.rs"
+harness = false
+
+# The lints of the workspace, every one, with the one exception a boundary crate is allowed
+# (docs/regles/07-conventions-rust.md, "Les crates-frontière"): `unsafe_code` is not
+# forbidden here. Every `unsafe` block still carries its `// SAFETY:` and holds a single
+# operation (`undocumented_unsafe_blocks`, `multiple_unsafe_ops_per_block`).
+[lints.rust]
+missing_docs = "warn"
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+[lints.cargo]
+unused_workspace_dependencies = "allow"

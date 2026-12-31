@@ -1,0 +1,109 @@
+//! The realizations of the platform, through the preparation of the module as a game takes it
+//! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/018-gpu-reglages.md`
+//! §9, "Réglages"): on a Mac, `gpu.backend = auto` prepares the module on Metal and publishes its
+//! generation as the fact `gpu.api`, and so does `gpu.backend = metal`.
+#![cfg(target_os = "macos")]
+
+use std::sync::Arc;
+
+use t3dd_base::NO_MODULES;
+use t3dd_base::{HostKind, HostSet, MonotonicClock};
+use t3dd_command::{Capabilities, HostFacts};
+use t3dd_gpu::conformance::NO_ADAPTER_AT_THE_FLOOR;
+use t3dd_gpu::{BackendChoice, GpuSettings};
+use t3dd_module::test_support::{PrepareGiven, TEST_DEDICATED_THREADS, host_values, prepare};
+use t3dd_module::{ModuleHost, ModuleState, PresentModule};
+use t3dd_settings::fact_names::GPU_API;
+use t3dd_settings::{FactSet, FactValue, SettingSetValue};
+use t3dd_tasks::test_support::test_scheduler;
+use t3dd_topology::test_support::one_level_machine;
+
+/// The module `gpu` of the platform, written by hand (`PresentModule::new`).
+static PRESENT: PresentModule = PresentModule::new(
+    t3dd_gpu::MODULE_NAME,
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &t3dd_gpu_module::MODULE,
+);
+
+/// What the preparation of the module under `backend` published as `gpu.api`; `None` when it
+/// blocked the module on the capability of the card, no adapter of the machine at the floor.
+fn prepared_api(backend: BackendChoice) -> Option<FactValue> {
+    let scheduler = test_scheduler(&one_level_machine(t3dd_topology::test_support::TEST_CORES))
+        .unwrap_or_else(|error| panic!("{error}"));
+    let clock = MonotonicClock::start();
+    let mut host = ModuleHost::declare(
+        &[&PRESENT],
+        NO_MODULES,
+        host_values(TEST_DEDICATED_THREADS),
+        clock,
+    )
+    .unwrap_or_else(|error| panic!("the module is declared: {error}"));
+    let mut builder = t3dd_command::test_support::test_registry_builder(
+        NO_MODULES,
+        HostFacts {
+            capabilities: Capabilities::GPU,
+            ..HostFacts::for_tests()
+        },
+    );
+    for (_, declared) in host.declarations() {
+        for set in declared.command_sets() {
+            builder
+                .add_set(set)
+                .unwrap_or_else(|error| panic!("the commands of the module: {error}"));
+        }
+    }
+    let registry = Arc::new(
+        builder
+            .freeze()
+            .unwrap_or_else(|error| panic!("the registry: {error}")),
+    );
+    let chosen = GpuSettings {
+        backend,
+        ..GpuSettings::default()
+    };
+    let settings: [Box<dyn SettingSetValue>; 1] = [Box::new(chosen)];
+    let given = PrepareGiven {
+        facts: &FactSet::new(),
+        settings: &settings,
+        clock,
+    };
+    prepare(&mut host, &scheduler, &registry, &given, &|_| true)
+        .unwrap_or_else(|error| panic!("the module is prepared under {backend:?}: {error}"));
+    let mut published = FactSet::new();
+    host.board().take_facts(&mut published);
+    let api = match published.get(GPU_API) {
+        FactValue::Absent => {
+            assert_eq!(
+                host.board().state_of(t3dd_gpu::MODULE_NAME.0),
+                Some(ModuleState::Blocked {
+                    capability: "gpu.adapter"
+                }),
+                "no fact gpu.api, and the module not blocked on the card"
+            );
+            None
+        }
+        api => Some(api.clone()),
+    };
+    drop(host);
+    scheduler.stop();
+    api
+}
+
+/// `auto_takes_metal_on_a_mac_at_the_floor`: `auto`, then `metal`, prepare the module on Metal.
+/// Fault seen failing: the line of Metal under the condition of another system, `auto` refused by
+/// `gpu.backend_absent`.
+#[test]
+fn auto_takes_metal_on_a_mac_at_the_floor() {
+    for backend in [BackendChoice::Auto, BackendChoice::Metal] {
+        let Some(api) = prepared_api(backend) else {
+            eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
+            return;
+        };
+        // The fact names the generation of the API: `metal4`, or `metal3` where Metal 4 is not.
+        assert!(
+            matches!(&api, FactValue::Text(text) if text.starts_with("metal")),
+            "{backend:?}: {api:?}"
+        );
+    }
+}

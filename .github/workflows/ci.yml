@@ -1,0 +1,472 @@
+# CI of the workspace, on GitHub Actions (DEC-043).
+#
+# When it runs: on a push to `develop` or to `main`, and on a pull request (maintainer, 2026-12-22).
+# It carries the complete check, so that it holds no machine of the work; a pull request of
+# documents alone passes the short jobs only (the job `change`). A lot enters `develop`
+# once reviewed and compiled with the others, without waiting for this run; each failure here gets
+# an issue. A lot branch never goes through it: it passes `tools/check.sh --lot` before its merge.
+# What needs a real card (`gpu-metal`, the benches) stays on the machine of the work.
+#
+# What it checks: the steps of `tools/check.sh` it names below, each called by one job
+# only, so that the command lines live in the script.
+#
+# What it does not do: measure performance. No duration it prints is a measure; the
+# benches run on the reference machine (docs/regles/08-machine-de-reference.md).
+#
+# What it follows rather than restates: the toolchain and its components come from
+# rust-toolchain.toml, the compiler options from .cargo/config.toml, the profiles from
+# Cargo.toml. Nothing here overrides them for the workspace (the installs of cargo-deny and of
+# cargo-nextest lower the release profile for those tools' own builds only).
+
+name: ci
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # A push to a branch lets the run under way end and keeps the newest one waiting: pushes close to
+  # each other would otherwise cancel every run before its result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The workflow only reads the repository; artifacts and the cache need no permission.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Pinned, and written only here: a new release of cargo-deny may read deny.toml
+  # differently. Raise it on purpose, after checking deny.toml with the new version.
+  # tools/check.sh reads it from this line to say what to install.
+  CARGO_DENY_VERSION: 0.21.0
+  # The test runner of the steps `test`, `test-all-features` and `settings-no-default`, pinned
+  # and written only here, as cargo-deny: tools/check.sh reads it from this line too.
+  CARGO_NEXTEST_VERSION: 0.9.154
+  # The machines of the CI run nothing else: Cargo and the tests take every core, where
+  # tools/check.sh takes half of them by default to leave a machine of development usable.
+  T3DD_CHECK_JOBS_DIVISOR: "1"
+  # For the same reason, at the priority of any program: the tests that wait for a thread are not
+  # put behind the services of the machine.
+  T3DD_CHECK_NICE: "0"
+
+# One shell on the three systems. On Windows the default would be PowerShell, where a
+# step of several lines only fails on its last command; bash stops at the first failure.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # What a pull request changes, read by the tool of the check of a lot. A change of documents alone
+  # (`dev.changed_crates.document_paths`), none embedded nor read by a crate, skips the jobs that
+  # compile the workspace: they hold `if: *code`. On a push this job does not run, and every job
+  # does: a push of documents can replace a waiting push of code (`concurrency`), whose tests must
+  # still run. If this job fails, every job runs too.
+  change:
+    name: What the change touches
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      scope: ${{ steps.read.outputs.scope }}
+    steps:
+      # The commit GitHub merges for the pull request, and its first parent, the head of the base
+      # branch: what differs between the two is the change.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - name: Toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - name: Read the change
+        id: read
+        run: |
+          exports="$(cargo xtask call dev.changed_crates.list --arg base HEAD^1 --result-text shell_exports)"
+          eval "$exports"
+          echo "scope: $lot_scope"
+          echo "scope=$lot_scope" >> "$GITHUB_OUTPUT"
+
+  conformity:
+    name: Conformity, licences, crate graph, maths interface
+    runs-on: ubuntu-latest
+    # Time limits, in minutes: each value is written once, at its first use, and given to
+    # the other jobs by a YAML alias. Generous on purpose: they only stop a job that would otherwise wait
+    # until GitHub's default of 360 minutes, a test waiting forever or a dialog box of
+    # the profiler client on Windows.
+    timeout-minutes: &tools-timeout 45
+    steps:
+      - &checkout
+        uses: actions/checkout@v7
+      # With no argument, rustup installs the toolchain rust-toolchain.toml names, with
+      # its components. The minimal profile leaves out what no job uses (the local
+      # documentation); the components the file lists are installed all the same.
+      - &toolchain
+        name: Toolchain of rust-toolchain.toml
+        run: rustup toolchain install --no-self-update --profile minimal
+      # The CI runs once per work package, and GitHub drops a cache unused for a week:
+      # the cache only serves the reruns of the same week. Saved on a push only, so a
+      # pull request does not fill the space of `main`. Here it keeps the cargo-deny
+      # binary (`cache-bin`); it does not keep the build of `xtask`, since the action
+      # leaves the workspace's own crates out of the cache.
+      - &cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.event_name == 'push' }}
+          # Without it, one red test loses the cache of the whole job (request 305).
+          cache-on-failure: true
+      # cargo-deny's own release profile asks for fat LTO and one codegen unit, slow to
+      # build on every run that misses the cache; lowered here for this build only.
+      - &install-deny
+        name: Install cargo-deny
+        run: cargo install cargo-deny --version "$CARGO_DENY_VERSION" --locked
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      # The rules of the project (tools/conformity: seven sections); the licences are the
+      # next step.
+      - name: Conformity
+        run: tools/check.sh conformity
+      # deny.toml without the live data: licences, sources, wildcards, duplicates.
+      - name: Licences, sources, bans
+        run: tools/check.sh deny
+      # Fails if a crate depends on a higher layer, or if crates depend on one another
+      # in a circle.
+      - name: Crate graph
+        run: tools/check.sh crate-graph
+      # Fails if the lock of a project of bench/, outside the workspace, no longer matches its
+      # manifests: a crate of the engine that gains a dependency leaves stale the locks of the
+      # benches that build it, and no other step reads them.
+      - name: Locks of the benches
+        run: tools/check.sh bench-locks
+      # Fails if a public signature of the maths crate names a library it wraps (glam,
+      # wide, ultraviolet): no other crate may depend on them (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md
+      # §3.11.4).
+      - name: Maths interface
+        run: tools/check.sh math-api
+      # Fails if the code of the engine holds a value of behaviour written as a literal
+      # (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md §3.15): blocking from its entry (DEC-108, DEC-224).
+      - name: Hard-coded values
+        run: tools/check.sh hardcoded
+
+  # Security advisories and yanked releases read live data, the advisory database and
+  # the registry: this job can turn red without any commit. It is a job of its own so
+  # that it hides nothing of the rest. When it is red: update the dependency it names,
+  # or, if the advisory does not apply, add an entry to `[advisories] ignore` in
+  # deny.toml with the reason written next to it.
+  advisories:
+    name: Advisories and yanked releases (live data)
+    runs-on: ubuntu-latest
+    timeout-minutes: *tools-timeout
+    steps:
+      - *checkout
+      - *toolchain
+      - *cache
+      - *install-deny
+      - name: Advisories and yanked releases
+        run: tools/check.sh advisories
+
+  format:
+    name: Format
+    runs-on: ubuntu-latest
+    # The only job this quick: its limit has no other user, so no alias.
+    timeout-minutes: 20
+    steps:
+      - *checkout
+      - *toolchain
+      - name: Format
+        run: tools/check.sh fmt
+
+  build:
+    name: Lints, tests, documentation (${{ matrix.os }})
+    needs: change
+    if: &code ${{ !cancelled() && needs.change.outputs.scope != 'documents' }}
+    runs-on: ${{ matrix.os }}
+    # A bound for a job that hangs. Windows without a cache needs more than two hours (request 305).
+    timeout-minutes: &build-timeout 200
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS: the measuring machine's platform (Metal). Linux and Windows: the Vulkan and
+        # Direct3D 12 paths are compiled and validated, not measured (DEC-148 (5)).
+        os: &systems [macos-latest, ubuntu-latest, windows-latest]
+    steps:
+      - *checkout
+      - *toolchain
+      # The text of the editor finds the fonts of the system through fontconfig, whose headers
+      # the machines of GitHub leave out under Linux.
+      - &fontconfig
+        name: Headers of fontconfig (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends libfontconfig-dev
+      - *cache
+      # The release profile of cargo-nextest lowered for its build, as for cargo-deny; the cache
+      # keeps the binary.
+      - name: Install cargo-nextest
+        run: cargo install cargo-nextest --version "$CARGO_NEXTEST_VERSION" --locked
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "off"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      - name: Clippy
+        run: tools/check.sh clippy
+      # Every feature permitted on the system of the job on: every feature, but those a
+      # manifest ties to other systems (DEC-117), as `dev.features.list` reads them. Today
+      # none is tied to one: the features of t3dd_profiling, relayed by the example, compile
+      # the profiler client (C++, built by its crate) on the three systems. A feature off by
+      # default is otherwise never compiled nor tested here; deny.toml reads the graph with
+      # every feature, whatever the system.
+      - name: Clippy, all features
+        run: tools/check.sh clippy-all-features
+      - name: Tests
+        run: tools/check.sh test
+      # The catalogue of the tooling against its schema, each command in it, in its help and
+      # in its gate (criterion C-8);
+      # the parity tests of the surfaces of the tool `t3dd` join this step with their lots.
+      # On the three systems: the commands present depend on the system.
+      - name: Parity of the commands
+        run: tools/check.sh command-parity
+      # The coverage of the settings (C-9): the test settings_coverage of t3dd_settings alone,
+      # built as the step test-all-features builds the workspace, which reuses that build,
+      # and the join of the constants of settings; it writes no report, its result holding what
+      # the report holds (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/005-workspace-lot-outillage-p1.md §15.4, `018-conformite-finale-de-lt5.md`, point 2).
+      - name: Coverage of the settings
+        run: tools/check.sh settings-coverage
+      - name: Tests, all features
+        run: tools/check.sh test-all-features
+        env:
+          # At start-up the profiler client checks that the processor has an invariant
+          # time-stamp counter, and stops the program if it cannot see one (with a dialog
+          # box on Windows). The virtual machines of GitHub may hide it; the tests check
+          # the instrumentation, not the timer, so the check is skipped here only.
+          TRACY_NO_INVARIANT_CHECK: "1"
+      # The settings as a shipped game builds them, without the files of the author: the
+      # code and the tests written for that build are linted and run nowhere else.
+      - name: Lints and tests of the settings, without default features
+        run: tools/check.sh settings-no-default
+      - name: Documentation
+        run: tools/check.sh doc
+      # The allocation tests of the boundary crates and of the realizations on them, under
+      # their own profile (the test profile without debug assertions): nothing is allocated
+      # on the path of an image.
+      # The hosted machines have no graphics card, so the tests that need a device say
+      # "skipped" and the step passes; the proof is held by the full check, before a merge,
+      # on a machine that has one (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, `019-lot-levee-tooling-refus-leves.md`, point 5).
+      - name: Allocation of the boundary crates and their realizations
+        run: tools/check.sh bridge-alloc
+        env:
+          # Nobody watches these machines: the two tests that need a window in full screen (macOS)
+          # run too.
+          T3DD_WINDOW_LOOP_TESTS: "1"
+      # The sealed tests of drawing, which read the package of the test shaders the tooling seals
+      # (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, `048-le-sceau-des-shaders-d-essai-dev-test-shaders-seal-la-cle.md`, point 6): macOS only, the one system with Metal.
+      # The hosted machines have no slangc nor graphics card: the step says why and is skipped; the
+      # proof is held by the full check on the machine of measure.
+      - name: Sealed tests of drawing
+        if: runner.os == 'macOS'
+        run: tools/check.sh sealed-draw
+      # With every feature on, the profiler records on demand: this step lints and tests
+      # its full recording, through the `instrumentation` feature of the example, which
+      # turns on the profiler's and runs the example's test of the exchange with a profiler
+      # (docs/specs/P1-coeur-du-moteur/008-modules-et-compilation/001-workspace-sommaire-et-validation.md, §15.9).
+      - name: Profiler, full recording
+        run: tools/check.sh profiling-full
+        env:
+          # As for the tests with every feature: the virtual machines of GitHub may hide
+          # the invariant time-stamp counter the profiler client checks at start-up.
+          TRACY_NO_INVARIANT_CHECK: "1"
+
+  # The tests of each crate that reads a numeric build setting, every one of its build
+  # settings at the least value it admits, then at the most (`dev.build_settings.check`): the
+  # other jobs compile each build setting at its default only. A job of its own: it builds
+  # those crates, and what their tests take, twice more, in a build directory of its own.
+  build-settings:
+    name: Build settings at their bounds (${{ matrix.os }})
+    needs: change
+    if: *code
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: *build-timeout
+    strategy:
+      fail-fast: false
+      matrix:
+        os: *systems
+    steps:
+      - *checkout
+      - *toolchain
+      - *fontconfig
+      - *cache
+      - name: Build settings at their bounds
+        run: tools/check.sh build-settings
+        env:
+          # The tests run with every feature permitted on the system on, the profiler client
+          # among them: as for the tests with every feature, the virtual machines of GitHub may
+          # hide the invariant time-stamp counter it checks at start-up.
+          TRACY_NO_INVARIANT_CHECK: "1"
+
+  # The targets the machines of the jobs above do not run: the crates of the foundation
+  # compiled for an iOS and an Android target (DEC-142, DEC-153), the crates of the engine with
+  # code of Apple's phones and tablets (the Metal layer among them) compiled, with their
+  # tests, and analysed for iOS, then again, for those with options of their own behind which
+  # such code sits, with those options on (selection `apple_mobile`, DEC-142), the crates marked
+  # `web-target = true` compiled and analysed for the web (DEC-211, DEC-215). The targets
+  # are installed here: the tooling does not install them. A compilation, no link; but a
+  # build script of the foundation compiles C: t3dd_collections depends on t3dd_alloc,
+  # whose allocator, mimalloc, is written in C. macOS runs the phone targets: for iOS, the
+  # kit of Apple compiles it; for Android, the kit of Android the runner holds, named by
+  # the step below.
+  targets:
+    name: Targets (${{ matrix.step }})
+    needs: change
+    if: *code
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: *build-timeout
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - step: web-target
+            os: ubuntu-latest
+            targets: wasm32-unknown-unknown
+          - step: mobile-targets
+            os: macos-latest
+            targets: aarch64-apple-ios aarch64-linux-android
+    steps:
+      - *checkout
+      - *toolchain
+      - *fontconfig
+      - *cache
+      - name: Install the targets
+        id: install
+        run: rustup target add ${{ matrix.targets }}
+      # The C compiler and the archiver of the Android kit already on the runner, for the
+      # build scripts that compile C for `aarch64-linux-android` (the `cc` library they call
+      # reads CC_<target> and AR_<target>). Their paths are read here, from the variable
+      # GitHub sets to the kit (ANDROID_NDK_LATEST_HOME, else ANDROID_NDK_HOME), by the
+      # layout of the kit: toolchains/llvm/prebuilt/<host>/bin, one host per kit. Without
+      # them, `dev.target.check` (selection `socle`) refuses and names both variables.
+      - name: C compiler of the Android kit
+        if: matrix.step == 'mobile-targets'
+        env:
+          # The Android API level the C is compiled for: the lowest the kits of Android
+          # support (21, Android 5.0), which the Rust target supports too. This job checks
+          # that the foundation compiles, it builds no application: the lowest Android
+          # version an exported game supports is chosen by the design of the application,
+          # not here.
+          ANDROID_API_LEVEL: "21"
+        run: |
+          kit="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
+          if [ -z "$kit" ]; then
+              echo "no Android kit on the runner: ANDROID_NDK_LATEST_HOME and ANDROID_NDK_HOME are unset" >&2
+              exit 1
+          fi
+          set -- "$kit"/toolchains/llvm/prebuilt/*/bin
+          if [ "$#" -ne 1 ] || [ ! -d "$1" ]; then
+              echo "not one folder of tools in the Android kit: $*" >&2
+              exit 1
+          fi
+          compiler="$1/aarch64-linux-android${ANDROID_API_LEVEL}-clang"
+          archiver="$1/llvm-ar"
+          for tool in "$compiler" "$archiver"; do
+              if [ ! -x "$tool" ]; then
+                  echo "missing in the Android kit: $tool" >&2
+                  exit 1
+              fi
+          done
+          {
+              echo "CC_aarch64_linux_android=$compiler"
+              echo "AR_aarch64_linux_android=$archiver"
+          } >> "$GITHUB_ENV"
+      # Runs once the targets are installed, even when the Android kit was not found: that
+      # step stays failed, and so does the job, but the part of iOS of `mobile-targets` still
+      # runs and says its own result; the part of the foundation then refuses for want of the
+      # kit's compiler and names its two variables. Never after a cancel.
+      - name: Compile for the targets
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: tools/check.sh ${{ matrix.step }}
+
+  release:
+    name: Release profile (${{ matrix.os }})
+    needs: change
+    if: *code
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: *build-timeout
+    strategy:
+      fail-fast: false
+      matrix:
+        os: *systems
+    steps:
+      - *checkout
+      - *toolchain
+      - *fontconfig
+      # Its own job, in parallel with the dev build, without a cache: the release profile
+      # shares no artifact with the other jobs, and a rerun is rare enough. Proves that
+      # the release profile Cargo.toml imposes compiles. Its duration is not a measure.
+      - name: Build, release profile
+        run: tools/check.sh release
+      # No test and no aid of the tests in a shipped program, the test pattern excepted: the
+      # graph of each, then the files its own analysis in the release profile read, each
+      # program alone, without making code. The job has no cache, so both costs are paid cold:
+      # the build of `xtask` (about 2 min) and the analysis (2 min 35 s), about 4 min 30 s on
+      # the measuring machine of the moment (not a measure), likely more on a machine of the CI.
+      - name: Nothing of the tests in a shipped program
+        run: tools/check.sh shipped-build
+      # The tests in an optimised build with the debug assertions, behind which the test aids
+      # sit: the build of `cargo test --profile test-optimized`. Same job, no cache either.
+      - name: Check, tests in the optimised profile
+        run: tools/check.sh test-optimized
+
+  build-time:
+    name: Build-time tool, end to end (${{ matrix.os }})
+    needs: change
+    if: *code
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: *build-timeout
+    strategy:
+      fail-fast: false
+      matrix:
+        os: *systems
+    steps:
+      - *checkout
+      - *toolchain
+      - *fontconfig
+      # No build cache in this job: each measure builds a copy of the workspace in its
+      # own directory, so there is nothing to reuse.
+      #
+      # THESE ARE NOT MEASURES. The CI publishes no performance figure: a shared runner,
+      # one trial (enough to prove the tool works, nothing to measure with), no warm-up,
+      # no isolation. The JSON files are kept as artifacts of the run to show that the
+      # tool goes from end to end and writes its result; their names say it, since the
+      # name of the archive is lost once it is extracted. The figures of criterion C-1
+      # come from the reference machine (bench/README.md).
+      #
+      # The step `build-time-tool` of tools/check.sh: the three measures always run, and
+      # the step fails at the end if one of them failed. They work and write outside the
+      # checkout: their files neither mark the tree as changed for the next measure, nor
+      # lengthen the paths of the copy.
+      - name: Build-time tool, one trial per measure (not a measure)
+        id: measures
+        run: tools/check.sh build-time-tool
+        env:
+          T3DD_BUILD_TIME_TOOL_DIR: ${{ runner.temp }}/build-time
+      # Whatever exists, even after a failure: a missing file is an error only when every
+      # measure passed.
+      - name: Keep the JSON files (not measures)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-time-not-a-measure-${{ matrix.os }}
+          path: ${{ runner.temp }}/build-time/results/
+          if-no-files-found: ${{ steps.measures.outcome == 'success' && 'error' || 'warn' }}
+          # Days, written once here and reused below: long enough to look at a gate's
+          # run, short enough not to keep files that are not measures.
+          retention-days: &artifact-days 7
+      # A failed measure deletes what it built and keeps what each build printed.
+      - name: Keep the logs of the failed measures
+        if: ${{ failure() && steps.measures.outcome == 'failure' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-time-logs-${{ matrix.os }}
+          path: ${{ runner.temp }}/build-time/build/*/logs/
+          if-no-files-found: warn
+          retention-days: *artifact-days

@@ -1,0 +1,142 @@
+# Section 6, vocabulary: no name the project refuses, in any text file nor in any path. The names
+# are never written here: `{name}` stands for a word invented for these tests (`{Name}` with a
+# capital, `{NAME}` in capitals), `{split}` for the same cut by `_`, `{cut}` by a change of case,
+# `{spaced}` by a space; `{code}` and `{Code}` for a word refused in the code and in the user
+# documentation only; `{unit}` for a word refused only as the name of a thing.
+
+### case a-name-in-a-comment | tool: 6
+=== src/a.rs
+// {Name} does it this way.
+
+### case a-name-in-capitals | tool: 6
+=== src/a.rs
+const {NAME}: u8 = 0;
+
+### case a-name-inside-an-identifier | tool: 6
+=== src/a.rs
+struct My{Name}Item;
+
+### case a-name-cut-by-a-separator | tool: 6 | change: the words of an identifier are joined | report: name-variants
+=== src/a.rs
+mod a_{split};
+
+### case a-name-cut-by-a-capital | tool: 6 | change: the words of an identifier are joined | report: name-variants
+=== src/a.rs
+struct G{cut}Array;
+
+### case a-name-cut-by-a-space | tool: 6 | change: near words are joined | report: name-variants
+=== docs/notes/a.md
+as {spaced} does
+
+### case a-name-before-a-digit | tool: 6 | change: a name is refused whatever follows it | report: name-variants
+=== src/a.rs
+mod {name}5;
+
+### case a-word-that-only-holds-the-letters-of-a-name | tool: -
+=== src/a.rs
+// x{name}ic
+
+### case the-words-of-a-name-far-from-each-other | tool: -
+=== src/a.rs
+// vraxo, lith; vraxo.lith
+
+### case a-name-in-a-text-of-the-code | tool: 6
+=== src/a.rs
+const S: &str = "{name}";
+
+### case a-name-in-a-shader | tool: 6
+=== shaders/a.slang
+{Name}
+
+### case a-name-in-a-manifest | tool: 6
+=== src/a.toml
+name = "{name}"
+
+### case a-name-in-the-user-documentation | tool: 6
+=== docs/help/en/a.md
+like {Name}
+
+### case a-name-in-the-development-documentation | tool: 6 | change: every text file is read
+=== docs/notes/a.md
+like {Name}
+
+### case a-name-in-the-rules-for-the-agents | tool: 6 | change: every text file is read
+=== AGENTS.md
+like {Name}
+
+### case a-name-in-the-sheet-of-a-bench | tool: 6 | change: every text file is read
+=== bench/x/README.md
+compared with {Name}
+
+### case a-name-in-the-results-of-a-bench | tool: 6 | change: every text file is read
+=== bench/x/resultats/a.json
+{"with": "{name}"}
+
+### case a-name-in-the-table-of-the-crates | tool: 6
+=== design plans/a.md validated
+=== tools/crates.tsv
+# name{tab}chantier{tab}couche{tab}design{tab}type{tab}description
+t3dd_a{tab}P1{tab}1{tab}plans/a.md{tab}lib{tab}A crate like {Name}.
+
+### case a-name-in-a-file-name | tool: 6
+=== tools/{name}.txt
+x
+
+### case a-name-in-a-folder-name | tool: 6
+=== docs/notes/{cut}/a.md
+x
+
+### case a-name-of-the-code-in-the-code | tool: 6
+=== src/a.rs
+struct My{Code};
+
+### case a-name-of-the-code-in-the-user-documentation | tool: 6
+=== docs/help/en/a.md
+the {code}
+
+### case a-name-of-the-code-in-the-development-documentation | tool: -
+=== docs/notes/a.md
+the {code}
+
+### case a-name-as-the-name-of-a-package | tool: 6
+=== tools/x/Cargo.toml
+[package]
+name = "x_{name}"
+
+[lints]
+workspace = true
+
+### case a-name-as-the-name-of-a-crate-in-the-table | tool: 6
+=== design plans/a.md validated
+=== tools/crates.tsv
+# name{tab}chantier{tab}couche{tab}design{tab}type{tab}description
+t3dd_{name}{tab}P1{tab}1{tab}plans/a.md{tab}lib{tab}A crate.
+
+### case a-word-refused-as-a-name-in-a-text | tool: -
+=== src/a.rs
+// one {unit}
+const UNIT: &str = "{unit}";
+=== docs/help/en/a.md
+one {unit}
+
+### case a-word-refused-as-a-name-in-a-file-name | tool: 6
+=== src/{unit}.rs
+// x
+
+### case a-word-refused-as-a-name-in-a-folder-name | tool: 6
+=== tools/t3dd_{unit}/a.txt
+x
+
+### case a-word-refused-as-a-name-as-the-name-of-a-package | tool: 6 | change: the names of the packages are read as names | report: crate-names
+=== tools/x/Cargo.toml
+[package]
+name = "x_{unit}"
+
+[lints]
+workspace = true
+
+### case a-word-refused-as-a-name-as-the-name-of-a-crate-in-the-table | tool: 6 | change: the names of the crates are read as names | report: crate-names
+=== design plans/a.md validated
+=== tools/crates.tsv
+# name{tab}chantier{tab}couche{tab}design{tab}type{tab}description
+t3dd_{unit}{tab}P1{tab}1{tab}plans/a.md{tab}lib{tab}A crate.

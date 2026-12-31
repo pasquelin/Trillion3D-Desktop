@@ -1,0 +1,480 @@
+//! The command of the preparatory bench `prep-pistes`: what evaluating curves costs per image
+//! when their time is in whole ticks of a rational rate, against float seconds, and whether the
+//! keys come back bit for bit from the text of a document (README.md of the bench; demand:
+//! `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/004-bancs-preparatoires-du-2026-11-18.md`, « Banc neuf — `bench/prep-pistes/` »).
+//!
+//! From the root of the repository:
+//!
+//! ```text
+//! cargo run --locked --manifest-path bench/prep-pistes/Cargo.toml --target-dir target/bench/prep-pistes -- [--trial] [--output <file>]
+//! ```
+//!
+//! The machine side (lock, refusals, pause, wait, conditions, result file) is `bench-runner`'s.
+//! This command does what is the bench's own: it reads and checks every setting before anything
+//! is built (`settings.rs`, the table in README.md); it refuses an environment that would change
+//! the build behind its level and profile; it builds the timed program (`timed/`) for the host
+//! and at the CPU level of the machine, both read on it (`bench_runner::machine_cpu`), with the
+//! release profile restated by `--config`, and checks what it was compiled for; it runs the parts
+//! in turn, reading the conditions of the machine after each; then it reads the figures against
+//! the demand's rules (`rules.rs`).
+//!
+//! What this machine cannot measure is written and blocked, with its reason, in the result
+//! (DEC-142, DEC-148): the part `wasm` builds the timed program for WebAssembly and runs it under
+//! a runner, and is blocked when the target's standard library or the runner is missing; another
+//! architecture is measured by the same command on a host of it.
+
+// The counts of a round trip, one file for the measured program and the rules.
+#[path = "../timed/src/fields.rs"]
+mod fields;
+mod machine;
+// The reading of a rate, one file for both.
+#[path = "../timed/src/rate_text.rs"]
+mod rate_text;
+mod rules;
+mod settings;
+
+use bench_runner::{
+    Bench, Context, PINNED_RELEASE, Stop, TimedBuild, TimedProgram, VariantOutput, failed_on,
+    text_in,
+};
+use serde_json::{Map, Value, json};
+use settings::Settings;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+/// The folder and the program of `TIMED_PROGRAM`, and the build folder of its WebAssembly build.
+const TIMED: &str = TIMED_PROGRAM.folder;
+const WASM_BUILD_FOLDER: &str = concat!(bench_runner::timed_build_folder!("timed"), "-wasm");
+const PROGRAM: &str = TIMED_PROGRAM.program;
+/// The architecture a WebAssembly build says it was compiled for.
+const WASM_ARCH: &str = "wasm32";
+/// What a missing program of the part `wasm` is: software, not hardware.
+const MISSING_SOFTWARE: &str = "software missing, no hardware";
+/// What the part `wasm` is where it is blocked.
+const WASM_NEVER_RUN: &str = "the part was never compiled nor run here";
+/// The installer of the default runner, `wasmtime` (its official script); the bench never runs it.
+const WASMTIME_INSTALL: &str = "curl https://wasmtime.dev/install.sh -sSf | bash";
+
+/// The part on the graphics card (DEC-142): designed, blocked, written in the result.
+const GPU_BLOCKED_BY: &str = "no graphics layer in the engine before P2; the evaluation on the \
+     GPU is P6b";
+const GPU_WOULD_MEASURE: &str = "the same evaluation on the graphics card: the 10^5 curves of 10 \
+     keys of a case in buffers of the GPU, one invocation of a compute shader per curve and per \
+     image, the image's instant given once per dispatch; the time in whole ticks (64-bit integers \
+     where the device has them, otherwise ticks rescaled on the CPU to 32 bits from the start of \
+     the sequence) against f32 seconds (f64 only where the device has it); the time of a dispatch \
+     by the GPU's timestamps, median and interquartile range over the samples, with the noise \
+     rule of bench_runner; the values read back once, out of the time, against the CPU's; the \
+     form of the time according to open question 5 of the sheet";
+const GPU_PLATFORMS: &str = "Metal (macOS, iOS), Vulkan (Linux, Android, Windows), Direct3D 12 \
+     (Windows, Xbox), the console's interface (PlayStation), WebGPU (export web, P8b): each \
+     through the GPU layer of P2, never a library of this bench";
+
+/// A program the part `wasm` lacks: why it is missing, and the command that would install it,
+/// which the bench never runs.
+struct Missing {
+    why: String,
+    install: String,
+}
+
+/// The description of a blocked part `wasm`, the same in `result.wasm` and in
+/// `result.platforms.other_platforms.webassembly_p8b`: one line per program missing, and only
+/// their installs.
+fn wasm_blocked_written(missing: &[Missing], s: &Settings) -> Value {
+    let blocked_by: Vec<String> = missing
+        .iter()
+        .map(|m| format!("{}: {MISSING_SOFTWARE}", m.why))
+        .collect();
+    json!({
+        "status": "blocked",
+        "reason": format!("{}; {WASM_NEVER_RUN}", blocked_by.join("; ")),
+        "blocked_by": blocked_by,
+        "never_compiled": true,
+        "install_with": missing.iter().map(|m| &m.install).collect::<Vec<_>>(),
+        "target": s.wasm_target,
+        "runner": s.wasm_runner,
+        "build_when_unblocked": replay_wasm_build(&s.wasm_target),
+    })
+}
+
+/// The packages whose version and licence the result writes.
+const RECORDED_PACKAGES: [&str; 6] = [
+    "toml_parser",
+    "winnow",
+    "memchr",
+    fields::RYU,
+    fields::ZMIJ,
+    "serde_json",
+];
+
+/// The result file: `bench/resultats/P1/prep-pistes.json` with the default parts; otherwise
+/// named after them (`Settings::variant_parts`).
+static OUTPUT: VariantOutput = VariantOutput::new(bench_runner::result_file!("P1"));
+
+/// The part `wasm`, when asked: built and run, or blocked and why.
+enum Wasm {
+    Blocked(Vec<Missing>),
+    Built { program: PathBuf, compiled: Value },
+}
+
+#[derive(Default)]
+struct PrepPistes {
+    settings: Option<Settings>,
+    /// The native build: its environment, read in `settings`; its versions, toolchain, CPU level
+    /// of the machine, description and line, read in `build`
+    /// (`TimedBuild::build_at_machine_level`).
+    built: TimedBuild,
+    /// The part `wasm`, set in `build` when it is asked.
+    wasm: Option<Wasm>,
+    /// The traits of the machine, read at the start of `build` (`machine::traits`).
+    traits: Value,
+}
+
+fn main() -> ExitCode {
+    bench_runner::main(&mut PrepPistes::default())
+}
+
+/// The arguments of the build for the WebAssembly target `target` (no CPU level: the runner
+/// compiles the module for its machine), run in the folder of the timed program; the native
+/// build is [`TIMED_PROGRAM`]'s.
+fn wasm_build_args(target: &str) -> Vec<String> {
+    let mut args = vec![
+        "build".to_owned(),
+        "--release".to_owned(),
+        "--locked".to_owned(),
+        "--target-dir".to_owned(),
+        bench_runner::back_to_root(TIMED, WASM_BUILD_FOLDER),
+        "--target".to_owned(),
+        target.to_owned(),
+    ];
+    args.extend(bench_runner::config_args(&PINNED_RELEASE));
+    args
+}
+
+/// The WebAssembly build for `target`, as a line that runs again from the root of the repository.
+fn replay_wasm_build(target: &str) -> String {
+    bench_runner::replay_in(TIMED, wasm_build_args(target))
+}
+
+/// The timed program, built for the host at the CPU level of the machine.
+const TIMED_PROGRAM: TimedProgram<'static> =
+    bench_runner::timed_program!("timed", &RECORDED_PACKAGES);
+
+fn wasm_program(root: &Path, target: &str) -> PathBuf {
+    bench_runner::released_program(
+        &root.join(WASM_BUILD_FOLDER).join(target),
+        &format!("{PROGRAM}.wasm"),
+    )
+}
+
+/// A program named by the runner setting, found as the system would: a path as given, otherwise
+/// in the folders of `PATH`.
+fn found(program: &str) -> bool {
+    if program.contains('/') {
+        return Path::new(program).is_file();
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
+}
+
+/// Why the part `wasm` cannot run here, if it cannot: the standard library of the target not
+/// installed for the bench's toolchain, the runner not found.
+fn wasm_blocked(timed: &Path, s: &Settings) -> Vec<Missing> {
+    let mut missing = Vec::new();
+    let target = &s.wasm_target;
+    let installed = text_in(
+        timed,
+        "rustc",
+        &["--print", "target-libdir", "--target", target],
+    )
+    .ok()
+    .and_then(|dir| std::fs::read_dir(dir.trim()).ok())
+    .is_some_and(|mut entries| {
+        entries.any(|e| e.is_ok_and(|e| e.file_name().to_string_lossy().starts_with("libstd-")))
+    });
+    if !installed {
+        missing.push(Missing {
+            why: format!(
+                "the standard library of {target} is not installed for the bench's toolchain"
+            ),
+            // In the folder of the timed program: its rust-toolchain.toml names the toolchain.
+            install: format!("(cd {TIMED} && rustup target add {target})"),
+        });
+    }
+    let runner = &s.wasm_runner[0];
+    if !found(runner) {
+        missing.push(Missing {
+            why: format!(
+                "the runner '{runner}' ({}) is not found",
+                settings::WASM_RUNNER_VAR
+            ),
+            install: if s.wasm_runner_is_default() {
+                WASMTIME_INSTALL.to_owned()
+            } else {
+                format!("install {runner}")
+            },
+        });
+    }
+    missing
+}
+
+/// The WebAssembly build `program` under the runner of the settings, its arguments to add.
+fn under_runner(s: &Settings, program: &Path) -> Command {
+    let mut command = Command::new(&s.wasm_runner[0]);
+    command.args(&s.wasm_runner[1..]).arg(program);
+    command
+}
+
+/// The period of an image of `rate`, in ns.
+fn period_ns(rate: &str) -> f64 {
+    let (num, den) = settings::rate(rate).unwrap_or((1, 1));
+    // Two u32: exact in an f64.
+    1e9 * den as f64 / num as f64
+}
+
+impl PrepPistes {
+    fn read_settings(&self) -> Result<&Settings, Stop> {
+        bench_runner::read_before(&self.settings, bench_runner::THE_SETTINGS)
+    }
+
+    /// Runs `part` of the native build with `params`; its output in the raw folder under `part`.
+    fn run_part(&self, context: &Context, part: &str, params: &Value) -> Result<Value, Stop> {
+        let output = context.raw.join(format!("{part}.json"));
+        let status = TIMED_PROGRAM
+            .part_command(&context.root, part, params)
+            .arg(bench_runner::OUTPUT_OPTION)
+            .arg(&output)
+            .status()
+            .map_err(bench_runner::not_run(PROGRAM))?;
+        if !status.success() {
+            return Err(Stop::Failed(format!("the part {part} failed ({status})")));
+        }
+        let mut read = bench_runner::read_json(&output).map_err(Stop::Failed)?;
+        self.built
+            .cpu_level()?
+            .check_release_described(&read["compiled"])
+            .map_err(|why| {
+                Stop::Failed(format!(
+                    "the part {part} ran a build other than asked: {why}"
+                ))
+            })?;
+        Ok(read["result"].take())
+    }
+
+    /// The part `wasm`: the part `evaluate` of the WebAssembly build under the runner, or why
+    /// it is blocked; `period_ns`, the period of an image.
+    fn run_wasm(&self, context: &Context, s: &Settings, period_ns: f64) -> Result<Value, Stop> {
+        match &self.wasm {
+            None => Ok(Value::Null),
+            Some(Wasm::Blocked(missing)) => Ok(wasm_blocked_written(missing, s)),
+            Some(Wasm::Built { program, compiled }) => {
+                let mut runner = under_runner(s, program);
+                bench_runner::add_part(&mut runner, fields::EVALUATE, &s.evaluate().to_string())
+                    .args([bench_runner::OUTPUT_OPTION, "-"]);
+                let mut read =
+                    bench_runner::printed_json("the part evaluate under the runner", &mut runner)?;
+                let raw = context.raw.join("wasm-evaluate.json");
+                std::fs::write(&raw, read.to_string()).map_err(failed_on(&raw))?;
+                Ok(json!({
+                    "status": "measured",
+                    "target": s.wasm_target,
+                    "runner": s.wasm_runner,
+                    "build": replay_wasm_build(&s.wasm_target),
+                    "compiled": compiled,
+                    fields::EVALUATE: rules::evaluate(&read["result"].take(), period_ns),
+                }))
+            }
+        }
+    }
+}
+
+impl Bench for PrepPistes {
+    bench_runner::bench_identity! {
+        variant_output: OUTPUT,
+        programs: &[PROGRAM],
+    }
+
+    fn settings(&mut self, _root: &Path, trial: bool) -> Result<Value, Stop> {
+        let s = settings::read(trial)?;
+        OUTPUT.name(&s.variant_parts());
+        let written = TimedBuild::with_build_environment(s.written())?;
+        self.settings = Some(s);
+        Ok(written)
+    }
+
+    fn build(&mut self, context: &Context) -> Result<(), Stop> {
+        // The traits of the machine, read at the start: written to read the figures, they refuse
+        // nothing.
+        self.traits = machine::traits();
+        let timed = context.root.join(TIMED);
+        // The WebAssembly build first, when the part is asked and not blocked: a build or a check
+        // that fails stops the run before anything is measured, never after the native build.
+        let s = self.read_settings()?;
+        let wasm = if !s.runs("wasm") {
+            None
+        } else {
+            let missing = wasm_blocked(&timed, s);
+            Some(if missing.is_empty() {
+                let target = &s.wasm_target;
+                bench_runner::say!("building the timed program for {target}");
+                bench_runner::logged_cargo(
+                    &timed,
+                    &wasm_build_args(target),
+                    &context.raw.join("build-wasm.log"),
+                    "the build build-wasm",
+                )?;
+                let wasm = wasm_program(&context.root, target);
+                let compiled = bench_runner::printed_json(
+                    "the WebAssembly build under the runner",
+                    under_runner(s, &wasm).arg(bench_runner::DESCRIBE_OPTION),
+                )?;
+                if compiled["target_arch"] != WASM_ARCH {
+                    return Err(Stop::Failed(format!(
+                        "the WebAssembly build says {compiled}, not {WASM_ARCH}"
+                    )));
+                }
+                bench_runner::check_no_debug_assertions(&compiled).map_err(Stop::Failed)?;
+                Wasm::Built {
+                    program: wasm,
+                    compiled,
+                }
+            } else {
+                let why: Vec<&str> = missing.iter().map(|m| m.why.as_str()).collect();
+                bench_runner::say!("the part wasm is blocked: {}", why.join("; "));
+                Wasm::Blocked(missing)
+            })
+        };
+        self.wasm = wasm;
+        self.built.build_at_machine_level(&TIMED_PROGRAM, context)
+    }
+
+    fn run(&mut self, context: &Context) -> Result<Value, Stop> {
+        let s = self.read_settings()?;
+        let period = period_ns(&s.frame_rate);
+        let (mut evaluate, mut roundtrip, mut wasm) = (Value::Null, Value::Null, Value::Null);
+        let mut conditions = Map::new();
+        if s.runs(fields::EVALUATE) {
+            bench_runner::say!("part evaluate");
+            evaluate = rules::evaluate(
+                &self.run_part(context, fields::EVALUATE, &s.evaluate())?,
+                period,
+            );
+            conditions.insert(fields::EVALUATE.into(), context.machine.conditions());
+        }
+        if s.runs(fields::ROUNDTRIP) {
+            bench_runner::say!("part roundtrip");
+            roundtrip =
+                rules::roundtrip(&self.run_part(context, fields::ROUNDTRIP, &s.roundtrip())?);
+            conditions.insert(fields::ROUNDTRIP.into(), context.machine.conditions());
+        }
+        if s.runs("wasm") {
+            wasm = self.run_wasm(context, s, period)?;
+            conditions.insert("wasm".into(), context.machine.conditions());
+        }
+        let cpu = self.built.cpu_level()?;
+        let x86_64 = if cpu.arch == "x86_64" {
+            json!({ "status": "measured here", "reason": "this host is x86-64" })
+        } else {
+            json!({
+                "status": "not measured here",
+                "reason": format!(
+                    "the host is {}; the same command measures it on an x86-64 Mac (the machine \
+                     side of bench/shared reads its conditions with macOS programs: pmset, \
+                     notifyutil, sysctl); a run under emulation is not a measure",
+                    cpu.arch
+                ),
+            })
+        };
+        let webassembly = match &self.wasm {
+            None => {
+                json!({ "status": "not asked", "reason": format!("{} has no wasm", settings::PARTS_VAR) })
+            }
+            Some(Wasm::Blocked(missing)) => wasm_blocked_written(missing, s),
+            Some(Wasm::Built { .. }) => json!({ "status": "measured here", "reason": "part wasm" }),
+        };
+        self.built.result_with(json!({
+            "noise_rule": rules::noise_rule(),
+            fields::EVALUATE: evaluate,
+            fields::ROUNDTRIP: roundtrip,
+            "wasm": wasm,
+            "conditions_after_each_part": conditions,
+            "machine_traits": self.traits,
+            "platforms": {
+                "measured_here": { "host": cpu.host, "arch": cpu.arch, "level": cpu.level },
+                "other_platforms": {
+                    "x86_64": x86_64,
+                    "webassembly_p8b": webassembly,
+                    "gpu_p6b": {
+                        "status": "blocked",
+                        "reason": GPU_BLOCKED_BY,
+                        "would_measure": GPU_WOULD_MEASURE,
+                        "platforms": GPU_PLATFORMS,
+                    },
+                },
+            },
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bench_runner::test_support::{
+        aarch64_level, pinned_profile_mismatch, toolchain_mismatch, x86_64_level,
+    };
+
+    #[test]
+    fn the_pinned_profile_is_the_one_of_the_timed_program() {
+        let manifest = include_str!("../timed/Cargo.toml");
+        assert_eq!(
+            pinned_profile_mismatch(manifest, "release", &PINNED_RELEASE),
+            None
+        );
+    }
+
+    #[test]
+    fn both_projects_take_the_toolchain_of_the_root_and_refuse_an_unused_dependency() {
+        let toolchain = include_str!("../../../rust-toolchain.toml");
+        for (name, manifest) in [
+            ("Cargo.toml", include_str!("../Cargo.toml")),
+            ("timed/Cargo.toml", include_str!("../timed/Cargo.toml")),
+        ] {
+            assert_eq!(toolchain_mismatch(name, manifest, toolchain), None);
+        }
+    }
+
+    /// The level applies to the host read; a WebAssembly build names its target and no level.
+    #[test]
+    fn the_build_lines_carry_the_level_for_the_host_or_the_target() {
+        let m2 = aarch64_level("apple-m2", &["neon"]);
+        let line = bench_runner::replay_in(TIMED, TIMED_PROGRAM.build_args(&m2));
+        assert!(line.starts_with("(cd bench/prep-pistes/timed && cargo build"));
+        assert!(line.contains(
+            "'target.\"aarch64-apple-darwin\".rustflags=[\"-C\",\"target-cpu=apple-m2\"]'"
+        ));
+        let linux = x86_64_level("znver4", &["avx2"]);
+        assert!(
+            bench_runner::replay_in(TIMED, TIMED_PROGRAM.build_args(&linux))
+                .contains("target-cpu=znver4")
+        );
+        let wasm = replay_wasm_build("wasm32-wasip1");
+        assert!(wasm.contains("--target wasm32-wasip1"));
+        assert!(!wasm.contains("target-cpu"));
+        assert!(wasm.contains(WASM_BUILD_FOLDER));
+    }
+
+    #[test]
+    fn a_runner_is_found_by_path_or_in_the_folders_of_path() {
+        assert!(!found("t3dd-no-such-runner"));
+        assert!(!found("/t3dd/no/such/runner"));
+        // The compiler that builds this test is a program in a folder of PATH or named by path.
+        let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+        assert!(found(&rustc) || found("rustc"));
+    }
+
+    #[test]
+    fn the_period_of_an_image_is_read_from_its_rate() {
+        assert_eq!(period_ns("120"), 1e9 / 120.0);
+        assert_eq!(period_ns("24000/1001"), 1e9 * 1001.0 / 24000.0);
+    }
+}
