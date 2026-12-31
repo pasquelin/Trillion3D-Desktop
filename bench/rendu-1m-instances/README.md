@@ -25,6 +25,21 @@ La première ligne écrit les shaders dans `target/t3dd-shaders/dev`. Le paquet 
 porte la clé de développement de la machine, et le même code que celui de livraison. La deuxième ligne donne
 cette clé au moteur. Sans l'une ou l'autre, le banc s'arrête avant de compiler.
 
+### Mesure courte d'une scène simple
+
+Cette commande mesure des scènes de 1 000 instances au plus, en 21 lancements d'environ 8 secondes. Elle
+donne le temps de carte de chaque passe d'une petite scène dont chaque image est redessinée. Son résultat
+n'est pas la ligne de base du banc : garde-le hors de `bench/resultats`. Lance d'abord les deux premières
+lignes ci-dessus.
+
+```sh
+T3DD_RENDU_1M_OBJECTS=1000 T3DD_RENDU_1M_WARMUP_MS=1000 T3DD_RENDU_1M_MEASURE_MS=5000 \
+  cargo run --locked --manifest-path bench/rendu-1m-instances/Cargo.toml --target-dir target/bench/rendu-1m-instances -- --output target/bench/rendu-1m-instances/scene-simple.json
+```
+
+Lis `cases.largest.together.passes_ns` : les passes `render_spread_meshlets`, `render_write_groups` et
+`render_sort_groups` sont celles que le lot `rendu-L2` a ajoutées.
+
 ## Ce que le banc mesure
 
 Le banc mesure les images par seconde d'une scène figée d'un million d'instances. Il mesure aussi
@@ -119,6 +134,7 @@ Réglages du banc :
 | `card.images` | nombre | images dont la carte a gardé le temps : les dernières de la mesure (`gpu.timing.history_images`) |
 | `card.card_why` | texte | pourquoi la carte ne donne aucun temps, à la place des trois autres |
 | `whole_after_ms` | millisecondes | du départ du module à la première image qui tient toute la scène |
+| `graph_compile_ns` | nanosecondes | durée de la dernière compilation du graphe de la scène, en fond ; la forme d'une fenêtre, d'une seule passe, est plus petite |
 | `counts` | nombre | ce que la carte a compté à la dernière image de chaque vue |
 
 ## Format du résultat

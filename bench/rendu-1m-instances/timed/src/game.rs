@@ -38,6 +38,8 @@ use crate::{fields, scene};
 const WHOLE_AFTER_MS: &str = "whole_after_ms";
 /// The field: the images whose processor time was read: the last ones the graph keeps.
 const CPU_IMAGES: &str = "cpu_images";
+/// The field: how long the last compilation of the graph of the scene took, in nanoseconds.
+const GRAPH_COMPILE_NS: &str = "graph_compile_ns";
 /// The field: the counts of the last image of each view.
 const COUNTS: &str = "counts";
 /// Fixed (format): the name of the module of the bench.
@@ -384,6 +386,12 @@ impl Running {
         figures[fields::CPU_NS] = centiles(&cpu);
         figures[CPU_IMAGES] = json!(cpu.len());
         figures[fields::CARD] = card_figures(world, &measured);
+        figures[GRAPH_COMPILE_NS] = json!(
+            state
+                .graphs
+                .output_facts(output)
+                .map(|facts| facts.last_compile_ns)
+        );
         figures[COUNTS] = counts.iter().map(written).collect::<Vec<_>>().into();
         Ok(figures)
     }
