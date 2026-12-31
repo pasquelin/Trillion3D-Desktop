@@ -2211,7 +2211,7 @@ this check.
 | `crate-table-missing`, `crate-listed-twice`, `p0-not-exempt`, `crate-not-listed`, `manifest-disagrees`, `manifest-unreadable` | 5 | the table of the crates, and what the manifests say of each crate against it |
 | `design-missing`, `design-not-validated` | 5 | code in a crate whose design is missing or not validated |
 | `table-design-missing` | 5 | a row of the table of the crates names a design that does not exist, with code or not |
-| `refused-name`, `refused-name-in-path` | 6 | a name the project never writes, in a text or in a file or folder name |
+| `refused-name`, `refused-name-in-path` | 6 | a name the project never writes, in a text or in a file or folder name; among bytes that are no text, as in a font, a run shorter than 8 characters is no word |
 | `refused-name-in-package`, `refused-name-in-crate-table` | 6 | a name refused only for things, given to a package or to a crate of `tools/crates.tsv` |
 | `unsafe-code`, `transmute`, `static-mut`, `unchecked-function`, `unsafe-cell`, `mem-forget`, `manually-drop`, `raw-pointer`, `allow-attribute`, `expect-without-reason` | 7 | what gets around the compiler, one identifier each |
 | `web-expectation-unguarded` | 7 | an expectation of a lint of the lists of the web, or of a group that holds one, that no condition of its attribute makes false on the web target: it would silence the refusal on the web itself. A condition is read for what it says of `wasm32-unknown-unknown` (its `target_arch`, `target_os` and `target_family`, the families `unix` and `windows`, `not`, `all`, `any`); a condition written on the item or on a module around it, rather than on the attribute, is not read, and the expectation is refused |
