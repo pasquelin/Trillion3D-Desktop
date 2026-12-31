@@ -1168,7 +1168,11 @@ fn a_button_may_wear_a_glyph_before_its_words_6_from_them_the_two_centred() {
     let (look, text) = look_and_text();
     let words = "Nouveau dossier";
     let plain = Button::width(&text, &look, words);
-    let with = Button::width_with(&text, &look, (words, Some(Icon::FolderPlus)));
+    let with = Button::width_with(
+        &text,
+        &look,
+        (words, ButtonKind::Primary, Some(Icon::FolderPlus)),
+    );
     assert_eq!(with - plain, 14 + 6);
     let rect = Rect::new(0, 0, with, look.control);
     let mut canvas = canvas(with as u32, look.control as u32);
@@ -1348,6 +1352,12 @@ fn the_button_that_makes_a_project_is_semibold_its_corners_4_edged_in_the_accent
         lit.pixel(20, 0),
         Some(look.accent),
         "its edge in the accent"
+    );
+    // Its width holds its words as they are drawn: measured in the style of the others, they were cut.
+    let glyph = look.glyph_row + look.label_glyph_gap;
+    assert_eq!(
+        Button::width_with(&text, &look, kind),
+        text.width(crate::text::Style::Strong, kind.0) + glyph + 2 * look.button_padding
     );
 }
 

@@ -499,9 +499,10 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
     let swatch = (20.0, 20.0);
     assert_eq!(play(&mut field, &click(swatch)), vec![ColorIntent::Opened]);
     assert!(field.is_open());
-    // In the pixels of its window: its square starts an inset from its corner.
-    let middle = ((look.gap + 100) as f32, (look.gap + 70) as f32);
-    let corner = ((look.gap + 200) as f32, (look.gap + 1) as f32);
+    // In the pixels of its window: its square starts at the margins every window has.
+    let margin = look.dialog_padding;
+    let middle = ((margin + 100) as f32, (margin + 70) as f32);
+    let corner = ((margin + 200) as f32, (margin + 1) as f32);
     let intents = in_picker(&mut field, &drag(middle, corner, NONE));
     assert_eq!(intents.len(), 3, "{intents:?}");
     let ColorIntent::Changed(picked) = intents[2] else {
@@ -537,9 +538,12 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
     assert!(field.is_open(), "a press elsewhere leaves it open");
     assert_eq!(field.before(), default);
     let (picker, words) = window;
+    let foot = Rect::new(0, 0, picker.0, picker.1)
+        .split_bottom(super::window_frame::foot_height(&look))
+        .1;
     let keep = (
-        (picker.0 - look.gap - 10) as f32,
-        (picker.1 - look.gap - look.control / 2) as f32,
+        (picker.0 - margin - 10) as f32,
+        (foot.y + look.gap + look.control / 2) as f32,
     );
     assert_eq!(
         in_picker(&mut field, &click(keep)),
@@ -567,7 +571,7 @@ fn a_color_is_typed_picked_dragged_and_put_back_to_its_default() {
     in_picker(&mut field, &drag(middle, corner, NONE));
     let keep_width = Button::width(&text, &look, words.0);
     let back_width = Button::width(&text, &look, words.1);
-    let back_x = picker.0 - look.gap - keep_width - look.gap - back_width / 2;
+    let back_x = picker.0 - margin - keep_width - look.gap - back_width / 2;
     let back = (back_x as f32, keep.1);
     assert_eq!(
         in_picker(&mut field, &click(back)),
