@@ -101,6 +101,7 @@ pub trait ExternalClockSource: Send {                                     // run
 pub enum ClockSourceKind { Test, Genlock, Timecode, Ptp, XrRuntime, Audio }
 pub struct WaitPrecision { pub p99_ns: u64, pub p999_ns: u64, pub method: WaitMethod }   // ConductorWaiter gains `fn precision(&self) -> WaitPrecision`
 pub struct FutexDeadlineWaiter;                                          // Linux, Android: absolute monotonic deadline (rustix futex wait_bitset), taken if B1 asks
+pub struct StrictTimerWaiter;                                            // Apple: a kernel timer without the margin of the system (nix kqueue), spec 381
 pub struct HelperSleepWaiter;                                             // safe Windows fallback: frame.wait.helper_threads helpers (2), std::thread::sleep + unpark
 pub struct FrameLoad { pub cpu_ns: u64, pub gpu_ns: Option<u64>, pub period_ns: u64 }    // per output stage, per image (DEC-173)
 pub struct OutputId(u16);  // `FrameConductor::add_output_stage(&mut self, scheduler: &Scheduler, name: NameKey, stage: Box<dyn OutputStage>, graph: BoundGraph) -> Result<(OutputId, u32), FrameError>` (the stage and the generation of its place); while running, a module asks through `OutputBoard::add_stage` and removes by dropping its `StageLease`; an activity is taken by `output_activity(stage, generation, module)` (A39.6, A42.9)

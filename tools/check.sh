@@ -525,6 +525,8 @@ l2_cases::wait::helper_sleep_waiter_wakes_early_and_on_time
 l2_cases::wait::helper_sleep_waiter_without_a_free_helper_keeps_its_deadline
 l2_cases::wait::a_conductor_without_a_free_helper_is_on_time
 l2_cases::wait::sliced_helpers_keep_time_and_end_within_a_slice
+l2_cases::wait::conductor_wake_within_budget_1_to_33_ms
+l2_cases::wait::conductor_wake_never_drifts
 l2_cases::settings::service_due_wakes_the_conductor_once"
 
 # The mark that leaves a test out of a plain `cargo test`. Every test of t3dd_frame that carries

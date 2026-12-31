@@ -20,15 +20,16 @@ impl FrameWaitSettings {
     /// The wait of the conductor, of the method `method`: a park (`park`), a park then a spin
     /// over `spin_margin_us` (`park_then_spin`), helpers that sleep to the deadline
     /// (`helper_sleep`, which takes `helpers` and the threads of `scheduler`), a futex with an
-    /// absolute deadline (`futex_deadline`). The wait reads `scheduler.clock()`, the clock the
+    /// absolute deadline (`futex_deadline`), a timer of the kernel without a margin
+    /// (`strict_timer`). The wait reads `scheduler.clock()`, the clock the
     /// conductor reads its deadlines on: no caller can give it another origin. The precision of
     /// the wait is measured over `precision_window` wakes. Called on the conductor's thread,
     /// whose park the wait wakes.
     ///
     /// # Errors
     ///
-    /// A method the target does not carry (`frame.wait_method_unavailable`, the method and the
-    /// system named); a window, a margin, a count of helpers or a slice outside their bounds
+    /// A method the target does not carry, or whose queue of events the system refused
+    /// (`frame.wait_method_unavailable`, the method and the system named); a window, a margin, a count of helpers or a slice outside their bounds
     /// (`setting.out_of_range`); the scheduler refused a helper thread
     /// (`task.too_many_threads`, `task.thread_spawn_failed`).
     pub fn make_waiter(
@@ -72,6 +73,7 @@ impl FrameWaitSettings {
             }
             WaitMethod::HelperSleep => helper_sleep(self, helpers, scheduler, (handle, window)),
             WaitMethod::FutexDeadline => futex_deadline(handle, clock, window),
+            WaitMethod::StrictTimer => strict_timer(handle, clock, window),
         }
     }
 }
@@ -165,9 +167,30 @@ fn futex_deadline(
     Err(unavailable(WaitMethod::FutexDeadline))
 }
 
-/// `frame.wait_method_unavailable`: `method` does not exist on the system of this build. Under
-/// Linux and Android every method exists: none is refused there.
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+/// The timer of the kernel without a margin, under the systems of Apple.
+#[cfg(target_vendor = "apple")]
+fn strict_timer(
+    handle: WakeHandle,
+    clock: MonotonicClock,
+    window: NonZeroUsize,
+) -> Result<Box<dyn ConductorWaiter>, FrameError> {
+    match super::StrictTimerWaiter::over(handle, clock, window) {
+        Ok(waiter) => Ok(Box::new(waiter)),
+        Err(refused) => Err(queue_refused(&refused)),
+    }
+}
+
+/// The timer of the kernel without a margin, refused on every other system.
+#[cfg(not(target_vendor = "apple"))]
+fn strict_timer(
+    _handle: WakeHandle,
+    _clock: MonotonicClock,
+    _window: NonZeroUsize,
+) -> Result<Box<dyn ConductorWaiter>, FrameError> {
+    Err(unavailable(WaitMethod::StrictTimer))
+}
+
+/// `frame.wait_method_unavailable`: `method` does not exist on the system of this build.
 fn unavailable(method: WaitMethod) -> FrameError {
     use t3dd_base::{EngineError, message};
     use t3dd_reflect::Reflect as _;
@@ -186,6 +209,24 @@ fn unavailable(method: WaitMethod) -> FrameError {
                      "write another ",
                      FrameWaitSettings::METHOD_NAME,
                      ", or remove it to take the rule of the platform"
+                 );
+                 hint_command = t3dd_settings::commands::commands::DescribeCommand::NAME),
+    )
+}
+
+/// `frame.wait_method_unavailable`: the system `refused` the queue of events the strict timer
+/// sleeps on.
+#[cfg(target_vendor = "apple")]
+fn queue_refused(refused: &std::io::Error) -> FrameError {
+    use t3dd_base::{EngineError, message};
+
+    EngineError::new(
+        super::codes::WAIT_METHOD_UNAVAILABLE,
+        message!("the system refused the queue of events of the wait method strict_timer: {refused}",
+                 refused = refused.to_string();
+                 hint = t3dd_base::joined_text!(
+                     "close files or connections of the process, or write another ",
+                     FrameWaitSettings::METHOD_NAME
                  );
                  hint_command = t3dd_settings::commands::commands::DescribeCommand::NAME),
     )
@@ -253,6 +294,8 @@ mod tests {
             WaitMethod::Park,
             WaitMethod::ParkThenSpin,
             WaitMethod::HelperSleep,
+            #[cfg(target_vendor = "apple")]
+            WaitMethod::StrictTimer,
         ] {
             let first = FrameWaitSettings::default().make_waiter(&helpers, &scheduler)?;
             let given = first.wake_handle();
@@ -268,6 +311,44 @@ mod tests {
                 woken_soon(&mut *next, clock),
                 "{method:?}: the wake not taken was lost"
             );
+            let waker = std::thread::spawn(move || {
+                std::thread::sleep(WAKER_DELAY);
+                given.wake();
+            });
+            assert!(
+                woken_soon(&mut *next, clock),
+                "{method:?}: a handle given before does not wake the new wait"
+            );
+            if waker.join().is_err() {
+                return Err("the thread that wakes ended badly".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// A wait made over the handle of a strict timer, whatever its method, is woken by the handles
+    /// given out before: a wake that went on triggering the queue alone would hold the conductor to
+    /// its deadline.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn a_wait_made_over_a_strict_timer_is_woken_by_its_handles() -> Outcome {
+        let (scheduler, _attached, clock, helpers) = wait_parts()?;
+        let of = |method| FrameWaitSettings {
+            method,
+            ..FrameWaitSettings::default()
+        };
+        for method in [
+            WaitMethod::Park,
+            WaitMethod::HelperSleep,
+            WaitMethod::StrictTimer,
+        ] {
+            let mut first = of(WaitMethod::StrictTimer).make_waiter(&helpers, &scheduler)?;
+            let given = first.wake_handle();
+            given.wake();
+            assert!(woken_soon(&mut *first, clock), "{method:?}: the first wait");
+            let mut next =
+                of(method).make_waiter_over(&helpers, &scheduler, first.wake_handle())?;
+            drop(first);
             let waker = std::thread::spawn(move || {
                 std::thread::sleep(WAKER_DELAY);
                 given.wake();
@@ -342,7 +423,12 @@ mod tests {
     fn the_waiter_wakes_on_the_conductors_clock() -> Outcome {
         let (scheduler, _attached, clock, helpers) = wait_parts()?;
         std::thread::sleep(ORIGIN_GAP);
-        for method in [WaitMethod::Park, WaitMethod::ParkThenSpin] {
+        for method in [
+            WaitMethod::Park,
+            WaitMethod::ParkThenSpin,
+            #[cfg(target_vendor = "apple")]
+            WaitMethod::StrictTimer,
+        ] {
             let settings = FrameWaitSettings {
                 method,
                 spin_margin_us: 100,

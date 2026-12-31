@@ -32,6 +32,9 @@ fn carried() -> Vec<WaitMethod> {
     if cfg!(any(target_os = "linux", target_os = "android")) {
         methods.push(WaitMethod::FutexDeadline);
     }
+    if cfg!(target_vendor = "apple") {
+        methods.push(WaitMethod::StrictTimer);
+    }
     methods
 }
 
@@ -110,6 +113,7 @@ fn an_unavailable_wait_method_is_refused() {
             WaitMethod::ParkThenSpin,
             WaitMethod::HelperSleep,
             WaitMethod::FutexDeadline,
+            WaitMethod::StrictTimer,
         ]
         .into_iter()
         .filter(|method| !carried().contains(method))
