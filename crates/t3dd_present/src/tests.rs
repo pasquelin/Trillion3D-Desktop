@@ -1386,7 +1386,7 @@ fn ran_once(me: &mut t3dd_tasks::AttachedThread, graph: t3dd_tasks::GraphSlot) -
 /// nor a surface, the graph of a window copies the image shown into its output byte for byte: the
 /// same bytes the copy made before the graph gave. The second half, the output into the image of
 /// the layer, is `the_layer_holds_the_image_presented_byte_for_byte` (`t3dd_metal_bridge`,
-/// `tests/surface.rs`). Said skipped without an adapter at the floor. Fault to see failing: the copy
+/// `tests/surface.rs`). Said skipped without an adapter at the floor. Fault seen failing: the copy
 /// of the graph one row less.
 #[cfg(target_os = "macos")]
 #[test]

@@ -1999,7 +1999,7 @@ mod apple {
     /// `the_layer_holds_the_image_presented_byte_for_byte` (P1.19 of the presentation): on a layer
     /// of the path `copy`, never shown, the image the layer gives to the screen holds, once
     /// presented, every byte of the output image, a pattern no clear writes. On each path. Fault
-    /// to see failing: the copy into the image of the layer left out.
+    /// seen failing, under Metal 4: the copy into the image of the layer left out.
     #[cfg(all(feature = "test-support", debug_assertions))]
     fn the_layer_holds_the_image_presented_byte_for_byte(main: MainThreadMarker) -> Ran {
         each_path(main, layer_holds_on)
@@ -2013,7 +2013,7 @@ mod apple {
     #[cfg(all(feature = "test-support", debug_assertions))]
     fn layer_holds_on(main: MainThreadMarker, api: ApiPath) -> Ran {
         use t3dd_metal_bridge::{
-            BufferDesc, BufferToTexture, BufferUsage, ReadOutcome, ReadSource,
+            BufferDesc, BufferToTexture, BufferUsage, ReadOutcome, ReadSource, RegionOutcome,
         };
         /// Fixed (test): the bytes of the pattern before it starts again: a prime, so that no two
         /// rows of the image are the same.
@@ -2058,6 +2058,10 @@ mod apple {
             .cycle()
             .take(must(usize::try_from(bytes), "the bytes of the image")?)
             .collect();
+        check!(
+            ring.begin_region(device, 0, None) == Ok(RegionOutcome::Opened),
+            "the region of the bytes sent opens"
+        )?;
         let mut slice = must(ring.upload_slice(0, pattern.len()), "the bytes sent")?;
         for (cell, byte) in slice.bytes().iter_mut().zip(&pattern) {
             cell.write(*byte);

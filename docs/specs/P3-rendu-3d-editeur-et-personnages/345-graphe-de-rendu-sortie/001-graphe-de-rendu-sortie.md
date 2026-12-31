@@ -63,7 +63,7 @@ En bref :
 - Quatre essais, pour quatre cas de la spec qu’aucun essai ne montrait : l’appareil parti puis revenu, l’appareil remplacé par un autre, la période de l’écran donnée au graphe, la copie éteinte par commande.
 - La preuve que chaque faute de P1.18 rend son essai rouge, pour les essais de la fenêtre. Leur commentaire dit maintenant « seen failing ».
 - La mesure du poids du module (R1.43).
-- **Suite du 2026-12-31** : deux essais neufs comparent la mire octet par octet sur la vraie carte, sans fenêtre (P1.19). Ils compilent ; **aucun n’a encore tourné sur une carte**. L’essai du format changé vérifie aussi la forme et les octets (P1.7).
+- **Suite du 2026-12-31** : deux essais neufs comparent la mire octet par octet sur la vraie carte, sans fenêtre (P1.19). Les deux sont verts sur un Mac, puis rouges sous leur faute. L’essai du format changé vérifie aussi la forme et les octets (P1.7).
 - Le comportement livré ne change pas, ni l’interface publique. `t3dd_render_graph::test_support::timing_images` sert l’essai de la période : elle n’existe que sous l’option des essais.
 
 ### Les points
@@ -88,7 +88,7 @@ En bref :
 | P1.16 | sans code | solutions écartées | — | aucune n’est dans le code |
 | P1.17 | tenu | les fichiers des deux temps ; `requires = ["gpu", "render_graph"]` | `crates/t3dd_present/Cargo.toml` | `the_example_takes_the_render_graph` (tests.rs) : sans le module, le moteur refuse de partir |
 | P1.18 | tenu | tous les essais nommés existent, et chaque faute de la fenêtre est vue rouge | voir plus bas | voir « Les fautes » |
-| P1.19 | en partie | critère de fin | voir « Le critère de fin » | les essais de la mire sont écrits ; ils restent à jouer sur la carte |
+| P1.19 | en partie | critère de fin | voir « Le critère de fin » | les essais de la mire passent sur la carte ; il manque le regard à l’écran |
 | P1.20 | ouvert, comme la spec le dit | marge de bord, verrou, machines Vulkan et Direct3D 12 | `graph.rs` | attend `presentation-L4` et ces machines |
 | P1.21 | tenu | précisions de réalisation du temps 2 : noms, contribution, fenêtre sans taille, listes, borne de l’essai d’une forme | partie 024, points (a) et suivants | `a_form_put_back_in_force_is_not_on_trial` et `a_form_that_draws_after_all_is_not_given_up` (tests.rs) pour la borne |
 | P1.22 | tenu | les deux règles sur toute machine : dispositions d’image, fil de la surface | `current.rs` (`WithoutContent`) `handoff.rs` (`SurfaceThread`) | `every_image_leaves_on_a_card_that_keeps_layouts` (stage_tests.rs) ; `shutdown_releases_surfaces_before_windows` et `off_apple_shutdown_releases_surfaces_before_windows` (tests.rs) pour les deux fils |
@@ -125,7 +125,7 @@ Une branche à part, supprimée depuis, a posé 35 fautes une par une, sous Linu
 | essais verts, chacun vu rouge | tenu |
 | affirmations de `presentation-L1` inchangées | tenu, comparé fonction par fonction avec `b6529e029`. Deux essais ont changé de nom : `a_lost_list_rebuilds_the_output_once` et `a_stage_not_built_is_tried_again_within_the_bound`, devenu `a_graph_refused_is_opened_again_within_the_bound` |
 | `render_graph.*` dans les réglages de l’éditeur par le module | tenu, lu dans le code |
-| la mire à l’écran aux mêmes pixels | **à jouer sur la carte** : essais écrits, voir « La mire, octet par octet » |
+| la mire à l’écran aux mêmes pixels | mêmes octets jusqu’à l’image donnée à l’écran, essayé sur la carte ; le regard à l’écran reste à faire |
 | poids du module | mesuré, ci-dessous |
 | deux manuels écrits | tenu : `docs/help/en/gpu-and-display/present.md`, `docs/help/en/rendering/render-graph.md` |
 | relecture complète, conformité | faites le 2026-12-24 |
@@ -148,9 +148,9 @@ Une branche à part, supprimée depuis, a posé 35 fautes une par une, sous Linu
 
 ### La mire, octet par octet
 
-Avant le graphe, une copie menait la mire à l’écran sans changer un octet. Deux essais vérifient que c’est encore vrai. Le format est le même des deux côtés. **Ils restent à jouer sur une carte, verts puis rouges sous leur faute.**
+Avant le graphe, une copie menait la mire à l’écran sans changer un octet. Deux essais vérifient que c’est encore vrai. Le format est le même des deux côtés. Le 2026-12-31, sur un Mac, les deux sont verts sans être sautés, puis rouges sous leur faute. Sous la faute, le second s’arrête à Metal 4 : Metal 3 n’est pas vu rouge à part.
 
-| Étape | Essai | Faute à voir rouge |
+| Étape | Essai | Faute vue rouge |
 |---|---|---|
 | de l’image montrée à l’image de sortie, par la passe `present.copy` du graphe | `the_card_copies_the_image_shown_byte_for_byte` (`t3dd_present`, tests.rs) | la copie du graphe avec une ligne de moins |
 | de l’image de sortie à l’image que la couche donne à l’écran, sous Metal 4 et Metal 3 | `the_layer_holds_the_image_presented_byte_for_byte` (`t3dd_metal_bridge`, tests/surface.rs, option `test-support`) | la présentation sans sa copie |
