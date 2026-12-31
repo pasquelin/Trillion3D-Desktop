@@ -28,7 +28,7 @@ Les textes validés disent ce que la photo complète rend : `World::capture_full
 
 Sous l'option `full-photo` sans `rollback`, toutes les entités sont suivies. Les types gardés sont ceux qui ont au moins un champ `saved`. Un type sans champ `saved` garde sa valeur présente ; une entité ramenée le reçoit à sa valeur par défaut.
 
-**La copie.** Un type `Clone` se copie bloc par bloc, par une fonction compilée pour lui, posée dans `ComponentOps` sous `full-photo`. Un type qui n'est pas `Clone` passe par la réflexion, ligne par ligne. Un texte ou une liste réemploie la place de la photo précédente (`DetachedColumn::assign_reflected`). La promesse « aucune allocation » vaut quand aucun texte ni aucune liste ne grandit.
+**La copie.** Un type `Clone` se copie bloc par bloc, par une fonction compilée pour lui, posée dans `ComponentOps` sous `full-photo`. Un type qui n'est pas `Clone` passe par la réflexion, ligne par ligne. Un texte ou une liste réemploie la place de la photo précédente (`DetachedColumn::assign_reflected`). Un type `predicted` est toujours `Copy` : sa photo n'alloue jamais une fois la réserve prise, comme promis. Un texte ou une liste, gardé en plus, n'alloue que s'il grandit.
 
 ## 3. Ce que la remise fait
 
@@ -53,7 +53,7 @@ Une entité de la photo est détruite ; son index est libéré, puis donné à u
 | une entité suivie, née depuis | elle est retirée la première ; puis le cas précédent |
 | une entité **non suivie** | la remise est refusée entière, avant tout changement : `ecs.photo_index_taken`, avec les deux handles |
 
-**Le danger.** L'index reprend la génération `g`. L'entité née depuis portait `g + 1`. Sans précaution, la prochaine naissance à cet index porterait de nouveau `g + 1` : un vieux handle nommerait une autre entité. **La règle proposée** : la table garde, sous `full-photo`, la plus haute génération donnée à chaque index ainsi repris. La prochaine libération part de cette valeur. Le coût est une petite table, vide tant qu'aucune photo complète n'est remise.
+**Le danger.** L'index reprend la génération `g`. L'entité née depuis portait `g + 1`. Sans précaution, la prochaine naissance à cet index porterait de nouveau `g + 1` : un vieux handle nommerait une autre entité. **La règle proposée** : la table garde, sous `full-photo`, la plus haute génération donnée à chaque index ainsi repris. La prochaine libération part de cette valeur. Si elle est la dernière du compteur, l'index est retiré, comme aujourd'hui. Le coût est une petite table, vide tant qu'aucune photo complète n'est remise.
 
 La liste libre est refaite une fois par remise, jamais par index.
 
@@ -72,7 +72,7 @@ Le rechargement du code (P7) prend sa photo avant le regel. Il passera par les n
 
 ## 4. Les commandes
 
-Les quatre commandes vivent dans `t3dd_ecs::rollback::commands::SET`.
+Les quatre commandes vivent dans `t3dd_ecs::rollback::commands::SET`, sous l'option `rollback`, comme la borne `ecs.rollback.max_bytes`. Sous `full-photo` seul, le code qui appelle `capture_full` garde lui-même sa photo : ni commande, ni borne.
 
 | Commande | Rend |
 |----------|------|
@@ -107,5 +107,5 @@ Les quatre commandes vivent dans `t3dd_ecs::rollback::commands::SET`.
 
 ## 7. Questions à trancher par la relecture
 
-1. Une entité non suivie tient l'index : refuser (proposé), ou la déplacer vers un autre index, ce qui casse son handle ?
+1. Une entité non suivie tient l'index : refuser (proposé) ? Deux autres voies : geler les index d'une photo tant qu'elle est gardée, ce qui les retient longtemps ; ou déplacer l'entité vers un autre index, ce qui casse son handle.
 2. À la borne : refuser (proposé), ou retirer la photo la plus ancienne ?
