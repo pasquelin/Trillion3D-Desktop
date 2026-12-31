@@ -1,7 +1,7 @@
 # 096 — `frame-L11`
 
 - **Famille** : P1
-- **État** : PAS FAIT
+- **État** : FAIT
 - **Ce que c'est** : un nœud de famille redevient parallèle : la part d'un nœud est une fenêtre de rangs de sa 
 
 ## La ligne du plan, telle qu'écrite
@@ -23,6 +23,70 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 - **La prédiction.** Un système `predicted` qui écrit ne compte pas les mêmes rangs sur un client et sur l'autorité. Ce lot dit si une famille peut être `predicted`, et refuse le cas sinon.
 - **Les changements.** Un changement hors de la fenêtre n'est plus vu ensuite, sauf avec `read_changes_since`. Une famille qui filtre les changements emploie cette lecture.
 - **Les canaux.** Aucun changement : A57.9 interdit déjà `ChannelOut` dans une famille.
+
+## Signatures et précisions (départ du lot, 2026-12-31)
+
+**Les signatures.** Dans `t3dd_ecs` :
+
+| Nom | Rôle |
+|-----|------|
+| `SystemNeed::plan_rows(state, plan)` | appelé après le plan de tous les paramètres, avant la recherche de la fenêtre ; ne fait rien par défaut ; `#[system]` et `#[derive(SystemNeeds)]` écrivent l'appel |
+| `NeedPlan::rows() -> Option<u32>` | le nombre de lignes que comptent les rangs d'une fenêtre ; `None` pour un nœud qui ne se restreint pas |
+| `NeedPlan::filters_changes() -> bool` | la première requête filtre les changements |
+| `NeedBuild::want_row_laps()` | le paramètre sert les lignes tour par tour ; décidé quand tous les paramètres sont construits, quel que soit leur ordre |
+
+`StepQuota` garde ses fonctions publiques. Aucun réglage neuf : le lot n'ajoute aucune valeur de comportement.
+
+**Le curseur.** `FamilySteps` tient un curseur par membre. Le plan du premier passage note trois
+nombres : les lignes de la requête, la longueur de la fenêtre, la version de la course. Le nœud 1
+avance le curseur au pas suivant, et le garde sous le nombre de lignes. Une porte fermée ne note
+rien : le curseur ne bouge pas. Un pas rejoué au même rang sert les mêmes lignes.
+
+**Les sous-pas.** Tous les passages d'un pas servent la même fenêtre : une ligne servie joue tout le
+pas. La longueur est la part du dernier passage, la plus petite. Elle est inférieure d'une unité au
+plus à celle du premier. Écarté : une fenêtre par passage, car une ligne n'avancerait que de `dt / n`.
+
+**« Un pas sur n ».** Il reste par index. Le nœud devient parallèle et parcourt toutes ses lignes,
+sans fenêtre. Les lignes dues sont partout dans la requête, et une fenêtre en laisserait de côté à
+chaque tour. Le quota compte les entités servies, comme avant ; il ne borne pas cette cadence.
+
+**La prédiction.** Une famille peut être `predicted`.
+
+| Première requête du système `predicted` | Règle |
+|------------------------------------------|-------|
+| aucune | permis ; une seule tâche |
+| elle lit | permis ; une seule tâche, toutes les lignes ; le curseur reste dans une ressource `predicted` du module (`004-monde-entites-et-composants` §3.9), qu'un retour en arrière remet |
+| elle écrit | refusé à la construction, `ecs.declaration_refused`, avec la raison ; le refus lit les classes déclarées, donc le même projet est refusé partout |
+
+Un système `predicted` et `derived` garde toutes ses lignes : il suit la règle ordinaire.
+
+**Les changements.** Quand la première requête filtre les changements, `StepQuota` emploie
+`read_changes_since` avec la version du début du tour d'avant. Un changement n'est pas perdu ; il
+peut être vu à deux tours. Limite : une création ou une destruction déplace des rangs. Une ligne
+déplacée derrière le curseur saute un tour, et un changement plus ancien que le tour d'avant n'y est
+plus vu.
+
+**Le temps mesuré.** Chaque tâche compte sa durée et ses unités ; le nœud 1 lit leur somme. Le budget
+reste donc un temps de travail, le même calcul à tout nombre de participants.
+
+**État de l'art (DEC-313, vérifié le 2026-12-31).** Le tour de rôle à quota, à coût constant par
+élément : Shreedhar et Varghese, « Efficient Fair Queuing Using Deficit Round-Robin », 1996
+(cs.bu.edu/faculty/matta/Teaching/cs655-papers/DRR.pdf). Écarté : une prise de travail par compteur
+partagé, dont l'ordre d'arrivée des participants déciderait des lignes.
+
+**Fichiers du lot.** `crates/t3dd_ecs/src/stage/need.rs`, `src/stage/node.rs`, `src/query/state.rs`,
+`tests/l12_window.rs` ; `crates/t3dd_ecs_macros/src/needs.rs`, `src/system.rs` ;
+`crates/t3dd_frame/src/family/mod.rs`, `src/family/quota.rs`, `src/step/tests.rs`,
+`tests/l3_cases/family.rs`, `tests/l3_cases/family_window.rs` (neuf) ;
+`docs/help/en/world/systems.md`. `src/step/boundary.rs` ne change pas : le nœud 1 appelle déjà
+l'ouverture du pas des familles.
+
+**Essais.** `family_window_same_rows_any_cut_and_workers`,
+`family_share_served_once_whatever_the_cut` (repris), `passes_of_a_step_serve_the_same_rows`,
+`a_change_out_of_the_window_waits_for_its_window`,
+`a_predicted_family_keeps_every_row_and_never_writes_by_rank`,
+`the_window_of_a_family_allocates_nothing`, `the_cursor_moves_past_what_was_planned_only`,
+`laps_are_planned_once_every_parameter_is`.
 
 ## Rapport
 

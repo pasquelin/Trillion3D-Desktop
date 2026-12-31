@@ -4,7 +4,7 @@
 //! twice refused.
 
 use core::num::NonZeroU32;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::ops::Range;
 use std::sync::Mutex;
 
 use t3dd_base::sync::MutexThroughPoison;
@@ -26,7 +26,7 @@ use t3dd_frame::test_support::declare_test_family;
 use t3dd_frame::track::TrackState;
 use t3dd_settings::{SettingSetValue, SettingValue};
 
-use super::trial::{Mark, TestSettings, add_track_in, play, trial_world, trial_world_with_l1d};
+use super::trial::{Mark, TestSettings, add_track_in, play, trial_world};
 use crate::l2_common::settings::{TrialTrack, as_u32};
 use crate::l2_common::{Rig, STEP_120, within};
 
@@ -106,12 +106,12 @@ fn weighed(quota: StepQuota<'_>) {
 }
 
 /// A count known not to be zero.
-fn count(n: u32) -> NonZeroU32 {
+pub(super) fn count(n: u32) -> NonZeroU32 {
     NonZeroU32::new(n).unwrap_or(NonZeroU32::MIN)
 }
 
 /// The family `text` of `cadence`, its passes read where `passes` says.
-fn family(text: &str, cadence: FamilyCadence, passes: Option<FamilyPasses>) -> Families {
+pub(super) fn family(text: &str, cadence: FamilyCadence, passes: Option<FamilyPasses>) -> Families {
     let mut families = Families::new();
     if let Err(error) = declare_test_family(
         &mut families,
@@ -132,7 +132,7 @@ fn track(systems: &[StepSystem], declared: Families) -> (Rig, TrackId) {
 
 /// A rig of `workers` workers with a track of the world `world`, whose systems are `systems`,
 /// of the families `declared`.
-fn track_in(
+pub(super) fn track_in(
     workers: u32,
     systems: &[StepSystem],
     declared: Families,
@@ -153,10 +153,10 @@ fn track_in(
     (rig, track)
 }
 
-/// Creates `count` marks in the world of `track`, at home, of the values 0 to `count`.
-fn add_marks(rig: &mut Rig, track: TrackId, count: u64) {
+/// Creates a mark of each of the values `values` in the world of `track`, at home.
+pub(super) fn add_marks(rig: &mut Rig, track: TrackId, values: Range<u64>) {
     let lot = rig.home_lot(track);
-    for value in 0..count {
+    for value in values {
         let made = lot
             .world
             .create_now(&mut ReflectedValues(&[(Mark::DECL, &Mark { value })]));
@@ -178,7 +178,7 @@ fn family_cadence_spreads_by_phase() {
     within(|| {
         let declared = family("trial_spread", FamilyCadence::OneIn(count(4)), None);
         let (mut rig, track) = track(&[StepSystem::core(&SPREAD)], declared);
-        add_marks(&mut rig, track, 400);
+        add_marks(&mut rig, track, 0..400);
         let start = rig.conductor.time();
         play(&mut rig, start, 0..8);
         let served = SERVED.locked().clone();
@@ -483,87 +483,6 @@ fn family_duplicate_refused() {
         &[StepSystem::core(&SPREAD)],
     );
     assert!(matches!(refused, Err(error) if error.code == codes::FAMILY_UNKNOWN));
-}
-
-/// What the system of the cut served at each call: the step, the units of its share, the rows
-/// it served, and the row it started from.
-static CUT_SERVED: Mutex<Vec<(u64, u32, u32, u32)>> = Mutex::new(Vec::new());
-
-/// The row the system of the cut serves next, kept from one step to the next.
-static CUT_CURSOR: AtomicU32 = AtomicU32::new(0);
-
-/// Serves its share of the marks, from the cursor, in the order of the rows of its query: it
-/// stops at its share, and the next step goes on from there.
-#[system(module = "trial", family = "trial_cut")]
-fn cut(quota: StepQuota<'_>, mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
-    let share = quota.units();
-    let from = CUT_CURSOR.load(Ordering::Acquire);
-    let mut row = 0_u32;
-    let mut served = 0_u32;
-    marks.for_each(|_| {
-        if row >= from && served < share {
-            served += 1;
-        }
-        row += 1;
-    })?;
-    let next = if row == 0 { 0 } else { (from + served) % row };
-    CUT_CURSOR.store(next, Ordering::Release);
-    CUT_SERVED
-        .locked()
-        .push((quota.tick().0, share, served, from));
-    quota.served(served);
-    Ok(())
-}
-
-/// The size of the test: the marks of the world of the cut, many blocks of a query.
-const CUT_MARKS: u64 = 20_000;
-
-#[test]
-fn family_share_served_once_whatever_the_cut() {
-    within(|| {
-        // One and four workers, two sizes of the blocks of a query.
-        for (workers, l1d) in [
-            (1, 128 * 1024),
-            (4, 128 * 1024),
-            (1, 4 * 1024),
-            (4, 4 * 1024),
-        ] {
-            CUT_SERVED.locked().clear();
-            CUT_CURSOR.store(0, Ordering::Release);
-            let (mut rig, track) = track_in(
-                workers,
-                &[StepSystem::core(&CUT)],
-                family("trial_cut", FamilyCadence::EveryStep, None),
-                trial_world_with_l1d(l1d),
-            );
-            add_marks(&mut rig, track, CUT_MARKS);
-            let start = rig.conductor.time();
-            play(&mut rig, start, 0..6);
-            let served = CUT_SERVED.locked().clone();
-            // One call per step, whatever the cut of the query: the share served once, never
-            // once per block; the system stops at its share.
-            let ticks: Vec<u64> = served.iter().map(|(tick, _, _, _)| *tick).collect();
-            assert_eq!(
-                ticks,
-                (0..6).collect::<Vec<_>>(),
-                "{workers} workers, {l1d} bytes"
-            );
-            let marks = t3dd_base::saturated_u32_of(CUT_MARKS);
-            for (tick, share, rows, from) in &served {
-                let left = marks - from;
-                assert_eq!(
-                    *rows,
-                    (*share).min(left),
-                    "step {tick}, {workers} workers, {l1d} bytes"
-                );
-            }
-            // The next step goes on where the step before stopped.
-            for pair in served.windows(2) {
-                let (before, after) = (pair[0], pair[1]);
-                assert_eq!((before.3 + before.2) % marks, after.3);
-            }
-        }
-    });
 }
 
 /// The share of the slot `slot` among `nodes` nodes of a family whose quota is `quota`,
