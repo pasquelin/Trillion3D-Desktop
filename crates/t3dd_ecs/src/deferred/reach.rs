@@ -192,8 +192,9 @@ impl Reach {
 
     /// The first type of `keys`, the dense types of an entity, that makes it a thing of the
     /// simulation: set by the network, or `predicted` and more than its place. The dense types tell it
-    /// whole: those of the network are, and a `predicted` type that is keyed or a link is refused as it
-    /// is declared (`ShapeRule::PredictedNotDense`, `ShapeRule::PredictedLink`). A destruction takes
+    /// whole: those of the network are, a `predicted` type that is keyed is refused as it is declared
+    /// (`ShapeRule::PredictedNotDense`), and a `predicted` link says nothing of its ends, which their
+    /// own types tell. A destruction takes
     /// the link of what is under the entity destroyed: a system that only shows never takes that of
     /// such a thing.
     pub(crate) fn simulated(types: &FrozenTypes, keys: &[ComponentKey]) -> Option<ComponentKey> {

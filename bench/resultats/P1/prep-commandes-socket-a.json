@@ -246,11 +246,11 @@
       "busiest_processes": [
         "135.1 node",
         "37.3 com.apple.Virtualization.VirtualMachine",
-        "14.0 Warp.app",
+        "14.0 <another application>",
         "11.5 WindowServer",
         "4.3 WallpaperSonomaExtension",
-        "3.5 Docker.app",
-        "2.9 claude"
+        "3.5 <another application>",
+        "2.9 <another tool>"
       ],
       "compilers_running": [],
       "benches_or_measured_programs_running": []
@@ -282,7 +282,7 @@
         "86.9 prep-commandes-socket",
         "48.8 node",
         "26.5 com.apple.Virtualization.VirtualMachine",
-        "16.8 Docker.app",
+        "16.8 <another application>",
         "10.9 WindowServer",
         "8.1 WallpaperSonomaExtension",
         "3.4 mDNSResponder"
@@ -448,9 +448,9 @@
             "31.2 com.apple.Virtualization.VirtualMachine",
             "15.9 prep-commandes-socket",
             "10.5 WindowServer",
-            "7.8 Warp.app",
+            "7.8 <another application>",
             "5.7 WallpaperSonomaExtension",
-            "3.9 Docker.app"
+            "3.9 <another application>"
           ],
           "compilers_running": [],
           "benches_or_measured_programs_running": []
@@ -488,9 +488,9 @@
             "14.4 com.apple.Virtualization.VirtualMachine",
             "11.3 WindowServer",
             "7.7 WallpaperSonomaExtension",
-            "2.8 Warp.app",
+            "2.8 <another application>",
             "2.8 VTDecoderXPCService",
-            "1.1 Docker.app"
+            "1.1 <another application>"
           ],
           "compilers_running": [],
           "benches_or_measured_programs_running": []

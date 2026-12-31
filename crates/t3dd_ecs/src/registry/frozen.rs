@@ -54,8 +54,6 @@ pub const UI_MODULE: &str = "ui";
 pub enum ShapeRule {
     /// A switch (`toggle`) on a type that is keyed or a link.
     ToggleNotDense,
-    /// A type `predicted` that is a link.
-    PredictedLink,
     /// A type `predicted` that is keyed.
     PredictedNotDense,
     /// A type `cosmetic` that is `predicted`, `replicated`, or of a role other than `runtime`.
@@ -75,11 +73,8 @@ impl ShapeRule {
             Self::ToggleNotDense => {
                 "a switch lives in the column of the archetype: the type must be dense, neither keyed nor a link; take `toggle` off, or keep the type in the columns"
             }
-            Self::PredictedLink => {
-                "a link is never predicted in this build: its pairs are not photographed with the columns; take `predicted` off the link, or predict a component that holds the target"
-            }
             Self::PredictedNotDense => {
-                "a predicted type is photographed by columns: it must be dense; take `predicted` off, or the keyed storage"
+                "a predicted type is photographed by columns, or by its pairs when it is a link: it is never keyed; take `predicted` off, or the keyed storage"
             }
             Self::CosmeticNotLocal => {
                 "a type `cosmetic` is local to each machine, of role `runtime`: never `predicted`, `replicated`, `authored` nor `derived`; take one of the two off"
@@ -101,9 +96,6 @@ pub const fn shape_refusal(decl: &ComponentDecl) -> Option<ShapeRule> {
     let keyed = matches!(decl.storage, Storage::Keyed);
     if decl.toggle && (keyed || link) {
         return Some(ShapeRule::ToggleNotDense);
-    }
-    if decl.predicted && link {
-        return Some(ShapeRule::PredictedLink);
     }
     if decl.predicted && keyed {
         return Some(ShapeRule::PredictedNotDense);

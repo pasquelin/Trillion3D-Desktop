@@ -19,7 +19,7 @@ use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use atomic_refcell::{AtomicRef, AtomicRefCell, AtomicRefMut};
-use t3dd_base::StableId;
+use t3dd_base::{StableId, TickIndex};
 use t3dd_collections::{AtomicBitSet, WORD_BITS, WordOnes};
 use t3dd_reflect::{Reflect, Reflected, TypeDesc};
 
@@ -177,6 +177,11 @@ impl FrozenEvents {
         self.table.decls().map(Declared::desc)
     }
 
+    /// The key of the type named `name`, by its stable name or a former name.
+    pub(crate) fn key_by_name(&self, name: &str) -> Option<EventKey> {
+        self.table.rank_by_name(name).map(EventKey)
+    }
+
     /// The declaration of the type of `key`.
     pub fn decl(&self, key: EventKey) -> Option<&'static EventDecl> {
         self.table.decl(key.index())
@@ -298,9 +303,14 @@ pub(crate) trait EventRing: Any + Send + Sync {
     /// `generation`: a run dropped reads again what it had read, a loss it counted is never
     /// counted again, and one it did not read yet is still counted (`011-api-publique.md` precision 24 point 18).
     fn give_back(&self, rank: u32, generation: u32, cursor: u64);
-    /// Calls `f` with each event kept from `cursor` on, with its number; returns the number
-    /// after the last and the events lost before the first kept.
-    fn read(&self, cursor: u64, f: &mut dyn FnMut(u64, &dyn Reflect)) -> (u64, u64);
+    /// Calls `f` with each event kept from `cursor` on, with its place, `most` at most; returns
+    /// the number after the last read and the events lost before the first kept.
+    fn read(
+        &self,
+        cursor: u64,
+        most: usize,
+        f: &mut dyn FnMut(EventPlace, &dyn Reflect),
+    ) -> (u64, u64);
     /// The readers, their names and their losses.
     fn readers(&self, f: &mut dyn FnMut(&'static str, u64));
     /// The events kept, by step, from the oldest.
@@ -359,7 +369,12 @@ impl EventRing for KeptPlace {
 
     fn give_back(&self, _rank: u32, _generation: u32, _cursor: u64) {}
 
-    fn read(&self, cursor: u64, _f: &mut dyn FnMut(u64, &dyn Reflect)) -> (u64, u64) {
+    fn read(
+        &self,
+        cursor: u64,
+        _most: usize,
+        _f: &mut dyn FnMut(EventPlace, &dyn Reflect),
+    ) -> (u64, u64) {
         (cursor, 0)
     }
 
@@ -408,8 +423,21 @@ struct Reader {
     lost: AtomicU64,
 }
 
+/// Where an event kept by a world is among those of its type.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct EventPlace {
+    /// Its number since the world was made.
+    pub(crate) number: u64,
+    /// The step of the track it is of.
+    pub(crate) step: TickIndex,
+    /// Its rank among the events of its step.
+    pub(crate) rank: u64,
+}
+
 /// The queue of one step.
 struct StepQueue<E> {
+    /// The step of the track its events are of, written with them.
+    step: TickIndex,
     /// The number of its first event.
     first: u64,
     values: Vec<E>,
@@ -448,6 +476,7 @@ impl<E: Reflected> Ring<E> {
         Self {
             queues: (0..steps)
                 .map(|_| StepQueue {
+                    step: TickIndex(0),
                     first: 0,
                     values: Vec::new(),
                     keys: QueueKeys::default(),
@@ -465,6 +494,7 @@ impl<E: Reflected> Ring<E> {
     /// Pushes `value`, without a source, in the queue of the step `at`.
     fn push(&mut self, value: E, at: RangedAt) -> Result<u64, EcsError> {
         let queue = self.queues.get_mut(self.head).ok_or(EcsError::Full)?;
+        queue.step = at.step;
         queue.values.push(value);
         queue.keys.push(&mut self.ranks, None, at);
         self.turns_left = self.queues.len();
@@ -489,16 +519,13 @@ impl<E: Reflected> Ring<E> {
             .map_or(self.next, |queue| queue.first)
     }
 
-    /// Calls `f` with each event from `cursor` on, typed, called directly; the number after
-    /// the last, the events lost, and the events read (counted once per queue).
-    fn read_typed<F: FnMut(u64, &E)>(&self, cursor: u64, mut f: F) -> (u64, u64, usize) {
-        self.read_places(cursor, |number, value, _, _| f(number, value))
-    }
-
-    /// `read_typed`, `f` called with the keys of the queue of each event and its rank there too.
-    fn read_places<F: FnMut(u64, &E, &QueueKeys, usize)>(
+    /// Calls `f` with each event from `cursor` on, `most` at most, typed, called directly, with
+    /// its number, its queue and its rank there; the number after the last read, the events
+    /// lost, and the events read (counted once per queue).
+    fn read_places<F: FnMut(u64, &E, &StepQueue<E>, usize)>(
         &self,
         cursor: u64,
+        most: usize,
         mut f: F,
     ) -> (u64, u64, usize) {
         let oldest = self.oldest();
@@ -515,14 +542,20 @@ impl<E: Reflected> Ring<E> {
             let Some(values) = queue.values.get(skip..) else {
                 continue;
             };
+            let values = values.get(..most - read).unwrap_or(values);
             read = read.saturating_add(values.len());
             let mut number = start.max(queue.first);
             for (at, value) in (skip..).zip(values) {
-                f(number, value, &queue.keys, at);
+                f(number, value, queue, at);
                 number = number.saturating_add(1);
             }
         }
-        (self.next, lost, read)
+        let next = if read < most {
+            self.next
+        } else {
+            start.saturating_add(u64::try_from(read).unwrap_or(u64::MAX))
+        };
+        (next, lost, read)
     }
 }
 
@@ -556,6 +589,7 @@ impl<E: Reflected> EventRing for Ring<E> {
         let Some(queue) = self.queues.get_mut(self.head) else {
             return (0, Err(EcsError::Full));
         };
+        queue.step = at.step;
         queue.values.reserve(records.len());
         queue.keys.reserve(&self.ranks, records.len());
         let mut taken = 0_usize;
@@ -670,8 +704,20 @@ impl<E: Reflected> EventRing for Ring<E> {
         self.live_reader(rank, generation).is_some()
     }
 
-    fn read(&self, cursor: u64, f: &mut dyn FnMut(u64, &dyn Reflect)) -> (u64, u64) {
-        let (next, lost, _) = self.read_typed(cursor, |number, value| f(number, value));
+    fn read(
+        &self,
+        cursor: u64,
+        most: usize,
+        f: &mut dyn FnMut(EventPlace, &dyn Reflect),
+    ) -> (u64, u64) {
+        let (next, lost, _) = self.read_places(cursor, most, |number, value, queue, at| {
+            let place = EventPlace {
+                number,
+                step: queue.step,
+                rank: u64::try_from(at).unwrap_or(u64::MAX),
+            };
+            f(place, value);
+        });
         (next, lost)
     }
 
@@ -1046,9 +1092,11 @@ impl<E: Event> EventInbox<'_, E> {
             return 0;
         };
         let cursor = reader.cursor.load(Ordering::Acquire);
-        let (next, lost, seen) = self
-            .ring
-            .read_places(cursor, |_, value, keys, at| f(value, keys, at));
+        let (next, lost, seen) =
+            self.ring
+                .read_places(cursor, usize::MAX, |_, value, queue, at| {
+                    f(value, &queue.keys, at)
+                });
         reader.cursor.store(next, Ordering::Release);
         if lost > 0 {
             reader.lost.fetch_add(lost, Ordering::Relaxed);
@@ -1236,7 +1284,10 @@ impl World {
         cursor: u64,
         f: &mut dyn FnMut(u64, &dyn Reflect),
     ) -> Result<(u64, u64), EcsError> {
-        Ok(self.cells.events.ring(event)?.read(cursor, f))
+        self.cells
+            .read_events(event, cursor, usize::MAX, &mut |place, value| {
+                f(place.number, value);
+            })
     }
 
     /// Calls `f` with the name and the losses of each reader of the type `event`, then gives
@@ -1253,6 +1304,19 @@ impl World {
 }
 
 impl WorldCells {
+    /// Calls `f` with each event of the type `event` kept from `cursor` on, `most` at most, with
+    /// its place: the cursor after the last read, and the events lost before the first kept.
+    /// Read in shared mode, on the world and on a share alike (`world.event.read`).
+    pub(crate) fn read_events(
+        &self,
+        event: EventKey,
+        cursor: u64,
+        most: usize,
+        f: &mut dyn FnMut(EventPlace, &dyn Reflect),
+    ) -> Result<(u64, u64), EcsError> {
+        Ok(self.events.ring(event)?.read(cursor, most, f))
+    }
+
     /// Calls `f` with the name and the losses of each reader of the type `event`, then gives
     /// the length of each queue kept, from the oldest: read in shared mode, on the world and on
     /// a share alike (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md precision 52 point 2).
@@ -1527,8 +1591,9 @@ mod tests {
     /// the last, the losses and the count read.
     fn read(ring: &Ring<Tick>, cursor: u64) -> (Vec<(u64, u64)>, u64, u64, usize) {
         let mut seen = Vec::new();
-        let (next, lost, count) =
-            ring.read_typed(cursor, |number, tick| seen.push((number, tick.0)));
+        let (next, lost, count) = ring.read_places(cursor, usize::MAX, |number, tick, _, _| {
+            seen.push((number, tick.0));
+        });
         (seen, next, lost, count)
     }
 

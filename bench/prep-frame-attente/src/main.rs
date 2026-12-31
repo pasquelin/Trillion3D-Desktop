@@ -15,11 +15,13 @@
 //! once, for the host and at the CPU level of the machine, both read on it
 //! (`bench_runner::machine_cpu`), with the release profile restated by `--config`, and checks
 //! what it was compiled for against the architecture and the features of that level; it runs
-//! the parts in turn (part A once per load, part C once per period, watched by `top`), reading
+//! the parts in turn (part A once per load, then, under the load of the same class only, its
+//! second pass on the way chosen, `second_pass.rs`; part C once per period, watched by `top`), reading
 //! the conditions of the machine after each launch; then it reads the figures against the
 //! demand's rules (`rules.rs`). With two classes of the waiting threads of part A, measured in
 //! the same launches in turn, it reads one against the other; a variant names its result after
-//! itself (`Settings::variant_parts`).
+//! itself (`Settings::variant_parts`). A long part A runs in pieces over several commands
+//! (`pieces.rs`).
 
 // The verdicts of the drift, one file for the measured program and the rules.
 #[path = "../timed/src/drift.rs"]
@@ -27,16 +29,19 @@ mod drift;
 // The fields of a series, one file for the measured program and the rules.
 #[path = "../timed/src/fields.rs"]
 mod fields;
+mod pieces;
 mod rules;
+mod second_pass;
 mod settings;
 
 use bench_runner::{
     Bench, Context, SplitMix64, Stop, TimedBuild, TimedProgram, VariantOutput, output_of,
 };
+use pieces::{Kept, Launch};
 use serde_json::{Value, json};
 use settings::Settings;
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, ExitCode, Stdio};
 use std::time::Duration;
 
@@ -51,13 +56,16 @@ const TIMED_BUILD: TimedProgram<'static> =
 const TIMED_PROGRAM: &str = TIMED_BUILD.program;
 
 /// The packages whose version and licence the result writes.
-const RECORDED_PACKAGES: [&str; 8] = [
+const RECORDED_PACKAGES: [&str; 11] = [
     "spin_sleep",
     "cpu-time",
     "libc",
     "serde_json",
     "serde_core",
     "gdt-cpus",
+    "thread-priority",
+    "dispatch2",
+    "nix",
     "objc2",
     "objc2-foundation",
 ];
@@ -109,6 +117,132 @@ impl PrepFrame {
             "conditions_after": context.machine.conditions(),
         }))
     }
+
+    /// Runs the launches of a pass of part A, in turn. With `kept`, a launch already kept is read, and
+    /// each other one is kept once done, with the conditions of the machine around it; past the time
+    /// of the command, the next launch stops it.
+    fn run_waits(
+        &self,
+        context: &Context,
+        kept: Option<&Kept>,
+        launches: &[Launch],
+    ) -> Result<Vec<Value>, Stop> {
+        let Some(kept) = kept else {
+            return launches
+                .iter()
+                .map(|l| self.run_part(context, fields::WAITS, &l.name, &l.params))
+                .collect();
+        };
+        let mut done = Vec::with_capacity(launches.len());
+        // Read once, then after each piece: the reading after a piece is the one before the next.
+        let mut before = context.machine.conditions();
+        for (rank, launch) in launches.iter().enumerate() {
+            let name = &launch.name;
+            let identity = self.identity(context, &launch.params, &before)?;
+            if let Some(piece) = kept.read(name, &identity)? {
+                eprintln!("{name}: kept from a command before");
+                done.push(piece);
+                continue;
+            }
+            kept.stop_when_over(name, launches.len() - rank)?;
+            eprintln!("{name}: piece {} of {}", rank + 1, launches.len());
+            let mut piece = self.run_part(context, fields::WAITS, name, &launch.params)?;
+            piece[pieces::NOT_AT_REST] =
+                json!(context.not_at_rest_around(name, &before, &piece["conditions_after"]));
+            let after = piece["conditions_after"].clone();
+            piece["conditions_before"] = std::mem::replace(&mut before, after);
+            piece["raw_folder"] = json!(context.raw.file_name().map(|f| f.to_string_lossy()));
+            // Read again: a commit or a power that changed under the launch keeps no piece.
+            let identity_after = self.identity(context, &launch.params, &before)?;
+            if identity_after != identity {
+                return Err(Stop::Failed(format!(
+                    "its {} changed while the piece {name} ran: it is not kept",
+                    pieces::differing(&identity, &identity_after).join(", ")
+                )));
+            }
+            kept.keep(name, &identity, &piece)?;
+            done.push(piece);
+        }
+        Ok(done)
+    }
+
+    /// What a kept piece must share with the measure that reads it: the commit, a trial or not,
+    /// what the timed program was compiled for, the noise rule it reads, its settings, and the state
+    /// of the machine that moves every delay: the system, and in `conditions`, the source of the
+    /// power and the energy mode.
+    fn identity(
+        &self,
+        context: &Context,
+        params: &Value,
+        conditions: &Value,
+    ) -> Result<Value, Stop> {
+        Ok(json!({
+            "system": bench_runner::machine_facts()["os"],
+            // The first line names the source; the next ones, the charge of the battery, which moves.
+            "power": conditions["power"][0],
+            "energy_mode": conditions["energy_mode"],
+            "commit": bench_runner::git(&context.root, &["rev-parse", "HEAD"]).map_err(Stop::Failed)?,
+            "trial": context.trial,
+            "compiled": self.built.compiled,
+            "noise_iqr_permille": bench_runner::noise_iqr_permille().map_err(Stop::Usage)?,
+            "params": params,
+        }))
+    }
+
+    /// The second pass of part A (`second_pass.rs`): under the load of the same class only
+    /// (command 2), the one way chosen on the first pass `a` (the least cost among the ways whose
+    /// budget of Q-W1 holds, the witnesses left out) runs again with `a_second_pass_waits` waits in
+    /// every series, and Q-W1 is read on it. Under another load, or when no such way holds, no
+    /// launch, and the result says why.
+    fn second_pass(
+        &self,
+        context: &Context,
+        s: &Settings,
+        kept: Option<&Kept>,
+        a: &[Value],
+    ) -> Result<Value, Stop> {
+        let first = rules::q_w1_by_class(s, &s.conductor_classes, a);
+        let holding = rules::ways_holding_the_budget(&first, &s.conductor_classes);
+        let runs = second_pass::runs_under(&s.load_classes);
+        let way = rules::chosen_way(&holding).filter(|_| runs);
+        let launched = match way {
+            Some(way) => {
+                if let Some(kept) = kept {
+                    kept.pause_before_the_second_pass(way, a)?;
+                }
+                eprintln!("A, second pass: {} in {}", way.form, way.class);
+                let launches = second_pass::launches(&s.a, &s.loads, way, s.a_second_pass_waits);
+                self.run_waits(context, kept, &launches)?
+            }
+            None => Vec::new(),
+        };
+        let reading = match (runs, way) {
+            (false, _) => {
+                "not run: the second pass runs only under the load of the same class (every load thread in critical, command 2)"
+            }
+            (true, None) => {
+                "no way but a witness is known to hold the budget on the first pass (missed, or not measured: see budget_by_form): no second pass"
+            }
+            (true, Some(_)) => "the way chosen on the first pass, read again on the second pass",
+        };
+        let classes: Vec<&str> = way.iter().map(|w| w.class.as_str()).collect();
+        Ok(json!({
+            "rule": "spec 380, the choices of the maintainer of 2026-12-21: every way runs the first pass; under the load of the same class only (every load thread in critical, command 2), the one way that becomes the default runs again, once, under every load, with waits_per_series waits in every series, relative deadline and grid alike, only those Q-W1 reads (a deadline or a grid step of 1 to 33 ms); that way is the least cost (the share of a core at the step rate, the highest of the loads the budget reads) among the ways whose budget of Q-W1 holds on the first pass (Q-W1, budget_by_form, holds), the witnesses left out (W2 and W4, that no other thread can wake, and the class unset); two costs in the noise (DEC-130; one value each, no spread published, so in the noise only when equal), the lower worst 99.9th percentile, then the lower worst 99th, then the earlier in the order asked; the series limit is lifted so that no series is cut short, and each deadline and each grid runs in a launch of its own, a grid for the least whole seconds that hold that many steps at its rate; Q-W1 is read again on the second pass alone",
+            "waits_per_series": s.a_second_pass_waits,
+            "runs_under_load_classes": second_pass::SAME_CLASS_LOAD,
+            "ways_holding_the_budget": holding.iter().map(second_pass::Way::published).collect::<Vec<_>>(),
+            "way": way.map(second_pass::Way::published),
+            "reading": reading,
+            "launches": launched,
+            "questions": { "Q-W1": rules::q_w1_by_class(s, &classes, &launched) },
+        }))
+    }
+}
+
+/// The folder that holds the raw folder of each run of the bench, where the pieces are kept too.
+fn raw_folders(context: &Context) -> Result<PathBuf, Stop> {
+    let above = context.raw.parent().map(Path::to_path_buf);
+    above.ok_or_else(|| Stop::Failed("the raw folder of the run has no folder above it".into()))
 }
 
 /// One line from the sleeper, which must be `word` (or anything when `word` is empty).
@@ -319,19 +453,24 @@ impl Bench for PrepFrame {
     fn run(&mut self, context: &Context) -> Result<Value, Stop> {
         let s = self.read_settings()?;
         let (mut a, mut b, mut c, mut d) = (Vec::new(), Value::Null, Vec::new(), Value::Null);
+        let mut a_second_pass = Value::Null;
+        let mut a_pieces = Value::Null;
         for part in &s.parts {
             match *part {
                 "A" => {
-                    for (load, threads) in &s.loads {
-                        let mut params = s.a.clone();
-                        params[fields::LOAD] = json!(load);
-                        params[fields::LOAD_THREADS] = json!(threads);
-                        a.push(self.run_part(
-                            context,
-                            fields::WAITS,
-                            &format!("a-{load}"),
-                            &params,
-                        )?);
+                    let kept = match &s.a_resume {
+                        Some(resume) => Some(Kept::open(raw_folders(context)?, resume)?),
+                        None => None,
+                    };
+                    let kept = kept.as_ref();
+                    let launches = pieces::first_pass(&s.a, &s.loads, kept.is_some());
+                    a = self.run_waits(context, kept, &launches)?;
+                    a_second_pass = self.second_pass(context, s, kept, &a)?;
+                    if let Some(resume) = &s.a_resume {
+                        let second = a_second_pass["launches"].as_array();
+                        let every: Vec<&Value> =
+                            a.iter().chain(second.into_iter().flatten()).collect();
+                        a_pieces = pieces::published(resume, &every);
                     }
                 }
                 "B" => b = self.run_part(context, fields::WAKES, "b", &s.b)?,
@@ -354,6 +493,8 @@ impl Bench for PrepFrame {
             "questions": questions,
             "conductor_class": conductor_class,
             "a": a,
+            "a_second_pass": a_second_pass,
+            "a_pieces": a_pieces,
             "b": b,
             "c": c,
             "d": d,
@@ -390,12 +531,26 @@ mod tests {
         let floor = bench_runner::floor_cpu(config, &read.host);
         assert!(floor.is_ok(), "{floor:?}");
         let Ok(Some(floor)) = floor else { return };
-        // Read as every level a bench names is (`CpuLevel::named`), refused when unknown.
-        let at_floor = read.named(&floor);
-        assert!(at_floor.is_ok(), "{at_floor:?}");
-        assert_eq!(
-            at_floor.map(|at| at.level_features).unwrap_or_default(),
-            read.default_features,
+        // The two levels as the compiler describes them, whatever the processor that plays the test:
+        // a virtual machine may hide features of the floor itself. An unknown level is only a
+        // warning of the compiler, then read as its default: it must say nothing.
+        let printed = |level: &[&str]| {
+            let read_at = Command::new("rustc")
+                .current_dir(&timed)
+                .args(["--target", &read.host, "--print", "cfg"])
+                .args(level)
+                .output();
+            assert!(
+                read_at
+                    .as_ref()
+                    .is_ok_and(|read_at| read_at.status.success() && read_at.stderr.is_empty()),
+                "{level:?}: {read_at:?}"
+            );
+            read_at.map(|read_at| read_at.stdout).unwrap_or_default()
+        };
+        let at_floor = format!("target-cpu={floor}");
+        assert!(
+            printed(&["-C", &at_floor]) == printed(&[]),
             "the floor {floor} of .cargo/config.toml for {} is not the compiler's default",
             read.host
         );

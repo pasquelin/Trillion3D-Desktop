@@ -165,6 +165,7 @@ mod set {
             WaitMethod::ParkThenSpin => "park_then_spin",
             WaitMethod::HelperSleep => "helper_sleep",
             WaitMethod::FutexDeadline => "futex_deadline",
+            WaitMethod::StrictTimer => "strict_timer",
         }
     }
 
@@ -396,7 +397,8 @@ mod set {
         pub wait_p99_ns: u64,
         /// The lateness of its wakes at the 99.9th centile, in nanoseconds.
         pub wait_p999_ns: u64,
-        /// How it waits: `park`, `park_then_spin`, `helper_sleep` or `futex_deadline`.
+        /// How it waits: `park`, `park_then_spin`, `helper_sleep`, `futex_deadline` or
+        /// `strict_timer`.
         #[reflect(trusted)]
         pub wait_method: String,
         /// The wakes at a deadline its precision is measured on.

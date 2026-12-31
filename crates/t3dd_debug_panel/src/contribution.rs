@@ -714,7 +714,7 @@ pub(crate) mod tests {
         const CHUNK: u32 = 4_096;
         let device = open_reference().unwrap_or_else(|error| panic!("a device: {error}"));
         let card = served(ServedCard::of(
-            device,
+            Arc::new(device),
             "debug_panel.tests",
             CHUNK,
             TEST_DEVICE_WAIT_LIMIT,

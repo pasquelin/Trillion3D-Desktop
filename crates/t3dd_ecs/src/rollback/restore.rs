@@ -5,7 +5,7 @@
 //! the newest label down to N + 1, each step is undone: its structure in the reverse order — a
 //! birth undone (the generation moves on, so that the handle never names anything again), an
 //! entity destroyed brought back from the graveyard with its handle, a component added taken
-//! off, a component removed given back —; then the old values of its rows, each a write marked
+//! off, a component removed given back —, then its links; then the old values of its rows, each a write marked
 //! at the version of the node that gives it back, so that the propagation, the publication and
 //! the replication see what changed without a case apart; then its switches and its resources.
 //! The observers are told once, at the end, so that the keeper of the hierarchy builds its table
@@ -73,6 +73,7 @@ impl World {
         let target = target.min(from);
         // Every entity to bring back has its values, checked before anything changes: a going
         // back is made whole, or refused whole.
+        self.check_cell_content(target)?;
         self.check_deaths(target)?;
         let mut report = RollbackReport {
             from: TickIndex(from),
@@ -82,6 +83,7 @@ impl World {
         // What the going back changes is neither handed to the graveyard nor followed again.
         let any_sink = mem::replace(&mut self.hooks.any_sink, false);
         self.rollback.restoring = true;
+        self.note_links(false)?;
         let mut records = mem::take(&mut self.rollback.records);
         records.clear();
         let undone = self.undo_down_to(target, &mut report, &mut records);
@@ -94,11 +96,15 @@ impl World {
         records.clear();
         self.rollback.records = records;
         self.rollback.restoring = false;
+        self.note_links(true)?;
         undone?;
         self.rebase_photos()?;
         self.rebase_resources();
         let state = &mut self.rollback;
         state.newest = target;
+        while state.cells.back().is_some_and(|entry| entry.label > target) {
+            state.cells.pop_back();
+        }
         while state.captures.back().is_some_and(|label| *label > target) {
             state.captures.pop_back();
         }
@@ -207,6 +213,7 @@ impl World {
     ) -> Result<(), EcsError> {
         while let Some(label) = self.newest_label().filter(|label| *label > target) {
             self.undo_structure(label, report, records)?;
+            self.undo_links(label, report, records)?;
             report.rows = report
                 .rows
                 .saturating_add(self.undo_values(label, records)?);
@@ -255,6 +262,7 @@ impl World {
             state.toggles.back().map(|toggle| toggle.label),
             photos,
             self.newest_resource_label(),
+            self.newest_link_label(),
         ]
         .into_iter()
         .flatten()
@@ -281,6 +289,8 @@ impl World {
                     if self.contains(entity) {
                         self.forget_photos(entity)?;
                         self.retract_birth(entity, records)?;
+                        // Read by the links of the step, undone next.
+                        self.note_followed_end(index_of(entity));
                         report.births_undone = report.births_undone.saturating_add(1);
                     }
                 }

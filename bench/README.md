@@ -13,7 +13,7 @@ préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a v
 |------|----------------------|----------|
 | `prep-maths` | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` | `resultats/P1/prep-maths.json`, `prep-maths-rotation.json` |
 | `prep-memoire` | `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md` | `resultats/P1/prep-memoire.json` |
-| `prep-frame-attente` | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` | `resultats/P1/prep-frame-attente.json` |
+| `prep-frame-attente` | `docs/specs/P1-coeur-du-moteur/002-boucle-d-image/001-frame-sommaire-et-validation.md` ; spec 380, le retard du réveil | `resultats/P1/prep-frame-attente.json`, `prep-frame-attente-d.json`, `prep-frame-attente-machine-virtuelle-charge-unset.json`, `prep-frame-attente-machine-virtuelle-charge-critical.json` ; spec 380 : pas encore mesuré sur le Mac (`prep-frame-attente-a-unset-critical-fifo.json`, `prep-frame-attente-a-unset-critical-fifo-charge-critical.json` et `prep-frame-attente-a-unset-critical-fifo-charge-unset-critical.json` à venir) |
 | `prep-commandes-compilation` | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | `resultats/P1/prep-commandes-compilation.json` |
 | `prep-commandes-mcp-liste` | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | `resultats/P1/prep-commandes-mcp-liste.json` |
 | `prep-commandes-reveil` | `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` | `resultats/P1/prep-commandes-reveil.json` |

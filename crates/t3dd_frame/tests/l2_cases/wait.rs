@@ -10,8 +10,8 @@ use t3dd_frame::conductor::{
     ConductorWaiter, FrameSettings, HelperSleep, HelperSleepWaiter, ParkWaiter, WaitMethod,
     WakeCause,
 };
-use t3dd_frame::settings::FrameWaitSettings;
-use t3dd_tasks::Scheduler;
+use t3dd_frame::settings::{FrameWaitHelperSettings, FrameWaitSettings};
+use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use crate::l2_common::{MS, one_worker, wait_for, wakes, within};
 
@@ -461,5 +461,111 @@ fn sliced_helpers_keep_time_and_end_within_a_slice() {
             "within a slice, not at the far deadline: {:?}",
             stopped.elapsed()
         );
+    });
+}
+
+/// Fixed (test): the deadlines of the budget of the wake, from 1 to 33 ms
+/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` A22.6).
+const BUDGET_DEADLINES_NS: [u64; 5] = [1_000_000, 4_000_000, 8_333_333, 16_666_667, 33_333_333];
+/// Fixed (test): the waits at each deadline, or on the grid: the fewest that give a 99.9th centile.
+const BUDGET_WAITS: usize = 1_000;
+/// Fixed (test): the most a wake may be late at the 99th centile, the reading of EX-6 (A22.6).
+const BUDGET_P99_NS: u64 = 250_000;
+/// Fixed (test): the same at the 99.9th centile.
+const BUDGET_P999_NS: u64 = NS_PER_MS;
+/// Fixed (test): the step of the grid of the test of the drift, 120 Hz.
+const GRID_STEP_NS: u64 = 8_333_333;
+
+/// The precise wait of this system, on a thread attached as the conductor, in its class.
+fn precise_wait(body: impl FnOnce(&mut dyn ConductorWaiter, MonotonicClock)) {
+    let scheduler = one_worker();
+    let attached =
+        scheduler.attach_current_thread(AttachedRole::Conductor, CoreOccupancy::Sleeping);
+    let _attached = match attached {
+        Ok(attached) => attached,
+        Err(error) => panic!("the conductor was not attached: {error}"),
+    };
+    let settings = FrameWaitSettings {
+        method: if cfg!(target_vendor = "apple") {
+            WaitMethod::StrictTimer
+        } else if cfg!(any(target_os = "linux", target_os = "android")) {
+            WaitMethod::FutexDeadline
+        } else {
+            WaitMethod::HelperSleep
+        },
+        ..FrameWaitSettings::default()
+    };
+    match settings.make_waiter(&FrameWaitHelperSettings::default(), &scheduler) {
+        Ok(mut waiter) => body(&mut *waiter, scheduler.clock()),
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// How late a wait to `deadline` came back.
+fn late_at(waiter: &mut dyn ConductorWaiter, clock: MonotonicClock, deadline: Nanos) -> u64 {
+    wait_to(waiter, clock, deadline);
+    clock.now().0 - deadline.0
+}
+
+/// The value of `late`, sorted, that `permille` thousandths of them do not pass.
+fn centile_of(late: &[u64], permille: usize) -> u64 {
+    let rank = (late.len() * permille).div_ceil(1_000).max(1);
+    late.get(rank - 1).copied().unwrap_or(u64::MAX)
+}
+
+/// The wait of the engine wakes the conductor within the budget of EX-6 at every deadline from 1 to
+/// 33 ms, on a machine at rest (A22.8 (c)). The cost, the loads and the 10⁵ waits are measured by
+/// `bench/prep-frame-attente`.
+#[test]
+#[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
+fn conductor_wake_within_budget_1_to_33_ms() {
+    for ahead in BUDGET_DEADLINES_NS {
+        // A bound of time for each deadline.
+        within(move || {
+            precise_wait(|waiter, clock| {
+                let mut late: Vec<u64> = (0..BUDGET_WAITS)
+                    .map(|_| {
+                        let deadline = clock.now().saturating_add(NanoDuration(ahead));
+                        late_at(waiter, clock, deadline)
+                    })
+                    .collect();
+                late.sort_unstable();
+                let (p99, p999) = (centile_of(&late, 990), centile_of(&late, 999));
+                assert!(
+                    p99 <= BUDGET_P99_NS && p999 <= BUDGET_P999_NS,
+                    "at {ahead} ns: late by {p99} ns at p99, {p999} ns at p99.9"
+                );
+            });
+        });
+    }
+}
+
+/// On a grid of steps, a wake late never delays the ones after it: the second half of the waits is
+/// no later than the first, by its median, but for the budget itself (A22.8 (c)).
+#[test]
+#[ignore = "real-time timing, run at rest by the step frame-realtime of tools/check.sh"]
+fn conductor_wake_never_drifts() {
+    within(|| {
+        precise_wait(|waiter, clock| {
+            let start = clock.now();
+            let late: Vec<u64> = (1..)
+                .take(BUDGET_WAITS)
+                .map(|step: u64| {
+                    let deadline = start.saturating_add(NanoDuration(step * GRID_STEP_NS));
+                    late_at(waiter, clock, deadline)
+                })
+                .collect();
+            let median = |half: &[u64]| {
+                let mut half = half.to_vec();
+                half.sort_unstable();
+                centile_of(&half, 500)
+            };
+            let (first, second) = late.split_at(late.len() / 2);
+            let (first, second) = (median(first), median(second));
+            assert!(
+                second <= first + BUDGET_P99_NS,
+                "late by {first} ns, then by {second} ns"
+            );
+        });
     });
 }

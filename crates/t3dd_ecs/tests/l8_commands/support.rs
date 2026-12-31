@@ -101,6 +101,16 @@ impl Bench {
 
     /// A bench whose world holds the types of `types`, the registry publishing `published`.
     pub fn holding(types: TypeRegistry, published: TypeRegistry) -> Outcome<Self> {
+        Self::around(test_world(types)?, published)
+    }
+
+    /// A bench on `world`, which holds no table of reads yet.
+    pub fn on(world: World) -> Outcome<Self> {
+        Self::around(world, declared())
+    }
+
+    /// A bench on `world`, the registry publishing `published`.
+    fn around(mut world: World, published: TypeRegistry) -> Outcome<Self> {
         let registry = t3dd_command::test_support::test_registry(
             &[&t3dd_command::CORE_SET, &t3dd_ecs::commands::SET],
             vec![Box::new(published)],
@@ -110,7 +120,6 @@ impl Bench {
         let track = registry
             .open_track(TrackId::MAIN, &limits)
             .map_err(|error| format!("the main track opens: {error:?}"))?;
-        let mut world = test_world(types)?;
         world.insert_resource(BoundaryReads::new(&track))?;
         Ok(Self {
             registry,

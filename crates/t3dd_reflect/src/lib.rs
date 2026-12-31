@@ -82,8 +82,8 @@ pub use desc::{
 };
 pub use error::{ReflectError, codes};
 pub use path::{
-    FieldPathOverflow, FieldReached, check_field_paths_fit, resolve, resolve_field, resolve_mut,
-    write_path_names,
+    FieldPathOverflow, FieldReached, check_field_paths_fit, read_path_names, resolve,
+    resolve_field, resolve_mut, write_path_names,
 };
 pub use pattern::TextPattern;
 pub use pattern_tables::{

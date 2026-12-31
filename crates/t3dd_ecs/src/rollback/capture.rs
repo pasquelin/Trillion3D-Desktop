@@ -220,6 +220,7 @@ impl WorldCells {
             marked,
             followed: marked.map(|_| &*followed),
             version,
+            block_share: self.rollback.block_share(self.types.decl(key)?),
         };
         photo.exclusive(&self.rollback.bytes)?.capture(&cx, label)
     }
@@ -256,8 +257,11 @@ impl World {
             close_open(&mut self.rollback.toggles, label);
         }
         self.capture_resources(label)?;
+        // Before the deaths of the step are closed: the links judged read them.
+        self.settle_links(label)?;
         let state = &mut self.rollback;
         close_open(&mut state.structure, label);
+        close_open(&mut state.cells, label);
         // The deaths of the step closed: only their bits cleared, never the whole range.
         for death in state.deaths.iter().rev() {
             if death.label != OPEN {
@@ -336,6 +340,13 @@ impl World {
         {
             state.structure.pop_front();
         }
+        while state
+            .cells
+            .front()
+            .is_some_and(|entry| entry.label != OPEN && entry.label <= floor)
+        {
+            state.cells.pop_front();
+        }
         while let Some(death) = state.deaths.front().copied() {
             if death.label == OPEN || death.label > floor {
                 break;
@@ -376,6 +387,7 @@ impl World {
         for resource in &mut self.rollback.resources {
             resource.drop_through(floor);
         }
+        self.drop_links_through(floor)?;
         let state = &mut self.rollback;
         while state.captures.front().is_some_and(|label| *label < floor) {
             state.captures.pop_front();

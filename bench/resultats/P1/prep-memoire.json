@@ -184508,7 +184508,7 @@
             "15.4 <another tool>",
             "13.0 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine",
             "7.3 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
-            "6.2 /opt/homebrew/bin/watchman",
+            "6.2 <another tool>",
             "6.0 <another application>"
           ],
           "compilers_running": [],
@@ -185314,7 +185314,7 @@
             "34.6 node",
             "9.0 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
             "7.2 <another application>",
-            "5.8 /opt/homebrew/bin/watchman",
+            "5.8 <another tool>",
             "4.1 <another application>"
           ],
           "compilers_running": [],
@@ -186699,7 +186699,7 @@
             "107.0 /opt/homebrew/Cellar/node/26.9.0/bin/node",
             "99.2 <home>/.rustup/toolchains/stable-aarch64-apple-darwin/bin/rustc",
             "26.6 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine",
-            "26.3 com.macpaw.CleanMyMac5.HealthMonitor",
+            "26.3 <another application>",
             "7.5 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
             "6.1 node"
           ],
@@ -187713,7 +187713,7 @@
             "26.2 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine",
             "6.4 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
             "3.1 <another application>",
-            "1.6 com.macpaw.CleanMyMac5.HealthMonitor",
+            "1.6 <another application>",
             "1.4 /usr/sbin/bluetoothd"
           ],
           "compilers_running": [
@@ -189411,7 +189411,7 @@
             "92.2 <another application>",
             "17.7 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine",
             "9.0 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
-            "7.6 com.macpaw.CleanMyMac5.HealthMonitor",
+            "7.6 <another application>",
             "6.6 /usr/libexec/runningboardd"
           ],
           "compilers_running": [

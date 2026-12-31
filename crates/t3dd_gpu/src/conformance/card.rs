@@ -4,6 +4,7 @@
 //! bench); a refusal is told as text.
 
 use core::time::Duration;
+use std::sync::Arc;
 use std::time::Instant;
 
 use t3dd_alloc::{MemoryAccount, declare_account};
@@ -46,7 +47,7 @@ pub(super) fn uploaded(pass: &mut PassRecorder<'_>, bytes: &[u8]) -> Result<Buff
 
 /// A device, its rings made, whose every wait is served and bounded: the buffers made go with it.
 pub struct ServedCard {
-    device: GpuDevice,
+    device: Arc<GpuDevice>,
     ring: ReadbackRing,
     account: MemoryAccount,
     name: NameId,
@@ -72,18 +73,18 @@ impl ServedCard {
         let options = DeviceOptions::default();
         open_auto_device(realization, &options)
             .map_err(said)?
-            .map(|device| Self::of(device, label, chunk, limit))
+            .map(|device| Self::of(Arc::new(device), label, chunk, limit))
             .transpose()
     }
 
-    /// The device `device`, just opened: one the choice of [`ServedCard::open`] passes over, as that
-    /// of the reference, on the processor.
+    /// The device `device`, which its caller may keep using: that of another test aid, or one the
+    /// choice of [`ServedCard::open`] passes over, as that of the reference, on the processor.
     ///
     /// # Errors
     ///
     /// As [`ServedCard::open`].
     pub fn of(
-        device: GpuDevice,
+        device: Arc<GpuDevice>,
         label: &'static str,
         chunk: u32,
         limit: Duration,

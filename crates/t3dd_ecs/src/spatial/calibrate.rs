@@ -159,7 +159,7 @@ pub(crate) fn calibrate(
 }
 
 /// The first reading of `clock` that is not `before`.
-fn changed_from(clock: &dyn Fn() -> u64, before: u64) -> u64 {
+pub(crate) fn changed_from(clock: &dyn Fn() -> u64, before: u64) -> u64 {
     loop {
         let now = clock();
         if now != before {
@@ -172,7 +172,7 @@ fn changed_from(clock: &dyn Fn() -> u64, before: u64) -> u64 {
 /// The tick of `clock`: the smallest of `gaps` gaps between successive changes of its reading,
 /// read from a first change, so that each gap is whole ticks, and one that held a pause of the
 /// thread is not the one kept.
-fn tick_of(clock: &dyn Fn() -> u64, gaps: u32) -> u64 {
+pub(crate) fn tick_of(clock: &dyn Fn() -> u64, gaps: u32) -> u64 {
     let mut last = changed_from(clock, clock());
     let mut gap = || {
         let next = changed_from(clock, last);
@@ -196,7 +196,7 @@ pub(crate) fn make_tree(
     keys: SpatialKeys,
     shape: (u32, u32),
     upwards: bool,
-) -> Result<(), EcsError> {
+) -> Result<Vec<EntityHandle>, EcsError> {
     let (nodes, children) = shape;
     let mut handles = vec![EntityHandle::DANGLING; usize::try_from(nodes).unwrap_or(0)];
     world.reserve_entities(&mut handles)?;
@@ -243,7 +243,7 @@ pub(crate) fn make_tree(
     loop {
         let progress = world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
         if progress.groups_left == 0 {
-            return Ok(());
+            return Ok(handles);
         }
     }
 }

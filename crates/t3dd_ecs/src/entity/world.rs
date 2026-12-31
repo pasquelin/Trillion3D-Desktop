@@ -1388,7 +1388,10 @@ impl World {
         // The values the graveyards took in the change and in what its observers changed,
         // judged once, at its end (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md precision 82, draft).
         #[cfg(feature = "rollback")]
-        self.judge_graves();
+        {
+            self.judge_links();
+            self.judge_graves();
+        }
     }
 
     /// Calls `call` with the observers, set aside from the world for the time of the notice so
@@ -2185,6 +2188,7 @@ impl World {
         let asked = Asked {
             relations: live_relations,
             keyed: live_keyed,
+            never_born: !follow_links,
         };
         // The sinks receive every row the cascade drops, and say the fate of each index
         // (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/020-decoupage-en-lots.md precision 75 point 4 (2)): one read of a boolean without them.
@@ -2232,7 +2236,11 @@ impl World {
         for &archetype in archetypes {
             change.hold(graph.get(archetype)?.columns())?;
         }
-        let asked = Asked { relations, keyed };
+        let asked = Asked {
+            relations,
+            keyed,
+            never_born: false,
+        };
         let mut lists = Leaving {
             records,
             moved: &mut apply.moved,
@@ -3040,6 +3048,9 @@ struct Leaving<'a> {
 struct Asked<'a> {
     relations: &'a [ComponentKey],
     keyed: &'a [ComponentKey],
+    /// Whether the entity leaves as if it had never been (its birth undone): no pair is kept
+    /// without it, whatever the rule of its type.
+    never_born: bool,
 }
 
 /// The stores a destruction asks about an entity that leaves, on the thread that destroys:
@@ -3140,7 +3151,10 @@ fn destroy_one(
         if !cell.shared()?.has_sources(entity) {
             continue;
         }
-        let rule = cells.relation_rules.of(relation);
+        let rule = match cells.relation_rules.of(relation) {
+            OnTargetDestroyed::KeepDangling if asked.never_born => OnTargetDestroyed::Remove,
+            rule => rule,
+        };
         // Each pair taken out of the ring of the target, in its order.
         cell.exclusive()?
             .release_target(entity, rule, &mut |source| {
