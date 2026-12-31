@@ -118,9 +118,8 @@ La ligne 240 du plan garde les deux premiers points : elle reste tant qu'ils ne 
 - Une passe du banc et sa ligne de base : la mesure complète reste à faire, sur un Mac calme. Le critère de fin de
   la partie 011 les demande.
 - Aucune mesure prise avant la correction du compte des images perdues ne vaut : le banc doit repartir de zéro.
-- Le coût d'une scène simple n'est pas mesuré au calme. Une mesure bruyante du 2026-12-28 donnait environ 50 µs
-  de carte en plus ; elle date d'avant la somme préfixe d'un seul lancement et l'encodage sans
-  coupure. La mesure courte de la fiche du banc donne le temps de chaque passe. Jusqu'à 1 024 emplacements, toutes vues ensemble, une
+- Le coût d'une scène simple n'est pas mesuré au calme. La mesure courte de la fiche du banc
+  donnera le temps de chaque passe. Jusqu'à 1 024 emplacements, toutes vues ensemble, une
   image dessinée ajoute trois lancements de calcul, deux coupures et un dessin indirect au premier lot. Une vue
   immobile n'enregistre aucune passe. Le cône et la taille retirent des triangles.
 - Une piste reste pour une scène d'un seul groupe : `cull_meshlets` écrirait tout de suite la liste rangée, et le

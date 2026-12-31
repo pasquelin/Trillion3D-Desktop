@@ -88,7 +88,7 @@ En bref :
 | P1.16 | sans code | solutions écartées | — | aucune n’est dans le code |
 | P1.17 | tenu | les fichiers des deux temps ; `requires = ["gpu", "render_graph"]` | `crates/t3dd_present/Cargo.toml` | `the_example_takes_the_render_graph` (tests.rs) : sans le module, le moteur refuse de partir |
 | P1.18 | tenu | tous les essais nommés existent, et chaque faute de la fenêtre est vue rouge | voir plus bas | voir « Les fautes » |
-| P1.19 | en partie | critère de fin | voir « Le critère de fin » | les essais de la mire passent sur la carte ; il manque le regard à l’écran |
+| P1.19 | en partie | critère de fin | voir « Le critère de fin » | les essais de la mire passent sur la carte ; il manque le regard à l’écran et le contrôle complet |
 | P1.20 | ouvert, comme la spec le dit | marge de bord, verrou, machines Vulkan et Direct3D 12 | `graph.rs` | attend `presentation-L4` et ces machines |
 | P1.21 | tenu | précisions de réalisation du temps 2 : noms, contribution, fenêtre sans taille, listes, borne de l’essai d’une forme | partie 024, points (a) et suivants | `a_form_put_back_in_force_is_not_on_trial` et `a_form_that_draws_after_all_is_not_given_up` (tests.rs) pour la borne |
 | P1.22 | tenu | les deux règles sur toute machine : dispositions d’image, fil de la surface | `current.rs` (`WithoutContent`) `handoff.rs` (`SurfaceThread`) | `every_image_leaves_on_a_card_that_keeps_layouts` (stage_tests.rs) ; `shutdown_releases_surfaces_before_windows` et `off_apple_shutdown_releases_surfaces_before_windows` (tests.rs) pour les deux fils |
@@ -129,7 +129,7 @@ Une branche à part, supprimée depuis, a posé 35 fautes une par une, sous Linu
 | poids du module | mesuré, ci-dessous |
 | deux manuels écrits | tenu : `docs/help/en/gpu-and-display/present.md`, `docs/help/en/rendering/render-graph.md` |
 | relecture complète, conformité | faites le 2026-12-24 |
-| contrôle complet | vert le 2026-12-31 sur la tête entrée dans `develop` |
+| contrôle complet | **à faire** : aucun contrôle complet vert de ce dépôt ne contient encore ce lot |
 
 ### Le poids du module
 
