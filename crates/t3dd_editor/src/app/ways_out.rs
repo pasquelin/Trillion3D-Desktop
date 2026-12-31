@@ -110,7 +110,9 @@ mod tests {
         assert_eq!(after_last_close(after, false), None, "the projects show");
         assert_eq!(quit_question(asks, false, Language::English), None);
 
-        for (name, words) in [(AFTER, "quit"), (CONFIRM, "true")] {
+        // The window writes a choice by its rank.
+        let quit = (AfterLastClose::Quit as usize).to_string();
+        for (name, words) in [(AFTER, quit.as_str()), (CONFIRM, "true")] {
             let written = write_setting(&mut session, &mut link, name, Some(words));
             assert!(written.is_ok(), "{name}: {written:?}");
         }
