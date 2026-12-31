@@ -5162,26 +5162,41 @@ impl<'w> ServicePass<'w> {
         let Some(lent) = self.lent.lent_worlds() else {
             return Lending::Ready;
         };
-        let mut waits = false;
+        let waits = tracks.iter().flatten().any(|&track| {
+            !lent.has(track)
+                || registry
+                    .tracks
+                    .get(usize::from(track.to_raw()))
+                    .is_some_and(|inbound| {
+                        inbound.lend_awaited_at.load(Ordering::Relaxed) == self.number
+                    })
+        });
+        if !waits {
+            return Lending::Ready;
+        }
+        match self.ask_worlds(&tracks) {
+            Ok(()) => Lending::Waits(tracks),
+            Err(error) => Lending::Refused(error),
+        }
+    }
+
+    /// Asks the worlds of `tracks` for the next pass, those lent to this one included: they go
+    /// home with it, and a call that asked only for the one it lacks would find the other away,
+    /// from a pass to the next without end. Never the world of the main track, always lent.
+    fn ask_worlds(
+        &mut self,
+        tracks: &[Option<TrackId>; crate::decl::LENT_TRACKS_MOST],
+    ) -> Result<(), CommandError> {
+        let Some(lent) = self.lent.lent_worlds() else {
+            return Ok(());
+        };
         for &track in tracks.iter().flatten() {
-            waits |= registry
-                .tracks
-                .get(usize::from(track.to_raw()))
-                .is_some_and(|inbound| {
-                    inbound.lend_awaited_at.load(Ordering::Relaxed) == self.number
-                });
-            if !lent.has(track) {
-                if let Err(refusal) = lent.want(track) {
-                    return Lending::Refused(never_lent(track, refusal));
-                }
-                waits = true;
+            if track != TrackId::MAIN {
+                lent.want(track)
+                    .map_err(|refusal| never_lent(track, refusal))?;
             }
         }
-        if waits {
-            Lending::Waits(tracks)
-        } else {
-            Lending::Ready
-        }
+        Ok(())
     }
 
     /// `envelope` waits for the worlds of `tracks`, behind the calls that wait already: a later
@@ -5243,14 +5258,9 @@ impl<'w> ServicePass<'w> {
                 if !core::mem::replace(&mut envelope.counted, true) {
                     self.lends_cut_newly += 1;
                 }
-                // Asked for again, though lent now: the next pass has them.
+                // Refused, the next pass finds it so, and ends the call.
                 let tracks = self.lent_tracks_of(&envelope);
-                if let Some(lent) = self.lent.lent_worlds() {
-                    for &track in tracks.iter().flatten() {
-                        // Refused, the next pass finds it so, and ends the call.
-                        let _asked = lent.want(track);
-                    }
-                }
+                let _asked = self.ask_worlds(&tracks);
                 self.wait_for_worlds(envelope, &tracks);
                 continue;
             }

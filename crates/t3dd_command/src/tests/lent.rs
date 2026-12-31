@@ -598,6 +598,19 @@ fn a_move_that_shares_no_world_passes_one_that_waits() -> Outcome {
     Ok(())
 }
 
+/// A world lent to the pass goes home with it: a call that lacks the other asks for both, or it
+/// would never find them together.
+#[test]
+fn a_move_half_lent_asks_for_both_its_worlds() -> Outcome {
+    let (registry, mut main, _second, mut lent, mut global) = lt_service()?;
+    let _third = Track::open(&registry, THIRD)?;
+    lent.lend(&main.limits, THIRD, 10);
+    queue_move(&registry, &mut interface(), SECOND, THIRD)?;
+    service(&registry, &mut main, &mut lent, &mut global);
+    assert_eq!(lent.wanted, [SECOND, THIRD]);
+    Ok(())
+}
+
 #[test]
 fn a_stop_during_a_wait_ends_the_move_with_its_error() -> Outcome {
     let (registry, mut main, _second, mut lent, mut global) = lt_service()?;

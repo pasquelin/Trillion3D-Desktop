@@ -441,6 +441,30 @@ fn a_move_lends_both_worlds_and_gives_them_back() {
     });
 }
 
+/// Moves that share worlds two by two, asked together: each finds both its worlds in one lot, in
+/// their order, and all end.
+#[test]
+fn moves_that_share_worlds_all_end() {
+    within(|| {
+        let mut bench = Bench::new(&[false, false, false]);
+        let tracks = [bench.other(0), bench.other(1), bench.other(2)];
+        bench.mark(tracks[0], 1);
+        let calls = [
+            bench.call_move(tracks[0], tracks[1]),
+            bench.call_move(tracks[1], tracks[2]),
+            bench.call_move(tracks[2], bench.main),
+        ];
+        let answers = calls.map(|call| match bench.answer(call) {
+            Some(answer) => answer,
+            None => bench.answered(call, 0),
+        });
+        // The one mark went through every world.
+        assert_eq!(answers.map(|answer| moved(&answer).count), [1, 1, 1]);
+        assert_eq!(bench.lends().0, 0);
+        bench.plays_on(tracks[1]);
+    });
+}
+
 /// A paused track is home: it is lent without a wait, and stays paused.
 #[test]
 fn a_paused_track_is_lent_at_once() {
