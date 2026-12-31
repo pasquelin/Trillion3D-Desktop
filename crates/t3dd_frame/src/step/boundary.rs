@@ -27,7 +27,7 @@ use super::on_world::lot_of;
 use super::reads::ReadsKeys;
 use super::state::{BoundaryCommands, TrackBoundary};
 use super::variant::ActionSource;
-use t3dd_base::TickIndex;
+use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::{HeldEnd, HeldOutcome};
 use t3dd_reflect::{Reflect, value_as_mut};
 
@@ -77,6 +77,19 @@ fn replayed_front(world: &World, key: ResourceKey) -> Option<(TickIndex, StepVal
 pub(crate) fn fault(error: t3dd_ecs::EcsError) -> TaskFault {
     use t3dd_base::HasErrorCode;
     TaskFault { code: error.code() }
+}
+
+impl BoundaryNode {
+    /// What changed in the structure of the world since it was last said, at the end of the
+    /// boundary (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` A40.3):
+    /// a step says it once open, a lot without a step after its calls. Three reads when nothing
+    /// moved.
+    #[inline]
+    fn tell_structure(&self, world: &mut World, track: TrackId, tick: TickIndex) {
+        if let Some(on) = &self.commands {
+            let _told = world.tell_structure(&on.registry, track, tick);
+        }
+    }
 }
 
 impl ExclusiveTask for BoundaryNode {
@@ -286,6 +299,7 @@ impl ExclusiveTask for BoundaryNode {
         // stays out of a step and the run ends, once the reads that wait are played. A lot
         // without a step publishes nothing: the settings of the publication wait for a step.
         if !opens_step || cut {
+            self.tell_structure(&mut lot.world, track, tick);
             if let (Some(on), Some((keys, deadline))) = (&self.commands, reads_here) {
                 lot.boundary
                     .play_reads(&on.registry, &lot.world, keys, deadline);
@@ -357,6 +371,7 @@ impl ExclusiveTask for BoundaryNode {
                 lot.history.as_mut().and_then(StepHistory::quotas_mut),
             );
         }
+        self.tell_structure(&mut lot.world, track, tick);
         Ok(ExclusiveOutcome::Continue)
     }
 }

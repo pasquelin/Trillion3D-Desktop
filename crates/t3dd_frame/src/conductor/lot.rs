@@ -425,6 +425,10 @@ pub struct ServiceLoad {
     /// is empty and calls wait for it: the lot plays them (`play_calls`), since no lot of steps
     /// can; taken on the return, with the order of control they left.
     pub(crate) plays_calls: bool,
+    /// Whether the track plays no step, paused or asleep, as its lot of service leaves: node S6
+    /// says the events of its structure, which node 1 of its next step says otherwise
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` A40.3).
+    pub(crate) tells_structure: bool,
     /// Set by the conductor when the lot of service before failed: the head node gives the answers
     /// node S6 gives otherwise, so that a lot that fails at each try answers all the same.
     pub(crate) answers_first: bool,
@@ -667,6 +671,25 @@ pub struct MainServiceLoad {
     /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md`
     /// A46.4).
     pub(crate) removed: Vec<TrackId>,
+    /// The tracks the calls of the pass that wait asked the worlds of (`LentWorlds::want`), each
+    /// once, the main one never: the conductor holds them on the return, then empties the list
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md`
+    /// A40.2). Its room is made with the state of the global commands
+    /// (`GlobalCommands::lent_tracks_most`).
+    pub(crate) wanted: Vec<TrackId>,
+    /// The lots of the tracks held, lent to node S2 and given back on the return; empty in any
+    /// other lot.
+    pub(crate) lent: Vec<(TrackId, Box<dyn RunInput>)>,
+    /// The tracks asked for that will never be lent, as the conductor found them: the calls that
+    /// need them end at the next pass. As much room as `wanted`.
+    pub(crate) never_lent: Vec<TrackId>,
+    /// Whether a call took a lent world to write.
+    pub(crate) lent_written: bool,
+    /// The calls served on lent worlds since the conductor counted them last.
+    pub(crate) lends_served: u32,
+    /// Whether node S2 looked at the calls that wait for worlds in this lot: one that failed
+    /// before it says nothing of what they still need.
+    pub(crate) lends_looked: bool,
 }
 
 /// The budget of a lot of service: when it began and how long it may last.
@@ -714,7 +737,21 @@ impl MainServiceLoad {
             image_rings: ImageRings::default(),
             port_order: PortOrder::default(),
             removed: Vec::with_capacity(tracks),
+            wanted: Vec::new(),
+            lent: Vec::with_capacity(tracks),
+            never_lent: Vec::new(),
+            lent_written: false,
+            lends_served: 0,
+            lends_looked: false,
         }
+    }
+
+    /// Room for the tracks the calls of node S2 may ask for, `most` of them, off the steady state.
+    pub(crate) fn reserve_wanted(&mut self, most: usize) {
+        reserve_total(&mut self.wanted, most);
+        // A track held that leaves is said refused beside those asked for: one more per track
+        // held, which were asked for before.
+        reserve_total(&mut self.never_lent, most);
     }
 
     /// Room for `owners` tracks and stages, of which `tracks` tracks, when the table grows: off
@@ -739,6 +776,7 @@ impl MainServiceLoad {
             reloaded: &mut self.reloaded,
             clock_waits: &mut self.clock_waits,
             removed: &mut self.removed,
+            lent: &mut self.lent,
         }
     }
 }
@@ -752,6 +790,7 @@ struct BesideRoute<'a> {
     reloaded: &'a mut Vec<SettingsEntry>,
     clock_waits: &'a mut Vec<(TrackId, ClockWaits)>,
     removed: &'a mut Vec<TrackId>,
+    lent: &'a mut Vec<(TrackId, Box<dyn RunInput>)>,
 }
 
 impl BesideRoute<'_> {
@@ -762,6 +801,7 @@ impl BesideRoute<'_> {
         reserve_total(self.reloaded, reloads_for(tracks));
         reserve_total(self.clock_waits, tracks);
         reserve_total(self.removed, tracks);
+        reserve_total(self.lent, tracks);
     }
 
     /// Takes the room of `other`'s lists in exchange for its own, list by list. No allocation.
@@ -771,6 +811,7 @@ impl BesideRoute<'_> {
         exchange_room(self.reloaded, other.reloaded);
         exchange_room(self.clock_waits, other.clock_waits);
         exchange_room(self.removed, other.removed);
+        exchange_room(self.lent, other.lent);
     }
 }
 
@@ -807,6 +848,7 @@ pub(crate) struct SpareOwnerLists {
     reloaded: Vec<SettingsEntry>,
     clock_waits: Vec<(TrackId, ClockWaits)>,
     removed: Vec<TrackId>,
+    lent: Vec<(TrackId, Box<dyn RunInput>)>,
 }
 
 impl SpareOwnerLists {
@@ -825,6 +867,7 @@ impl SpareOwnerLists {
             reloaded: &mut self.reloaded,
             clock_waits: &mut self.clock_waits,
             removed: &mut self.removed,
+            lent: &mut self.lent,
         }
     }
 }

@@ -300,6 +300,21 @@
         "pattern": "^[0-9]{1,20}$",
         "x-t3dd-int": "u64"
       },
+      "lend_wanted": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "lend_holds": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "lend_held_ns_max": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
       "stages_added": {
         "type": "string",
         "pattern": "^[0-9]{1,20}$",
@@ -720,6 +735,24 @@
         "x-t3dd-int": "u64",
         "description": "The lots of service of the main track that came back having done nothing: a source\nof lots for nothing, the first of each series said in the journal."
       },
+      "lend_wanted": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The tracks whose worlds the global commands that wait asked for at the last lot of\nservice of the main track (`entity.move`): held at their next return, then lent."
+      },
+      "lend_holds": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The global commands served on the worlds lent to a lot of service of the main track."
+      },
+      "lend_held_ns_max": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The longest a track was held for a loan, from the lot that asked for its world to the\nreturn of the one that had it, in nanoseconds: no step of it is played meanwhile, those\ndue are caught up after."
+      },
       "stages_added": {
         "type": "string",
         "pattern": "^[0-9]{1,20}$",
@@ -857,6 +890,9 @@
       "system_image_requests": "38",
       "system_image_wakes": "39",
       "service_lots_idle": "40",
+      "lend_wanted": "54",
+      "lend_holds": "55",
+      "lend_held_ns_max": "56",
       "stages_added": "41",
       "stages_removed": "42",
       "stage_names_not_kept": "48",
@@ -918,6 +954,9 @@
       "system_image_requests": "0",
       "system_image_wakes": "0",
       "service_lots_idle": "0",
+      "lend_wanted": "0",
+      "lend_holds": "0",
+      "lend_held_ns_max": "0",
       "stages_added": "0",
       "stages_removed": "0",
       "stage_names_not_kept": "0",
