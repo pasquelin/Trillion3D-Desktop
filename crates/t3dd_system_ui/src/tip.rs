@@ -25,19 +25,14 @@ pub(crate) const TEXT_MAX_BYTES: u32 = 4096;
 pub enum TipPath {
     /// The system, which the engine asks.
     System,
-    /// Nobody of the system yet: it has bubbles, and the part of the engine that asks them is to be
-    /// written.
-    Blocked,
     /// The interface: the system has none.
     Interface,
 }
 
 impl TipPath {
     /// On this system.
-    pub const HERE: Self = if cfg!(target_os = "macos") {
+    pub const HERE: Self = if cfg!(any(target_os = "macos", windows)) {
         Self::System
-    } else if cfg!(target_os = "windows") {
-        Self::Blocked
     } else {
         Self::Interface
     };
@@ -51,25 +46,20 @@ impl TipPath {
     pub const fn name(self) -> &'static str {
         match self {
             Self::System => "system",
-            Self::Blocked => "blocked",
             Self::Interface => "interface",
         }
     }
 
     /// Refuses a bubble where the system draws none, with the reason.
     fn served(self) -> Result<(), EngineError> {
-        let why = match self {
-            Self::System => return Ok(()),
-            Self::Blocked => {
-                t3dd_base::message!("the engine does not ask this system its bubbles of help yet: that part is to be written";
-                    hint = "the interface draws its own meanwhile: system_ui.popup.create with passes_pointer, or the bubbles of the editor")
-            }
-            Self::Interface => {
-                t3dd_base::message!("this system has no bubble of help";
-                    hint = "the interface draws its own: system_ui.popup.create with passes_pointer, or the bubbles of the editor")
-            }
-        };
-        Err(EngineError::new(codes::UNAVAILABLE, why))
+        if self.is_system() {
+            return Ok(());
+        }
+        Err(EngineError::new(
+            codes::UNAVAILABLE,
+            t3dd_base::message!("this system has no bubble of help";
+                hint = "the interface draws its own: system_ui.popup.create with passes_pointer, or the bubbles of the editor"),
+        ))
     }
 }
 
@@ -238,7 +228,7 @@ impl TipShared {
 }
 
 /// What the main thread tells and asks of the bubbles.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 impl TipShared {
     /// Puts every bubble away: a press, the wheel or a key. With none asked, one load.
     pub(crate) fn put_away(&self) {

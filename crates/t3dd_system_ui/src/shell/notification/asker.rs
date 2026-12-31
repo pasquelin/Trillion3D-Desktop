@@ -31,6 +31,8 @@ pub(crate) enum Call {
     Post(Posted),
     /// Take this request away.
     Withdraw(u64),
+    /// Take off what the system keeps of the program.
+    Clear,
 }
 
 /// A notification to show.
@@ -193,6 +195,10 @@ impl NotificationBridge for ThreadCenter {
 
     fn withdraw(&mut self, request: u64) {
         let _heard = self.call(Call::Withdraw(request));
+    }
+
+    fn clear(&mut self) {
+        let _heard = self.call(Call::Clear);
     }
 
     fn finish(&mut self, now: Nanos) -> bool {

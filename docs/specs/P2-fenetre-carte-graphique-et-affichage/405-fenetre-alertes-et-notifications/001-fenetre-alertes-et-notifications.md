@@ -84,7 +84,7 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 12. **Les réglages communs aux boîtes du système** sont `system_ui.os_dialog.queue`, `.answers_kept`, `.wait_max_ms`, `.look_every_ms` et, sous Windows, `.stack_bytes` : la pile du fil d'une boîte (spec 406, W2). Les boîtes de fichiers les suivent aussi (spec 406). `.look_every_ms` borne aussi chaque pas d'une commande `wait` : le fil se libère entre deux pas, et l'arrêt du moteur n'attend personne. L'éditeur les suit, page « Général ». `system_ui.os_dialog_class` et `system_ui.alert.linux` arrivent avec Windows et Linux.
 13. **Windows montre une alerte par la boîte du système**, avec les boutons aux mots du système (Oui, Non, Annuler) : elle ne demande aucun manifeste (14.6). Seule une alerte `person_only` y reste `absent` sans manifeste. Des boutons à nos mots exigent ce manifeste (14.13, livraison).
 14. **Les raisons d'un refus, dans l'ordre** : réglage éteint, système non servi, programme hors d'un paquet, refus de la personne, notification que le système n'a pas prise. Les trois premières se lisent sans aucun appel au centre de notifications.
-15. **Pas encore écrits, promesses gardées** : `system_ui.notification.clear`, sous macOS et sous Windows ; le réglage `system_ui.notification.dev_bundle` ; le paquet fait par l'éditeur à la première notification ; les essais `notification_delivered_while_editor_is_behind`, `dev_bundle_removed_by_clear`, `person_only_alert_never_uses_zenity` et `macos_sheet_ignores_a_press_begun_before_it`. De ce dernier, le lot prouve seulement l'attente du relâché (`a_person_only_alert_waits_for_the_release_of_the_mouse`). Il ne prouve pas qu'AppKit ignore un appui commencé avant la feuille. Pour les notifications, trois promesses de plus restent dues : `system_ui.notification.list` ne dit pas si une personne a touché une notification (`.wait` et l'événement le disent) ; l'essai `notification_delegate_retained_while_set` ; un refus dit dans la ligne d'état et le journal de l'éditeur (choix 1), car l'éditeur n'envoie encore aucune notification.
+15. **Pas encore écrits, promesses gardées** : `system_ui.notification.clear` sous macOS ; le réglage `system_ui.notification.dev_bundle` ; le paquet fait par l'éditeur à la première notification ; les essais `notification_delivered_while_editor_is_behind` et `macos_sheet_ignores_a_press_begun_before_it`. De ce dernier, le lot prouve seulement l'attente du relâché (`a_person_only_alert_waits_for_the_release_of_the_mouse`). Il ne prouve pas qu'AppKit ignore un appui commencé avant la feuille. Pour les notifications, deux promesses de plus restent dues : l'essai `notification_delegate_retained_while_set` ; un refus dit dans la ligne d'état et le journal de l'éditeur (choix 1), car l'éditeur n'envoie encore aucune notification.
 16. **Trois boutons au plus par alerte.** 14.8 ne donne pas de borne. Au-delà de trois, une personne ne lit plus les choix. La boîte de message de Windows n'a que des jeux fixes, de trois boutons au plus (Oui, Non, Annuler). La même demande convient ainsi à chaque système.
 17. **La feuille vit dans `t3dd_metal_bridge`** (fonction F38), et non dans `t3dd_apple_bridge` (14.10, FA6). La conversion de la poignée en vue d'AppKit y est déjà, avec ses deux lignes d'audit (P169, P170). La feuille la reprend sans `unsafe` neuf.
 18. **`modal_alert_keeps_the_simulation_running` compte des tours du fil principal**, et non des pas de simulation (14.7). Il montre que cent tours passent pendant une alerte ouverte, sans attente ni allocation. Compter des pas exige un conducteur de l'image qui tourne à côté de l'alerte. Le banc d'essai de ce conducteur est privé aux essais de `t3dd_frame`. Le compte des pas reste à écrire.
@@ -161,6 +161,13 @@ La ligne du plan reste ouverte pour la seconde moitié, pour Windows et pour Lin
 50. **Le son et la notification silencieuse.** `suppress-sound` part toujours avec la notification. Le nom du son est `message-new-instant`. Avec `.while_in_front` éteint et le programme devant, l'urgence est basse et sans son. GNOME la met dans sa liste seule (source 18) ; un autre bureau peut la montrer. Le portail reçoit `display-hint: tray` à partir de sa version 2.
 51. **Linux ne dit pas ce que la personne a choisi** : `authorization` vaut `unknown`. Il vaut `denied` quand le portail refuse au nom de la personne. `bundle` est `system_ui.app_id`, sinon l'identité tirée du nom du programme. Le bureau la reçoit comme nom du fichier `.desktop`.
 52. **`status` ne lance aucun service.** Il demande au bus si une voie est présente ou peut être lancée. La première lecture peut encore dire `system` : la réponse arrive après elle.
+
+## Suite du 2026-12-31
+
+- **50. La voie `zenity` des alertes de Linux.** Le réglage est `system_ui.os_dialog.linux_alert`, et non `system_ui.alert.linux` : il est à côté de `linux_file_box`. Il vaut `absent` par défaut, ou `zenity`. Une alerte `person_only` ne va jamais au programme. Entrée presse le bouton que dit la demande. Échap et la fermeture donnent le bouton qui ne perd rien. Un programme absent, ou qui ne montre rien, laisse l'alerte à l'interface (`absent`).
+- **51. `system_ui.notification.clear` sous Windows** retire les notifications, puis le nom du registre. Il rend l'identité et le nom. Il ôte la clé seulement si rien d'autre n'y est. La notification suivante inscrit le programme de nouveau. Ailleurs, la commande refuse.
+- **52. `system_ui.notification.list`** dit aussi les dernières notifications finies (`over`), et si une personne les a touchées (`by_person`).
+- **53. `.while_in_front` éteint sous Windows** compte aussi une boîte du programme qui a le clavier.
 
 ## Dossier de l'`unsafe` des alertes de Windows
 
@@ -270,17 +277,15 @@ Sources de la part Linux (lues le 2026-12-26) :
 - **Le paquet fait par l'éditeur seul** à la première notification (choix 1), avec `system_ui.notification.clear` et `system_ui.notification.dev_bundle`. Un programme déjà lancé hors du paquet ne peut pas y entrer : il faut le rouvrir depuis le paquet. L'outil de la précision 25 sert d'ici là.
 - **Trois promesses de la spec 011 sur ce paquet** (14.9, défaut D10) restent dues :
   - Le paquet ne copie pas le programme : il contient un lien. Il reste à vérifier que la signature locale admet un lien. Aujourd'hui, l'éditeur copie son programme dans le paquet.
-  - Le paquet se refait seulement quand l'empreinte du programme change et qu'une notification est demandée, jamais à chaque construction. Aujourd'hui, l'outil compare la taille et la date du programme, et non une empreinte.
-  - Le lot publie le temps de la pose du paquet. Aucun temps n'est encore mesuré.
+  - Le paquet se refait seulement quand une notification est demandée. Aujourd'hui, une commande le demande. L'outil compare l'empreinte du contenu du programme (2026-12-31).
+  - Le temps de la pose du paquet se publie. La commande le dit (`took_ms`, 2026-12-31). Aucun chiffre n'est encore publié.
 - La notification reçue avant le démarrage : Apple demande l'objet qui reçoit le clic avant la fin du lancement. Ici, il est posé au premier besoin. Un clic sur une notification d'une session finie n'est donc pas suivi.
 - **Windows** : la part est écrite. Restent dus :
-  - `system_ui.notification.clear`, qui retirera l'inscription du registre et rendra ce qu'elle contenait (14.8). D'ici là, l'inscription reste après l'emploi : une clé, un nom.
   - L'essai sur un vrai Windows, devant une personne : la notification à l'écran, le clic sur elle et sur son bouton, le clic depuis le centre, le son, et `.while_in_front` éteint.
   - Les boutons à nos mots, et l'alerte `person_only` : ils attendent le manifeste (14.13, livraison).
-  - `.while_in_front` éteint, pendant qu'une alerte du programme a le clavier : la notification se montre quand même. Aucune fenêtre du moteur n'a alors le focus. Savoir que le programme est devant demande deux appels natifs de plus.
   - L'icône du programme sur ses notifications : elle attend l'icône du programme.
 - **Linux** : la part des notifications est écrite. Restent dus :
-  - Alertes : le dialogue de l'interface, dans sa propre fenêtre (choix 4). Le service répond déjà `absent`. Le réglage `system_ui.alert.linux` et sa voie `zenity`, éteinte par défaut, restent à écrire, jamais pour une alerte `person_only`.
+  - Alertes : le dialogue de l'interface, dans sa propre fenêtre (choix 4). Le service répond déjà `absent`. La voie `zenity` est écrite (précision 50).
   - L'essai sur un vrai bureau (GNOME, KDE Plasma), devant une personne : la notification à l'écran, le clic sur elle et sur son bouton, le son, et `.while_in_front` éteint.
   - L'essai dans un vrai bac à sable (Flatpak) : l'essai de GitHub choisit le portail par le réglage.
 
@@ -301,6 +306,15 @@ Le mainteneur a demandé ces réglages. Sa décision du 30 décembre 2026 : chaq
 | **Avis de fin de travail** | signaler dans le système la fin d'un travail long | oui | personne | oui | tout | spec 405 (issue 333) |
 
 ## Rapport
+
+**Suite du 2026-12-31**
+
+- **Fautes vues rouges** sous Linux (52967550040) : `person_only_alert_never_uses_zenity`, `each_button_of_the_program_is_one_of_the_alert`, `a_clear_goes_before_the_next_notification`. Sous Windows (52967588136), avec une vraie notification : `window_notification` dit « the registry keeps the program ».
+- **Contrôle complet du lot** sous Linux : vert (52966253468). `alerts_by_the_program` y joue le programme `zenity` par un script, sur une vraie fenêtre.
+- **Non prouvé** : le vrai programme `zenity`. Ses options, ses numéros de fin et ce qu'il écrit sont lus dans son code, versions 3.44.0 et 4.0.1 (2026-12-31) : <https://gitlab.gnome.org/GNOME/zenity/-/tree/4.0.1/src>. Aucune personne n'a pressé une de ses alertes.
+- **Défaut trouvé par cette lecture, corrigé** : un signe `\` était écrit deux fois. Avec `--no-markup`, `zenity` montre le texte tel quel. L'essai `each_button_of_the_program_is_one_of_the_alert` le garde.
+- **Défaut trouvé par la revue, corrigé** : sans programme `zenity`, son fil pouvait rendre l'alerte avant la fin du tour. Le tour écrivait alors « ouverte » : personne ne voyait l'alerte. Essai : `an_alert_its_thread_leaves_at_once_is_the_interface_s`, vu rouge sous Linux (52983922913).
+- **Limite** : la version 3 ne lit pas la marque `_` sur le bouton qu'Entrée presse. Un signe `_` dans les mots de ce bouton y paraît deux fois.
 
 **Les alertes sont faites sous macOS. L'envoi des notifications sous macOS est écrit, et essayé en partie sur un vrai Mac. La part Windows est écrite, et attend l'essai d'une personne pour le clic. La part Linux des notifications est écrite, et essayée contre un bureau joué par l'essai ; ses alertes attendent ses surfaces** : la ligne du plan reste ouverte.
 

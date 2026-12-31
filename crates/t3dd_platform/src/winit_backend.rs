@@ -42,13 +42,15 @@ use crate::backend::{
     LoopWaker, NativeCreated, NativeWindowId, NativeWindows, PlatformEvent, PumpHost, WheelUnit,
     WindowBackend, WindowError,
 };
-use crate::client::{AttentionKind, ChildRole, WindowChange, WindowMode, WindowPlace, WindowSpec};
+use crate::client::{
+    AttentionKind, ChildRole, WindowChange, WindowMode, WindowPlace, WindowRights, WindowSpec,
+};
 use crate::codes;
 use crate::cursor::{CursorGrab, CursorIcon, CursorMode, CursorPlan, cursor_plan};
 use crate::display::{
     DisplayInfo, DisplayKey, DisplayReadOutcome, DisplayReads, DisplaySource, DisplayTable, HdrCaps,
 };
-use crate::drawn_buttons::WindowEdge;
+use crate::drawn_buttons::{WindowButton, WindowEdge};
 use crate::event_line::WindowFrame;
 use crate::header::{HeaderMoment, HeaderWindow, WindowHeader};
 use crate::keepalive::{HeldWindow, WindowKeepAlive};
@@ -315,6 +317,10 @@ impl WindowBackend for WinitBackend {
         self.buttons != ButtonNumbers::Evdev
     }
 
+    fn takes_close_away(&self) -> bool {
+        system::TAKES_CLOSE_AWAY
+    }
+
     fn run(self: Box<Self>, host: &mut dyn PumpHost) -> Result<(), WindowError> {
         let mut app = App {
             host,
@@ -382,9 +388,32 @@ struct Entry {
     /// Whether a text its method of input gave was the last of a composition, none begun since
     /// (`system::CHOICE_LOSES_A_KEY`).
     text_given: bool,
+    /// Whether it was made for the person to resize.
+    resizes: bool,
+    /// What the person may do of it, as last written.
+    rights: WindowRights,
 }
 
 impl Entry {
+    /// Writes what the person may do of the window, `rights`, when it changed; one over another keeps the
+    /// buttons it was made with. Whether it did.
+    fn follow_rights(&mut self, rights: WindowRights) -> bool {
+        if self.parent.is_some() || self.rights == rights {
+            return false;
+        }
+        self.rights = rights;
+        let resizes = self.resizes && rights.resize;
+        self.window.set_resizable(resizes);
+        // Without a frame, a window of a fixed size has no button that maximises (`under_own_header`).
+        let maximizes = rights.maximize && (resizes || self.window.is_decorated());
+        let mut buttons = WindowButtons::empty();
+        buttons.set(WindowButtons::CLOSE, rights.close);
+        buttons.set(WindowButtons::MINIMIZE, rights.minimize);
+        buttons.set(WindowButtons::MAXIMIZE, maximizes);
+        self.window.set_enabled_buttons(buttons);
+        true
+    }
+
     /// Opens the method of input again after a text it gave, when none is composed since. A text chosen
     /// by the mouse comes outside any key, and winit 0.30.13 then takes the next key for one of the
     /// method of input, and loses it (its request 4650); closed then open, it forgets it.
@@ -444,6 +473,22 @@ impl HeaderWindow for Entry {
 
     fn resizable(&self) -> bool {
         self.window.is_resizable()
+    }
+
+    fn allows(&self, button: WindowButton) -> bool {
+        match button {
+            WindowButton::Close => self.rights.close,
+            WindowButton::Minimize => self.rights.minimize,
+            WindowButton::Maximize => self.rights.maximize,
+        }
+    }
+
+    fn dark(&self) -> Option<bool> {
+        self.window.theme().map(|theme| theme == Theme::Dark)
+    }
+
+    fn has_menu(&self) -> Option<bool> {
+        system::has_window_menu(&self.window)
     }
 
     fn pointer_px(&self) -> Option<[f64; PAIR_PARTS]> {
@@ -705,6 +750,20 @@ impl App<'_> {
             if let PlatformEvent::Maximized { window, .. } = event {
                 self.header(event_loop, window, HeaderMoment::Changed);
             }
+        }
+    }
+
+    /// Writes what the project lets the person do of the windows (`window.allow_*`), then tells their
+    /// headers. Allocates nothing while nothing changed.
+    fn follow_rights(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(rights) = self.host.client().map(|client| client.rights()) else {
+            return;
+        };
+        let entries = self.windows.iter_mut();
+        let changed =
+            entries.filter_map(|(id, entry)| entry.follow_rights(rights).then(|| native(*id)));
+        for window in changed.collect::<Vec<_>>() {
+            self.header(event_loop, window, HeaderMoment::Changed);
         }
     }
 
@@ -975,6 +1034,15 @@ impl ApplicationHandler for App<'_> {
                 let kept = match button {
                     MouseButton::Left => self.header_keeps(event_loop, window, down),
                     MouseButton::Right => self.header_keeps_second(event_loop, window, down),
+                    MouseButton::Middle => self.host.header_middle(
+                        &mut Natives {
+                            event_loop,
+                            windows: &mut self.windows,
+                            front: self.levels.front,
+                        },
+                        window,
+                        down,
+                    ),
                     _ => false,
                 };
                 if kept {
@@ -1001,19 +1069,37 @@ impl ApplicationHandler for App<'_> {
                     unit,
                 });
             }
-            WindowEvent::Touch(touch) => self.hand(&PlatformEvent::Touch {
-                window,
-                finger: touch.id,
-                phase: match touch.phase {
+            WindowEvent::Touch(touch) => {
+                let phase = match touch.phase {
                     winit::event::TouchPhase::Started => t3dd_input::TouchPhase::Start,
                     winit::event::TouchPhase::Moved => t3dd_input::TouchPhase::Move,
                     winit::event::TouchPhase::Ended => t3dd_input::TouchPhase::End,
                     winit::event::TouchPhase::Cancelled => t3dd_input::TouchPhase::Cancel,
-                },
-                position: [touch.location.x, touch.location.y],
-                // The cast takes a pressure between 0 and 1 to its 32-bit value.
-                pressure: touch.force.map(|force| force.normalized() as f32),
-            }),
+                };
+                let position = [touch.location.x, touch.location.y];
+                let kept = self.host.header_touch(
+                    &mut Natives {
+                        event_loop,
+                        windows: &mut self.windows,
+                        front: self.levels.front,
+                    },
+                    window,
+                    touch.id,
+                    phase,
+                    position,
+                );
+                if kept {
+                    return;
+                }
+                self.hand(&PlatformEvent::Touch {
+                    window,
+                    finger: touch.id,
+                    phase,
+                    position,
+                    // The cast takes a pressure between 0 and 1 to its 32-bit value.
+                    pressure: touch.force.map(|force| force.normalized() as f32),
+                });
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 if let Some(entry) = self.windows.get_mut(&id)
                     && entry.focused
@@ -1176,6 +1262,7 @@ impl ApplicationHandler for App<'_> {
         if system::FLOATING_UNMANAGED {
             self.tell_places();
         }
+        self.follow_rights(event_loop);
         self.hear_watch(event_loop);
         if system::LEVEL_KEEPS_CHILDREN {
             self.level_children();
@@ -1618,6 +1705,8 @@ impl NativeWindows for Natives<'_> {
                 floats: spec.placement.floats(),
                 place_untold: false,
                 text_given: false,
+                resizes: spec.placement.resizable,
+                rights: WindowRights::ALL,
             },
         );
         self.tie(id);
@@ -1851,6 +1940,10 @@ impl NativeWindows for Natives<'_> {
         at_px: [f64; PAIR_PARTS],
     ) -> Result<(), WindowError> {
         system::window_menu(self.open_window(id)?, at_px)
+    }
+
+    fn lower(&mut self, id: NativeWindowId) -> Result<(), WindowError> {
+        system::lower(self.open_window(id)?)
     }
 
     fn window_menu_on_release(&self) -> bool {

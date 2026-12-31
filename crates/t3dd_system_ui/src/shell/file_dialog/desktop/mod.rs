@@ -9,7 +9,7 @@ pub(crate) mod look;
 mod portal;
 #[cfg(test)]
 mod tests;
-mod zenity;
+pub(crate) mod zenity;
 
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
@@ -52,7 +52,7 @@ type Shown = Result<Ended, ErrorCode>;
 
 /// What closes a box from the main thread.
 #[derive(Debug, Default)]
-struct Closing {
+pub(crate) struct Closing {
     closed: AtomicBool,
     /// The thread of the box, asleep on the portal.
     sleeper: Sleeper,
@@ -61,7 +61,7 @@ struct Closing {
 }
 
 impl Closing {
-    fn closed(&self) -> bool {
+    pub(crate) fn closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
     }
 
@@ -206,14 +206,73 @@ fn asked(
     Some(Ended::Lost(why))
 }
 
+/// The boxes open, each on a thread of its own, closed with this value: the thread of one still open would
+/// wait for the person for ever.
+pub(crate) struct OpenBoxes {
+    opener: ModuleOpener,
+    /// Their requests, and what closes them.
+    open: Vec<(u64, Arc<Closing>)>,
+}
+
+impl Drop for OpenBoxes {
+    fn drop(&mut self) {
+        for (_, closing) in &self.open {
+            closing.close();
+        }
+    }
+}
+
+impl OpenBoxes {
+    pub(crate) const fn new(opener: ModuleOpener) -> Self {
+        Self {
+            opener,
+            open: Vec::new(),
+        }
+    }
+
+    /// Starts the thread `name` that shows the box `request` by `body`. One refused lets `body` go, never
+    /// run.
+    pub(crate) fn starts(
+        &mut self,
+        name: &'static str,
+        request: u64,
+        body: impl FnOnce(&Closing) + Send + 'static,
+    ) -> Opening {
+        let closing = Arc::new(Closing::default());
+        let closes = Arc::clone(&closing);
+        let spec = DedicatedSpec::sleeping_service(name);
+        let number = t3dd_base::saturated_u32(usize::try_from(request).unwrap_or(usize::MAX));
+        let body = Box::new(move |_: &DedicatedContext| body(&closes));
+        if self
+            .opener
+            .spawn_dedicated_indexed(spec, number, body)
+            .is_err()
+        {
+            // The module stopped as the thread started: it ends too.
+            closing.close();
+            return Opening::Absent;
+        }
+        self.open.push((request, closing));
+        Opening::Open
+    }
+
+    /// Takes the box `request` off the screen; nothing when it is not open.
+    pub(crate) fn close(&mut self, request: u64) {
+        self.open.retain(|(of, closing)| {
+            if *of == request {
+                closing.close();
+            }
+            *of != request
+        });
+    }
+}
+
 /// The boxes of files of the desktop, on the main thread.
 pub(crate) struct DesktopBoxes {
     shared: Arc<Shared>,
     /// The boxes asked, where each says its way.
     asked: Arc<FileDialogShared>,
-    opener: ModuleOpener,
-    /// The boxes open, by the number of their requests.
-    open: Vec<(u64, Arc<Closing>)>,
+    open: OpenBoxes,
 }
 
 impl DesktopBoxes {
@@ -225,17 +284,7 @@ impl DesktopBoxes {
         Self {
             shared,
             asked,
-            opener,
-            open: Vec::new(),
-        }
-    }
-}
-
-/// The loop left, a box still open: its thread would wait for the person for ever.
-impl Drop for DesktopBoxes {
-    fn drop(&mut self) {
-        for (_, closing) in &self.open {
-            closing.close();
+            open: OpenBoxes::new(opener),
         }
     }
 }
@@ -252,46 +301,26 @@ impl SheetsBridge<FileDialogRequest> for DesktopBoxes {
             return Opening::Absent;
         };
         let answering = Answering(chosen);
-        let closing = Arc::new(Closing::default());
         let dialog = asked_for.clone();
         let (shared, boxes) = (Arc::clone(&self.shared), Arc::clone(&self.asked));
         let rules = self.shared.values.load().os_dialog.clone();
-        let closes = Arc::clone(&closing);
-        let body = Box::new(move |_: &DedicatedContext| {
+        // A thread refused lets its body go, which answers the box.
+        self.open.starts(THREAD_NAME, request, move |closing| {
             let says_way = |way| {
                 shared.say_file_box_way(way);
                 boxes.say_way(request, way);
             };
-            let ended = asked(&dialog, &hold, &closes, &rules, &says_way);
+            let ended = asked(&dialog, &hold, closing, &rules, &says_way);
             // The window may close once its box is answered.
             drop(hold);
             if let Some(ended) = ended {
                 answering.says(ended);
             }
-        });
-        let spec = DedicatedSpec::sleeping_service(THREAD_NAME);
-        let number = t3dd_base::saturated_u32(usize::try_from(request).unwrap_or(usize::MAX));
-        // A thread refused lets its body go, which answers the box.
-        if self
-            .opener
-            .spawn_dedicated_indexed(spec, number, body)
-            .is_err()
-        {
-            // The module stopped as the thread started: it ends too.
-            closing.close();
-            return Opening::Absent;
-        }
-        self.open.push((request, closing));
-        Opening::Open
+        })
     }
 
     fn close(&mut self, request: u64) {
-        self.open.retain(|(of, closing)| {
-            if *of == request {
-                closing.close();
-            }
-            *of != request
-        });
+        self.open.close(request);
     }
 
     /// A box of files loses nothing: it opens though a button is held.

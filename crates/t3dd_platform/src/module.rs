@@ -272,6 +272,7 @@ impl WindowModule {
             .line_values
             .menus_follow_desktop
             .store(base.menus_follow_desktop, Ordering::Relaxed);
+        client.shared.apply_rights(base.rights());
         let producers =
             PumpProducers::of_lease(context.take_offer(INPUT_MODULE, t3dd_input::WINDOW_RING)?);
         let topics = TOPICS
@@ -567,6 +568,7 @@ impl RunningModule for Running {
                 .line_values
                 .menus_follow_desktop
                 .store(base.menus_follow_desktop, Ordering::Relaxed);
+            shared.apply_rights(base.rights());
             if let Ok(mut state) = ctx.world.resource_mut::<WindowState>() {
                 state.follow(base);
             }

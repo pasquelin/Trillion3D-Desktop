@@ -12,14 +12,15 @@ use t3dd_base::{NanoDuration, Nanos};
 use t3dd_math::Rect;
 use t3dd_platform::{
     BandSource, DisplayKey, HeaderLine, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows,
-    MenuBandReading, SystemButtonsRow, WindowId, WindowPart, WindowPartWriter, WindowPartZone,
+    MenuBandReading, SystemButtonsRow, WindowButton, WindowId, WindowPart, WindowPartWriter,
+    WindowPartZone,
 };
 
 use super::line::{ButtonsLine, Told};
 use super::system_buttons::{
     ButtonsBridge, GivenBack, Holding, Placement, WindowReading, double_click,
 };
-use crate::settings::{HeaderDoubleClick, Values};
+use crate::settings::{HeaderClick, Values};
 use crate::state::{ButtonsPlace, FullScreenBar, Shared, SystemButtonsState};
 
 /// Fixed (structure): the row and the group of the tests, in points; the menu bar.
@@ -64,6 +65,8 @@ struct System {
     given_back: GivenBack,
     clicks: usize,
     choice: Option<&'static str>,
+    /// The button the project takes from the person.
+    refused: Option<WindowButton>,
     calls: Vec<Call>,
 }
 
@@ -88,6 +91,7 @@ impl Double {
             given_back: GivenBack::default(),
             clicks: 1,
             choice: None,
+            refused: None,
             calls: Vec::new(),
         })))
     }
@@ -99,6 +103,9 @@ impl HeaderWindow for Double {
     }
     fn scale(&self) -> f64 {
         SCALE
+    }
+    fn allows(&self, button: WindowButton) -> bool {
+        self.0.borrow().refused != Some(button)
     }
     fn full_screen(&self) -> bool {
         self.0.borrow().window_full
@@ -915,6 +922,14 @@ fn a_press_drags_the_window_by_its_parts_alone() {
     );
     tried.system(|system| system.choice = Some("Minimize"));
     assert_eq!(press(&mut tried, [10.0, 10.0]), HeaderPress::Minimize);
+    // What the project takes from the person, no click asks.
+    for (choice, button) in [
+        ("Minimize", WindowButton::Minimize),
+        ("Fill", WindowButton::Maximize),
+    ] {
+        tried.system(|system| (system.choice, system.refused) = (Some(choice), Some(button)));
+        assert_eq!(press(&mut tried, [10.0, 10.0]), HeaderPress::Taken);
+    }
     // A third click, and a press the system receives no more: nothing asked of it.
     for clicks in [3, 0] {
         tried.system(|system| system.clicks = clicks);
@@ -928,7 +943,7 @@ fn a_press_drags_the_window_by_its_parts_alone() {
 
 #[test]
 fn double_click_follows_the_system_preference() {
-    use HeaderDoubleClick as Choice;
+    use HeaderClick as Choice;
     let by = |choice, name: Option<&str>| double_click(choice, || name.map(str::to_owned));
     let maximise = HeaderPress::ToggleMaximized;
     for name in [None, Some("Fill"), Some("Maximize"), Some("Other")] {
@@ -939,7 +954,9 @@ fn double_click_follows_the_system_preference() {
     // The setting of the engine wins over the system's.
     assert_eq!(by(Choice::Maximize, Some("None")), maximise);
     assert_eq!(by(Choice::Minimize, None), HeaderPress::Minimize);
-    assert_eq!(by(Choice::None, None), HeaderPress::Taken);
+    for nothing in [Choice::None, Choice::Lower, Choice::WindowMenu] {
+        assert_eq!(by(nothing, None), HeaderPress::Taken);
+    }
 }
 
 #[test]

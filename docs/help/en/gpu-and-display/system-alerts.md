@@ -8,7 +8,7 @@ notification speaks to a person who is in another program.
 |--------|--------|---------------|
 | macOS | served: a sheet attached to the window | served, for a program that runs from an application bundle |
 | Windows | served: a message box over the window; an alert for a person alone is `absent` | served |
-| Linux | `absent`: the interface shows its own dialog, for the same request | served: those of the desktop |
+| Linux | `absent`: the interface shows its own dialog, for the same request; `system` once the person chose the program `zenity` ([below](#an-alert-under-linux)) | served: those of the desktop |
 | the others | `absent`, as under Linux | not available yet: refused |
 
 A new project does not take the module; it requires `window`. The editor asks its own questions with the
@@ -113,6 +113,13 @@ An alert `Absent` is yours to show. Answer it by `ui.answer_absent_alert(request
 the origin of the event that pressed the button. When its window closes, close your dialog and call
 `ui.close_alert(request)`: the system does not do it for you.
 
+### An alert under Linux
+
+The desktops of Linux have no alert: yours is shown (`absent`). A person may choose the program `zenity`
+instead, by `system_ui.os_dialog.linux_alert`. The button Enter presses, Escape and the window closed then
+answer as elsewhere. Where the program is not installed, or shows nothing, the alert becomes `absent`: show
+yours. An alert `person_only` is never given to it: any program of that name could answer for the person.
+
 ## Notifications
 
 ```text
@@ -183,8 +190,9 @@ they are those the program gives itself (`SystemUiModule::known_as`), else made 
 when that name holds another sign than letters, digits, dots, dashes and low lines. The
 entry stays after the program ends.
 
-To take the entry away, end the program, then run this in PowerShell. `system_ui.notification.status` gives
-the identity, as `bundle`:
+To take the name away, call `system_ui.notification.clear` while the program runs. It takes its
+notifications away too, and removes the entry when nothing else is in it. Without the program, run this in
+PowerShell. `system_ui.notification.status` gives the identity, as `bundle`:
 
 ```
 Remove-Item 'HKCU:\Software\Classes\AppUserModelId\<identity>'
@@ -229,7 +237,8 @@ take a notification it never shows.
 | `system_ui.alert.create`, `.wait`, `.destroy` | ask an alert, await its answer, close it with the button that loses nothing |
 | `system_ui.alert.list` | the alerts that wait: words, buttons, roles, where they stand |
 | `system_ui.notification.create`, `.wait`, `.destroy` | ask a notification, await what a person did, take it off the screen |
-| `system_ui.notification.list` | the notifications that wait for a person |
+| `system_ui.notification.list` | the notifications that wait for a person; `over`: the last ones that ended, and whether a person touched each (`by_person`) |
+| `system_ui.notification.clear` | Windows: takes the notifications away, then the name of the program out of the registry; answers the identity and the name taken off. The next notification registers it again. Refused elsewhere: under macOS, `cargo xtask call dev.notification_bundle.clear` removes the local bundle |
 | `system_ui.notification.status` | shown or refused, why, what to do, `bundle` (macOS: the identity of the bundle; Windows and Linux: the identity of the program), what the person said, `way` under Linux |
 | `system_ui.status` | `alert`: `system` or `absent`; `alerts_waiting`; `boxes_held`: the program shows a box of its own, or is about to, and the next ones of the module wait; `notification`: `system` or `refused`; `notifications_waiting` |
 
@@ -259,7 +268,8 @@ take a notification it never shows.
 | `system_ui.os_dialog.answers_kept` | 1 to 256 | 16 | the alerts whose answer is kept |
 | `system_ui.os_dialog.wait_max_ms` | 0 to 60000 | 5000 | the longest wait of `system_ui.alert.wait` and `system_ui.notification.wait` |
 | `system_ui.os_dialog.look_every_ms` | 10 to 1000 | 50 | how often an alert that cannot show yet is tried again; also the longest step of `system_ui.alert.wait`, which gives its thread back between two |
-| `system_ui.os_dialog.text_lines_most` | 5 to 100 | 20 | Windows: the most lines of the title and the message of an alert, together; the end is left out, and `…` says it |
+| `system_ui.os_dialog.linux_alert` | `absent`, `zenity` | `absent` | Linux: what shows the alerts; taken by the next one |
+| `system_ui.os_dialog.text_lines_most` | 5 to 100 | 20 | Windows, and `zenity` under Linux: the most lines of the title and the message of an alert, together; the end is left out, and `…` says it |
 | `system_ui.os_dialog.text_signs_most` | 100 to 10000 | 1200 | Windows: the most signs of the title and the message of an alert, together, `…` comprised |
 | `system_ui.os_dialog.button_signs_most` | 10 to 200 | 80 | Windows: the most signs of the words of a button, on one line, `…` comprised |
 | `system_ui.os_dialog.stack_bytes` | 1048576 to 67108864 | 1048576 | Windows: the stack of the thread of an alert or of a box of files, where what other programs add to the boxes of the system runs |

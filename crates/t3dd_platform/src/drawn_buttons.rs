@@ -169,6 +169,21 @@ impl ButtonLayout {
         self
     }
 
+    /// The same in an interface written from right to left: the two ends swapped, and the order of each.
+    #[must_use]
+    pub fn mirrored(self) -> Self {
+        let mut layout = Self::default();
+        let from_right = self.places.iter().rev().flatten();
+        for (place, (side, button)) in layout.places.iter_mut().zip(from_right) {
+            let other = match side {
+                HeaderSide::Left => HeaderSide::Right,
+                HeaderSide::Right => HeaderSide::Left,
+            };
+            *place = Some((other, *button));
+        }
+        layout
+    }
+
     /// The buttons and their side, from left to right.
     pub fn buttons(&self) -> impl Iterator<Item = (HeaderSide, WindowButton)> + '_ {
         self.places.iter().flatten().copied()

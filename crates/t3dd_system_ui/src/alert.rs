@@ -15,6 +15,7 @@ use t3dd_platform::WindowId;
 
 use crate::asked::{AnswerOrigin, Asked, AskedShared, Kept, says_nothing};
 use crate::codes;
+use crate::settings::LinuxAlert;
 use crate::state::SystemUi;
 
 /// Fixed (structure): the most buttons of an alert: past three, a person no longer reads them.
@@ -272,6 +273,12 @@ impl Asked for AlertRequest {
 /// What the threads share of the alerts.
 pub(crate) type AlertShared = AskedShared<AlertRequest>;
 
+/// Whether an alert of Linux, for a person alone or not, is given to the program the person chose: never
+/// one for a person alone, which a program that takes that name would answer for them.
+pub(crate) fn given_to_program(chosen: LinuxAlert, person_only: bool) -> bool {
+    chosen == LinuxAlert::Zenity && !person_only
+}
+
 /// The refusal of a request that is not kept, or answered.
 pub(crate) fn unknown_alert() -> EngineError {
     EngineError::new(
@@ -408,6 +415,18 @@ pub(crate) mod tests {
     use crate::asked::{Awaited as _, WaitJob, WaitStep};
     use crate::settings::{OsDialogSettings, Values};
     use crate::state::Shared;
+
+    #[test]
+    fn person_only_alert_never_uses_zenity() {
+        for chosen in [LinuxAlert::Absent, LinuxAlert::Zenity] {
+            assert!(!given_to_program(chosen, true), "{chosen:?}");
+        }
+        assert!(given_to_program(LinuxAlert::Zenity, false));
+        assert!(
+            !given_to_program(LinuxAlert::default(), false),
+            "off by default"
+        );
+    }
 
     pub(crate) fn button(words: &str, role: AlertRole) -> AlertButton {
         AlertButton {

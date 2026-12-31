@@ -5,7 +5,7 @@ use winit::event::KeyEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopBuilder};
 use winit::keyboard::{Key, KeyCode};
 use winit::monitor::MonitorHandle;
-use winit::window::{Window, WindowAttributes, WindowButtons};
+use winit::window::{Window, WindowAttributes, WindowButtons, WindowLevel};
 
 use crate::backend::WindowError;
 use crate::client::ChildRole;
@@ -17,6 +17,9 @@ pub(super) const FLOATS_CHILDREN: bool = true;
 /// Whether a full screen has a level of its own, which the engine leaves: none is written
 /// here.
 pub(super) const FULL_SCREEN_HAS_ITS_LEVEL: bool = false;
+
+/// Whether winit takes the button that closes away from a window.
+pub(super) const TAKES_CLOSE_AWAY: bool = true;
 
 /// Whether a place on the desktop is in points: Windows places them in pixels, the same for every display.
 pub(super) const DESKTOP_IN_POINTS: bool = false;
@@ -93,6 +96,24 @@ pub(super) fn menu_on_release(_event_loop: &ActiveEventLoop) -> bool {
 /// None here.
 pub(super) fn window_menu(window: &Window, at_px: [f64; PAIR_PARTS]) -> Result<(), WindowError> {
     window.show_window_menu(winit::dpi::PhysicalPosition::new(at_px[0], at_px[1]));
+    Ok(())
+}
+
+/// Every window has one.
+pub(super) fn has_window_menu(_window: &Window) -> Option<bool> {
+    Some(true)
+}
+
+/// Puts `window` under every other window.
+///
+/// # Errors
+///
+/// None here.
+pub(super) fn lower(window: &Window) -> Result<(), WindowError> {
+    // The level under all is asked, then the ordinary one, which moves no window that is not over all. One
+    // maximised stays there too: `caption_buttons` tries it.
+    window.set_window_level(WindowLevel::AlwaysOnBottom);
+    window.set_window_level(WindowLevel::Normal);
     Ok(())
 }
 

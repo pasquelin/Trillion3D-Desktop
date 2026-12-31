@@ -27,14 +27,19 @@ mod set {
         /// `system_ui.buttons.fallback_layout`.
         #[reflect(trusted)]
         pub layout_used: String,
-        /// What a double click on a header does: `maximize`, `minimize` or `none`.
+        /// What a double click on a header does: `maximize`, `minimize`, `lower`, `window_menu` or `none`.
         #[reflect(trusted)]
         pub double_click_used: String,
-        /// What the second button on a header does: `window_menu` or `none`.
+        /// What the second button on a header does, by the same names.
         #[reflect(trusted)]
         pub second_click_used: String,
+        /// What the middle button on a header does, by the same names.
+        #[reflect(trusted)]
+        pub middle_click_used: String,
         /// Whether the person prefers a dark interface; absent when the desktop does not say.
         pub dark: Option<bool>,
+        /// Whether the bars of scrolling hide while nothing scrolls; absent when the desktop does not say.
+        pub bars_hide: Option<bool>,
     }
 
     /// What the desktop chose for the headers of the windows, and what is used of it.
@@ -56,7 +61,9 @@ mod set {
                 layout_used: said.layout_used(&values).text(),
                 double_click_used: said.double_click_used(&values).name().to_owned(),
                 second_click_used: said.second_click_used(&values).name().to_owned(),
+                middle_click_used: said.middle_click_used(&values).name().to_owned(),
                 dark: said.dark,
+                bars_hide: said.bars_hide,
             }
         })
     }

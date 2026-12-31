@@ -88,10 +88,11 @@ pub struct ButtonsSettings {
     pub tolerance_pt: f64,
 }
 
-/// What a double click on a part that drags the window does.
+/// What a click on a part of the header that drags the window does: the double click, the second button
+/// or the middle one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
-#[reflect(name = "system_ui.header_double_click", version = 1, default)]
-pub enum HeaderDoubleClick {
+#[reflect(name = "system_ui.header_click", version = 1, default)]
+pub enum HeaderClick {
     /// What the person chose in the settings of the system.
     #[default]
     System,
@@ -99,41 +100,24 @@ pub enum HeaderDoubleClick {
     Maximize,
     /// The window is minimised.
     Minimize,
+    /// The window goes under every other window, where the interface draws the buttons; nothing elsewhere,
+    /// nor under Wayland.
+    Lower,
+    /// The menu the system has for the window opens, where the interface draws the buttons; nothing
+    /// elsewhere.
+    WindowMenu,
     /// Nothing.
     None,
 }
 
-impl HeaderDoubleClick {
+impl HeaderClick {
     /// Fixed (format): its name in a command.
     pub const fn name(self) -> &'static str {
         match self {
             Self::System => "system",
             Self::Maximize => "maximize",
             Self::Minimize => "minimize",
-            Self::None => "none",
-        }
-    }
-}
-
-/// What the second button of the pointer does on a part that drags the window, where the interface
-/// draws the buttons.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
-#[reflect(name = "system_ui.header_second_click", version = 1, default)]
-pub enum HeaderSecondClick {
-    /// What the person chose in the settings of the desktop.
-    #[default]
-    System,
-    /// The menu the system has for the window opens.
-    WindowMenu,
-    /// Nothing.
-    None,
-}
-
-impl HeaderSecondClick {
-    /// Fixed (format): its name in a command.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::System => "system",
+            Self::Lower => "lower",
             Self::WindowMenu => "window_menu",
             Self::None => "none",
         }
@@ -167,18 +151,34 @@ pub struct HeaderSettings {
 
     /// What a double click on a part that drags the window does.
     #[reflect(editor(title = "Double click on the header", category = "general"))]
-    #[setting(default = HeaderDoubleClick::System, machine = none,
+    #[setting(default = HeaderClick::System, machine = none,
               origin = "reasoning: every window of the system does what the person chose there",
               scope = user, sources = "user, session", writer = player)]
-    pub double_click: HeaderDoubleClick,
+    pub double_click: HeaderClick,
 
     /// What the second button of the pointer does on a part that drags the window, where the
     /// interface draws the buttons.
     #[reflect(editor(title = "Second button on the header", category = "general"))]
-    #[setting(default = HeaderSecondClick::System, machine = none,
+    #[setting(default = HeaderClick::System, machine = none,
               origin = "reasoning: every window of the desktop does what the person chose there",
               scope = user, sources = "user, session", writer = player)]
-    pub second_click: HeaderSecondClick,
+    pub second_click: HeaderClick,
+
+    /// What the middle button of the pointer does there, where the interface draws the buttons.
+    #[reflect(editor(title = "Middle button on the header", category = "general"))]
+    #[setting(default = HeaderClick::System, machine = none,
+              origin = "reasoning: every window of the desktop does what the person chose there; nothing where it says nothing",
+              scope = user, sources = "user, session", writer = player)]
+    pub middle_click: HeaderClick,
+
+    /// Whether the time of a double click and the width of the edges are those the system says, where the
+    /// interface draws the buttons and the system says them: Windows. Off, and elsewhere, the two settings
+    /// under this one hold.
+    #[reflect(editor(title = "Times and widths of the system", category = "general"))]
+    #[setting(default = true, machine = none,
+              origin = "reasoning: a window of ours answers the hand as the others of the system do (014-presentation 14.3, the choice auto)",
+              scope = user, sources = "user, session", writer = player)]
+    pub follow_system: bool,
 
     /// The longest time between the two presses of a double click, where the interface draws the
     /// buttons.
@@ -451,6 +451,17 @@ impl LinuxFileBox {
     }
 }
 
+/// What shows the alerts under Linux.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
+#[reflect(name = "system_ui.linux_alert", version = 1, default)]
+pub enum LinuxAlert {
+    /// Nothing of the desktop, which has no alert: the interface shows its own.
+    #[default]
+    Absent,
+    /// The program `zenity`; the interface where it is not here, and for an alert a person alone answers.
+    Zenity,
+}
+
 /// What shows the notifications under Linux.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, SettingChoice, Reflect)]
 #[reflect(name = "system_ui.linux_notifier", version = 1, default)]
@@ -525,6 +536,14 @@ pub struct OsDialogSettings {
               scope = user, sources = "user, session", writer = player)]
     pub linux_file_box: LinuxFileBox,
 
+    /// What shows the alerts under Linux; taken by the next alert. One a person alone answers is never
+    /// shown by another program.
+    #[reflect(editor(title = "Alerts of Linux", category = "general"))]
+    #[setting(default = LinuxAlert::Absent, machine = none,
+              origin = "reasoning: the desktop has no alert of its own; another program has neither the look nor the words of the interface",
+              scope = user, sources = "user, session", writer = player)]
+    pub linux_alert: LinuxAlert,
+
     /// How long the desktop has to answer each question before it shows a box of files under Linux, and
     /// each question about a notification; the person then has all their time. Taken by the next box, and
     /// by the next notification once the desktop shows none of the program.
@@ -534,7 +553,7 @@ pub struct OsDialogSettings {
               scope = global, sources = "user, session", writer = player)]
     pub portal_answer_ms: u32,
 
-    /// The most lines of the title and of the message of an alert of Windows, together; past it, the
+    /// The most lines of the title and of the message of an alert of Windows or of Linux, together; past it, the
     /// end is left out, and `…` says it. Its box does not scroll: longer, it would push its buttons out of the screen.
     #[reflect(range(5..=100), unit = "count(lines)", editor(title = "Lines of an alert (Windows)", category = "general"))]
     #[setting(default = 20, machine = none,
@@ -542,7 +561,7 @@ pub struct OsDialogSettings {
               scope = global, sources = "user, session", writer = player)]
     pub text_lines_most: u32,
 
-    /// The most signs of the title and of the message of an alert of Windows, together, the `…` of a
+    /// The most signs of the title and of the message of an alert of Windows or of Linux, together, the `…` of a
     /// text cut comprised: a long line folds, and takes the place of several.
     #[reflect(range(100..=10_000), unit = "count(signs)", editor(title = "Signs of an alert (Windows)", category = "general"))]
     #[setting(default = 1200, machine = none,

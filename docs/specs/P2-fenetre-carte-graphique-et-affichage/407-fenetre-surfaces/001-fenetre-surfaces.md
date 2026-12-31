@@ -1,7 +1,7 @@
 # 407 — `fenetre-surfaces`
 
 - **Famille** : P2
-- **État** : EN COURS. La part macOS est faite (fusionnée le 2026-12-24). La part Windows est écrite, relue et contrôlée en conformité le 2026-12-26, prête à fusionner. La part Linux est écrite le 2026-12-26 : X11 est servi. Sous Wayland, le service refuse : l'interface du programme doit dessiner la liste dans la fenêtre, et aucune ne le fait avant la spec 358. Sa relecture complète est faite le 2026-12-27. Elle attend sa conformité.
+- **État** : EN COURS. La part macOS est faite (fusionnée le 2026-12-24). La part Windows est écrite, relue et contrôlée en conformité le 2026-12-26, fusionnée. La part Linux est écrite le 2026-12-26 et fusionnée : X11 est servi. Sous Wayland, le service refuse : l'interface du programme doit dessiner la liste dans la fenêtre, et aucune ne le fait avant la spec 358. Restent le banc B11 et les essais sur de vrais écrans.
 - **Ce que c'est** : le temps de la fenêtre pour le service « surfaces (les listes, le sélecteur de couleur et les bulles dans des fenêtres de la réserve unique) » de `system_ui` (contenu écrit ci-dessous)
 
 ## La ligne du plan, telle qu'écrite
@@ -123,7 +123,7 @@ Une « surface » est une petite fenêtre sans cadre, au-dessus d'une fenêtre d
 - **L8. Les moments de lecture sont ceux de la précision 16.** Une barre neuve se voit donc à l'ouverture suivante. La liste qui l'a fait lire est alors replacée. Une connexion au serveur X11 est gardée pour cela ; elle ne réveille rien. `t3dd_platform` en garde une autre, pour toutes ses questions (L3 et le menu de la fenêtre).
 - **L9. « Un autre programme en usage » veut dire : aucune de nos fenêtres n'a le clavier.** Une boîte du bureau (portail, `zenity`) est aussi un autre programme : `system_ui.app_activation_changed` le dit donc. Un gestionnaire qui prend le clavier plus de `focus_settle_ms` ferme les listes.
 - **L10. Un clic ou la molette hors de nos fenêtres ne se voient pas.** La liste se ferme alors par la perte du clavier. Il n'y a pas de capture du pointeur (14.5). Un clic sur le bureau vide ferme donc la liste seulement si le gestionnaire retire le clavier.
-- **L11. Le fait `platform.appearance.scrollbars` est absent sous Linux.** Sa lecture par le portail (14.6) reste due.
+- **L11. Le fait `platform.appearance.scrollbars` se lit par le portail** (14.6 ; 2026-12-31) : `org.gnome.desktop.interface`, `overlay-scrolling`. Chaque changement est suivi, sans retour dans le programme. Il est absent sur un bureau sans cette clé. `system_ui.desktop.get` le dit aussi (`bars_hide`).
 - **L12. Une fenêtre de la réserve garde son genre de création** (`PopupMenu`), même reprise pour une bulle. Le gestionnaire ne le lit pas ; un compositeur peut y choisir une ombre.
 
 **Sous Wayland, la surface n'est pas une fenêtre :**
@@ -228,6 +228,8 @@ Aucune dépendance neuve dans le dépôt : `x11rb` devient une dépendance de `t
 - **Deux écrans réels d'échelles différentes** : essai non fait. La machine de GitHub n'a qu'un écran. Seuls des essais simulés couvrent ce cas. Il se fait à la main avec la spec 358, quand l'éditeur ouvre ces listes.
 
 ## Rapport
+
+**Suite du 2026-12-31** : la barre de défilement lue par le portail (L11). `what_the_desktop_says_is_read_or_left_out` est vu rouge sous Linux (52967550040).
 
 ### macOS
 

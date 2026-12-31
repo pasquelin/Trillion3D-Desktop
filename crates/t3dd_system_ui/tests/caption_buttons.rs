@@ -39,7 +39,10 @@ mod real_window {
         SystemButtonsRow, WindowButton, WindowChange, WindowClient, WindowHeader, WindowId,
         WindowMode, WindowPart, WindowPartZone,
     };
-    use t3dd_system_ui::{InterfaceBecause, MenuChoice, MenuFrom, MenuOrigin, SystemUi, system_ui};
+    use t3dd_system_ui::{
+        HeaderClick, HeaderSettings, InterfaceBecause, MenuChoice, MenuFrom, MenuOrigin, SystemUi,
+        system_ui,
+    };
     use t3dd_win32_bridge::test_support::{Hand, Key, MouseButton, menu_open, menu_rows};
 
     use crate::hosted::{CLOSES_ASKED, Hosted, args, client, run_loop};
@@ -588,8 +591,45 @@ mod real_window {
         }
     }
 
+    impl Tried<'_> {
+        /// The middle button on the header of the window maximised puts it under the other one, where it
+        /// stays: `winit` maximises it again at each change of its level, which does not bring it back.
+        fn goes_under_maximized(&self, head: [f64; PAIR_PARTS]) -> Done<()> {
+            self.change(WindowChange::Maximized(true))?;
+            waits("maximised", || self.maximized(), |now| *now)?;
+            self.hand.brings_forward();
+            self.hand.uncovers();
+            waits("over the other", || self.hand.over_another(), |over| *over)?;
+            self.goes(head)?;
+            self.presses(MouseButton::Middle, true)?;
+            self.presses(MouseButton::Middle, false)?;
+            waits(
+                "under the other",
+                || self.hand.over_another(),
+                |over| !*over,
+            )?;
+            std::thread::sleep(REST);
+            if self.hand.over_another() || !self.maximized() {
+                return Err("the window put under the others came back".into());
+            }
+            self.change(WindowChange::Maximized(false))?;
+            waits("its size again", || self.maximized(), |now| !*now)?;
+            self.hand.brings_forward();
+            self.hand.uncovers();
+            std::thread::sleep(REST);
+            Ok(())
+        }
+    }
+
     fn drive(client: &WindowClient) -> Done<()> {
-        let mut hosted = Hosted::new(&SYSTEM_UI, client.clone(), &[]);
+        let mut hosted = Hosted::new(
+            &SYSTEM_UI,
+            client.clone(),
+            &[Box::new(HeaderSettings {
+                middle_click: HeaderClick::Lower,
+                ..HeaderSettings::default()
+            })],
+        );
         let window = hosted.window(WindowHeader::Own);
         let ui = system_ui(&hosted.world).ok_or("the module runs")?;
         let _before = once_free(|| ui.set_row(window, Some(ROW)))?;
@@ -636,6 +676,8 @@ mod real_window {
         if !said.contains("\"interface_because\":null") {
             return Err(said.into());
         }
+        let _other = hosted.window(WindowHeader::System);
+        tried.goes_under_maximized(head)?;
 
         // The module off: the title bar of the system, by which the person closes the window; on again,
         // our header alone.

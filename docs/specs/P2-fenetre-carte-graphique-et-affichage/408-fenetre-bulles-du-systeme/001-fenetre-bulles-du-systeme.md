@@ -1,7 +1,7 @@
 # 408 — `fenetre-bulles-systeme`
 
 - **Famille** : P2
-- **État** : EN COURS (part macOS écrite ; part Windows à écrire)
+- **État** : EN COURS. Les parts macOS et Windows sont écrites. Reste l'essai devant une personne.
 - **Ce que c'est** : le temps de la fenêtre pour le service « bulles (celles du système sous macOS et Windows, les nôtres sous Linux) » de `system_ui`
 
 ## Contenu, tiré de la présentation validée
@@ -31,8 +31,8 @@ Le texte est celui des parties 14.6, 14.8, 14.10, 14.12, 14.16 et 14.18 de la pr
 1. Sous macOS, une bulle du système se pose et se retire, à la place de la nôtre, sans fuite.
 2. Chaque essai nommé est vert, et sa faute a été vue rouge.
 3. Sans bulle demandée, le service n'appelle pas le système, n'alloue rien et ne demande aucun réveil.
-4. Sous Windows et Linux, tout compile. Le service refuse par `system_ui.unavailable`, et `system_ui.status` dit qui dessine.
-5. La part Windows reste à écrire : le lot n'est pas fini avant elle.
+4. Sous Linux, tout compile. Le service refuse par `system_ui.unavailable`, et `system_ui.status` dit qui dessine.
+5. Sous Windows, le système dessine la bulle (2026-12-31).
 
 ## Précisions écrites par ce lot
 
@@ -42,8 +42,8 @@ Le texte est celui des parties 14.6, 14.8, 14.10, 14.12, 14.16 et 14.18 de la pr
 4. **Le service lit la place du pointeur**, à chaque tour de la boucle, tant qu'une bulle est demandée. Un programme qui garde pour lui les événements de ses fenêtres a donc ses bulles aussi. L'éditeur est dans ce cas.
 5. **Un clic, la molette ou une touche mettent la bulle de côté** jusqu'à ce que le pointeur quitte le contrôle. C'est la règle de la bulle de l'éditeur.
 6. **Le délai est celui du système** : environ 1,55 s sous macOS 26.7.3. Mesure du 2026-12-25, sur une machine de GitHub (`macos-26-arm64`), passage 51813444001 : 1,54 s, 1,56 s et 1,58 s entre la pose du texte, ou l'entrée du pointeur, et la bulle. Le programme de mesure est au commit `c806d8e2d` ; il n'est pas gardé dans ce lot. L'essai `window_tip` prouve la bulle, pas son délai. `controls.look.tooltip_delay_ms` ne règle que la bulle de l'éditeur. Pour régler le délai, on choisit `own`. L'aide des deux réglages le dit à la personne (REG-14).
-7. **La capacité a trois réponses** dans `system_ui.status` : `system` sous macOS ; `interface` sous Linux, où le système n'a pas de bulle ; `blocked` sous Windows, qui a des bulles et dont la part est à écrire. Tout autre système répond comme Linux. Le mot suit celui des autres capacités. Le refus de `system_ui.tooltip.set` dit la raison : « part à écrire » ou « ce système n'a pas de bulle ». `TipPath::HERE` porte ce fait une seule fois ; l'éditeur le lit.
-8. **Le défaut de `editor.tooltip.host` est `system` là où le moteur le sert** : macOS aujourd'hui. Windows garde `own` jusqu'à sa part : passer avant ôterait ses bulles à la personne.
+7. **La capacité a deux réponses** dans `system_ui.status` : `system` sous macOS et Windows ; `interface` ailleurs, où le système n'a pas de bulle. `blocked` a disparu avec la part Windows. `TipPath::HERE` porte cette réponse pour l'éditeur.
+8. **Le défaut de `editor.tooltip.host` est `system` là où le moteur le sert** : macOS et Windows.
 9. **Module `system_ui` éteint : l'éditeur dessine sa bulle**, même avec `system`. Un débutant garde ses bulles sans rien régler. Il la dessine aussi dans une exécution sans personne (essai automatique, image demandée) : le système ne montre ses bulles que dans l'application au premier plan. Il la dessine enfin sur une fenêtre que le module `window` ne tient pas : chaque fenêtre garde ses bulles.
 10. **Commandes** : `system_ui.tooltip.set`, `.clear` et `.list`. La liste dit le texte et l'état de chaque bulle : `waiting`, `given`, `put_away` ou `refused`.
 
@@ -51,9 +51,34 @@ Le texte est celui des parties 14.6, 14.8, 14.10, 14.12, 14.16 et 14.18 de la pr
 
 | Système | Reste |
 |---------|-------|
-| Windows | `TipDesk` par le contrôle de bulle du système (FW12), son dossier d'`unsafe`, et le défaut `system`. |
+| Windows | L'essai devant une personne : la place, l'aspect et le délai de la bulle. |
 | Linux | Rien ici : la bulle est la nôtre (spec 409). |
 | Wayland | Rien ici. La question 16 porte sur les listes et les petites fenêtres. Le mainteneur y a répondu le 2026-12-26 (spec 407). |
+
+## Part Windows (2026-12-31)
+
+- **W1.** Le module crée le contrôle de bulle du système (`tooltips_class32`) à la première bulle d'une fenêtre. Il le détruit quand la bulle est reprise. Il y a une bulle au plus par fenêtre.
+- **W2.** L'outil de la bulle est la fenêtre entière. Le module commun sait déjà quelle part est sous le pointeur, et reprend la bulle quand il la quitte.
+- **W3.** Windows attend un mouvement avant de compter son délai. Le module lui redit donc la place du pointeur une fois, dès la pose.
+- **W4.** Sans largeur, Windows écrit tout le texte sur une ligne. La largeur est au plus le quart de l'écran.
+- **W5.** Windows choisit l'aspect, la place et le délai. Aucun réglage du moteur ne les change.
+- **W6.** Le module ne regarde pas le pointeur quand une autre fenêtre est entre les deux.
+
+### Dossier de l'`unsafe` des bulles de Windows
+
+1. **Cherché** (web et paquets, 2026-12-31) : une bulle du système sans `unsafe` chez nous.
+
+| Piste | Pourquoi elle ne convient pas |
+|-------|-------------------------------|
+| `winit` 0.30.13 | aucune bulle d'aide |
+| `native-windows-gui` 1.0.13 | sa bulle vit avec sa propre boucle et ses contrôles ; dernière version en septembre 2022 |
+| `winsafe` 0.0.29 | paquet neuf, non accordé ; tirer la fenêtre de sa poignée y est `unsafe` |
+| Nos surfaces (spec 407) | sûres, mais ce n'est pas la bulle du système : promesse 14.6 |
+| `windows` 0.62.2, déjà dans le dépôt | chaque appel y est `unsafe`. C'est la voie prise |
+
+2. **Ce que l'`unsafe` enveloppe**, dans `crates/t3dd_win32_bridge/src/system_tip.rs` : la création et la destruction du contrôle, ses messages, la place du pointeur et la fenêtre sous lui.
+3. **Les garde-fous** : `SystemTip` reste sur le fil de sa fenêtre. Il détruit son contrôle en sortant. Windows copie le texte pendant l'appel. La taille de la structure s'arrête avant son dernier champ : la version des contrôles sans manifeste refuse la taille entière.
+4. **Sources**, lues le 2026-12-31 : <https://learn.microsoft.com/en-us/windows/win32/controls/tooltip-controls>, <https://learn.microsoft.com/en-us/windows/win32/api/commctrl/ns-commctrl-tttoolinfow>, <https://learn.microsoft.com/en-us/windows/win32/controls/ttm-relayevent>, <https://learn.microsoft.com/en-us/windows/win32/controls/ttm-setmaxtipwidth>, <https://docs.rs/native-windows-gui/latest/native_windows_gui/struct.Tooltip.html>.
 
 ## Sources (macOS, API publiques seulement)
 
@@ -83,4 +108,6 @@ Source :
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+- **Part Windows**, essayée avec une vraie fenêtre : `window_tip` lit la bulle montrée, change son texte et la reprend. La faute posée (le contrôle n'écoute pas la fenêtre) la rend rouge : 52967588136, branche de mesure jamais fusionnée.
+- **Non prouvé** : ce que voit une personne, sous macOS et sous Windows.
+- **Relecture complète et conformité** : (à écrire à la fusion)

@@ -10,7 +10,7 @@ mod set {
     };
 
     use crate::alert_commands::{MESSAGE_MAX_BYTES, NAME_MAX_BYTES, TITLE_MAX_BYTES, level_of};
-    use crate::asked::{AskedShared, Kept, PENDING, WaitJob, WaitStep};
+    use crate::asked::{AnswerOrigin, AskedShared, Kept, PENDING, WaitJob, WaitStep};
     use crate::codes::{NOTIFICATION_INVALID, NOTIFICATION_UNKNOWN, UNAVAILABLE};
     use crate::commands::{notification_path, planned};
     use crate::module::SystemUiState;
@@ -172,6 +172,38 @@ mod set {
         }
     }
 
+    /// A notification that ended, kept for who asks.
+    #[t3dd_command::command_result]
+    #[reflect(name = "system_ui.notification_over", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct NotificationOver {
+        /// The number of its request.
+        pub request: u64,
+        /// `activated`: a person pressed it; `dismissed`: it was closed; `refused`: never shown.
+        #[reflect(trusted)]
+        pub state: String,
+        /// Whether the person pressed its button rather than its body.
+        pub by_action: bool,
+        /// Whether a person touched it: they pressed it or closed it.
+        pub by_person: bool,
+    }
+
+    fn over(kept: &Kept<NotificationRequest>) -> NotificationOver {
+        let (by_action, by_person) = match kept.state {
+            NotificationState::Ended(end, origin) => (
+                end == (NotificationEnd::Activated { by_action: true }),
+                origin == AnswerOrigin::Person,
+            ),
+            _ => (false, false),
+        };
+        NotificationOver {
+            request: kept.request,
+            state: kept.state.name().to_owned(),
+            by_action,
+            by_person,
+        }
+    }
+
     /// What `system_ui.notification.list` answers.
     #[t3dd_command::command_result]
     #[reflect(name = "system_ui.notification_list_result", default)]
@@ -179,9 +211,12 @@ mod set {
     pub(crate) struct NotificationList {
         /// The notifications, the oldest first.
         pub notifications: Vec<Notification>,
+        /// Those that ended, the last ones alone, in the order they did
+        /// (`system_ui.os_dialog.answers_kept`).
+        pub over: Vec<NotificationOver>,
     }
 
-    /// The notifications that wait for a person.
+    /// The notifications that wait for a person, and whether one touched those that ended.
     ///
     /// The system does not say that a person ignored one: it stays here until it is closed, or pushed out
     /// (`system_ui.notification.kept`).
@@ -196,6 +231,14 @@ mod set {
                 .notifications_waiting()
                 .into_iter()
                 .map(said)
+                .collect(),
+            over: state
+                .ui
+                .notifications
+                .asked
+                .answers()
+                .iter()
+                .map(over)
                 .collect(),
         })
     }
@@ -336,6 +379,62 @@ mod set {
         ctx.with_module_state::<SystemUiState, _>(|state| state.ui.notification(args.request))?
             .ok_or_else(|| CommandError(unknown_notification()))?;
         Ok(planned("the notification would leave the screen"))
+    }
+
+    /// What `system_ui.notification.clear` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "system_ui.notification_clear_result", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub(crate) struct NotificationClearResult {
+        /// The identity taken off the system, which the next notification registers again.
+        pub identity: Option<String>,
+        /// The name the system showed the program under, taken off with it.
+        pub name: Option<String>,
+        /// The notifications that waited, taken away.
+        pub closed: u32,
+    }
+
+    /// Take the notifications away, and what the system registered of the program.
+    ///
+    /// Under Windows, which registers a program at its first notification. The next one registers it again.
+    #[command(
+        name = "system_ui.notification.clear",
+        effect = control,
+        scope = global,
+        idempotent,
+        errors(UNAVAILABLE),
+        example(args = "{}"),
+    )]
+    fn system_ui_notification_clear(
+        _args: &NoArgs,
+        result: &mut NotificationClearResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        *result = ctx
+            .with_module_state::<SystemUiState, _>(|state| {
+                let closed = state.ui.notifications.asked.waiting();
+                state.ui.clear_notifications()?;
+                Ok(NotificationClearResult {
+                    identity: state.ui.notifications.identity.clone(),
+                    name: state.ui.registered_name(),
+                    closed,
+                })
+            })?
+            .map_err(CommandError)?;
+        Ok(Applied::Done)
+    }
+
+    /// What `system_ui.notification.clear` would take off.
+    #[plan]
+    fn system_ui_notification_clear_plan(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        ctx.with_module_state::<SystemUiState, _>(|state| state.ui.notifications_register())?
+            .map_err(CommandError)?;
+        Ok(planned(
+            "the notifications would leave the system, and the name of the program its registry",
+        ))
     }
 
     /// What `system_ui.notification.status` answers.

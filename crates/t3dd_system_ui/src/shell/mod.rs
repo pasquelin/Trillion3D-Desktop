@@ -1,10 +1,10 @@
 //! What the module does with the windows of the system, on the main thread.
 
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) mod alert;
 #[cfg(target_os = "macos")]
 pub(crate) mod appkit;
-#[cfg(any(windows, test))]
+#[cfg(any(target_os = "linux", windows, test))]
 mod cut;
 #[cfg(any(windows, test))]
 pub(crate) mod door;
@@ -20,7 +20,7 @@ pub(crate) mod notification;
 #[cfg(any(target_os = "macos", target_os = "linux", windows, test))]
 pub(crate) mod popup;
 pub(crate) mod sheet;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) mod tips;
 #[cfg(windows)]
 pub(crate) mod win32;

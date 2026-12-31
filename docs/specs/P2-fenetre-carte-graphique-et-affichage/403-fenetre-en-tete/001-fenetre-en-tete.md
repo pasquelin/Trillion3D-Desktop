@@ -133,14 +133,16 @@ Les dix réglages ont la portée utilisateur, sauf `system_ui.header.desktop_ans
 | `system_ui.buttons.fallback_layout` | texte | `:minimize,maximize,close` | 0 à 64 octets | tout de suite |
 | `system_ui.buttons.drawn_size_pt` | nombre à virgule, en points | 24 | 12 à 64 | tout de suite |
 | `system_ui.buttons.drawn_gap_pt` | nombre à virgule, en points | 6 | 0 à 32 | tout de suite |
-| `system_ui.header.second_click` | choix | `system` | `system`, `window_menu`, `none` | tout de suite |
+| `system_ui.header.second_click` | choix | `system` | ceux de `double_click` | tout de suite |
+| `system_ui.header.middle_click` | choix | `system` | ceux de `double_click` | tout de suite |
+| `system_ui.header.follow_system` | oui ou non | oui | — | tout de suite ; Windows seulement |
 | `system_ui.header.double_click_ms` | entier, en millisecondes | 400 | 100 à 2000 | tout de suite |
 | `system_ui.header.double_click_distance_pt` | nombre à virgule, en points | 5 | 0 à 32 | tout de suite |
 | `system_ui.header.resize_border_pt` | nombre à virgule, en points | 6 | 1 à 32 | tout de suite |
 | `system_ui.header.resize_corner_pt` | nombre à virgule, en points | 16 | 1 à 64 | tout de suite |
 | `system_ui.header.desktop_answer_ms` | entier, en millisecondes | 5000 | 100 à 60000 | au prochain démarrage du module |
 
-La présentation 14.8 dit pour `resize_border_pt` : « `auto` ou entier », 1 à 32. Le code prend un nombre à virgule de 1 à 32, défaut 6, sans `auto`. Aucun commentaire du code ne donne la raison de cet écart.
+La présentation 14.8 dit pour `resize_border_pt` : « `auto` ou entier », 1 à 32. **Précision (2026-12-31)** : `system_ui.header.follow_system` porte ce choix `auto`, pour les bords et pour le temps du double-clic. Allumé, Windows donne les deux valeurs. Éteint, les réglages servent. Linux ne dit pas ces valeurs : les réglages y servent toujours.
 
 - **Commande** `system_ui.desktop.get` : elle dit la source (`not_asked`, `followed`, `refused`) et la raison d'un refus. Elle dit aussi l'ordre lu et employé, le double-clic et le clic droit employés, et le thème sombre.
 - **Événement** `system_ui.desktop.changed` : il dit que le choix du bureau a changé.
@@ -159,9 +161,9 @@ La présentation 14.8 dit pour `resize_border_pt` : « `auto` ou entier », 1 à
 
 ### Ce qui n'est pas tenu
 
-- Le doigt et le stylet sur l'en-tête : la bibliothèque des fenêtres ne donne pas de déplacement au toucher.
-- Le clic du milieu, et l'action « mettre derrière » (`lower`).
-- L'échange des deux bouts dans une langue de droite à gauche.
+- Le doigt ne tire aucun bord. Sous Wayland, il ne déplace pas la fenêtre : `winit` n'y donne pas ce déplacement. Le stylet n'est pas essayé.
+- L'action « mettre derrière » (`lower`) sous Wayland, qui n'a pas cette demande, et sous macOS.
+- L'échange des deux bouts attend une interface écrite de droite à gauche : elle le dit par `say_runs_right_to_left`. Aucune ne le fait encore.
 - Les boutons que le compositeur Wayland ne sait pas servir : winit ne donne pas cette liste. Ils restent dessinés.
 - L'ombre d'une fenêtre sans cadre.
 - L'éditeur sous Linux n'est pas vu à l'écran : il se compile seulement sous macOS. Son en-tête est prêt (« L'emploi par l'éditeur »).
@@ -318,14 +320,12 @@ Alt+Espace (14.3) ouvre le menu de la fenêtre. Un essai en vraie fenêtre le pr
 ### Ce qui n'est pas tenu sous Windows
 
 - **Les signes et les tailles que Windows publie** pour nos boutons (14.3, voie B). Les nôtres sont aujourd'hui ceux de Linux, en plein écran aussi. La promesse reste due.
-- **Les bords inactifs pendant qu'une surgissante est ouverte** (14.3). Le module n'ouvre aucune surgissante sous Windows.
+- **Les bords au doigt** : un doigt déplace la fenêtre et ne tire aucun bord.
 - **Une image transparente.** Aucun afficheur du moteur ne la donne : `t3dd_gpu_d3d12` est vide. Aujourd'hui, l'interface dessine donc les boutons de toute fenêtre qui montre une image.
 - **Le menu d'ancrage vu par une personne.** L'essai prouve la réponse donnée à Windows, pas le menu.
-- **Le temps du double-clic et le choix clair ou sombre de Windows.** Le module ne les lit pas.
 - **L'accessibilité de nos boutons.** Seul « agrandir » est déclaré à Windows.
-- **Le doigt et le stylet** sur l'en-tête.
+- **Le stylet** sur l'en-tête, sans essai.
 - **L'emploi par l'éditeur** sous Windows.
-- **La capacité `[window_menu]`** et **le choix `auto` de `system_ui.header.resize_border_pt`** (14.8), comme sous Linux.
 - **La sortie de la boucle** : sous Windows, elle attend le prochain message du système (demande 391). Ce défaut précède ce lot.
 
 ### Sources (Windows ; lues le 2026-12-25)
@@ -335,6 +335,26 @@ Alt+Espace (14.3) ouvre le menu de la fenêtre. Un essai en vraie fenêtre le pr
 - <https://docs.rs/winsafe/latest/winsafe/struct.HWND.html>
 - <https://docs.rs/crate/tauri-plugin-frame/1.1.8>, <https://docs.rs/crate/tauri-plugin-snap-layout/1.0.5>
 - <https://docs.rs/crate/slint_borderless_windows/0.1.0>, <https://docs.rs/crate/iced-window-chrome/0.1.0>
+
+## Suite du 2026-12-31
+
+Écrit pour les trois systèmes, sauf mention :
+
+1. **Un seul type de choix pour les trois clics** (`HeaderClick`) : `system`, `maximize`, `minimize`, `lower`, `window_menu`, `none`. Le clic du milieu suit `action-middle-click-titlebar` du bureau. Sans action, il va à l'interface.
+2. **`lower`** met la fenêtre sous les autres, sous Windows et X11. Sous Windows, les niveaux de `winit` le font, pour une fenêtre agrandie aussi. `caption_buttons` l'essaie sur une vraie fenêtre.
+3. **Bords inactifs sous une liste ouverte** (14.3). Une bulle, qui laisse passer le pointeur, ne les arrête pas. Une surface qui reste ouverte non plus.
+4. **Le doigt** presse un bouton et déplace la fenêtre. Le moteur déplace la fenêtre lui-même : le système ne prend pas ce geste d'un doigt. Sous X11, la place du doigt et celle de la fenêtre sont lues ensemble : le serveur annonce un déplacement après coup.
+5. **De droite à gauche** : `SystemUi::say_runs_right_to_left` échange les deux bouts des boutons.
+6. **`window_menu`** est dit par `system_ui.status` et `system_ui.header.get` : `system`, `absent` ou `unknown`. Wayland ne le dit pas.
+7. **L'état du fil qui suit le bureau** est dit par `system_ui.status` (`desktop_follower`).
+8. **Windows** : le moteur lit le temps du double-clic, la largeur des bords et le choix clair ou sombre.
+9. **Les droits du projet** (`window.allow_*`) valent pour le cadre du système et pour notre en-tête. Une commande passe outre. Une fenêtre qui a une fenêtre parente n'est pas touchée. Le bouton qui quitte le plein écran reste. Une limite sous Linux : `winit` n'y retire aucun bouton du cadre du système. Le bouton de fermeture y reste sans effet ; ceux qui agrandissent et réduisent agissent encore.
+
+### Dossier de l'`unsafe` de la main de la personne (Windows)
+
+- **Cherché** : une voie sûre pour `GetDpiForWindow`, `GetSystemMetricsForDpi` et `GetDoubleClickTime`. `winit` 0.30.13 donne l'échelle, mais ni la largeur des bords ni le temps du double-clic. `winsafe` 0.0.29 est un paquet neuf, non accordé ; tirer la fenêtre de sa poignée y est aussi `unsafe`. `windows` 0.62.2, déjà dans le dépôt, marque chaque appel `unsafe`.
+- **Choix** : quatre appels de lecture, dans `crates/t3dd_win32_bridge/src/pointer_hand.rs`. Aucun ne reçoit d'adresse. Windows vérifie le numéro de la fenêtre.
+- **Sources**, lues le 2026-12-31 : <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getsystemmetricsfordpi>, <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdoubleclicktime>, <https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdpiforwindow>.
 
 ## Sources (macOS, API publiques seulement ; lues le 2026-12-22)
 
@@ -364,9 +384,16 @@ Le mainteneur a demandé ces réglages. Sa décision du 30 décembre 2026 : chaq
 
 | Réglage | Choix ou bornes | Défaut | Portée | À chaud | Ce qui manque | Origine |
 |---|---|---|---|---|---|---|
-| **Boutons de la fenêtre** | permettre fermer, agrandir, réduire et changer de taille | tous permis | projet | oui | boutons présents, droits fixes | spec 403 (issue 338) |
+| **Boutons de la fenêtre** | permettre fermer, agrandir, réduire et changer de taille | tous permis | projet | oui | rien : `window.allow_close`, `window.allow_minimize`, `window.allow_maximize`, `window.allow_resize` | spec 403 (issue 338) |
 
 ## Rapport
+
+### Suite du 2026-12-31
+
+- **Fautes vues rouges** sous Linux, sur des branches de mesure jamais fusionnées : 52967550040 et 52971385036. Neuf essais : `the_middle_button_asks_what_the_header_says`, `a_finger_presses_and_pulls_the_header`, `the_middle_button_does_what_the_desktop_says`, `an_edge_is_not_pulled_under_a_list`, `the_buttons_change_ends_from_right_to_left`, `a_button_the_project_refuses_is_neither_drawn_nor_asked`, `the_hand_of_the_person_is_read_of_the_system`, `a_finger_presses_a_button_and_pulls_the_window`, `the_look_and_the_menu_are_read_of_the_window`.
+- **Non prouvé** : un vrai doigt, un vrai bureau de Linux, et la valeur lue sur un Windows réglé par une personne.
+
+### Avant le 2026-12-31
 
 **La part macOS est faite. La part Linux est écrite, avec les manques dits plus haut. La part Windows est écrite, avec ses manques** (« Ce qui n'est pas tenu sous Windows »).
 
@@ -439,9 +466,5 @@ La relecture complète a pris deux tours. Elle porte sur le code de la tête `08
 - Les manques de la part Linux (« Ce qui n'est pas tenu »).
 - L'essai de l'éditeur sous Linux et sous Windows, dès qu'il s'y compile.
 
-La ligne 405 du plan reste ouverte. Elle porte aussi ces promesses des parties 14.3 et 14.8, non tenues :
+La ligne 405 du plan reste ouverte. Les quatre promesses des parties 14.3 et 14.8 qui manquaient sont écrites (« Suite du 2026-12-31 »).
 
-- **Bords inactifs pendant qu'une surgissante est ouverte** (14.3). Le module n'ouvre aucune surgissante sous Linux ni sous Windows.
-- **Capacité `[window_menu]`** dans `system_ui.status` et `system_ui.header.get` (14.8). Aujourd'hui, la personne lit un refus seulement après un appui.
-- **État du fil de `zbus`** dans `system_ui.status` (14.8).
-- **Choix `auto` de `system_ui.header.resize_border_pt`** (14.8) : la largeur lue du système, là où il la donne.

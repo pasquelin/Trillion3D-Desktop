@@ -85,6 +85,11 @@ fn serve(
                     toasts.withdraw(request);
                 }
             }
+            Call::Clear => {
+                toasts = None;
+                unregister(identity);
+                notifications.say_authorization(NotificationAuthorization::Unknown);
+            }
         }
     }
 }
@@ -116,6 +121,30 @@ fn register(identity: &str, name: &str) -> windows_registry::Result<()> {
     windows_registry::CURRENT_USER
         .create(registered_at(identity))?
         .set_string("DisplayName", name)
+}
+
+/// Takes the notifications of `identity` out of the centre, then the name [`register`] wrote out of the
+/// registry of the person, and its key when nothing else is there: what another program wrote stays. What
+/// the system refuses was not there.
+fn unregister(identity: &str) {
+    let _gone = ToastNotificationManager::History()
+        .and_then(|past| past.ClearWithId(&HSTRING::from(identity)));
+    let place = registered_at(identity);
+    let Ok(key) = windows_registry::CURRENT_USER
+        .options()
+        .read()
+        .write()
+        .open(&place)
+    else {
+        return;
+    };
+    let _gone = key.remove_value("DisplayName");
+    let empty = key.values().is_ok_and(|mut held| held.next().is_none())
+        && key.keys().is_ok_and(|mut held| held.next().is_none());
+    drop(key);
+    if empty {
+        let _gone = windows_registry::CURRENT_USER.remove_tree(place);
+    }
 }
 
 /// The notifications of the program, on their thread.

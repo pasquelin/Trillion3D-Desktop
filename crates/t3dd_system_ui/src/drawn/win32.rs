@@ -4,7 +4,7 @@ use t3dd_math::Rect;
 use t3dd_platform::{HeaderWindow, WindowId};
 use t3dd_win32_bridge::{Caption, CaptionForm};
 
-use super::caption::SystemCaption;
+use super::caption::{SystemCaption, SystemHabits};
 
 /// The buttons of the windows served.
 #[derive(Default)]
@@ -44,6 +44,14 @@ impl SystemCaption for Win32Caption {
     fn leave(&mut self, id: WindowId, window: &dyn HeaderWindow, maximize_px: Option<Rect>) {
         // Refused, the buttons of the interface work all the same: only the menu of places is not there.
         let _refused = self.show(id, window, CaptionForm::Drawn { maximize_px });
+    }
+
+    fn habits(&self, window: &dyn HeaderWindow) -> Option<SystemHabits> {
+        let hand = t3dd_win32_bridge::pointer_hand(&window.handle()?)?;
+        Some(SystemHabits {
+            double_click_ms: hand.double_click_ms,
+            border_pt: f64::from(hand.border_px) / window.scale(),
+        })
     }
 
     fn forget(&mut self, id: WindowId) {

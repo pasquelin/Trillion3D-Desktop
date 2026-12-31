@@ -18,10 +18,10 @@ use t3dd_base::{NanoDuration, Nanos};
 use t3dd_math::{PAIR_PARTS, Rect};
 use t3dd_platform::{
     BandSource, DisplayKey, HeaderPress, HeaderWindow, MenuBandReading, ReservedBand,
-    SystemButtonsRow, reserved_menu_band,
+    SystemButtonsRow, WindowButton, reserved_menu_band,
 };
 
-use crate::settings::{FullScreenSettings, HeaderDoubleClick, Values};
+use crate::settings::{FullScreenSettings, HeaderClick, Values};
 use crate::state::{ButtonsPlace, ExitAsked, FullScreenBar, Shared, SystemButtonsState};
 
 /// Fixed (format): the action of a double click the system names for minimising.
@@ -493,21 +493,26 @@ impl Follow {
 
     /// The press of the main button on a part that drags the window: what it asks. A window in full
     /// screen is neither dragged nor resized.
-    pub(crate) fn pressed(
-        &self,
-        window: &dyn HeaderWindow,
-        choice: HeaderDoubleClick,
-    ) -> HeaderPress {
+    pub(crate) fn pressed(&self, window: &dyn HeaderWindow, choice: HeaderClick) -> HeaderPress {
         /// Fixed (structure): the clicks in a row of a double click.
         const DOUBLE: usize = 2;
         if window.full_screen() {
             return HeaderPress::Taken;
         }
-        match self.bridge.clicks() {
+        let asked = match self.bridge.clicks() {
             1 => HeaderPress::Drag,
             DOUBLE => double_click(choice, || self.bridge.double_click_choice()),
             _ => HeaderPress::Taken,
-        }
+        };
+        // What the project takes from the person, no click asks.
+        let given = match asked {
+            HeaderPress::ToggleMaximized => {
+                window.resizable() && window.allows(WindowButton::Maximize)
+            }
+            HeaderPress::Minimize => window.allows(WindowButton::Minimize),
+            _ => true,
+        };
+        if given { asked } else { HeaderPress::Taken }
     }
 
     /// A batch of the loop at `now`: a change of the full screen followed until the style says the
@@ -757,14 +762,15 @@ const NO_BAND: ReservedBand = ReservedBand {
 /// What a double click asks: `choice`, or what the person chose in the system, `system` giving its
 /// name. The system fills or zooms by default: both maximise, AppKit having one public way.
 pub(crate) fn double_click(
-    choice: HeaderDoubleClick,
+    choice: HeaderClick,
     system: impl FnOnce() -> Option<String>,
 ) -> HeaderPress {
     match choice {
-        HeaderDoubleClick::Maximize => HeaderPress::ToggleMaximized,
-        HeaderDoubleClick::Minimize => HeaderPress::Minimize,
-        HeaderDoubleClick::None => HeaderPress::Taken,
-        HeaderDoubleClick::System => match system().as_deref() {
+        HeaderClick::Maximize => HeaderPress::ToggleMaximized,
+        HeaderClick::Minimize => HeaderPress::Minimize,
+        // This system has neither.
+        HeaderClick::Lower | HeaderClick::WindowMenu | HeaderClick::None => HeaderPress::Taken,
+        HeaderClick::System => match system().as_deref() {
             Some(SYSTEM_MINIMIZE) => HeaderPress::Minimize,
             Some(SYSTEM_NOTHING) => HeaderPress::Taken,
             _ => HeaderPress::ToggleMaximized,

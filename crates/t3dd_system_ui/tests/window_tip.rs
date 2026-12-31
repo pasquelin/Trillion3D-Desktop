@@ -13,17 +13,17 @@
 #[path = "../../t3dd_platform/tests/common/one_test_on_main.rs"]
 mod one_test_on_main;
 
-#[cfg(all(debug_assertions, target_os = "macos"))]
+#[cfg(all(debug_assertions, any(target_os = "macos", windows)))]
 #[path = "common/hosted.rs"]
 mod hosted;
 
 /// The name of the one test of the binary.
 const NAME: &str = "window_tip";
 
+/// What AppKit shows, and the pointer over it.
 #[cfg(all(debug_assertions, target_os = "macos"))]
-mod apple {
+mod system {
     use std::sync::mpsc;
-    use std::time::Duration;
 
     use dispatch2::DispatchQueue;
     use objc2::MainThreadMarker;
@@ -31,36 +31,7 @@ mod apple {
     use objc2_app_kit::{NSApplication, NSScreen, NSWindow};
     use objc2_core_graphics::{CGError, CGWarpMouseCursorPosition};
     use objc2_foundation::NSPoint;
-    use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
-    use t3dd_base::{HostKind, HostSet};
-    use t3dd_math::Rect;
-    use t3dd_module::PresentModule;
-    use t3dd_platform::test_support::outcome::Ran;
-    use t3dd_platform::test_support::{WINDOW_LOOP_NOT_ASKED, window_loop_tests_asked};
-    use t3dd_platform::winit_backend::WinitBackend;
-    use t3dd_platform::{WindowClient, WindowHeader, WindowId};
-    use t3dd_system_ui::{SystemUi, TipState, system_ui};
-
-    use crate::hosted::{Hosted, args, client, run_loop};
-
-    static SYSTEM_UI: PresentModule = PresentModule::new(
-        t3dd_system_ui::MODULE_NAME,
-        &[],
-        HostSet::of(&[HostKind::Game]),
-        &t3dd_system_ui::MODULE,
-    );
-
-    const WORDS: &str = "Save the level";
-    /// Fixed (test): how often the words of the bubble change, well under the delay of the system.
-    const WORDS_EVERY: Duration = Duration::from_millis(250);
-    /// Past every edge of the window: the pointer is on it wherever it is.
-    const ALL: Rect = Rect::of([-1.0e4, -1.0e4, 3.0e4, 3.0e4]);
-
-    fn until(what: &str, mut done: impl FnMut() -> bool) -> Result<(), String> {
-        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || done())
-            .then_some(())
-            .ok_or_else(|| what.to_owned())
-    }
+    use t3dd_base::test_support::TEST_WAIT_LIMIT;
 
     /// What `act` answers on the main thread, which the loop holds.
     fn on_main<T: Send + 'static>(
@@ -95,7 +66,7 @@ mod apple {
     }
 
     /// Whether AppKit shows a bubble.
-    fn bubble() -> Result<bool, String> {
+    pub(crate) fn bubble() -> Result<bool, String> {
         on_main(|main| {
             shown(main).iter().any(|window| {
                 let class = window.class().name().to_string_lossy();
@@ -104,12 +75,17 @@ mod apple {
         })
     }
 
-    /// A window, the pointer put at its middle.
-    fn under_the_pointer(hosted: &mut Hosted, client: &WindowClient) -> Result<WindowId, String> {
-        let window = hosted.window(WindowHeader::System);
-        until("the window shows", || {
-            client.window(window).is_ok_and(|view| view.visible)
-        })?;
+    /// Whether the view keeps `words`.
+    pub(crate) fn words_kept(words: Option<&str>) -> Result<(), String> {
+        let kept = text_kept()?;
+        if kept.as_deref() == words {
+            return Ok(());
+        }
+        Err(format!("the view keeps {kept:?}"))
+    }
+
+    /// Puts the pointer at the middle of the window.
+    pub(crate) fn puts_pointer() -> Result<(), String> {
         let put = on_main(|main| {
             // AppKit counts from the bottom of the first screen, the pointer from its top.
             let screen = NSScreen::screens(main).to_vec().first()?.frame();
@@ -120,9 +96,86 @@ mod apple {
             );
             Some(CGWarpMouseCursorPosition(middle) == CGError::Success)
         })?;
-        if put != Some(true) {
-            return Err("the pointer was not put on the window".to_owned());
+        (put == Some(true))
+            .then_some(())
+            .ok_or_else(|| "the pointer was not put on the window".to_owned())
+    }
+}
+
+/// What Windows shows, and the pointer over it.
+#[cfg(all(debug_assertions, windows))]
+mod system {
+    use t3dd_win32_bridge::test_support::{Hand, bubble_shown};
+
+    /// Whether Windows shows a bubble, with words of the test.
+    pub(crate) fn bubble() -> Result<bool, String> {
+        match bubble_shown() {
+            Some(words) if words.starts_with("Save the level") => Ok(true),
+            Some(words) => Err(format!("the bubble says {words:?}")),
+            None => Ok(false),
         }
+    }
+
+    /// The words are read on the bubble itself, by [`bubble`].
+    pub(crate) fn words_kept(_words: Option<&str>) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Puts the pointer in the window, uncovered.
+    pub(crate) fn puts_pointer() -> Result<(), String> {
+        /// Fixed (test): a point well inside the window, in pixels.
+        const INSIDE: [f64; 2] = [120.0, 90.0];
+        let hand = Hand::over_title("header").ok_or("no window has the title of the test")?;
+        hand.uncovers();
+        hand.moves(INSIDE)
+            .then_some(())
+            .ok_or_else(|| "the pointer was not put on the window".to_owned())
+    }
+}
+
+#[cfg(all(debug_assertions, any(target_os = "macos", windows)))]
+mod tried {
+    use std::time::Duration;
+
+    use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
+    use t3dd_base::{HostKind, HostSet};
+    use t3dd_math::Rect;
+    use t3dd_module::PresentModule;
+    use t3dd_platform::test_support::outcome::Ran;
+    use t3dd_platform::test_support::{WINDOW_LOOP_NOT_ASKED, window_loop_tests_asked};
+    use t3dd_platform::winit_backend::WinitBackend;
+    use t3dd_platform::{WindowClient, WindowHeader, WindowId};
+    use t3dd_system_ui::{SystemUi, TipState, system_ui};
+
+    use crate::hosted::{Hosted, args, client, run_loop};
+    use crate::system::{bubble, puts_pointer, words_kept};
+
+    static SYSTEM_UI: PresentModule = PresentModule::new(
+        t3dd_system_ui::MODULE_NAME,
+        &[],
+        HostSet::of(&[HostKind::Game]),
+        &t3dd_system_ui::MODULE,
+    );
+
+    const WORDS: &str = "Save the level";
+    /// Fixed (test): how often the words of the bubble change, well under the delay of the system.
+    const WORDS_EVERY: Duration = Duration::from_millis(250);
+    /// Past every edge of the window: the pointer is on it wherever it is.
+    const ALL: Rect = Rect::of([-1.0e4, -1.0e4, 3.0e4, 3.0e4]);
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) -> Result<(), String> {
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || done())
+            .then_some(())
+            .ok_or_else(|| what.to_owned())
+    }
+
+    /// A window, the pointer put at its middle.
+    fn under_the_pointer(hosted: &mut Hosted, client: &WindowClient) -> Result<WindowId, String> {
+        let window = hosted.window(WindowHeader::System);
+        until("the window shows", || {
+            client.window(window).is_ok_and(|view| view.visible)
+        })?;
+        puts_pointer()?;
         Ok(window)
     }
 
@@ -137,11 +190,7 @@ mod apple {
         until("the system has the bubble", || {
             state(ui) == Some(TipState::Given)
         })?;
-        let kept = text_kept()?;
-        if kept.as_deref() != Some(WORDS) {
-            return Err(format!("the view keeps {kept:?}"));
-        }
-        Ok(())
+        words_kept(Some(WORDS))
     }
 
     fn drive(client: WindowClient) -> Result<(), String> {
@@ -151,7 +200,7 @@ mod apple {
         given(&ui, window)?;
         // Words that change under the pointer (a measure said by the bubble) do not hold it back.
         let mut changes = 0;
-        until("AppKit shows the bubble, its words changing", || {
+        until("the system shows the bubble, its words changing", || {
             changes += 1;
             std::thread::sleep(WORDS_EVERY);
             let words = format!("{WORDS} {changes}");
@@ -160,7 +209,7 @@ mod apple {
         eprintln!("shown after {changes} changes of its words, each {WORDS_EVERY:?}");
         eprintln!("{}", hosted.call("system_ui.tooltip.list", "{}"));
 
-        // Its part becomes the first pixel, the pointer in the middle: AppKit lets the bubble go, and its
+        // Its part becomes the first pixel, the pointer in the middle: the system lets the bubble go, and its
         // text. Fault seen failing: the text left on the view.
         let corner = ",\"rect_px\":[0.0,0.0,1.0,1.0],\"text\":\"Save the level\"";
         eprintln!(
@@ -169,13 +218,13 @@ mod apple {
         );
         until("the bubble goes as its part leaves the pointer", || {
             state(&ui) == Some(TipState::Waiting)
-                && text_kept() == Ok(None)
+                && words_kept(None).is_ok()
                 && bubble() == Ok(false)
         })?;
 
         // Shown as its window goes.
         given(&ui, window)?;
-        until("AppKit shows the bubble again", || bubble() == Ok(true))?;
+        until("the system shows the bubble again", || bubble() == Ok(true))?;
         client
             .request_destroy(window)
             .map_err(|error| format!("{error:?}"))?;
@@ -206,4 +255,8 @@ mod apple {
     }
 }
 
-one_test_on_main!(NAME, all(debug_assertions, target_os = "macos"), apple::run);
+one_test_on_main!(
+    NAME,
+    all(debug_assertions, any(target_os = "macos", windows)),
+    tried::run
+);

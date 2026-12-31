@@ -234,6 +234,7 @@ next.
 | `window.pump_class` | the class of the main thread, posed when the loop attaches it |
 | `window.initial_mode`, `window.initial_size_permille`, `window.ime_default`, `window.decorations_default` | what a new window takes when its command does not say |
 | `window.close_policy` | what closing a window does: `stop` or `notify` |
+| `window.allow_close`, `window.allow_minimize`, `window.allow_maximize`, `window.allow_resize` | what the person may do to the windows of the project, by the frame of the system as by a header of yours; all on by default. A command still does it. Under Linux, the frame of the system keeps its buttons: the one that closes does nothing, those that minimise and maximise still act. A window with a parent is left alone |
 | `window.scroll.pixels_per_line` | the pixels of a line of the wheel at the scale of one, for a scroll the system gives in pixels |
 | `window.menus_follow_desktop` | under X11, whether the menus and the tooltips over a window left on another virtual desktop are hidden with it (on by default); switch it off where the manager shows several desktops at once |
 | `window.focus_settle_ms` | how long the menus and palettes over a window stay on top once the engine has lost the focus (100 ms by default, 0 to 1000): a system takes the focus from a window some time before it gives it to the next one; at 0 they may blink |
