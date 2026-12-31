@@ -134,8 +134,8 @@ Fait : commits `4a52916`, `bd384c7`, `78346a5`, `796bbd6`, `bfe5b0a`, `7852ae4`,
 5. **Préviens le mainteneur**, en mots simples, qu'il peut relancer son audit sur `develop`.
 
 Laissé au lot d'outillage LT (à inscrire dans l'ancien suivi des lots (archive), ne pas corriger ici) : un
-`Cargo.toml` ou `.cargo/config` dont le nom ne diffère que par la casse ; `lumens_gi` et
-voisins ; `include!` et `#[path]` vers un fichier non `.rs` ; les liens symboliques non lus ;
+`Cargo.toml` ou `.cargo/config` dont le nom ne diffère que par la casse ; un nom
+refusé collé à un autre mot ; `include!` et `#[path]` vers un fichier non `.rs` ; les liens symboliques non lus ;
 le nom d'une crate (`name = "…"`, `tools/crates.tsv`) jamais passé au contrôle des noms ;
 `mesh`/`task` ; la liste des langages généraux (`py`, `js`…) ; le contrôle « chemins
 locaux » ; la liste des noms refusés du script, à tenir à jour.

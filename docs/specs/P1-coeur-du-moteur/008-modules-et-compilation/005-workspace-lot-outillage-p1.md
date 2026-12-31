@@ -494,7 +494,8 @@ vocabulaire vivent dans **un** fichier, `tools/conformity/src/vocabulary_pattern
 exempté du contrôle de vocabulaire, par son chemin exact ; ses messages et les commentaires
 qui expliquent un motif y restent. Il **exporte** ses motifs (fonction publique), pour que
 les tests fabriquent leurs cas sans les écrire (plus bas). Aucun autre fichier du dépôt n'est
-exempté, tests compris.
+exempté, tests compris. Entre des octets qui ne sont pas du texte (une police), une suite
+de moins de 8 caractères n'est pas un mot : quelques lettres y paraissent par hasard.
 
 **Les listes de règles** (scripts admis, extensions refusées, mots admis malgré le
 vocabulaire, crates dispensées de la porte, dépendances refusées et réservées, exclusions de

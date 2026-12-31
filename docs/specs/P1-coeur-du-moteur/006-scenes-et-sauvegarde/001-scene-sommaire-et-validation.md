@@ -383,7 +383,7 @@ par session, sans horloge ; `T-DOC-3` ordre des frères par indexation fractionn
 annulation sélective par pas (bloquée depuis la troisième passe jusqu'à la lecture des brevets,
 T-NON-55 : seul son point d'accroche est en P1, P8 la lève).
 
-### Techniques connues
+### État de l'art
 
 Lu le 2026-11-17. Le document de scène ne touche ni aux images par seconde ni à l'image : la
 colonne « gain » dit ce qu'il apporte à l'édition et au chargement.

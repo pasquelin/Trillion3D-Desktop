@@ -11,6 +11,12 @@ use sha2::{Digest, Sha256};
 /// Fixed (format): the bytes of a fingerprint of SHA-256.
 const FINGERPRINT_BYTES: usize = 32;
 
+/// Fixed (format): the base the fingerprints are written in.
+const HEXADECIMAL: u8 = 16;
+
+/// Fixed (format): the digits a byte takes in that base.
+const DIGITS_OF_A_BYTE: usize = 2;
+
 /// The SHA-256 fingerprint of a name in small letters, its words joined.
 pub type Fingerprint = [u8; FINGERPRINT_BYTES];
 
@@ -202,12 +208,13 @@ const fn fingerprints<const N: usize>(texts: [&str; N]) -> [Fingerprint; N] {
     while index < N {
         let digits = texts[index].as_bytes();
         assert!(
-            digits.len() == 2 * FINGERPRINT_BYTES,
+            digits.len() == DIGITS_OF_A_BYTE * FINGERPRINT_BYTES,
             "a fingerprint has 64 digits"
         );
         let mut at = 0;
         while at < FINGERPRINT_BYTES {
-            all[index][at] = 16 * digit(digits[2 * at]) + digit(digits[2 * at + 1]);
+            let first = DIGITS_OF_A_BYTE * at;
+            all[index][at] = HEXADECIMAL * digit(digits[first]) + digit(digits[first + 1]);
             at += 1;
         }
         index += 1;
@@ -215,12 +222,11 @@ const fn fingerprints<const N: usize>(texts: [&str; N]) -> [Fingerprint; N] {
     all
 }
 
-/// The value of a digit in hexadecimal, in small letters.
+/// The value of a digit in hexadecimal.
 const fn digit(character: u8) -> u8 {
-    match character {
-        b'0'..=b'9' => character - b'0',
-        b'a'..=b'f' => character - b'a' + 10,
-        _ => panic!("a fingerprint is written in hexadecimal, in small letters"),
+    match (character as char).to_digit(HEXADECIMAL as u32) {
+        Some(value) => value as u8,
+        None => panic!("a fingerprint is written in hexadecimal"),
     }
 }
 
