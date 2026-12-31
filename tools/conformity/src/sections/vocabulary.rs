@@ -7,6 +7,8 @@
 //! near words joined, with the fingerprints of `vocabulary_patterns.rs`. That file holds no name
 //! in clear, and a refusal writes none: it says the file, the line and the column.
 
+use std::borrow::Cow;
+
 use super::{Found, MANIFEST, is_manifest};
 use crate::crate_map::{CRATE_TABLE, table_rows};
 use crate::maintainer_rules::OTHER_LANGUAGE_EXTENSIONS;
@@ -27,9 +29,9 @@ const CODE_EXTENSIONS: &[&str] = &[
     crate::layout::TOML_EXTENSION,
 ];
 
-/// The extensions of the fonts shipped: bytes, not a text. Any short word can come up by chance in
-/// them, so that only their path is read.
-const FONT_EXTENSIONS: &[&str] = &["ttf", "otf"];
+/// Fixed (format): the shortest run of text read between bytes that are no text. In the bytes of a
+/// font, a word of a few letters comes up by chance; the texts a font holds are longer.
+const LEAST_RUN_AMONG_BYTES: usize = 8;
 
 /// The user documentation, part of the engine.
 const MANUAL: &str = "docs/help";
@@ -54,12 +56,6 @@ pub fn file(file: &File, text: Option<&str>, found: &mut Found, words: &mut Word
             0,
             format!("{REFUSED_NAME} (in the path, column {column})"),
         );
-    }
-    if file
-        .extension()
-        .is_some_and(|extension| FONT_EXTENSIONS.contains(&extension))
-    {
-        return;
     }
     let text = text.unwrap_or_default();
     // The names of the other lists are refused below, in the text of the manifest or of the table.
@@ -89,7 +85,7 @@ pub fn file(file: &File, text: Option<&str>, found: &mut Found, words: &mut Word
         }
     }
     for (number, line) in numbered_lines(text) {
-        if let Some(column) = column(line, lists) {
+        if let Some(column) = column(&without_stray_runs(line), lists) {
             found.error(
                 "refused-name",
                 &file.path,
@@ -100,9 +96,56 @@ pub fn file(file: &File, text: Option<&str>, found: &mut Found, words: &mut Word
     }
 }
 
+/// Whether `character` comes from bytes that are no text.
+fn is_no_text(character: char) -> bool {
+    character == char::REPLACEMENT_CHARACTER
+        || (character.is_control() && !character.is_whitespace())
+}
+
+/// `line`, its runs of text shorter than [`LEAST_RUN_AMONG_BYTES`] blanked, each character at its
+/// place, when it holds bytes that are no text; a line of text alone is given back as it is.
+fn without_stray_runs(line: &str) -> Cow<'_, str> {
+    if !line.chars().any(is_no_text) {
+        return Cow::Borrowed(line);
+    }
+    let mut kept = String::with_capacity(line.len());
+    for run in line.split_inclusive(is_no_text) {
+        let text = run.trim_end_matches(is_no_text);
+        if text.chars().count() < LEAST_RUN_AMONG_BYTES {
+            kept.extend(run.chars().map(|_| char::REPLACEMENT_CHARACTER));
+        } else {
+            kept.push_str(run);
+        }
+    }
+    Cow::Owned(kept)
+}
+
 /// Whether `file` is code.
 fn is_code(file: &File) -> bool {
     file.extension().is_some_and(|extension| {
         CODE_EXTENSIONS.contains(&extension) || OTHER_LANGUAGE_EXTENSIONS.contains(&extension)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_of_text_is_read_whole() {
+        assert!(matches!(
+            without_stray_runs("a b\tc é"),
+            Cow::Borrowed("a b\tc é")
+        ));
+    }
+
+    /// Four letters between two bytes that are no text are blanked at their place; a longer text
+    /// stays.
+    #[test]
+    fn a_short_run_among_bytes_is_no_word() {
+        assert_eq!(
+            without_stray_runs("\u{12}abcd\u{fffd}a longer text\u{fffd}"),
+            "\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd}a longer text\u{fffd}"
+        );
+    }
 }
