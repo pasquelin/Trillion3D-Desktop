@@ -690,6 +690,9 @@ pub struct MainServiceLoad {
     /// Whether node S2 looked at the calls that wait for worlds in this lot: one that failed
     /// before it says nothing of what they still need.
     pub(crate) lends_looked: bool,
+    /// The room of the list node S2 finds the worlds of `lent` by, empty out of a pass: a list of
+    /// borrows, which cannot outlive the pass, in a room that does.
+    pub(crate) lent_room: Vec<(TrackId, &'static mut World)>,
 }
 
 /// The budget of a lot of service: when it began and how long it may last.
@@ -743,15 +746,15 @@ impl MainServiceLoad {
             lent_written: false,
             lends_served: 0,
             lends_looked: false,
+            lent_room: Vec::new(),
         }
     }
 
     /// Room for the tracks the calls of node S2 may ask for, `most` of them, off the steady state.
     pub(crate) fn reserve_wanted(&mut self, most: usize) {
         reserve_total(&mut self.wanted, most);
-        // A track held that leaves is said refused beside those asked for: one more per track
-        // held, which were asked for before.
         reserve_total(&mut self.never_lent, most);
+        reserve_total(&mut self.lent_room, most);
     }
 
     /// Room for `owners` tracks and stages, of which `tracks` tracks, when the table grows: off

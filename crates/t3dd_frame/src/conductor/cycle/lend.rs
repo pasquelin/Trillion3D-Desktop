@@ -14,7 +14,7 @@
 //! Cost: nothing while no call waits (a count at zero, an empty list); nothing allocated in a
 //! cycle: a flag per track, and lists whose room is reserved off the frame.
 
-use t3dd_base::{Nanos, TrackId};
+use t3dd_base::Nanos;
 
 use super::{FrameConductor, entry_in, next_track, track_lot};
 use crate::conductor::MainServiceLoad;

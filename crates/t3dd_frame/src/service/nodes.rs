@@ -206,6 +206,7 @@ impl ExclusiveTask for SettingsPublication {
             lent_written,
             lends_served,
             lends_looked,
+            lent_room,
             ..
         } = load;
         let Some(service) = settings.as_deref_mut() else {
@@ -225,7 +226,7 @@ impl ExclusiveTask for SettingsPublication {
                 service,
                 world,
                 main: track,
-                lots: &mut *lots,
+                lots: worlds_of(lots, core::mem::take(lent_room)),
                 asks: LendAsks::Next {
                     wanted: &mut *wanted,
                     never: never_lent.as_slice(),
@@ -251,6 +252,7 @@ impl ExclusiveTask for SettingsPublication {
                 .saturating_add(report.passed_on)
                 // A call that begins to wait for worlds moved on too.
                 .saturating_add(u32::from(!wanted.is_empty()));
+            *lent_room = emptied(lent.lots);
             *lends_served = lends_served.saturating_add(report.lends);
             *lends_looked = true;
             // The pass in the history of the main track, after the step its boundary accepted
@@ -368,7 +370,7 @@ pub(crate) fn global_pass_at_the_stop(
         service,
         world: &mut lot.world,
         main,
-        lots: &mut load.lent,
+        lots: worlds_of(&mut load.lent, core::mem::take(&mut load.lent_room)),
         asks: LendAsks::Over,
         written: &mut load.lent_written,
     };
@@ -382,6 +384,7 @@ pub(crate) fn global_pass_at_the_stop(
             Some(until),
         ),
     );
+    load.lent_room = emptied(lent.lots);
     let version = service.close_pass(commands);
     say_notes(service);
     if let Some(version) = version {
@@ -479,8 +482,8 @@ struct ServiceLent<'a> {
     world: &'a mut World,
     /// The main track, whose world is always lent.
     main: TrackId,
-    /// The lots of the tracks lent to this pass.
-    lots: &'a mut Vec<(TrackId, Box<dyn RunInput>)>,
+    /// The worlds of the tracks lent to this pass.
+    lots: Vec<(TrackId, &'a mut World)>,
     /// What becomes of a world asked for that is not lent.
     asks: LendAsks<'a>,
     /// Raised as a lent world is given to write.
@@ -499,24 +502,34 @@ enum LendAsks<'a> {
     Over,
 }
 
-/// The rank of `track` among the lots lent.
-fn lent_rank(lots: &[(TrackId, Box<dyn RunInput>)], track: TrackId) -> Result<usize, LendRefusal> {
+/// The worlds of `lots`, in the list `room`, given empty.
+fn worlds_of<'a>(
+    lots: &'a mut [(TrackId, Box<dyn RunInput>)],
+    mut room: Vec<(TrackId, &'a mut World)>,
+) -> Vec<(TrackId, &'a mut World)> {
+    room.extend(lots.iter_mut().filter_map(|(track, lot)| {
+        let lot = lot.as_any_mut().downcast_mut::<TrackLot>()?;
+        Some((*track, &mut lot.world))
+    }));
+    room
+}
+
+/// The list `worlds` given back empty, its room kept for the next pass: collected in place, which
+/// the test `the_room_of_the_worlds_lent_is_kept` watches.
+pub(super) fn emptied(worlds: Vec<(TrackId, &mut World)>) -> Vec<(TrackId, &'static mut World)> {
+    worlds.into_iter().filter_map(|_| None).collect()
+}
+
+/// The rank of `track` among the worlds lent.
+fn lent_rank(lots: &[(TrackId, &mut World)], track: TrackId) -> Result<usize, LendRefusal> {
     lots.iter()
         .position(|(lent, _)| *lent == track)
         .ok_or(LendRefusal::NotLent)
 }
 
-/// The world of a lot lent, to write.
-fn world_of(lot: &mut dyn RunInput) -> Result<&mut World, LendRefusal> {
-    lot.as_any_mut()
-        .downcast_mut::<TrackLot>()
-        .map(|lot| &mut lot.world)
-        .ok_or(LendRefusal::NotLent)
-}
-
 impl LentWorlds for ServiceLent<'_> {
     fn has(&self, track: TrackId) -> bool {
-        track == self.main || lent_rank(self.lots, track).is_ok()
+        track == self.main || lent_rank(&self.lots, track).is_ok()
     }
 
     fn want(&mut self, track: TrackId) -> Result<(), LendRefusal> {
@@ -536,9 +549,9 @@ impl LentWorlds for ServiceLent<'_> {
         let world = if track == self.main {
             &mut *self.world
         } else {
-            let at = lent_rank(self.lots, track)?;
-            let (_, lot) = self.lots.get_mut(at).ok_or(LendRefusal::NotLent)?;
-            world_of(lot.as_mut())?
+            let at = lent_rank(&self.lots, track)?;
+            let (_, world) = self.lots.get_mut(at).ok_or(LendRefusal::NotLent)?;
+            &mut **world
         };
         if world.pair_running() {
             return Err(LendRefusal::PairRunning);
@@ -553,22 +566,22 @@ impl LentWorlds for ServiceLent<'_> {
         b: TrackId,
     ) -> Result<[&mut dyn WorldAccess; LENT_TRACKS_MOST], LendRefusal> {
         let (first, second) = if a == self.main || b == self.main {
-            let other = lent_rank(self.lots, if a == self.main { b } else { a })?;
-            let (_, lot) = self.lots.get_mut(other).ok_or(LendRefusal::NotLent)?;
-            let other = world_of(lot.as_mut())?;
+            let at = lent_rank(&self.lots, if a == self.main { b } else { a })?;
+            let (_, other) = self.lots.get_mut(at).ok_or(LendRefusal::NotLent)?;
+            let other = &mut **other;
             if a == self.main {
                 (&mut *self.world, other)
             } else {
                 (other, &mut *self.world)
             }
         } else {
-            let ranks = [lent_rank(self.lots, a)?, lent_rank(self.lots, b)?];
+            let ranks = [lent_rank(&self.lots, a)?, lent_rank(&self.lots, b)?];
             // The same track twice is refused here: two distinct worlds, never two borrows of one.
             let [(_, first), (_, second)] = self
                 .lots
                 .get_disjoint_mut(ranks)
                 .map_err(|_| LendRefusal::NotLent)?;
-            (world_of(first.as_mut())?, world_of(second.as_mut())?)
+            (&mut **first, &mut **second)
         };
         if first.pair_running() || second.pair_running() {
             return Err(LendRefusal::PairRunning);
@@ -583,12 +596,9 @@ impl LentReads for ServiceLent<'_> {
         if track == self.main {
             return Ok(&*self.world);
         }
-        let at = lent_rank(self.lots, track)?;
-        let (_, lot) = self.lots.get(at).ok_or(LendRefusal::NotLent)?;
-        let lot: &dyn Any = lot.as_ref();
-        lot.downcast_ref::<TrackLot>()
-            .map(|lot| &lot.world as &dyn WorldRead)
-            .ok_or(LendRefusal::NotLent)
+        let at = lent_rank(&self.lots, track)?;
+        let (_, world) = self.lots.get(at).ok_or(LendRefusal::NotLent)?;
+        Ok(&**world)
     }
 }
 
