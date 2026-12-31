@@ -278,6 +278,7 @@ of the host (see « From a terminal » below).
 | `editor.collection.create` | the « + » of the collections in the column of folders; refused (`editor.full`) once `editor.collections_most` collections are kept |
 | `editor.field.set` | a list of a panel that carries no setting, a field of a file, the model of the generation, the category of the palette, the kind and the template of a library, a field of a form validated, the lock of an axis of the position |
 | `editor.project.open` | the row « Ouvrir un projet » of the chooser of the project and File › Ouvrir un projet… (⌘O), which show the system's box of folders; a row of File › Projets récents, the projects opened, the most recent first, at most `editor.recent_projects_most` (16 by default), kept from one opening of the editor to the next: the folder of a project, read away from the images; then the scene closes, the engine of the project before stops and another starts on this one, the editor and its windows staying open (see « Open a project » below). Refused while the scene has changes not saved (`editor.unsaved`) unless `discard` forgets them, and while another project opens (`editor.changing_project`); a folder that cannot be read is refused in the log, the project before staying open; once read, the window alone says it with `opened` (any other folder said read is refused, `editor.not_read`): the project comes first among the recent ones, and the folder chosen and the scroll of the browser start again |
+| `editor.project.create` | the page « New project »: `name`, `folder`, `template` (`empty`), and `tab`, `window`, `discard` as `editor.project.open` takes them: the project is made whole, then opens; the answer is `pending`, `editor.project.get_change` says the end. Refused for a name no system takes (`project.name_invalid`) and for a folder that holds something (`project.already_exists`) |
 | `editor.project.close` | File › Close Project, the line of the menu of the project and the button that closes the main window: the scene closes, the engine stops, the window of the projects shows. Refused with changes not saved (`editor.unsaved`) unless `discard` forgets them, and without a project (`editor.no_project`); the answer is `pending`, `editor.project.get_change` says `closed`. With other tabs, the one beside takes its place. `folder` closes a tab not shown, at once |
 | `editor.project.open_next` | Option+Cmd+Right shows the project of the next tab, Option+Cmd+Left that of the one before (`back`): the same change as `editor.project.open`; refused with one project alone |
 | `editor.project.list` | the list and the search of the window of the projects: the name and the folder of each project opened before, the one open, those whose folder is gone, and the folder of the project of example |
@@ -356,6 +357,17 @@ stable identity, its name (« Box 3 ») and its components `editor.position`, `e
 without the last two gives its entities not turned, at their size). The boxes of the swarm, which move, are a
 measure and are never saved.
 
+- **Make a project**: File › New Project (⌥⌘N), « New project… » in the menu of the project, or the
+  button of the window of the projects. Type a name, choose the folder that holds it with Browse…,
+  then Create, or Enter. The editor makes a folder of that name, with a folder for each kind of file,
+  an empty first scene (`Scenes/Main.scene.toml`), its settings, and its files for git
+  (`.gitignore`, `.gitattributes`; `project.vcs.prepare` turns them off). The project then opens. The
+  folder proposed is the one of your last project, or `editor.project.new_folder`. A name no system
+  takes is refused as you type, with the reason. A folder that holds something is never written: the
+  page comes back, your words kept, and says why. A project is made whole or not at all. Only the
+  template « Empty » makes something today; the others stay in grey. A program uses
+  `editor.project.create` with `name`, `folder`, and `tab` or `window`; without an editor,
+  `t3dd project create`.
 - **Open a project**: File › Open a project… (Cmd+O), the chooser of the project in the header, or
   `--project <folder>` at the launch. The file browser lists its folders, then its scenes (every
   `*.scene.toml` under its folder, hidden folders passed over, `editor.scene_file.most_listed` at
@@ -376,13 +388,14 @@ measure and are never saved.
 - **The window of the projects**: it shows at the launch when no project was opened before (or
   always, with `editor.project.at_launch`), when a project closes, and by « Manage projects… » in the
   menu of the project. Type to search, choose a project, then Open (Enter), In a new window, Show
-  the folder or Remove from the list, which deletes no file. A folder that is gone stays in grey and can only
+  the folder or Remove from the list, which deletes no file. A right click on a project gives the
+  same four in a menu; a grey line says why under the pointer. A folder that is gone stays in grey and can only
   leave the list. Closing this window without a project open quits the editor; Escape only empties
   the search.
 - **Close a project**: File › Close Project, or the button of the main window. The editor stays open.
   Quit (⌘Q) quits; `editor.project.confirm_quit` asks first, even with everything saved.
-- **Open a second project**: the editor asks where, in a tab or in a new window;
-  `editor.project.open_second` keeps the answer, and can also replace the one open. The menu of the
+- **Open a second project**: the editor asks where: in a tab, in a new window or in place of the one
+  open. `editor.project.open_second` keeps the answer. The menu of the
   project in the header lists the projects opened before.
 - **Projects in tabs**: the header shows a tab for each project once two are open. Click a tab, or
   press ⌥⌘→ and ⌥⌘←, to go from one to another. Each comes back as you left it: its scene, its changes
@@ -417,8 +430,9 @@ measure and are never saved.
   served (`link.grants`, `link.confirm_classes`) stay taken back until you give them again. A scope
   you added is not passed on.
 - **Open a scene**: a double click on it in the file browser (`editor.scene.open`), or
-  `--scene <file>` at the launch (`editor.scene_file.open_at_start` for the session). The file is
-  read away from the images; its entities then show in the tree of the scene and in the view, the
+  `--scene <file>` at the launch (`editor.scene_file.open_at_start` for the session). Without one, a
+  project opens on `Scenes/Main.scene.toml` when it has it; one that cannot be read leaves the scene
+  of example, and the file as it is. The file is read away from the images; its entities then show in the tree of the scene and in the view, the
   history starts empty. A file that cannot be read is said in the log, and the scene shown stays.
 - **Change it**: place, move, remove, rename, colour, show or hide, as before; each change is a step
   of undo.

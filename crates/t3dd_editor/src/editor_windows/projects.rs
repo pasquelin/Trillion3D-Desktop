@@ -11,9 +11,10 @@ use t3dd_controls::canvas::Canvas;
 use t3dd_controls::icons::Icon;
 use t3dd_controls::text::Text;
 use t3dd_controls::widgets::{
-    Answer, Button, ButtonKind, ButtonState, Cells, Column, Cursor, EmptyState, Event, FieldFace,
-    FieldKind, FootButton, FootRole, Intent, Key, Look, NavList, StopId, StopRole, Table,
-    TableIntent, TextField, WindowFrame, WindowPlaces, WindowStop, draw_field_name, holds,
+    Answer, Button, ButtonKind, ButtonState, Cells, Column, Cursor, EmptyState, Entries, Event,
+    FieldFace, FieldKind, FootButton, FootRole, Intent, Key, Level, Look, Menu, MenuEntry,
+    MenuItem, NavList, StopId, StopRole, Table, TableIntent, TextField, WindowFrame, WindowPlaces,
+    WindowStop, draw_field_name, holds,
 };
 
 use super::{Asked, FIELD, FIELD_BYTES, KINDS, field_takes};
@@ -37,7 +38,7 @@ pub(super) const LIST: StopId = StopId::new(7, 0);
 /// Fixed (structure): the buttons of the page: three beside the search, two for the example.
 const BUTTON_COUNT: usize = 5;
 /// Fixed (structure): the place of the button that makes a project.
-const NEW: usize = 0;
+pub(super) const NEW: usize = 0;
 /// Fixed (structure): the place of the button that opens a folder.
 const BROWSE: usize = 1;
 /// Fixed (structure): the place of the button that clones a repository.
@@ -100,7 +101,10 @@ const FOLDERS_LOOKER: &str = "projects-looker";
 
 /// Fixed (structure): the buttons of the foot.
 const FOOT_COUNT: usize = 4;
-/// Fixed (structure): the buttons of the foot: what each does to the project chosen.
+/// The lines of the menu of a project.
+pub(crate) type MenuLines = [MenuEntry<'static>; FOOT_COUNT];
+/// Fixed (structure): the buttons of the foot: what each does to the project chosen. The menu of a
+/// project has the same, the last one first.
 const FOOT: [(FootRole, Label, ButtonKind); FOOT_COUNT] = [
     (FootRole::Aside, Label::ProjectForget, ButtonKind::Neutral),
     (FootRole::Cancel, Label::ProjectReveal, ButtonKind::Neutral),
@@ -115,6 +119,12 @@ const FOOT: [(FootRole, Label, ButtonKind); FOOT_COUNT] = [
 /// What the window of the projects asks, of the project of a folder or of none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProjectAsk {
+    /// Show the page that makes one.
+    New,
+    /// Make the project of this name in this folder, then open it.
+    Create { name: String, folder: String },
+    /// Choose the folder a new project goes in.
+    Place,
     /// Opens it, as the person set it when another is open.
     Open(String),
     /// Opens it in a window of its own.
@@ -179,9 +189,9 @@ impl Cells for Lines<'_> {
 /// Where the parts of the page lie in its content.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Parts {
-    search: Rect,
-    list: Rect,
-    buttons: [Rect; BUTTON_COUNT],
+    pub(super) search: Rect,
+    pub(super) list: Rect,
+    pub(super) buttons: [Rect; BUTTON_COUNT],
 }
 
 /// What a pointer moved may change of what the page shows.
@@ -212,6 +222,8 @@ pub(super) struct ProjectsPage {
     way: usize,
     pub(super) search: TextField,
     table: Table,
+    /// The menu of the project chosen, open at a right click on its line.
+    menu: Menu,
     buttons: [ButtonState; BUTTON_COUNT],
     lines: Vec<Line>,
     /// The lines the search finds, by their places in `lines`.
@@ -240,6 +252,7 @@ impl ProjectsPage {
             way: 0,
             search: TextField::new(FieldKind::Search, "", FIELD_BYTES),
             table: Table::default(),
+            menu: Menu::default(),
             buttons,
             lines: Vec::new(),
             shown: Vec::new(),
@@ -372,6 +385,8 @@ impl ProjectsPage {
     /// Lists the projects whose name or folder holds the words searched, the one of the folder
     /// `chosen` still chosen when it is among them, else the first.
     fn find(&mut self, chosen: Option<&str>) {
+        // The project its menu is of may be another line, or none.
+        self.close_menu();
         let searched = self.search.text();
         self.shown.clear();
         self.shown
@@ -391,14 +406,72 @@ impl ProjectsPage {
         self.lines.get(*self.shown.get(self.table.chosen?)?)
     }
 
+    /// Why what the button `role` of the foot does cannot be done to the project chosen: of one whose
+    /// folder is gone, nothing but to take it off the list.
+    fn why_waits(&self, role: FootRole) -> Option<Label> {
+        match self.chosen() {
+            None => Some(Label::ProjectChooseFirst),
+            Some(line) if line.gone && role != FootRole::Aside => Some(Label::ProjectGone),
+            Some(_) => None,
+        }
+    }
+
     /// Greys the buttons of the foot that have nothing to act on.
     pub(super) fn follow_foot(&self, frame: &mut WindowFrame) {
-        let chosen = self.chosen();
-        let there = chosen.is_some_and(|line| !line.gone);
-        for role in [FootRole::Act, FootRole::Apply, FootRole::Cancel] {
-            frame.set_waiting(role, !there);
+        for role in FootRole::ALL {
+            frame.set_waiting(role, self.why_waits(role).is_some());
         }
-        frame.set_waiting(FootRole::Aside, chosen.is_none());
+    }
+
+    /// The menu of the project chosen and its lines in `language`, while it is open: what the
+    /// buttons of the foot do, a line that waits saying why.
+    pub(super) fn menu(&self, language: Language) -> Option<(&Menu, MenuLines)> {
+        self.menu
+            .is_open()
+            .then(|| (&self.menu, self.menu_lines(language)))
+    }
+
+    fn menu_lines(&self, language: Language) -> MenuLines {
+        let mut buttons = FOOT.iter().rev();
+        std::array::from_fn(|_| {
+            let Some((role, label, _)) = buttons.next() else {
+                return MenuEntry::Separator;
+            };
+            let why = self.why_waits(*role);
+            MenuEntry::Item(MenuItem {
+                disabled: why.is_some(),
+                tip: why.map_or("", |why| why.text(language)),
+                ..MenuItem::new(label.text(language))
+            })
+        })
+    }
+
+    pub(super) fn close_menu(&mut self) {
+        let _ = self.menu.close();
+    }
+
+    /// Gives the menu open `event`, of its own surface when that one is given with its size, else of
+    /// the window: what the line chosen asks.
+    pub(super) fn play_menu(
+        &mut self,
+        event: Event<'_>,
+        surface: Option<(&Look, (i64, i64))>,
+        language: Language,
+    ) -> Option<Asked> {
+        let lines = self.menu_lines(language);
+        let lines = Entries(&lines);
+        let intent = match surface {
+            Some((look, size)) => {
+                let at = (Level::List, event);
+                self.menu.event_surface(at, look, &lines, size)
+            }
+            None => self.menu.event_opener(event, &lines),
+        };
+        let Intent::Chosen(line) = intent else {
+            return None;
+        };
+        let (role, ..) = FOOT.iter().rev().nth(line)?;
+        self.foot_asks(*role)
     }
 
     /// The buttons of the foot, in `language`: each acts on the project chosen.
@@ -420,8 +493,8 @@ impl ProjectsPage {
     ) -> Parts {
         let mut parts = Parts::default();
         let width = |button: usize| {
-            let (label, _, glyph) = BUTTONS[button];
-            Button::width_with(text, look, (label.text(language), glyph))
+            let (label, kind, glyph) = BUTTONS[button];
+            Button::width_with(text, look, (label.text(language), kind, glyph))
         };
         let (line, under) = content.split_top(look.control);
         let mut end = line.right();
@@ -531,6 +604,15 @@ impl ProjectsPage {
             return None;
         }
         if id == LIST {
+            if let Event::Secondary(point, _) = event {
+                let count = self.shown.len();
+                if let Some(row) = self.table.row_at(look, parts.list, count, point) {
+                    self.table.chosen = Some(row);
+                    self.menu
+                        .open_at((point.0.round() as i64, point.1.round() as i64));
+                }
+                return None;
+            }
             let columns = Self::columns(look, language);
             let lines = Lines {
                 lines: &self.lines,
@@ -552,7 +634,7 @@ impl ProjectsPage {
             }
         }
         Some(match pressed? {
-            NEW => Asked::Call(Action::Window(WindowKind::NewDocument, true)),
+            NEW => Asked::Project(ProjectAsk::New),
             BROWSE => Asked::Project(ProjectAsk::Browse),
             EXAMPLE => {
                 let folder = crate::args::SAMPLE_PROJECT.to_owned();
@@ -563,14 +645,12 @@ impl ProjectsPage {
         })
     }
 
-    /// What the button `role` of the foot asks of the project chosen: nothing of one whose folder is
-    /// gone but to take it off the list.
+    /// What the button `role` of the foot asks of the project chosen, when it can be done.
     pub(super) fn foot_asks(&self, role: FootRole) -> Option<Asked> {
-        let line = self.chosen()?;
-        let folder = line.folder.clone();
-        if line.gone && role != FootRole::Aside {
+        if self.why_waits(role).is_some() {
             return None;
         }
+        let folder = self.chosen()?.folder.clone();
         Some(Asked::Project(match role {
             FootRole::Act => ProjectAsk::Open(folder),
             FootRole::Apply => ProjectAsk::OpenInWindow(folder),
@@ -582,17 +662,12 @@ impl ProjectsPage {
     /// Why the greyed part at `point` waits, and where it lies.
     pub(super) fn why_greyed(
         &self,
-        (frame, look): (&WindowFrame, &Look),
+        look: &Look,
         (places, parts): (&WindowPlaces, &Parts),
         point: (f32, f32),
     ) -> Option<(Rect, Label)> {
         if let Some(role) = WindowFrame::foot_at(places, point) {
-            let why = match self.chosen() {
-                Some(_) => Label::ProjectGone,
-                None => Label::ProjectChooseFirst,
-            };
-            let greyed = frame.button(role).disabled();
-            return greyed.then(|| (places.button(role), why));
+            return Some((places.button(role), self.why_waits(role)?));
         }
         let learn = self.nav.line_rect(look, places.list, (WAYS, LEARN));
         let waits = [learn, parts.buttons[CLONE]]
@@ -684,6 +759,7 @@ impl ProjectsPage {
             line.folder == words || line.name == words
         };
         let found = self.shown.iter().position(says);
+        self.close_menu();
         self.table.chosen = found.or(self.table.chosen);
         found.is_some()
     }
@@ -812,6 +888,104 @@ mod tests {
         for id in stops {
             assert!(!page.part_words(id, Language::English).0.is_empty(), "{id}");
         }
+    }
+
+    /// A right click on a line opens the menu of its project: what the buttons of the foot do, the
+    /// first to open it. A line chosen acts on that project; of one whose folder is gone, each line but
+    /// the last waits and says why; under the lines nothing opens. The keys walk it, Escape closes it
+    /// alone. Faults posed: the row under the pointer not chosen → the menu acts on another project;
+    /// the reason left out → a grey line that explains nothing.
+    #[test]
+    fn a_right_click_on_a_project_opens_its_menu() {
+        let there = env!("CARGO_MANIFEST_DIR");
+        let gone = "/no/such/folder/of/a/project";
+        let mut page = page(&[there, gone]);
+        assert!(until(|| page.take_look()), "the folders are looked at");
+        let (text, look) = (crate::test_kit::loaded(), crate::test_kit::look(1.0));
+        let (setup, language) = ((&text, &look), Language::English);
+        let places = WindowPlaces::default();
+        let parts = page.parts(setup, Rect::new(0, 0, 900, 600), language);
+        let row = |page: &ProjectsPage, row: usize| {
+            let mut y = parts.list.y;
+            let x = parts.list.x + look.gap;
+            while page
+                .table
+                .row_at(&look, parts.list, 2, (x as f32, y as f32))
+                != Some(row)
+            {
+                y += 1;
+                assert!(y < parts.list.bottom(), "a row {row}");
+            }
+            (x as f32, (y + 1) as f32)
+        };
+        let press = |page: &mut ProjectsPage, point| {
+            let event = (LIST, Event::Secondary(point, Mods::NONE));
+            assert_eq!(
+                page.play_at(event, setup, (&places, &parts), language),
+                None
+            );
+        };
+        let key = |page: &mut ProjectsPage, key| {
+            page.play_menu(Event::Key(key, Mods::NONE), None, language)
+        };
+        let under = (parts.list.x as f32, (parts.list.bottom() - 1) as f32);
+        press(&mut page, under);
+        assert!(page.menu(language).is_none(), "no project there");
+
+        let second = row(&page, 1);
+        press(&mut page, second);
+        assert_eq!(page.chosen().map(|line| line.folder.as_str()), Some(gone));
+        let Some((_, lines)) = page.menu(language) else {
+            panic!("the menu open");
+        };
+        let said = lines.map(|line| match line {
+            MenuEntry::Item(item) => (item.label, item.tip),
+            _ => ("", ""),
+        });
+        let why = Label::ProjectGone.text(language);
+        let words = [
+            Label::ProjectOpenChosen,
+            Label::ProjectOpenWindow,
+            Label::ProjectReveal,
+            Label::ProjectForget,
+        ];
+        let words = words.map(|label| label.text(language));
+        let wanted = [
+            (words[0], why),
+            (words[1], why),
+            (words[2], why),
+            (words[3], ""),
+        ];
+        assert_eq!(said, wanted);
+        assert_eq!(key(&mut page, Key::Escape), None);
+        assert!(page.menu(language).is_none(), "closed");
+
+        let first = row(&page, 0);
+        press(&mut page, first);
+        assert_eq!(key(&mut page, Key::Down), None);
+        let open = Asked::Project(ProjectAsk::Open(there.to_owned()));
+        assert_eq!(key(&mut page, Key::Enter), Some(open));
+        assert!(page.menu(language).is_none(), "closed by its choice");
+    }
+
+    /// What the page offers and cannot do yet is greyed and says it: to learn, to clone. Fault posed:
+    /// one left without its bubble → a grey button nobody understands.
+    #[test]
+    fn what_the_page_cannot_do_yet_says_it() {
+        let page = page(&["/games/castle"]);
+        let (text, look) = (crate::test_kit::loaded(), crate::test_kit::look(1.0));
+        let content = Rect::new(200, 0, 900, 600);
+        let places = WindowPlaces {
+            list: Rect::new(0, 0, 200, 600),
+            ..WindowPlaces::default()
+        };
+        let parts = page.parts((&text, &look), content, Language::English);
+        let learn = page.nav.line_rect(&look, places.list, (WAYS, LEARN));
+        for rect in [learn, parts.buttons[CLONE]] {
+            let said = page.why_greyed(&look, (&places, &parts), rect.middle());
+            assert_eq!(said, Some((rect, Label::NotYet)));
+        }
+        assert!(COLUMN[LEARN].2.is_none() && page.buttons[CLONE].disabled());
     }
 
     /// The example hidden takes no room: the list goes down to the foot.

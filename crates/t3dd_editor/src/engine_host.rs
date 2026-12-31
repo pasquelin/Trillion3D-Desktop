@@ -62,7 +62,10 @@ pub(crate) const HOST_THREAD: &str = "t3dd-editor-engine-host";
 /// module `link` (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
 pub(crate) const EDITOR_PROGRAM: ProgramCommands = ProgramCommands {
     sets: &[&crate::command::commands::SET],
-    codes: &[&crate::command::codes::LIST],
+    codes: &[
+        &crate::command::codes::LIST,
+        &t3dd_project_settings::codes::LIST,
+    ],
     main_track: MainTrackHolder::Program,
 };
 

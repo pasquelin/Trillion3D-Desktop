@@ -166,6 +166,12 @@ impl Turns {
         }
     }
 
+    /// When the next image comes, `period` after the last one; none when it is due at `now`.
+    fn next_after(&self, period: Duration, now: Instant) -> Option<Instant> {
+        let next = self.last.map(|last| last + period);
+        next.filter(|next| *next > now)
+    }
+
     /// The steps the world plays now for its time to follow the clock, `period` a step: one an
     /// image at the rate of the screen, several when the images are fewer; at least `least`, which
     /// the image drawn plays. Never more than those of `most`: a machine put to sleep does not catch
@@ -286,11 +292,8 @@ impl Running {
             Runs::PausedElsewhere => (false, Some(looks)),
             Runs::PausedUnseen => (false, None),
             Runs::Limited => {
-                let next = self.turns.last.map(|last| last + self.unfocused_period());
-                match next.filter(|next| *next > now) {
-                    Some(next) => (false, Some(next)),
-                    None => (true, None),
-                }
+                let next = self.turns.next_after(self.unfocused_period(), now);
+                (next.is_none(), next)
             }
         }
     }
@@ -332,9 +335,9 @@ impl Running {
             return None;
         }
         let period = self.unfocused_period();
-        let next = self.turns.last.map(|last| last + period);
-        if let Some(next) = next.filter(|next| *next > now) {
-            return Some(next);
+        let next = self.turns.next_after(period, now);
+        if next.is_some() {
+            return next;
         }
         self.play_steps(now, 0);
         Some(now + period)
@@ -505,6 +508,33 @@ mod tests {
             !two.elsewhere
         }));
         assert!(!lock_of(&file, 1).exists(), "nothing of it is left");
+    }
+
+    /// What the card is given in a second of a window seen without the focus, on a screen of 120 images
+    /// a second: the images of the limit, each worth one of the focus, so a quarter of the work at 30
+    /// images a second; the world plays the steps of the whole second. Faults posed: the time of the
+    /// last image not looked at → every image drawn; the steps left out not played → a slow world.
+    #[test]
+    fn without_the_focus_the_card_gets_the_images_of_the_limit_and_the_world_every_step() {
+        const SCREEN_HZ: u32 = 120;
+        let start = Instant::now();
+        let step = Duration::from_secs(1) / SCREEN_HZ;
+        for limit in [30, 24, 10] {
+            let mut turns = Turns::of(None, 1);
+            let period = Duration::from_secs(1) / limit;
+            let (mut images, mut steps) = (0, 0);
+            for turn in 0..SCREEN_HZ {
+                let now = start + Duration::from_secs(1) * turn / SCREEN_HZ;
+                if turns.next_after(period, now).is_none() {
+                    images += 1;
+                    steps += turns.steps(now, step, (1, MOST_CAUGHT_UP));
+                }
+            }
+            println!("limit {limit}: {images} images for the card, {SCREEN_HZ} with the focus");
+            assert!(images <= limit && images + 1 >= limit, "{images}, {limit}");
+            let left = SCREEN_HZ / limit;
+            assert!((SCREEN_HZ - left..=SCREEN_HZ).contains(&steps), "{steps}");
+        }
     }
 
     /// At a third of the images, the world plays three steps an image: its time follows the clock,

@@ -575,6 +575,17 @@ pub(crate) struct ProjectSettings {
               scope = user, sources = "user, session", writer = player)]
     pub(crate) open_second: OpenSecond,
 
+    /// The folder a new project is proposed in, from the folder of the person; empty, the one that
+    /// holds the project opened last, or the folder of the person when none was.
+    #[reflect(
+        path,
+        editor(title = "Folder of the new projects", category = "general")
+    )]
+    #[setting(default = String::new(), machine = none,
+              origin = "reasoning: a new project beside the last one, where the person keeps them",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) new_folder: String,
+
     /// How a file of a scene out of the project opens: `ask` each time, the file `alone`, or
     /// `its_folder` as a project. A file a program names is always asked about.
     #[reflect(editor(title = "Open a file outside the project", category = "general"))]
@@ -750,8 +761,9 @@ pub(crate) struct SceneFileSettings {
               scope = user, sources = "user, session", writer = player)]
     pub(crate) most_bytes: u64,
 
-    /// The file of the scene opened at the launch, in the folder of the project; empty, the
-    /// scene of example. `--scene` writes it for the session.
+    /// The file of the scene opened at the launch, in the folder of the project; empty, its first
+    /// scene (`Scenes/Main.scene.toml`, that of a new project), or the scene of example without one.
+    /// `--scene` writes it for the session.
     #[reflect(
         path,
         editor(title = "Scene opened at the launch", category = "general")

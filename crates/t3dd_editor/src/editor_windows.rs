@@ -10,6 +10,7 @@
 //! A window draws only when what it shows changed; at rest it asks nothing. What it holds of
 //! words (its captions) is written when it opens, never at an image.
 
+mod new_project;
 mod projects;
 
 use std::sync::mpsc::Receiver;
@@ -31,8 +32,9 @@ use crate::session::WindowKind;
 use crate::theme;
 use crate::ui::Rect;
 use crate::window_said::WindowSaid;
+use new_project::NewProjectPage;
 use projects::ProjectsPage;
-pub(crate) use projects::{ProjectAsk, ProjectsShown};
+pub(crate) use projects::{MenuLines, ProjectAsk, ProjectsShown};
 use t3dd_controls::canvas::{Canvas, Pixel};
 use t3dd_controls::icons::Icon;
 use t3dd_controls::text::Text;
@@ -412,6 +414,9 @@ enum Content {
         scene: Box<SceneQuestion>,
         /// The button that makes a project.
         project: ButtonState,
+        /// What the page of a project holds beside its name and its templates (kept off the other
+        /// kinds of windows).
+        page: Box<NewProjectPage>,
     },
     Licences {
         table: Table,
@@ -444,6 +449,7 @@ enum Face {
         templates: Tiles,
         scene: RadioList,
         project: ButtonState,
+        browse: ButtonState,
     },
     Licences(Table),
     About(ButtonState),
@@ -490,6 +496,7 @@ impl Content {
                     places: Box::new(Places::reading(project, page_of(kind).folder, reader)),
                     scene: Box::new(SceneQuestion::new(language, scene)),
                     project: ButtonState::default(),
+                    page: Box::default(),
                 }
             }
             WindowKind::Licences => Content::Licences {
@@ -528,6 +535,7 @@ impl Content {
                 templates,
                 scene,
                 project,
+                page,
                 ..
             } => Face::NewDocument {
                 nav: *nav,
@@ -535,6 +543,7 @@ impl Content {
                 templates: *templates,
                 scene: scene.list,
                 project: *project,
+                browse: page.browse,
             },
             Self::Licences { table, .. } => Face::Licences(*table),
             Self::About { licences, .. } => Face::About(*licences),
@@ -628,6 +637,8 @@ const TEMPLATES: StopId = StopId::new(2, 0);
 const SCENE: StopId = StopId::new(2, 1);
 /// Fixed (structure): see [`TEMPLATES`].
 const FOLDERS: StopId = StopId::new(2, 2);
+/// Fixed (structure): see [`TEMPLATES`]; the button that chooses the folder of a new project.
+const BROWSE: StopId = StopId::new(2, 3);
 /// Fixed (structure): see [`PROJECT`]; the group of the switches of the modules, each by its place.
 const SWITCHES: usize = 3;
 /// Fixed (structure): see [`PROJECT`]; the table of the licences.
@@ -802,6 +813,8 @@ struct PageParts {
     scene: Rect,
     /// The path and the folders in columns under it (a new document that has a place).
     folders: Rect,
+    /// The folder of a new project and its button.
+    place: Rect,
     /// The button of « About » to the licences.
     licences: Rect,
     /// What the page of the projects holds.
@@ -932,6 +945,16 @@ fn template_tiles(
     (tiles, shown + usize::from(page.more))
 }
 
+/// How many templates of the page `kind`, from the first, are chosen: of a project, those that make
+/// something; of a document, all, none being made yet.
+fn ready_templates(kind: usize) -> usize {
+    if kind < NEW_KIND_COUNT {
+        page_of(kind).templates.len()
+    } else {
+        new_project::READY
+    }
+}
+
 /// The name a new document of `kind` is offered, in `language`: the name of its kind and the first
 /// number free in its folder (the folder of example holds none of them yet).
 fn offered_name(kind: usize, language: Language) -> String {
@@ -1029,10 +1052,56 @@ impl EditorWindow {
         }
     }
 
+    /// The folder of a new project is `folder` until another is chosen, when its page has none yet;
+    /// asked at each turn, `folder` made only then.
+    pub(crate) fn propose_folder(&mut self, folder: impl FnOnce() -> String) {
+        if let Content::NewDocument { page, .. } = &mut self.view.content
+            && page.folder.is_empty()
+        {
+            page.folder = folder();
+            // None to propose (no folder of the person): asked again, nothing drawn for it.
+            self.pane.stale |= !page.folder.is_empty();
+        }
+    }
+
+    /// The folder of a new project is now `folder`, chosen in the box of the system.
+    pub(crate) fn put_folder(&mut self, folder: String) {
+        self.view.put_folder(folder);
+        self.pane.stale = true;
+    }
+
+    /// Shows the page of a new project, its name typed; given the one that was not made (its name,
+    /// its folder, and why), as it was asked, to be corrected.
+    pub(crate) fn show_new_project(&mut self, again: Option<(String, String, Label)>) {
+        self.view.show_new_project(again);
+        self.pane.stale = true;
+    }
+
     /// The folders of the projects it no longer finds, if it shows the projects.
     pub(crate) fn projects_gone(&self) -> Option<impl Iterator<Item = &str>> {
         match &self.view.content {
             Content::Projects(page) => Some(page.gone()),
+            _ => None,
+        }
+    }
+
+    /// The menu of a project open at a right click, and its lines, if one is.
+    pub(crate) fn menu(&self) -> Option<(&widgets::Menu, MenuLines)> {
+        match &self.view.content {
+            Content::Projects(page) => page.menu(self.view.language),
+            _ => None,
+        }
+    }
+
+    /// Takes `event` in the pixels of the surface of that menu, `size` large: what its line asks.
+    pub(crate) fn event_menu(
+        &mut self,
+        event: Event<'_>,
+        surface: (&Look, (i64, i64)),
+    ) -> Option<Asked> {
+        self.pane.stale = true;
+        match &mut self.view.content {
+            Content::Projects(page) => page.play_menu(event, Some(surface), self.view.language),
             _ => None,
         }
     }
@@ -1205,8 +1274,8 @@ type Room<'a> = (Rect, (&'a Text, &'a Look));
 
 impl View {
     /// The window `kind` holding `content`, in `language`, as it opens: its keys where it is typed
-    /// in or walked first. The engine makes no document, no project and no folder yet, so the new
-    /// folder and create wait; cancel plays.
+    /// in or walked first. The engine makes no document and no folder yet, so the new folder and
+    /// create wait there; cancel plays, and create on the page of a project.
     fn open(kind: WindowKind, language: Language, content: Content) -> Self {
         let mut frame = WindowFrame::WINDOW;
         match kind {
@@ -1232,11 +1301,64 @@ impl View {
         view
     }
 
-    /// The buttons of the foot of the projects follow the project chosen.
+    /// The buttons of the foot of the projects follow the project chosen; the one that creates, what
+    /// is typed.
     fn follow_foot(&mut self) {
-        if let Content::Projects(page) = &self.content {
-            page.follow_foot(&mut self.frame);
+        match &self.content {
+            Content::Projects(page) => page.follow_foot(&mut self.frame),
+            Content::NewDocument { .. } => {
+                let waits = self.creates().is_none();
+                self.frame.set_waiting(FootRole::Act, waits);
+            }
+            _ => {}
         }
+    }
+
+    /// The project its page asks to make, when it can be: on the page of a project, its name one a
+    /// system takes.
+    fn creates(&self) -> Option<Asked> {
+        let Content::NewDocument {
+            kind, name, page, ..
+        } = &self.content
+        else {
+            return None;
+        };
+        let name = name.field.text();
+        let ready = *kind >= NEW_KIND_COUNT && new_project::fault(name).is_none();
+        ready.then(|| {
+            Asked::Project(ProjectAsk::Create {
+                name: name.to_owned(),
+                folder: page.folder.clone(),
+            })
+        })
+    }
+
+    /// See [`EditorWindow::put_folder`].
+    fn put_folder(&mut self, folder: String) {
+        if let Content::NewDocument { page, .. } = &mut self.content {
+            page.folder = folder;
+            page.refused = None;
+        }
+    }
+
+    /// See [`EditorWindow::show_new_project`].
+    fn show_new_project(&mut self, again: Option<(String, String, Label)>) {
+        if !matches!(self.content, Content::NewDocument { .. }) {
+            return;
+        }
+        self.show_kind(NEW_KIND_COUNT);
+        if let (Content::NewDocument { name, page, .. }, Some((asked, folder, why))) =
+            (&mut self.content, again)
+        {
+            name.field.set(&asked);
+            page.folder = folder;
+            page.refused = Some(why);
+        }
+        self.frame.begin_on(FIELD);
+        if let Some(field) = self.field() {
+            field.start_selected();
+        }
+        self.follow_foot();
     }
 
     /// What closing the window asks: the last window of an editor without a project quits it.
@@ -1325,10 +1447,28 @@ impl View {
     ) -> Option<(Rect, widgets::Tip<'static>)> {
         let (places, parts, heights) = self.laid((room, (text, look)));
         let (rect, why) = if let Content::Projects(page) = &self.content {
-            page.why_greyed((&self.frame, look), (&places, &parts.projects), point)?
+            page.why_greyed(look, (&places, &parts.projects), point)?
         } else if let Some(role) = WindowFrame::foot_at(&places, point) {
             let waits = self.frame.button(role).disabled();
-            (waits.then(|| places.button(role))?, Label::NotYet)
+            let why = match &self.content {
+                Content::NewDocument { kind, name, .. }
+                    if role == FootRole::Act && *kind >= NEW_KIND_COUNT =>
+                {
+                    new_project::fault(name.field.text())
+                }
+                _ => None,
+            };
+            let why = why.unwrap_or(Label::NotYet);
+            (waits.then(|| places.button(role))?, why)
+        } else if let Content::NewDocument {
+            kind, templates, ..
+        } = &self.content
+        {
+            let side = theme::px(theme::chart().template_tile, look.scale);
+            let count = template_tiles(*kind, self.language, look.muted).1;
+            let lay = (TileLay::Cards(side), count);
+            let rect = templates.greyed_at((text, look), parts.list, lay, point)?;
+            (rect, Label::NotYet)
         } else if let Content::Modules { shown, scroll, .. } = &self.content
             && parts.list.contains(point)
         {
@@ -1376,8 +1516,14 @@ impl View {
                 let px = |points| theme::px(points, look.scale);
                 let (to_field, between) = (px(to_field), px(between));
                 let caption = text.line_height(look.form_style);
-                let (field, _) = content.split_top(FileNameField::height(text, look));
-                parts.field = field;
+                let project = *kind >= NEW_KIND_COUNT;
+                let height = if project {
+                    new_project::name_height(text, look)
+                } else {
+                    FileNameField::height(text, look)
+                };
+                let (field, _) = content.split_top(height);
+                parts.field = field.split_top(FileNameField::height(text, look)).0;
                 let templates_top = field.bottom() + between;
                 // One line of cards, the name inside each.
                 let tiles = px(theme::chart().template_tile);
@@ -1397,9 +1543,12 @@ impl View {
                     top = parts.scene.bottom() + between;
                 }
                 parts.captions = [templates_top, scene_top, top];
-                // Down to the foot: the path and the folders; a project has no place in a project.
-                if *kind < NEW_KIND_COUNT {
-                    let at = top + caption + to_field;
+                // Down to the foot: the path and the folders; a project has no place in a project, it
+                // goes in a folder of the disk.
+                let at = top + caption + to_field;
+                if project {
+                    parts.place = Rect::new(content.x, at, content.w, look.control);
+                } else {
                     parts.folders =
                         Rect::new(content.x, at, content.w, (content.bottom() - at).max(0));
                 }
@@ -1508,6 +1657,8 @@ impl View {
                 add(TEMPLATES, StopRole::List, parts.list);
                 add(SCENE, StopRole::List, parts.scene);
                 add(FOLDERS, StopRole::List, parts.folders);
+                let (_, browse) = new_project::folder_parts(room.1, parts.place, self.language);
+                add(BROWSE, StopRole::Button, browse);
             }
             Content::Licences { .. } => add(TABLE, StopRole::List, parts.list),
             Content::About { .. } => add(TO_LICENCES, StopRole::Button, parts.licences),
@@ -1537,6 +1688,16 @@ impl View {
 
     /// `event` taken by the keys or by the parts ([`Self::take`]).
     fn take_event(&mut self, event: Event<'_>, room: Room<'_>, modules: &[bool]) -> Option<Asked> {
+        if let Content::Projects(page) = &mut self.content
+            && page.menu(self.language).is_some()
+        {
+            let asked = page.play_menu(event, None, self.language);
+            // It has the keys and the wheel. A press away closes it, and still acts where it falls; the
+            // window lets go of what it holds as without it.
+            if matches!(event, Event::Key(..) | Event::Text(_) | Event::Wheel(..)) {
+                return asked;
+            }
+        }
         if matches!(event, Event::Key(..) | Event::Text(_)) {
             return self.take_key(event, room, modules);
         }
@@ -1564,6 +1725,14 @@ impl View {
         }
         self.list_stops(room);
         let typing = self.field().is_some_and(|field| field.is_editing());
+        // Enter in the name, or on the templates, makes the project; on a button, it presses it.
+        let on_page = typing || matches!(self.frame.at(), Some(FIELD | TEMPLATES));
+        if on_page
+            && matches!(event, Event::Key(Key::Enter, _))
+            && let Some(asked) = self.creates()
+        {
+            return Some(asked);
+        }
         match self.frame.key(event, &self.stops, typing) {
             WindowKey::Walk(backward) => {
                 let from = if typing { Some(FIELD) } else { self.frame.at() };
@@ -1644,6 +1813,9 @@ impl View {
         room: Room<'_>,
         modules: &[bool],
     ) -> Option<Option<Asked>> {
+        if let Content::Projects(page) = &mut self.content {
+            page.close_menu();
+        }
         let asked = self.play_named(part, room, modules);
         self.follow_foot();
         asked
@@ -1696,7 +1868,7 @@ impl View {
             Content::NewDocument {
                 kind, templates, ..
             } if id == TEMPLATES => {
-                let count = page_of(*kind).templates.len();
+                let count = ready_templates(*kind);
                 let (tiles, _) = template_tiles(*kind, language, look.muted);
                 let mut named = tiles.iter().take(count);
                 let found = named.position(|tile| tile.title == words);
@@ -1721,6 +1893,11 @@ impl View {
                 }
                 found.is_some()
             }
+            Content::NewDocument { page, .. } if id == BROWSE => {
+                words.clone_into(&mut page.folder);
+                page.refused = None;
+                true
+            }
             Content::Licences { table, order } => {
                 let rows = Licences(order);
                 let found = (0..rows.rows()).find(|row| rows.cell(*row, 0) == words);
@@ -1740,12 +1917,15 @@ impl View {
             folders,
             places,
             scene,
+            page: project,
             ..
         } = &mut self.content
         else {
             return;
         };
         *kind = index;
+        project.refused = None;
+        templates.ready = (index >= NEW_KIND_COUNT).then_some(new_project::READY);
         let page = page_of(index);
         templates.chosen = (!page.templates.is_empty()).then_some(page.first);
         name.field.set(&offered_name(index, self.language));
@@ -1764,7 +1944,9 @@ impl View {
         let before = page(&self.content);
         let parts: &[StopId] = match &self.content {
             Content::Modules { .. } => &[FIELD, StopId::new(SWITCHES, 0)],
-            Content::NewDocument { .. } => &[PROJECT, KINDS, SCENE, FIELD, FOLDERS, TEMPLATES],
+            Content::NewDocument { .. } => {
+                &[PROJECT, KINDS, SCENE, FIELD, FOLDERS, TEMPLATES, BROWSE]
+            }
             Content::Licences { .. } => &[TABLE],
             Content::About { .. } => &[TO_LICENCES],
             Content::Projects(_) => ProjectsPage::PARTS,
@@ -1786,6 +1968,9 @@ impl View {
         let pressed = self.frame.event_foot(event, &places);
         if let Content::Projects(page) = &self.content {
             return page.foot_asks(pressed?);
+        }
+        if pressed == Some(FootRole::Act) {
+            return self.creates();
         }
         // The engine makes no document and no folder yet: the two others wait.
         (pressed == Some(FootRole::Cancel)).then_some(Asked::Call(Action::Window(self.kind, false)))
@@ -1854,6 +2039,7 @@ impl View {
                 places,
                 scene,
                 project,
+                page,
             } => match id {
                 PROJECT => {
                     if project.event(event, window.top) == Intent::Pressed {
@@ -1881,7 +2067,18 @@ impl View {
                     }
                 }
                 FIELD if field_takes(event) => {
-                    name.event(event, (text, look), parts.field, page_of(*kind).extension);
+                    let extension = page_of(*kind).extension;
+                    let taken = name.event(event, (text, look), parts.field, extension);
+                    if taken == Intent::Edited {
+                        page.refused = None;
+                    }
+                }
+                BROWSE => {
+                    let (_, button) =
+                        new_project::folder_parts((text, look), parts.place, language);
+                    if button.w > 0 && page.browse.event(event, button) == Intent::Pressed {
+                        return Some(Asked::Project(ProjectAsk::Place));
+                    }
                 }
                 FOLDERS if *kind < NEW_KIND_COUNT => {
                     if let Intent::ChosenIn(column, index) =
@@ -1896,7 +2093,7 @@ impl View {
                     let lay = (TileLay::Cards(side), count);
                     if let TileIntent::Choose(index, _) | TileIntent::Open(index) =
                         templates.event(event, (text, look), (parts.list, 0), lay)
-                        && index < page_of(*kind).templates.len()
+                        && index < ready_templates(*kind)
                     {
                         templates.chosen = Some(index);
                     }
@@ -1965,6 +2162,7 @@ impl View {
                 places,
                 project,
                 scene,
+                page: new,
             } => {
                 let page = page_of(*kind);
                 if window.top.contains(point) {
@@ -1983,6 +2181,11 @@ impl View {
                     RadioList::cursor_at((text, look), parts.scene, &rounds, point)
                 } else if parts.folders.contains(point) {
                     folders.cursor((text, look), parts.folders, (&**places, point))
+                } else if new_project::folder_parts((text, look), parts.place, self.language)
+                    .1
+                    .contains(point)
+                {
+                    new.browse.cursor()
                 } else {
                     Cursor::Default
                 }
@@ -2059,6 +2262,7 @@ impl View {
                 places,
                 scene,
                 project,
+                page: new,
             } => {
                 Button::draw_with(
                     canvas,
@@ -2116,9 +2320,16 @@ impl View {
                         .list
                         .draw(canvas, (text, look), at, (&rounds, scene.linked));
                 }
-                // A project has no place in a project.
-                if *kind < NEW_KIND_COUNT {
-                    caption(canvas, place_top, Label::DocFolderField);
+                caption(canvas, place_top, Label::DocFolderField);
+                // A project has no place in a project: it goes in a folder of the disk.
+                if *kind >= NEW_KIND_COUNT {
+                    new.draw(
+                        canvas,
+                        (text, look),
+                        (parts.field, parts.place),
+                        (name.field.text(), language),
+                    );
+                } else {
                     folders.draw(
                         canvas,
                         (text, look),
@@ -2196,7 +2407,7 @@ impl View {
                 }
             }
             TEMPLATES => {
-                let count = page_of(*kind).templates.len();
+                let count = ready_templates(*kind);
                 let (tiles, _) = template_tiles(*kind, self.language, look.muted);
                 for tile in tiles.iter().take(count) {
                     said.choice(tile.title);
@@ -2243,8 +2454,10 @@ impl View {
                 templates,
                 places,
                 scene,
+                page,
                 ..
             } => match id {
+                BROWSE => (Label::DocFolderField.text(language), page.folder.as_str()),
                 PROJECT => (Label::DocCreateProject.text(language), ""),
                 KINDS => {
                     let shown = NEW_KINDS.get(*kind);
@@ -2368,8 +2581,10 @@ fn module_words(
 #[cfg(test)]
 mod tests {
     use super::{Action, Asked, Content, Event, Key, Mods, Rect, View, WindowSaid};
-    use super::{FIELD, FOLDERS, KINDS, PROJECT, SCENE, TEMPLATES, TO_LICENCES};
-    use super::{FolderTree, Language, Places, WindowKind, captions, named, snapshot_name};
+    use super::{BROWSE, FIELD, FOLDERS, KINDS, PROJECT, SCENE, TEMPLATES, TO_LICENCES};
+    use super::{
+        FolderTree, Language, Places, ProjectAsk, WindowKind, captions, named, snapshot_name,
+    };
     use super::{FootRole, FrameSpec, StopId, WindowFrame, WindowPlaces};
     use super::{Label, NEW_KINDS, NEW_SEQUENCE, linked_words, scene_rounds};
     use crate::test_kit::until;
@@ -2512,8 +2727,10 @@ mod tests {
     }
 
     /// Every window has the same head, the same column, the same margins and the same foot, at two
-    /// scales: the settings, the modules, a new document, the licences, about, a panel taken out.
-    /// Fault caught: a window that places one of its parts itself.
+    /// scales: the settings, each window of the editor, a panel taken out, the picker of a colour. A new
+    /// window of the editor is given its parts here before this compiles; one opened elsewhere fails
+    /// `every_window_of_the_editor_uses_the_one_frame`. Faults caught: a window that places one of its
+    /// parts itself; the picker with margins of its own.
     #[test]
     fn every_window_has_the_same_head_column_margins_and_foot() {
         let (_turn, _host, session, _link) = crate::test_kit::opened_on_host(0);
@@ -2524,38 +2741,58 @@ mod tests {
             let page = Some(crate::sample_data::PageId::Project);
             let settings = crate::config::Config::open(&session, language, room, page);
             let settings = *settings.places();
-            let laid = |kind| view(kind).laid((room, setup)).0;
-            let new_document = laid(WindowKind::NewDocument);
-            let bare = [WindowKind::Modules, WindowKind::Licences, WindowKind::About].map(laid);
+            let last = settings.button(FootRole::Act);
+            let margin = room.right() - last.right();
+            for kind in WindowKind::ALL {
+                let places = view(kind).laid((room, setup)).0;
+                let at = format!("{kind:?} at {scale}");
+                assert_eq!(places.head, settings.head, "the head of {at}");
+                assert_eq!(room.right() - places.content.right(), margin, "{at}");
+                let (column, foot) = match kind {
+                    WindowKind::NewDocument | WindowKind::Projects => (true, true),
+                    WindowKind::Modules | WindowKind::Licences | WindowKind::About => {
+                        (false, false)
+                    }
+                };
+                if column {
+                    assert_eq!(places.column, settings.column, "the column of {at}");
+                    assert_eq!(places.top, settings.top, "the first line of {at}");
+                    if kind == WindowKind::Projects {
+                        // Its search takes the place of a title.
+                        assert_eq!(places.content.x, settings.title.x, "the start of {at}");
+                    } else {
+                        assert_eq!(places.title.x, settings.title.x, "the title of {at}");
+                        assert_eq!(places.title.y, settings.title.y, "the title of {at}");
+                    }
+                } else {
+                    assert_eq!(places.column, Rect::default(), "no column in {at}");
+                    assert_eq!(places.content.x, margin, "the start of {at}");
+                }
+                if foot {
+                    assert_eq!(places.foot, settings.foot, "the foot of {at}");
+                    let act = places.button(FootRole::Act);
+                    assert_eq!(act.right(), last.right(), "the last button of {at}");
+                    for role in [FootRole::Cancel, FootRole::Act] {
+                        let button = places.button(role);
+                        assert_eq!((button.y, button.h), (last.y, last.h), "{role:?} of {at}");
+                    }
+                } else {
+                    assert_eq!(places.foot, Rect::default(), "no foot in {at}");
+                }
+            }
             let panel = FrameSpec {
                 title: "Outliner",
                 ..FrameSpec::default()
             };
             let panel = WindowFrame::WINDOW.places(setup, room, &panel);
-            for places in bare.iter().chain([&new_document, &panel]) {
-                assert_eq!(places.head, settings.head, "the head at {scale}");
-            }
-            assert_eq!(
-                new_document.column, settings.column,
-                "the column at {scale}"
-            );
-            assert_eq!(new_document.top, settings.top, "its first line at {scale}");
-            assert_eq!(
-                new_document.title.x, settings.title.x,
-                "the margin at {scale}"
-            );
-            assert_eq!(new_document.title.y, settings.title.y);
-            assert_eq!(new_document.foot, settings.foot, "the foot at {scale}");
-            for role in [FootRole::Cancel, FootRole::Act] {
-                let (one, other) = (new_document.button(role), settings.button(role));
-                assert_eq!((one.y, one.h), (other.y, other.h), "{role:?} at {scale}");
-            }
-            let ends = |places: &WindowPlaces| places.button(FootRole::Act).right();
-            assert_eq!(ends(&new_document), ends(&settings), "the last button");
-            for places in &bare[1..] {
-                let margins = (places.content.x, places.content.right());
-                assert_eq!(margins, (bare[0].content.x, bare[0].content.right()));
-            }
+            assert_eq!(panel.head, settings.head, "a panel taken out, at {scale}");
+            let (size, picker, [cancel, act]) = crate::picker::laid(setup);
+            assert_eq!(picker.head.h, settings.head.h, "the picker at {scale}");
+            assert_eq!(size.0 - act.right(), margin, "the picker at {scale}");
+            assert_eq!(size.1 - act.bottom(), room.bottom() - last.bottom());
+            assert_eq!((act.h, cancel.y, cancel.h), (last.h, act.y, last.h));
+            let between = last.x - settings.button(FootRole::Cancel).right();
+            assert_eq!(act.x - cancel.right(), between, "the picker at {scale}");
         }
     }
 
@@ -2623,6 +2860,52 @@ mod tests {
         }
     }
 
+    /// The menu of a project leaves its window what is not of the menu: a press on a button closes the
+    /// menu and presses the button; the focus lost closes it too, and the search keeps the keys, as
+    /// without a menu. Faults posed: every event kept by the menu → the first click is lost; the menu
+    /// left open → it keeps the keys of a window that is back.
+    #[test]
+    fn a_press_under_the_menu_of_a_project_still_acts_and_the_focus_lost_closes_it() {
+        let (text, look) = (crate::test_kit::loaded(), crate::test_kit::look(1.0));
+        let room = (room_at(1.0), (&text, &look));
+        let on = [false; super::MODULE_COUNT];
+        let mut view = view(WindowKind::Projects);
+        let open = |view: &View| match &view.content {
+            Content::Projects(page) => page.menu(Language::French).is_some(),
+            _ => false,
+        };
+        if let Content::Projects(page) = &mut view.content {
+            assert!(page.follow(&super::ProjectsShown {
+                folders: vec!["/games/castle".to_owned()],
+                example: true,
+                alone: true,
+            }));
+        }
+        let parts = view.laid(room).1.projects;
+        let row = parts.list.y + look.control + look.control / 2;
+        let row = Event::Secondary((parts.list.middle().0, row as f32), Mods::NONE);
+        let click = |view: &mut View, point| {
+            let _ = view.take(Event::Down(point, Mods::NONE), room, &on);
+            view.take(Event::Up(point, Mods::NONE), room, &on)
+        };
+        let _ = view.take(row, room, &on);
+        assert!(open(&view));
+        let new = parts.buttons[super::projects::NEW].middle();
+        assert_eq!(
+            click(&mut view, new),
+            Some(Asked::Project(ProjectAsk::New)),
+            "the first click acts"
+        );
+        assert!(!open(&view), "and closes the menu");
+
+        let types = |view: &mut View| view.field().is_some_and(|field| field.is_editing());
+        let _ = click(&mut view, parts.search.middle());
+        let _ = view.take(row, room, &on);
+        assert!(open(&view) && types(&mut view));
+        let _ = view.take(Event::FocusLost, room, &on);
+        assert!(!open(&view) && types(&mut view));
+    }
+
     /// A command reads every part of each window with its name, and plays it as the pointer does:
     /// the name typed whole, a kind and a template by their words; a part that waits for the
     /// engine and words that are no choice are refused.
@@ -2667,6 +2950,90 @@ mod tests {
                 false
             ))))
         );
+    }
+
+    /// The page of a new project makes one with the keys alone: it opens on its name, says why a name
+    /// is refused, by its line and the bubble of the greyed button, and Enter asks the project, in
+    /// the folder shown. The templates that place nothing yet are not chosen. One that was not made
+    /// comes back as it was filled, with its reason, until something changes; Escape closes. Faults
+    /// posed: a name with a slash asked → a project somewhere else than shown; the page emptied after
+    /// a refusal → the name typed again.
+    #[test]
+    fn a_new_project_is_named_placed_and_asked_with_the_keys_alone() {
+        let (text, look) = (crate::test_kit::loaded(), crate::test_kit::look(1.0));
+        let room = (room_at(1.0), (&text, &look));
+        let on = [false; super::MODULE_COUNT];
+        let mut view = view(WindowKind::NewDocument);
+        view.show_new_project(None);
+        view.put_folder("/work".to_owned());
+        assert_eq!(view.frame.at(), Some(FIELD));
+        let create = StopId::foot(FootRole::Act);
+        let enter = Event::Key(Key::Enter, Mods::NONE);
+        for (name, why) in [
+            ("", Label::ProjectNameEmpty),
+            ("a/b", Label::ProjectNameCharacter),
+            ("a\u{202e}b", Label::ProjectNameHidden),
+            ("CON", Label::ProjectNameReserved),
+            (".hidden", Label::ProjectNamePoint),
+        ] {
+            assert!(view.play_part((FIELD, Some(name)), room, &on).is_some());
+            assert!(
+                view.play_part((create, None), room, &on).is_none(),
+                "{name}"
+            );
+            assert_eq!(view.take(enter, room, &on), None, "{name}");
+            let (places, ..) = view.laid(room);
+            let point = places.button(FootRole::Act).middle();
+            let tip = view.tip(room.0, room.1, point).map(|(_, tip)| tip.name);
+            assert_eq!(tip, Some(why.text(Language::French)), "{name}");
+        }
+        assert!(view.play_part((FIELD, Some("Castle")), room, &on).is_some());
+        let asked = |name: &str, folder: &str| {
+            Some(Asked::Project(ProjectAsk::Create {
+                name: name.to_owned(),
+                folder: folder.to_owned(),
+            }))
+        };
+        assert_eq!(view.take(enter, room, &on), asked("Castle", "/work"));
+        assert_eq!(
+            view.play_part((create, None), room, &on),
+            Some(asked("Castle", "/work"))
+        );
+        let browse = view.play_part((BROWSE, None), room, &on);
+        assert_eq!(browse, Some(Some(Asked::Project(ProjectAsk::Place))));
+        let base = Label::TemplateBasic.text(Language::French);
+        assert!(
+            view.play_part((TEMPLATES, Some(base)), room, &on).is_none(),
+            "it places nothing yet"
+        );
+        let why = Label::RefusedProjectTaken;
+        view.show_new_project(Some(("Castle".to_owned(), "/other".to_owned(), why)));
+        let refused = |view: &View| match &view.content {
+            Content::NewDocument { page, .. } => page.refused,
+            _ => None,
+        };
+        assert_eq!(refused(&view), Some(why));
+        assert_eq!(view.take(enter, room, &on), asked("Castle", "/other"));
+        view.put_folder("/work".to_owned());
+        assert_eq!(refused(&view), None, "it may be free there");
+        assert_eq!(
+            view.take(Event::Key(Key::Escape, Mods::NONE), room, &on),
+            Some(Asked::Call(Action::Window(WindowKind::NewDocument, false)))
+        );
+    }
+
+    /// The folders a project is made with are those a new document opens on: each has its place from
+    /// the start. Fault posed: a kind of document given another folder → its first document asks for
+    /// a folder that is not there.
+    #[test]
+    fn a_project_made_has_the_folder_of_each_kind_of_document() {
+        for kind in &NEW_KINDS {
+            assert!(
+                t3dd_project_settings::FOLDERS.contains(&kind.folder),
+                "{}",
+                kind.folder
+            );
+        }
     }
 
     #[test]

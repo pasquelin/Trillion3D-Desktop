@@ -183,14 +183,19 @@ impl CaptureWait {
     pub(crate) fn look(&mut self) -> Option<CapturedOutput> {
         self.look_in(&MAIN, |image| {
             let shared = MAIN.output.load();
-            let shared = shared.as_ref();
-            shared.is_some_and(|shared| shared.holds_painted(image.output.texture, image.number))
+            let shared = shared.as_ref()?;
+            let (texture, _) = shared.output()?;
+            (texture == image.output.texture).then(|| shared.holds_painted(texture, image.number))
         })
     }
 
     /// Asks both images again: the output read is gone, its window resized.
     pub(crate) fn again(&mut self) {
-        self.asked = MAIN.ask_capture();
+        self.asks_again(&MAIN);
+    }
+
+    fn asks_again(&mut self, main: &MainOutput) {
+        self.asked = main.ask_capture();
         self.second = false;
     }
 
@@ -207,11 +212,12 @@ impl CaptureWait {
         }
     }
 
-    /// As [`Self::look`], in `main`, `ran` saying whether the card ran an image.
+    /// As [`Self::look`], in `main`, `ran` saying whether the card ran an image; `None` for one whose
+    /// output was made again, or is gone: nothing shows it any more, both images are asked again.
     fn look_in(
         &mut self,
         main: &MainOutput,
-        ran: impl Fn(&ComposedImage) -> bool,
+        ran: impl Fn(&ComposedImage) -> Option<bool>,
     ) -> Option<CapturedOutput> {
         let given = main.capture_given.load();
         let Some(image) = given.as_ref().filter(|image| image.asked >= self.asked) else {
@@ -219,8 +225,12 @@ impl CaptureWait {
             main.wake_for_view();
             return None;
         };
+        let Some(ran) = ran(image) else {
+            self.asks_again(main);
+            return None;
+        };
         let read = main.scene_read.load(Ordering::SeqCst);
-        if image.scene.is_some_and(|scene| scene > read) || !ran(image) {
+        if image.scene.is_some_and(|scene| scene > read) || !ran {
             return None;
         }
         if self.second {
@@ -1547,7 +1557,7 @@ pub(crate) mod tests {
         };
         assert_eq!(compose(None, 1), None, "nobody asks");
         let mut wait = CaptureWait::of(&main, Instant::now(), Duration::ZERO);
-        let mut look = |ran: u64| wait.look_in(&main, |image| image.number <= ran);
+        let mut look = |ran: u64| wait.look_in(&main, |image| Some(image.number <= ran));
         assert_eq!(look(1), None, "not composed yet");
         main.scene_given.store(3, Ordering::SeqCst);
         let composed = compose(Some(3), 2);
@@ -1565,6 +1575,41 @@ pub(crate) mod tests {
         assert!(compose(Some(3), 4).is_some());
         assert_eq!(look(3), None);
         assert_eq!(look(4), composed);
+    }
+
+    /// An image composed for an output made again before the card ran it is not waited for: the window
+    /// composes both again, for its new output. Fault seen failing: the image of the output that is gone
+    /// awaited until the end of the capture, refused.
+    #[test]
+    fn a_capture_never_waits_for_an_output_that_is_gone() {
+        let main = main_output();
+        let output = |index| CapturedOutput {
+            texture: TextureId::from_raw(RawHandle::new(index, core::num::NonZeroU32::MIN)),
+            size: [640, 480],
+            view: None,
+        };
+        let compose = |number, output| {
+            let Some(asked) = main.capture_waits(None) else {
+                return false;
+            };
+            main.capture_given.store(Some(Arc::new(ComposedImage {
+                asked,
+                number,
+                output,
+                scene: None,
+            })));
+            true
+        };
+        let (left, now) = (output(1), output(2));
+        let mut wait = CaptureWait::of(&main, Instant::now(), Duration::ZERO);
+        let mut look = || wait.look_in(&main, |image| (image.output == now).then_some(true));
+        assert!(compose(1, left));
+        assert!(!compose(2, now), "nobody asks: it has one");
+        assert_eq!(look(), None, "its output is gone");
+        assert!(compose(3, now), "asked again");
+        assert_eq!(look(), None, "the first of the two");
+        assert!(compose(4, now));
+        assert_eq!(look(), Some(now));
     }
 
     /// The render that no longer draws the view leaves no capture waiting for it: the image the

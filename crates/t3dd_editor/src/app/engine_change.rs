@@ -44,7 +44,8 @@ enum Phase {
 enum Look {
     /// Nothing yet.
     Waits,
-    /// Nothing runs any more of the engine before: the next host starts.
+    /// Nothing runs any more of the engine before but the end of its entry point, which it never waits
+    /// for: the next host starts.
     Starts,
     /// Nothing runs any more, and nothing starts: the project is closed.
     Closes,
@@ -274,17 +275,32 @@ pub(super) fn box_window_of<'a>(
     projects.map_or(main, |window| &window.pane.window)
 }
 
-/// Asks the scene the project opens with, when `due`, once nothing refuses it any more: the scene of
-/// the project before may still be closing.
+/// Asks the scene `project` opens with ([`first_scene`]), when `due`, once nothing refuses it any
+/// more: the scene of the project before may still be closing. A file opened meanwhile (one the
+/// person double-clicked in the system) stays: only a scene the setting names takes its place.
 fn open_first_scene_once(
     due: &mut bool,
     host: &mut Host,
-    (editor, start): (&crate::session::Editor, &str),
+    (editor, start, project): (&crate::session::Editor, &str, &Project),
 ) {
     if *due && editor.edits_refused().is_none() {
         *due = false;
-        open_scene_at_start(host, start);
+        if start.is_empty() && editor.scene.file.is_some() {
+            return;
+        }
+        open_scene_at_start(host, first_scene(start, project).unwrap_or_default());
     }
+}
+
+/// The scene `project` opens with: `start`, the one the setting names; else the first scene of a
+/// project made by the editor, when it has it.
+pub(super) fn first_scene<'a>(start: &'a str, project: &Project) -> Option<&'a str> {
+    if !start.is_empty() {
+        return Some(start);
+    }
+    let first = t3dd_project_settings::FIRST_SCENE;
+    let has = project.scenes.iter().any(|scene| scene.path == first);
+    has.then_some(first)
 }
 
 /// Asks the scene a project opens with (`editor.scene_file.open_at_start`, `--scene`), if it names
@@ -418,7 +434,7 @@ impl Running {
     }
 
     /// Shows the step of the change in the view and in the status bar.
-    fn show_change(&mut self) {
+    pub(super) fn show_change(&mut self) {
         let said = self.session.editor.change.step().said();
         self.inputs.documents.wait_for(said);
         self.sync_front();
@@ -582,7 +598,7 @@ impl Running {
             .scene_file
             .now()
             .open_at_start;
-        let scene = (&self.session.editor, start.as_str());
+        let scene = (&self.session.editor, start.as_str(), &self.project);
         open_first_scene_once(&mut self.first_scene_due, &mut self.host, scene);
     }
 
@@ -674,7 +690,7 @@ pub(super) mod tests {
     };
     use crate::session::StepRate;
     use crate::swarm::BASE_ENTITIES;
-    use crate::test_kit::{HostTestFolder, box_made, chosen, host_turn, played, until};
+    use crate::test_kit::{HostTestFolder, WHOLE_WALK, box_made, chosen, host_turn, played, until};
 
     /// Fixed (test): the rate of the steps of the session.
     const RATE_HZ: u32 = 60;
@@ -688,6 +704,9 @@ pub(super) mod tests {
         Tab(std::path::PathBuf, Vec<String>, bool),
         /// Close the project open, the loop going on.
         CloseProject,
+        /// Draw this many images of the view of the project shown, a step of its world each, and say the
+        /// microseconds the middle one took.
+        Draw(usize, Sender<u128>),
         Close,
     }
 
@@ -696,6 +715,13 @@ pub(super) mod tests {
         Serves(Weak<Registry>, bool),
         Failed(String),
         Closed,
+    }
+
+    /// Whether the registry of an engine that is over is let go of by all. A host never waits for the
+    /// thread of its entry point (`RunningModule::stop`): asked to stop, it closes its connections and
+    /// removes its files, then lets go of the registry, a moment after the engine is over.
+    fn let_go(registry: &Weak<Registry>) -> bool {
+        until(|| registry.strong_count() == 0)
     }
 
     /// The loop of the editor less its windows: its session, the engine it serves, the change of its
@@ -814,6 +840,9 @@ pub(super) mod tests {
                         drop(session.editor.tabs.take_left());
                         self.asked = (folder, facts);
                         self.leave(false).unwrap_or_else(|why| panic!("{why}"));
+                    }
+                    Told::Draw(images, took) => {
+                        let _sent = took.send(middle_image(&mut self.session, images));
                     }
                     Told::CloseProject => {
                         self.leave(true).unwrap_or_else(|why| panic!("{why}"));
@@ -952,6 +981,33 @@ pub(super) mod tests {
         }
     }
 
+    /// A project made by the editor has an engine as any other, which reads its settings without a
+    /// refusal, and its first scene is the one it opens with, unless the setting names another. Faults
+    /// posed: a file of settings without its format → the engine does not start; the first scene not
+    /// looked for → a new project opens on the scene of example.
+    #[test]
+    fn a_project_made_opens_with_an_engine_on_its_first_scene() {
+        use t3dd_project_settings::{FIRST_SCENE, NewProject, StartScene};
+        let mut turn = host_turn();
+        let place = turn.alone();
+        let made = NewProject::new("Castle", place.project(), StartScene::Empty)
+            .unwrap_or_else(|why| panic!("{why:?}"));
+        assert!(made.create(None).is_ok());
+        let (kept, _) = in_a_loop(|tell, said| {
+            let _told = tell.send(Told::Open(made.folder(), place.facts_with_runtime()));
+            let _engine = serves(said);
+        });
+        assert!(kept, "the session as it was");
+        let found = panels::project_found(&made.folder(), WHOLE_WALK)
+            .unwrap_or_else(|why| panic!("{why:?}"));
+        assert_eq!(first_scene("", &found), Some(FIRST_SCENE));
+        assert_eq!(
+            first_scene("Hall.scene.toml", &found),
+            Some("Hall.scene.toml")
+        );
+        assert_eq!(first_scene("", &Project::named(&made.folder())), None);
+    }
+
     /// Several projects are opened one after the other in one loop: each engine is over, its
     /// registry let go of whole and its entry point gone, before the next serves; the loop turns and
     /// answers its commands meanwhile; the session, what is not saved comprised, outlives them all.
@@ -973,8 +1029,11 @@ pub(super) mod tests {
                     "its entry point opens"
                 );
                 if let Some((left, runtime)) = before.replace((registry, runtime)) {
-                    assert!(left.upgrade().is_none(), "nothing holds the one before");
-                    assert!(announcement_under(runtime).is_none(), "its files gone");
+                    assert!(let_go(&left), "nothing holds the one before");
+                    assert!(
+                        until(|| announcement_under(runtime).is_none()),
+                        "its files gone"
+                    );
                 }
             }
         });
@@ -1002,7 +1061,7 @@ pub(super) mod tests {
                 let _told = tell.send(Told::Tab(project, facts, parks));
                 let registry = serves(said);
                 if let Some(left) = before.replace(registry) {
-                    assert!(left.upgrade().is_none(), "one engine alone");
+                    assert!(let_go(&left), "one engine alone");
                 }
             };
             for folder in &folders {
@@ -1022,6 +1081,117 @@ pub(super) mod tests {
             assert!(held.last() <= most, "the memory rises: {held:?}");
         });
         assert!(kept, "the first project as it was left");
+    }
+
+    /// The time, in microseconds, the middle one of `images` images of the world of `session` takes: its
+    /// step, and the whole view of a full screen the processor draws, off the screen.
+    fn middle_image(session: &mut Session, images: usize) -> u128 {
+        /// Fixed (test): the size of the view, that of a full screen, two pixels to the point.
+        const VIEW: (u32, u32) = (3840, 2160);
+        let pixels = t3dd_controls::canvas::pixel_count(VIEW.0, VIEW.1);
+        let mut canvas = t3dd_controls::canvas::Canvas::with_capacity(pixels);
+        canvas.resize(VIEW.0, VIEW.1);
+        let view = Rect::new(0, 0, i64::from(VIEW.0), i64::from(VIEW.1));
+        let mut space = Space::new(pixels, &crate::settings::ViewSettings::default());
+        let camera = space::Camera::start();
+        let shot = Shot {
+            camera: &camera,
+            grid_step: crate::theme::chart().grid_step,
+            chosen: None,
+            others: &[],
+            rectangle: None,
+            towards_light: None,
+            handles: None,
+            lit: None,
+        };
+        let mut times: Vec<u128> = (0..images)
+            .map(|_| {
+                let from = Instant::now();
+                let stepped = session.swarm.step_and_draw(|_| Ok(()));
+                assert_eq!(stepped, Ok(()));
+                let drawn = space.draw(&mut canvas, view, 2.0, &mut session.swarm, &shot);
+                assert_eq!(drawn, Ok(()));
+                from.elapsed().as_micros()
+            })
+            .collect();
+        times.sort_unstable();
+        times[times.len() / 2]
+    }
+
+    /// The images a second the processor can make of the project shown, alone, then with two others
+    /// kept in their tabs: the same but for the noise, one engine running in both. The view is the one
+    /// the processor draws, off the screen: neither the card nor the pace of a screen is in it. A
+    /// measure, run by its name in calm, built for release.
+    #[test]
+    #[ignore = "a measure, built for release: cargo test --release -p t3dd_editor --lib --config profile.release.package.t3dd_base.debug-assertions=true _costs_the_ -- --ignored --nocapture"]
+    fn an_image_costs_the_same_with_three_projects_open() {
+        /// Fixed (test): the projects open at the end.
+        const PROJECTS: usize = 3;
+        /// Fixed (test): the images of each figure.
+        const IMAGES: usize = 301;
+        let mut turn = host_turn();
+        let folders: Vec<HostTestFolder> = (0..PROJECTS).map(|_| turn.alone()).collect();
+        in_a_loop(|tell, said| {
+            let shows = |folder: &HostTestFolder| {
+                let (project, facts) = (folder.project(), folder.facts_with_runtime());
+                let _told = tell.send(Told::Tab(project, facts, true));
+                let _engine = serves(said);
+            };
+            let image = |projects: usize| {
+                let (says, drawn) = channel();
+                let _told = tell.send(Told::Draw(IMAGES, says));
+                let Ok(took) = drawn.recv_timeout(TEST_WAIT_LIMIT) else {
+                    panic!("the images are drawn");
+                };
+                let rate = 1_000_000 / took.max(1);
+                println!("{projects} open: {took} µs an image, {rate} images a second");
+            };
+            shows(&folders[0]);
+            image(1);
+            for folder in &folders[1..] {
+                shows(folder);
+            }
+            // The same project as before, the others kept.
+            shows(&folders[0]);
+            image(PROJECTS);
+        });
+    }
+
+    /// The time a tab whose engine was stopped takes to be served again, and the memory each project
+    /// kept in its tab holds, which the tags count: the median, the least and the most of
+    /// [`RETURNS`] returns. The window, its panels and its first image are not in it. A measure, run
+    /// by its name in calm, built for release.
+    #[test]
+    #[ignore = "a measure, built for release: cargo test --release -p t3dd_editor --lib --config profile.release.package.t3dd_base.debug-assertions=true _costs_the_ -- --ignored --nocapture"]
+    fn a_return_to_a_tab_costs_the_start_of_an_engine() {
+        /// Fixed (test): the projects open.
+        const PROJECTS: usize = 4;
+        /// Fixed (test): the returns measured.
+        const RETURNS: usize = 20;
+        let mut turn = host_turn();
+        let folders: Vec<HostTestFolder> = (0..PROJECTS).map(|_| turn.alone()).collect();
+        in_a_loop(|tell, said| {
+            let shows = |folder: &HostTestFolder| {
+                let (project, facts) = (folder.project(), folder.facts_with_runtime());
+                let from = Instant::now();
+                let _told = tell.send(Told::Tab(project, facts, true));
+                let _engine = serves(said);
+                from.elapsed().as_micros()
+            };
+            let mut held = Vec::new();
+            for folder in &folders {
+                shows(folder);
+                held.push(t3dd_alloc::tagged_bytes());
+            }
+            let mut times: Vec<u128> = folders.iter().cycle().take(RETURNS).map(shows).collect();
+            times.sort_unstable();
+            let (least, middle, most) = (times[0], times[RETURNS / 2], times[RETURNS - 1]);
+            println!("return: {middle} µs, from {least} to {most}");
+            println!("bytes counted, one project more each time: {held:?}");
+            println!("entities a project keeps: {BASE_ENTITIES}");
+            // The loop closes on the project its entity was made in.
+            shows(&folders[0]);
+        });
     }
 
     /// A project closed, as many times as another opens: its engine is over, its registry let go of,
@@ -1045,7 +1215,7 @@ pub(super) mod tests {
                     Ok(_) => panic!("nothing starts after a close"),
                     Err(error) => panic!("the loop says it: {error}"),
                 }
-                assert!(engine.upgrade().is_none(), "the engine is over");
+                assert!(let_go(&engine), "the engine is over");
                 assert!(until(|| announced_whole(&runtime).is_some()));
                 let own = announced_whole(&runtime).unwrap_or_default();
                 let change = answered_by(&own, "editor.project.get_change", "{}");
@@ -1114,7 +1284,7 @@ pub(super) mod tests {
                     Ok(Said::Serves(..) | Said::Closed) => panic!("the start is refused"),
                     Err(error) => panic!("the loop says it: {error}"),
                 }
-                assert!(first.upgrade().is_none(), "the one before is over");
+                assert!(let_go(&first), "the one before is over");
                 assert!(until(|| announced_whole(&runtime).is_some()));
                 let own = announced_whole(&runtime).unwrap_or_default();
                 let change = answered_by(&own, "editor.project.get_change", "{}");
@@ -1455,13 +1625,41 @@ pub(super) mod tests {
         let (mut host, mut session) = Host::open(swarm, (rate, settings), None, &HostWake::new())
             .unwrap_or_else(|why| panic!("the session: {why}"));
         let mut due = true;
+        let none = Project::named(Path::new(""));
         for making in [Some(1), None] {
             session.editor.making = making;
-            let scene = (&session.editor, "first.scene.toml");
+            let scene = (&session.editor, "first.scene.toml", &none);
             open_first_scene_once(&mut due, &mut host, scene);
             host.boundary(&mut session);
             let asked = session.editor.scene.open_asked.is_some();
             assert_eq!((due, asked), (making.is_some(), making.is_none()));
+        }
+    }
+
+    /// The first scene a project has takes the place of the scene of example, never of a file opened
+    /// before it is asked: the one the person double-clicked, read while the folder of the project
+    /// was. Fault posed: the file open not looked at → the scene double-clicked closes at once.
+    #[test]
+    fn the_first_scene_never_takes_the_place_of_a_file_opened() {
+        use t3dd_project_settings::{FIRST_SCENE, NewProject, StartScene};
+        let place = HostTestFolder::new(None);
+        let made = NewProject::new("Castle", place.project(), StartScene::Empty)
+            .unwrap_or_else(|why| panic!("{why:?}"));
+        assert!(made.create(None).is_ok());
+        let root = made.folder();
+        let project =
+            panels::project_found(&root, WHOLE_WALK).unwrap_or_else(|why| panic!("{why:?}"));
+        for (file, asked) in [(Some("Hall.scene.toml"), None), (None, Some(FIRST_SCENE))] {
+            let (mut host, mut session) = crate::test_kit::opened(0);
+            session.editor.scene.in_project(root.clone());
+            session.editor.scene.shows(file.map(|file| root.join(file)));
+            let mut due = true;
+            let scene = (&session.editor, "", &project);
+            open_first_scene_once(&mut due, &mut host, scene);
+            host.boundary(&mut session);
+            assert!(!due);
+            let opens = session.editor.scene.open_asked.take().flatten();
+            assert_eq!(opens, asked.map(|asked| root.join(asked)), "{file:?}");
         }
     }
 }
