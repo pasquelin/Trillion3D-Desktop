@@ -555,7 +555,7 @@ pub struct OsDialogSettings {
 
     /// The most lines of the title and of the message of an alert of Windows or of Linux, together; past it, the
     /// end is left out, and `…` says it. Its box does not scroll: longer, it would push its buttons out of the screen.
-    #[reflect(range(5..=100), unit = "count(lines)", editor(title = "Lines of an alert (Windows)", category = "general"))]
+    #[reflect(range(5..=100), unit = "count(lines)", editor(title = "Lines of an alert (Windows, Linux)", category = "general"))]
     #[setting(default = 20, machine = none,
               origin = "reasoning: with the buttons, about half the height of a screen of 1080 lines",
               scope = global, sources = "user, session", writer = player)]
@@ -563,7 +563,7 @@ pub struct OsDialogSettings {
 
     /// The most signs of the title and of the message of an alert of Windows or of Linux, together, the `…` of a
     /// text cut comprised: a long line folds, and takes the place of several.
-    #[reflect(range(100..=10_000), unit = "count(signs)", editor(title = "Signs of an alert (Windows)", category = "general"))]
+    #[reflect(range(100..=10_000), unit = "count(signs)", editor(title = "Signs of an alert (Windows, Linux)", category = "general"))]
     #[setting(default = 1200, machine = none,
               origin = "reasoning: twenty lines of sixty signs",
               scope = global, sources = "user, session", writer = player)]

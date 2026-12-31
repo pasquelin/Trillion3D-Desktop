@@ -270,7 +270,7 @@ take a notification it never shows.
 | `system_ui.os_dialog.look_every_ms` | 10 to 1000 | 50 | how often an alert that cannot show yet is tried again; also the longest step of `system_ui.alert.wait`, which gives its thread back between two |
 | `system_ui.os_dialog.linux_alert` | `absent`, `zenity` | `absent` | Linux: what shows the alerts; taken by the next one |
 | `system_ui.os_dialog.text_lines_most` | 5 to 100 | 20 | Windows, and `zenity` under Linux: the most lines of the title and the message of an alert, together; the end is left out, and `…` says it |
-| `system_ui.os_dialog.text_signs_most` | 100 to 10000 | 1200 | Windows: the most signs of the title and the message of an alert, together, `…` comprised |
+| `system_ui.os_dialog.text_signs_most` | 100 to 10000 | 1200 | Windows, and `zenity` under Linux: the most signs of the title and the message of an alert, together, `…` comprised |
 | `system_ui.os_dialog.button_signs_most` | 10 to 200 | 80 | Windows: the most signs of the words of a button, on one line, `…` comprised |
 | `system_ui.os_dialog.stack_bytes` | 1048576 to 67108864 | 1048576 | Windows: the stack of the thread of an alert or of a box of files, where what other programs add to the boxes of the system runs |
 | `system_ui.notification.enabled` | true, false | true | whether the system may be asked to show a notification |
