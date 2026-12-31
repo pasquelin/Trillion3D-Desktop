@@ -3455,7 +3455,7 @@ est 400 % d'un cœur (un tiers de la machine, 1 200 % en tout) et il ne la lit q
 D'autres sessions du mainteneur travaillaient pendant la mesure. Charge des autres programmes au
 départ de chaque partie : A 314 %, A5 154 %, B 345 %, B4 148 %, C 172 %, D 125 %, E 427 %, F 417 % ;
 charge moyenne (1 min) de 4,3 au départ à 16,0 à la fin ; processus les plus gourmands : `node`
-(jusqu'à 298 %), la machine virtuelle du système (jusqu'à 50 %), Chrome, Warp, un `git`. Pour E2 :
+(jusqu'à 298 %), la machine virtuelle du système (jusqu'à 50 %), un navigateur, un terminal, un `git`. Pour E2 :
 157 % au départ, 347 % à la fin, une machine virtuelle à 172 % à la fin. **Tout chiffre ci-dessous est
 donc pris sous charge étrangère** ; la partie A en dépend le plus (la demande le dit : elle mesure le
 placement *sous cette charge*), et elle se relance sur une machine calme au rapport de P1.

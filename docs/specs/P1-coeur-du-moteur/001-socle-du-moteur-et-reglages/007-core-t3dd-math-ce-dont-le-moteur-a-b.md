@@ -156,7 +156,7 @@ après, secteur, mode d'énergie `powermode 2`. Mais il a été lancé dans le m
 par `ps` de 179 % avant et de 91 % après (somme sur les cœurs), entre 36 % et 173 % après
 chacun des neuf lancements ; moyennes de charge (1, 5, 15 min) 2,57 / 4,69 / 6,19 avant et
 2,21 / 3,21 / 4,41 après ; programmes les plus actifs : une machine virtuelle (service
-`Virtualization`, de 12 % à 69 %), le serveur de fenêtres, Docker, un terminal, une session
+`Virtualization`, de 12 % à 69 %), le serveur de fenêtres, un terminal, une session
 d'agent. Le fil de mesure n'avait pas de classe de qualité de service imposée (fiche du
 banc) : la dispersion publiée est celle de ces conditions.
 
@@ -350,7 +350,7 @@ DEC-122), la forme SoA de la rotation se mesure avec `wide` (DEC-123, plus haut)
    mesurée. `bench/maths-enveloppe` (§12) mesure chaque méthode réécrite face à glam ; le
    design n'en tire pas de règle nouvelle, le mainteneur dira s'il en veut une.
 2. **Le repos de la machine.** Le résultat se dit au repos au sens du banc ; il a pourtant été
-   lancé sans attente, refus des compilateurs levé, avec une machine virtuelle et Docker
-   actifs. Les écarts qui décident sont tous loin du seuil du bruit, sauf M9 à N = 65 536
+   lancé sans attente, refus des compilateurs levé, avec une machine virtuelle
+   active. Les écarts qui décident sont tous loin du seuil du bruit, sauf M9 à N = 65 536
    (Q-M3). Une mesure sur une machine vide reste possible au rapport de P1 (DEC-103).
 
