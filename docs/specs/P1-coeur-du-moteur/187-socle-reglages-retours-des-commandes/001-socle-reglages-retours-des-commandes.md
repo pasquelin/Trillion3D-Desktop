@@ -24,7 +24,6 @@ Le lot fait tout le contenu de la ligne. Le contrôle `tools/check.sh --lot` tou
 - **Créations** : `setting.platform.create`, `setting.profile.create` et `setting.user.create` rendent la commande qui retire ce qu'elles ont créé.
 - **`project.build_setting.list` et `.set`** : dans `crates/t3dd_cli/src/build_settings.rs`.
 - **Essais** : les six essais nommés par `201-reglages-decision-023-destructrice.md` point 6, plus `a_call_that_changes_nothing_names_no_way_back`, `what_is_created_is_removed_by_its_way_back` et `save_gives_back_the_file_and_the_session`. Chacun dit la faute qu'il doit voir, et a été vu rouge sur GitHub avec elle.
-Un seul ne l'a pas encore été : `a_call_that_changes_nothing_names_no_way_back`.
 - **Choix** : `201-reglages-decision-023-destructrice.md`, « Choix pris au code ».
 
 Le lot porte aussi trois restes d'une relecture, écrits chacun dans sa spec :
