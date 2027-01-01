@@ -457,7 +457,8 @@ fn a_mirror_that_waits_empties_its_mailbox() {
         };
         let mailbox = &mut bench.rig.home_lot(pair.mirror).mailbox;
         assert!(mailbox.push(delta, TickIndex(before)).is_ok());
-        bench.step();
+        // The first asks for its steps and learns that it waits, the second empties its mailbox.
+        bench.steps_of_time(2);
         assert!(bench.rig.home_lot(pair.mirror).mailbox.is_empty());
         assert_eq!(bench.steps(pair.mirror), before, "no step played");
     });
