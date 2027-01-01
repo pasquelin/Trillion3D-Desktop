@@ -18,6 +18,8 @@ use t3dd_ecs::{EcsError, Event, EventOutbox, NeedBuild, RunCtx, SystemNeed};
 #[cfg(feature = "rollback")]
 pub use book::{EffectBook, EffectId, EffectTold};
 #[cfg(feature = "rollback")]
+pub(crate) use book::{close, forget_after, judge, open, opened};
+#[cfg(feature = "rollback")]
 pub use ledger::{EffectCounts, EffectLedger, EffectVerdict, LedgerSpec};
 
 /// What a system emits its effects of the type `E` through.

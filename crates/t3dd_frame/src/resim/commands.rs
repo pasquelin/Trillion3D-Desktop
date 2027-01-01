@@ -41,7 +41,8 @@ pub(crate) fn keep_from_start(lot: &mut TrackLot) -> bool {
             t3dd_journal::journal!(
                 warn,
                 crate::CHANNEL,
-                "the game cannot be rewound from its start ({error}): call frame.resim.enable once this is mended"
+                "the game cannot be rewound from its start ({}): call frame.resim.enable once this is mended",
+                error.0.code.as_str()
             );
             false
         }

@@ -84,6 +84,7 @@ pub const VERBS: &[&str] = &[
     "copy",
     "request",
     "capture",
+    "replay",
 ];
 
 /// The domains of the foundation: owned by the crates of the foundation, never by a module.

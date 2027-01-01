@@ -25,13 +25,19 @@ use crate::settings::{FrameResimSettings, read_copy};
 use crate::step::{StepSystem, errors};
 use crate::track::FrameError;
 
+/// Fixed (structure): the graph that plays steps again in the scope `all`; the graph of the step
+/// takes the place before (`STEP_GRAPH`).
+const REPLAY_ALL: GraphSlot = GraphSlot(2);
+
+/// Fixed (structure): the graph that plays steps again in the scope `marked`.
+const REPLAY_MARKED: GraphSlot = GraphSlot(3);
+
 /// The graph of a world that plays steps again in the scope `scope`, among those the world is
 /// prepared for.
 pub(crate) const fn replay_slot(scope: RollbackScope) -> GraphSlot {
-    // Fixed (structure): the graph of the step takes 1 (`STEP_GRAPH`).
     match scope {
-        RollbackScope::All => GraphSlot(2),
-        RollbackScope::Marked => GraphSlot(3),
+        RollbackScope::All => REPLAY_ALL,
+        RollbackScope::Marked => REPLAY_MARKED,
     }
 }
 

@@ -163,6 +163,8 @@ colonne de gauche remplacent ceux, provisoires, de `001-socle-du-moteur-et-regla
   design. Une forme au pluriel n'existe pas : une commande prend un ou plusieurs éléments.
   **Ajouté pour `editor.capture`** (`009-editeur`, fiche 011) : `capture` (rendre une image de ce qui est
   montré, sans rien y changer) ; plusieurs specs nomment déjà une commande ainsi.
+  **Ajouté pour `frame.rollback.replay`** (§3.4.1, spec 094) : `replay` (jouer de nouveau, à l'identique, ce
+  qui a été gardé). Pas `redo` : il refait un geste annulé de l'historique.
   **Ajoutés par la troisième passe** : `load` (faire entrer dans la mémoire d'une piste une donnée qui a
   déjà une identité : une cellule, un écart de cellule) et `unload` (l'en faire sortir sans la détruire
   ni l'écrire), §3.18.1. **Ajoutés par la seconde passe** : `merge` (fusionner trois versions d'un document en une :

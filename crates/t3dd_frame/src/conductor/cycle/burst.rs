@@ -21,7 +21,7 @@ use crate::commands::{
     ControlEnd, ControlFailure, ControlFinish, Fault, MemberFact, StepSystems, alone,
 };
 use crate::conductor::port::Returned;
-use crate::conductor::{CycleReport, TrackLot};
+use crate::conductor::{CycleReport, TrackLot, errors as loop_errors};
 use crate::history::StepHistory;
 use crate::resim::{Again, PlayedAgain, ReplayGraphs, Rewind, budget_permille, replay_slot};
 use crate::step::errors;
@@ -47,7 +47,7 @@ pub(super) struct Burst {
 
 /// The places of the graphs that play the steps of a track again, one per scope: a track that
 /// changes its scope finds the graph of each.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct ReplaySlots([Option<GraphSlot>; Self::LEN]);
 
 impl ReplaySlots {
@@ -84,14 +84,14 @@ fn place_replay(
         None => {
             let slot = scheduler
                 .reserve_graph_slot()
-                .map_err(|error| errors::graph(&error))?;
+                .map_err(|error| loop_errors::graph(&error))?;
             *place = Some(slot);
             slot
         }
     };
     scheduler
         .install_graph(slot, graph)
-        .map_err(|refused| errors::graph(&refused.error))?;
+        .map_err(|refused| loop_errors::graph(&refused.error))?;
     Ok(slot)
 }
 
@@ -175,8 +175,9 @@ impl FrameConductor {
                 t3dd_journal::journal!(
                     warn,
                     crate::CHANNEL,
-                    "the graph that plays the steps of the track {} again was refused ({error}): it plays none again until its next graph of steps",
-                    track.to_raw()
+                    "the graph that plays the steps of the track {} again was refused ({}): it plays none again until its next graph of steps",
+                    track.to_raw(),
+                    error.code.as_str()
                 );
             }
         }

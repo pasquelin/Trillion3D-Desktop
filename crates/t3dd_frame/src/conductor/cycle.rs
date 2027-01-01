@@ -1645,10 +1645,10 @@ fn post_apart(scheduler: &Scheduler, body: FreeTask) -> Result<(), TaskError> {
         .map(drop)
 }
 
-/// The places of the graphs of a track that play its steps again: one per scope.
+/// Fixed (structure): the places of the graphs of a track that play its steps again, one per scope.
 #[cfg(feature = "rollback")]
 const REPLAY_PLACES: usize = burst::ReplaySlots::LEN;
-/// None in a build where no track goes back.
+/// Fixed (structure): none in a build where no track goes back.
 #[cfg(not(feature = "rollback"))]
 const REPLAY_PLACES: usize = 0;
 

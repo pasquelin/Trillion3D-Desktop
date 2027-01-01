@@ -1258,7 +1258,7 @@ impl FrameConductor {
     }
 
     /// `finish` posted in the cell of `track`, given back by its next lot of no step.
-    fn post_finish(&mut self, track: TrackId, finish: ControlFinish) {
+    pub(super) fn post_finish(&mut self, track: TrackId, finish: ControlFinish) {
         let Some(entry) = entry_in(&mut self.entries, track) else {
             return;
         };
