@@ -3269,7 +3269,7 @@ fn resources_not_made(module: ModuleName, error: &t3dd_ecs::EcsError) -> EngineE
         t3dd_base::message!(
             "the resources of the module {module} could not be made: {reason}",
             module = module.0,
-            reason = error
+            reason = error.to_string().as_str()
         ),
     )
 }

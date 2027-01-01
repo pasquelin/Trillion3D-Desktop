@@ -4,23 +4,40 @@
 //! its mirror; the module of the game is installed once, and each world makes the rules of the swarm
 //! itself. Paused on a common step then resumed, the pair plays on: the resume compares the two
 //! worlds and refuses two that differ. `frame.pairing.destroy` then leaves the main track alone.
+//!
+//! The same game played in one world, then in a pair
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/011-plan-de-tests-et-mesures.md`): two local
+//! players, their actions dated, births, deaths and draws, over 1 000 steps. Every 100 steps, the
+//! world alone, the authority and its mirror have the same fingerprints.
 
 #![cfg(feature = "multiplayer-test")]
 
 mod common;
 
-use std::sync::Mutex;
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
-use p1_simulation::world_demo;
+use p1_simulation::world_demo::{self, Lifespan, OutputLook};
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::{HostKind, HostSet};
-use t3dd_command::Registry;
-use t3dd_module::PresentModule;
+use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, TickIndex};
+use t3dd_collections::ContentHash;
+use t3dd_command::{CallRequest, CallSource, CallTicket, DateTarget, Grants, Registry, Status};
+use t3dd_ecs::change::WorldVersion;
+use t3dd_ecs::query::QueryState;
+use t3dd_ecs::{ComponentFilter, EcsError, EntityHandle, IdentityKeys, World, system};
+use t3dd_frame::clock::SimClock;
+use t3dd_module::{
+    ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
+    RunningModule,
+};
 
 use self::common::{
     Folder, Served, answer, ask_stop, nothing_at_stop, present, run_to_its_stop, started,
 };
+
+/// Held by each test that runs an engine: what the modules of the tests keep is one per process.
+static ENGINES: Mutex<()> = Mutex::new(());
 
 /// Fixed (test): the services the test waits for, over all its phases, before it gives up.
 const GIVE_UP_AFTER: u32 = 3000;
@@ -121,6 +138,7 @@ static PRESENT: [&PresentModule; 2] = [&GAME, &ENTRY];
 
 #[test]
 fn local_pair_role_starts_a_pair() {
+    let _alone = ENGINES.locked();
     let folder = Folder::new();
     let (engine, commands) = started(
         &folder,
@@ -137,4 +155,319 @@ fn local_pair_role_starts_a_pair() {
         Phase::Alone,
         "the pair formed, played, paused, played on and ended"
     );
+}
+
+/// Fixed (test): the steps of the game compared, the count of the plan of tests.
+const STEPS: u64 = 1000;
+
+/// Fixed (test): the steps between two fingerprints, the interval of the plan of tests.
+const PRINT_EVERY: u64 = 100;
+
+/// Fixed (test): the step whose systems ask for the second player.
+const SECOND_PLAYER_AT: u64 = 60;
+
+/// Fixed (test): the first step whose systems give an action, past the birth of the second player
+/// in both worlds of a pair.
+const ACTIONS_FROM: u64 = 150;
+
+/// Fixed (test): the steps between two actions, no divisor of the interval of the fingerprints.
+const ACTION_EVERY: u64 = 7;
+
+/// Fixed (test): how far ahead an action is dated: past every step a lot in flight may play.
+const DATED_AHEAD: u64 = 30;
+
+/// Fixed (test): the first number of the sources of the two players, one each.
+const FIRST_SOURCE: u32 = 70;
+
+/// The fingerprint of each type and of each resource of the simulation of a world, by name.
+type WorldPrint = Vec<(&'static str, ContentHash)>;
+
+/// The game being played: what it gives and what it saw.
+struct Game {
+    registry: Arc<Registry>,
+    /// The two players of the main world.
+    players: [CallSource; 2],
+    /// The actions given, and those answered as done at their step.
+    given: u32,
+    played: u32,
+    /// The prints, by the step they were taken at: first of the main world, then of the other.
+    prints: [BTreeMap<u64, WorldPrint>; 2],
+    /// What went wrong first.
+    refused: Option<String>,
+}
+
+/// The game going on, if one is.
+static GAME_RUN: Mutex<Option<Game>> = Mutex::new(None);
+
+/// What a world is, type by type, what is not of the simulation left out.
+fn print_of(world: &World) -> Result<WorldPrint, EcsError> {
+    let types = world.types();
+    let mut out = vec![("", ContentHash::of(&[])); types.len()];
+    let written =
+        world.fingerprint_components(&ComponentFilter::All, IdentityKeys::Layout, &mut out)?;
+    out.truncate(written.written);
+    out.retain(|(name, _)| {
+        types
+            .type_by_name(name)
+            .and_then(|key| types.decl(key))
+            .is_ok_and(|decl| !decl.cosmetic)
+    });
+    world.fingerprint_resources(&mut out)?;
+    Ok(out)
+}
+
+/// A mover of `world` that still lives at the step `tick`: the same in two worlds that are equal.
+fn mover_alive_at(world: &World, tick: u64) -> Result<Option<EntityHandle>, EcsError> {
+    let mut state = QueryState::<&Lifespan>::new(world.types())?;
+    let mut found = None;
+    world
+        .query(&mut state, WorldVersion(0))?
+        .for_each_chunk(|view| {
+            for ((_, mover), span) in view.rows().zip(view.split()) {
+                if found.is_none() && span.ends_at_tick > tick {
+                    found = Some(mover);
+                }
+            }
+        })?;
+    Ok(found)
+}
+
+impl Game {
+    /// The game of `registry`, nothing given yet.
+    fn new(registry: Arc<Registry>) -> Self {
+        let players = [FIRST_SOURCE, FIRST_SOURCE + 1].map(|number| {
+            let mut source = CallSource::interface(number);
+            source.set_grants(Grants::interface().grant_all());
+            source
+        });
+        Self {
+            registry,
+            players,
+            given: 0,
+            played: 0,
+            prints: [BTreeMap::new(), BTreeMap::new()],
+            refused: None,
+        }
+    }
+
+    /// Notes the first thing that went wrong.
+    fn refuse(&mut self, said: String) {
+        self.refused.get_or_insert(said);
+    }
+
+    /// The step `tick` played by `world`, the main one or the other.
+    fn at_step(&mut self, world: &World, tick: u64, main: bool) -> Result<(), EcsError> {
+        if tick > 0 && tick.is_multiple_of(PRINT_EVERY) && tick <= STEPS {
+            self.prints[usize::from(!main)].insert(tick, print_of(world)?);
+        }
+        if main {
+            self.answers();
+            self.give(world, tick)?;
+        }
+        Ok(())
+    }
+
+    /// Takes the answers of the actions given: each done, at the step it aimed at.
+    fn answers(&mut self) {
+        while let Some(said) = self.registry.take_outbound() {
+            let of_a_player = self
+                .players
+                .iter()
+                .any(|player| player.id() == said.invocation.source);
+            if !of_a_player {
+                continue;
+            }
+            if said.status == Status::Done && said.late_by == 0 {
+                self.played += 1;
+            } else {
+                self.refuse(format!("{said:?}"));
+            }
+        }
+    }
+
+    /// What the players do at the step `tick`, which a world equal to this one would do too.
+    fn give(&mut self, world: &World, tick: u64) -> Result<(), EcsError> {
+        if tick == SECOND_PLAYER_AT
+            && let Some(said) = answer(&self.registry, "play.player.add", "{}")
+        {
+            self.refuse(format!("the second player waits for a boundary: {said}"));
+        }
+        if tick == ACTIONS_FROM {
+            let binding = CallRequest::json("play.binding.set", r#"{"player": 1}"#);
+            match self.registry.call(&mut self.players[1], binding) {
+                CallTicket::Ready(said) if said.status == Status::Done => {}
+                CallTicket::Ready(said) => {
+                    self.refuse(format!("the second player is bound: {said:?}"));
+                }
+                CallTicket::Queued(_) => self.refuse("the binding waits".to_owned()),
+            }
+        }
+        let at = tick + DATED_AHEAD;
+        if !(ACTIONS_FROM..STEPS - DATED_AHEAD).contains(&tick)
+            || !tick.is_multiple_of(ACTION_EVERY)
+        {
+            return Ok(());
+        }
+        let Some(mover) = mover_alive_at(world, at)? else {
+            self.refuse(format!("no mover lives at the step {at}"));
+            return Ok(());
+        };
+        for (player, speed) in [(0, 1.5), (1, -2.5)] {
+            let args = format!(
+                r#"{{"entity": "{mover}", "metres_per_second": [{speed}, 0.0, {}]}}"#,
+                f64::from(self.given) * 0.25
+            );
+            let action = CallRequest::json("demo.move", &args).at(DateTarget::Tick(TickIndex(at)));
+            match self.registry.call(&mut self.players[player], action) {
+                CallTicket::Queued(_) => self.given += 1,
+                CallTicket::Ready(said) => self.refuse(format!("{said:?}")),
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `worlds` worlds played every step compared.
+    fn over(&self, worlds: usize) -> bool {
+        self.refused.is_some()
+            || self.prints[..worlds]
+                .iter()
+                .all(|taken| taken.contains_key(&STEPS))
+    }
+}
+
+/// The players and the witness of each world, after the systems of the game. The world of the main
+/// track is the one the module of the game placed its look at the output in.
+#[system(
+    module = "witness",
+    exclusive,
+    after = "demo.take_rules",
+    after = "demo.spawn",
+    after = "demo.advance",
+    after = "demo.expire"
+)]
+fn watch_world(world: &mut World) -> Result<(), EcsError> {
+    let tick = world.resource::<SimClock>()?.tick.0;
+    let main = world.resource::<OutputLook>().is_ok();
+    match GAME_RUN.locked().as_mut() {
+        Some(game) => game.at_step(world, tick, main),
+        None => Ok(()),
+    }
+}
+
+/// The module of the witness: its system.
+struct Witness;
+
+impl ModuleDefinition for Witness {
+    fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
+        let mut declared = ModuleDeclarations::new();
+        declared.system(&WATCH_WORLD);
+        Ok(declared)
+    }
+
+    fn prepare(
+        &self,
+        _context: &mut PrepareContext<'_>,
+    ) -> Result<Box<dyn PreparedModule>, EngineError> {
+        Ok(Box::new(WitnessInstalled))
+    }
+}
+
+/// The module of the witness, installed: what it saw is in `GAME_RUN`.
+struct WitnessInstalled;
+
+impl PreparedModule for WitnessInstalled {
+    t3dd_module::installs_as_is!();
+}
+
+impl RunningModule for WitnessInstalled {
+    t3dd_module::trims_nothing!();
+    t3dd_module::stops_nothing!();
+}
+
+static WITNESS: Witness = Witness;
+
+static WITNESS_ENTRY: PresentModule = PresentModule::new(
+    ModuleName("witness"),
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &WITNESS,
+);
+
+/// How many worlds the game going on plays in.
+static WORLDS: AtomicU32 = AtomicU32::new(1);
+
+/// At each service of a game compared: its stop, once every world played its steps. In a pair, no
+/// action of the mirror came late to the authority.
+fn end_game(commands: &Registry) {
+    let worlds = WORLDS.load(Ordering::Relaxed);
+    let over = GAME_RUN
+        .locked()
+        .as_ref()
+        .is_some_and(|game| game.over(usize::try_from(worlds).unwrap_or(1)));
+    if !over {
+        return;
+    }
+    if worlds > 1 {
+        let pairs = pairs(commands);
+        assert_eq!(pairs.len(), 1, "{pairs:?}");
+        assert_eq!(pairs[0]["late"], 0, "{pairs:?}");
+        assert_eq!(pairs[0]["differing"], 0, "{pairs:?}");
+        assert!(pairs[0]["copied"].as_u64() > Some(0), "{pairs:?}");
+    }
+    ask_stop(commands);
+}
+
+static GAME_SERVED: Served = Served(end_game, nothing_at_stop);
+
+static GAME_SERVED_ENTRY: PresentModule = present(&GAME_SERVED);
+
+static GAME_PRESENT: [&PresentModule; 3] = [&GAME, &WITNESS_ENTRY, &GAME_SERVED_ENTRY];
+
+/// Plays the game in `worlds` worlds, under `role`: what it saw.
+fn play_game(worlds: u32, role: &str) -> Game {
+    WORLDS.store(worlds, Ordering::Relaxed);
+    let folder = Folder::new();
+    let role = format!("--set=engine.role={role}");
+    let (engine, commands) = started(
+        &folder,
+        &GAME_PRESENT,
+        &[
+            &role,
+            "--set=id.session_seed=42",
+            "--set=frame.idle.sleep=false",
+        ],
+    );
+    *GAME_RUN.locked() = Some(Game::new(commands));
+    run_to_its_stop(engine);
+    GAME_RUN
+        .locked()
+        .take()
+        .unwrap_or_else(|| panic!("the game was played"))
+}
+
+/// The same game gives the same world alone and in a pair, in the authority and in the mirror.
+/// Faults caught: an action copied one step late, a draw or a resource of the simulation that is not
+/// the same in both worlds, a system missing from the world of the authority.
+#[test]
+fn solo_matches_paired() {
+    let _alone = ENGINES.locked();
+    let solo = play_game(1, "solo");
+    let pair = play_game(2, "local_pair");
+    for (name, game) in [("solo", &solo), ("paired", &pair)] {
+        assert_eq!(game.refused, None, "{name}");
+        assert!(game.given > 0, "{name}: the players played");
+        assert_eq!(game.played, game.given, "{name}: every action at its step");
+    }
+    let [solo, _] = solo.prints;
+    let [mirror, authority] = pair.prints;
+    let taken: Vec<u64> = solo.keys().copied().collect();
+    let wanted: Vec<u64> = (1..=STEPS / PRINT_EVERY)
+        .map(|rank| rank * PRINT_EVERY)
+        .collect();
+    assert_eq!(taken, wanted, "the world alone, each interval");
+    for (tick, print) in &solo {
+        assert!(!print.is_empty());
+        assert_eq!(Some(print), mirror.get(tick), "the mirror at {tick}");
+        assert_eq!(Some(print), authority.get(tick), "the authority at {tick}");
+    }
 }
