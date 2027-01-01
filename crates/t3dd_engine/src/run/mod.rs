@@ -8,6 +8,7 @@
 //! [`Engine::run`] gives the calling thread to that loop ([`main_thread`]).
 
 mod births;
+mod copies;
 mod costs;
 mod journal_file;
 mod loading;

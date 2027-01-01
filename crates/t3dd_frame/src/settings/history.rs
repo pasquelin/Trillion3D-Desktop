@@ -89,10 +89,7 @@ pub fn declare_sets_to_show(builder: &mut SettingsBuilder) -> Result<(), Setting
 /// or by the host (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/010-reglages.md` A14.119 (b), A20.204 and 208).
 /// The list `declare_sets_to_run` inscribes, read
 /// by the facade's test after it. Today it is every set, never a second list written: each has its
-/// reader, but for one kept in it, as decided, option (a)
-/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/010-reglages.md` A69.6),
-/// because the window of settings of the editor shows it through its host and its reader comes with
-/// its work, `FramePublishProbeSettings` (no probe of the copies runs before it).
+/// reader.
 pub static SETS_TO_RUN: &[&SettingSetDecl] = SETTING_SETS;
 
 /// Declares every set of `SETS_TO_RUN` in `builder`, under the module `frame`, and nothing else,

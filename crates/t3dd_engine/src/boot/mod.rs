@@ -17,6 +17,7 @@ pub mod files;
 pub(crate) mod limits;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::task::Waker;
 use t3dd_settings::fact_names::{
@@ -223,7 +224,7 @@ impl<'a> StartModules<'a> {
 /// reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BootStep {
-    /// The monotonic clock started, the stopwatch calibrated, the journal given the clock.
+    /// The monotonic clock started, the journal given the clock.
     Clocks,
     /// The seed of the tables drawn.
     HashSeed,
@@ -801,7 +802,6 @@ fn freeze(
     storage_of: StorageOf,
     steps: &mut Vec<BootStep>,
 ) -> Result<Frozen, EngineError> {
-    ThreadStopwatch::calibrate();
     // The journal keeps the first clock given, or the one its first record started: the first
     // host of a process without a record gives the origin, and every host takes the clock the
     // journal keeps, for its scheduler, its registry, its host of the modules and its wait.
@@ -1488,10 +1488,12 @@ fn common_start(
             device_class: memory_facts.device_class.as_str().to_owned(),
             clock_resolution_ns: machine.resolution_ns,
             role: resolved::<EngineSettings>(&registry, EngineSettings::DECL).role,
-            copy_saturation_threads: match registry.facts().get(MEMORY_COPY_SATURATION_THREADS) {
-                FactValue::Unsigned(threads) => Some(*threads),
-                _ => None,
-            },
+            copy_saturation_threads: Arc::new(AtomicU64::new(
+                match registry.facts().get(MEMORY_COPY_SATURATION_THREADS) {
+                    FactValue::Unsigned(threads) => *threads,
+                    _ => 0,
+                },
+            )),
         }),
         Box::new(StopAsk::default()),
         Box::new(Arc::new(
@@ -1616,6 +1618,7 @@ fn common_start(
     // classes wait for a core comes after the warm-up, inside the steady state (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
     // Busy, another drain makes them at the same moment.
     let _first_drain = t3dd_journal::drain();
+    calibrate_in_the_background(&scheduler);
     Ok(StartParts {
         clock,
         commands,
@@ -1651,6 +1654,36 @@ fn common_start(
         paused: false,
         service_nodes: Vec::new(),
     })
+}
+
+/// Posts the calibration of the stopwatch (`ThreadStopwatch::calibrate`) as a task of service: its
+/// two hundred milliseconds at most are never on the path of the start nor in an image, and the
+/// stopwatches read the clock of the system until its end. Posted as a task that blocks: only a
+/// worker of service takes it. Without one, no thread is free to calibrate off the image, and the
+/// stopwatches keep the clock of the system.
+fn calibrate_in_the_background(scheduler: &Scheduler) {
+    if ThreadStopwatch::calibrated() {
+        return;
+    }
+    let posted = scheduler.spawn_boxed(
+        t3dd_tasks::Band::Service,
+        t3dd_tasks::TaskTraits {
+            blocking: true,
+            ..t3dd_tasks::TaskTraits::default()
+        },
+        Box::new(|_context| {
+            let _zone = t3dd_profiling::cpu_zone!("engine calibration of the stopwatch");
+            ThreadStopwatch::calibrate();
+        }),
+    );
+    if let Err(refused) = posted {
+        t3dd_journal::journal!(
+            info,
+            "engine",
+            "the stopwatches keep the clock of the system, their counter is not calibrated: {}",
+            refused.to_string()
+        );
+    }
 }
 
 /// The branch of a host without a track: its main track without a world, its table of

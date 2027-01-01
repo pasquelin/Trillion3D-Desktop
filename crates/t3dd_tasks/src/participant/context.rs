@@ -172,6 +172,14 @@ impl<'t> TaskContext<'t> {
         })
     }
 
+    /// Whether a run of a frame band is open now: what a task of the band `Frame` posted between two
+    /// runs reads to give way to the image, where `should_yield` looks only at the background. One
+    /// atomic read.
+    #[inline]
+    pub fn frame_run_open(&self) -> bool {
+        self.shared.runs_open.load(Ordering::Acquire) > 0
+    }
+
     /// Whether a piece of work too long for one step is left to the workers of service
     /// (`JobTraits::indivisible`): a frame worker runs this one, and the scheduler has workers of
     /// service. Anyone else plays it here: a job that waited for it on the shelf such a worker

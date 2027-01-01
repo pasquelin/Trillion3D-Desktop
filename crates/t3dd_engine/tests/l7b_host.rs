@@ -32,8 +32,8 @@ use self::common::{Project, alone};
 use self::service::service_classes_requested;
 use t3dd_command::{COMMAND_LIST, EVENT_READ, SESSION_INFO};
 use t3dd_engine::test_support::{
-    LoopLook, RestCount, RestWait, loop_look, main_asleep, ran_loop_look, user_fact_arguments,
-    workers_awake,
+    COPY_SATURATION_GIVEN, LoopLook, RestCount, RestWait, loop_look, main_asleep, ran_loop_look,
+    user_fact_arguments, workers_awake,
 };
 use t3dd_engine::{
     EngineInfoCommand, EngineLoadingOpenCommand, EngineLoadingStatusCommand, EngineStopCommand,
@@ -553,7 +553,13 @@ fn engine_info_says_the_role_the_composition_and_the_options() {
     let _alone = alone();
     let project = Project::new(None);
     let info = |more: &[&str]| {
-        let (engine, lent, _declared) = watched(&project, more);
+        // The fact of the other tests taken out: a host given none, which measures none without two
+        // workers of the frame.
+        let mut arguments = project.arguments(more);
+        arguments.retain(|argument| argument != COPY_SATURATION_GIVEN);
+        arguments.push("--set=task.frame_workers=1".to_owned());
+        let builder = builder(&project, &[]).arguments(arguments);
+        let (engine, lent) = started_with(builder, &WATCHED);
         let value = answer(&lent, EngineInfoCommand::NAME, "{}")
             .unwrap_or_else(|| panic!("engine.info answers at once"));
         drop(lent);

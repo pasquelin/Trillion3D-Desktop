@@ -13,11 +13,12 @@ use t3dd_base::NanoDuration;
 use t3dd_collections::BoundedQueue;
 use t3dd_command::Registry;
 use t3dd_frame::conductor::{WaitChange, WaitMethod};
-use t3dd_frame::settings::FrameWaitSettings;
+use t3dd_frame::settings::{FramePublishProbeSettings, FrameWaitSettings};
 use t3dd_module::{CoreSettingsSink, ModuleBoard, ModuleDemand};
 use t3dd_settings::{SettingSetDecl, SettingsRegistry};
 use t3dd_tasks::SchedulerConfig;
 
+use super::copies::CopyMeasure;
 use super::journal_file::JournalFile;
 use super::pressure::PressureOut;
 use crate::engine_commands::memory::TrimAsks;
@@ -138,6 +139,8 @@ impl WaitFollow {
 
 /// The sink of the foundation.
 pub(crate) struct CoreSink {
+    /// The measure of the saturation of the copies, whose values are read at its next run.
+    pub(crate) copies: Option<Arc<CopyMeasure>>,
     pub(crate) socle: FoundationInForce,
     pub(crate) commands: Arc<Registry>,
     pub(crate) board: Arc<ModuleBoard>,
@@ -202,6 +205,11 @@ impl CoreSettingsSink for CoreSink {
             if let Some(set) = registry.set_decl(rank) {
                 parts.mark(set);
                 wait |= core::ptr::eq(set, FrameWaitSettings::DECL);
+                if core::ptr::eq(set, FramePublishProbeSettings::DECL)
+                    && let Some(copies) = &self.copies
+                {
+                    copies.deposit(resolved(registry, set));
+                }
                 if let Some((followed, state)) = &self.followed
                     && let Some(values) = registry.current(set, None)
                 {

@@ -45,9 +45,14 @@ pub fn user_fact_arguments(folder: &Path) -> [String; 3] {
     user_folders(folder).map(|(fact, path)| format!("--fact={fact}={}", path.display()))
 }
 
+/// The threads past which the copies saturate, given to every host of a test: none runs the series
+/// of copies that measures it, which would take 128 MiB and the workers of the frame beside each
+/// test. A test of that measure takes it out of its arguments.
+pub const COPY_SATURATION_GIVEN: &str = "--fact=memory.copy_saturation_threads=4";
+
 /// The arguments of a launch of a test on the project `project`, then `more`: the folder of the
 /// project and the three folders of the user under `folder` (absolute) made, those given as
-/// facts. A failure of the test, said, when a folder cannot be made.
+/// facts, and `COPY_SATURATION_GIVEN`. A failure of the test, said, when a folder cannot be made.
 pub fn launch_arguments(folder: &Path, project: &Path, more: &[&str]) -> Vec<String> {
     let made = user_folders(folder).map(|(_, path)| path);
     for path in made.iter().map(PathBuf::as_path).chain([project]) {
@@ -57,6 +62,7 @@ pub fn launch_arguments(folder: &Path, project: &Path, more: &[&str]) -> Vec<Str
     }
     let mut arguments = vec![String::from("--project"), project.display().to_string()];
     arguments.extend(user_fact_arguments(folder));
+    arguments.push(COPY_SATURATION_GIVEN.to_owned());
     arguments.extend(more.iter().map(|argument| (*argument).to_owned()));
     arguments
 }

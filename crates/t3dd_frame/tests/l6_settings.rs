@@ -498,15 +498,6 @@ const TYPED: [(&SettingSetDecl, &str); 30] = typed!(
     FrameRunSettings,
 );
 
-/// The sets that stay in `SETS_TO_RUN` before code reads them, each with the work that will
-/// read it (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/010-reglages.md` A69.6,
-/// option (a) decided by the driving agent on 2026-12-17: the window of settings of the editor
-/// shows them through its host until then).
-const READ_LATER: [(&SettingSetDecl, &str); 1] = [(
-    FramePublishProbeSettings::DECL,
-    "demarrage-etalonnage, which runs the probe of the copies at start",
-)];
-
 /// The name of the type of `set`, as its readers write it.
 fn type_word(set: &SettingSetDecl) -> &'static str {
     match TYPED.iter().find(|(typed, _)| core::ptr::eq(*typed, set)) {
@@ -573,9 +564,7 @@ fn readers_code() -> Result<Vec<(PathBuf, String)>, std::io::Error> {
 
 /// Each set a host that runs a conductor inscribes has its reader in the code the build runs:
 /// its type named outside the declarations and the tests, in this crate or in the facade
-/// (`010-reglages.md` A14.119 (b)). The sets read later stay in the table, named with the work
-/// that reads them, and none of them is read yet: the day its reader comes, this test asks to
-/// take it out of `READ_LATER`.
+/// (`010-reglages.md` A14.119 (b)).
 #[test]
 fn sets_to_run_have_their_readers() -> Outcome {
     // Every set the crate declares has its type named here, once.
@@ -589,28 +578,11 @@ fn sets_to_run_have_their_readers() -> Outcome {
     }
     let code = readers_code()?;
     assert!(code.len() > 10, "the source of the readers is read");
-    let read_by = |set: &SettingSetDecl| {
-        code.iter()
-            .find(|(_, text)| names(text, type_word(set)))
-            .map(|(path, _)| path.display().to_string())
-    };
+    let is_read = |set: &SettingSetDecl| code.iter().any(|(_, text)| names(text, type_word(set)));
     for set in SETS_TO_RUN {
-        let later = READ_LATER
-            .iter()
-            .find(|(held, _)| core::ptr::eq(*held, *set));
-        match (later, read_by(set)) {
-            (None, None) => panic!("{} is inscribed, and no code reads it", set.type_name),
-            (Some((_, work)), Some(reader)) => panic!(
-                "{} is read by {reader}: take it out of READ_LATER (was waiting for {work})",
-                set.type_name
-            ),
-            (None, Some(_)) | (Some(_), None) => {}
-        }
-    }
-    for (set, work) in READ_LATER {
         assert!(
-            SETS_TO_RUN.iter().any(|listed| core::ptr::eq(*listed, set)),
-            "{} stays inscribed until {work}",
+            is_read(set),
+            "{} is inscribed, and no code reads it",
             set.type_name
         );
     }

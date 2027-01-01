@@ -35,6 +35,7 @@ use t3dd_settings::{Address, FactSet, Lookup, SettingsRegistry};
 use t3dd_tasks::{AttachedRole, CoreOccupancy, Scheduler};
 
 use super::births::WorldBirths;
+use super::copies::CopyMeasure;
 use super::costs::PropagationMeasure;
 use super::journal_file::JournalFile;
 use super::loading::LoadingTopics;
@@ -46,8 +47,8 @@ use super::world::{WorldFacts, main_rate, main_rules, main_world};
 use super::{ExitCause, LocalEngine, Running};
 use crate::boot::facts::{LevelsGiven, frame_worker_facts};
 use crate::boot::{StartParts, apply_facts, error};
-use crate::engine_commands::StopAsk;
 use crate::engine_commands::tracks::TrackAsks;
+use crate::engine_commands::{FoundationFacts, StopAsk};
 use crate::events::HostSorter;
 use crate::settings::foundation::EngineSettings;
 use crate::settings::resolved;
@@ -431,6 +432,18 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     let stop_limit = Arc::new(AtomicU64::new(
         crate::stop::user_files_budget(service.registry()).0,
     ));
+    // The saturation of the copies of this machine: read from its file, or measured between the
+    // steps, off every image.
+    let copy_measure = t3dd_command::published::<FoundationFacts>(&commands).and_then(|facts| {
+        CopyMeasure::start(
+            service.registry(),
+            &given,
+            &topology,
+            Arc::clone(&facts.copy_saturation_threads),
+            clock,
+            Arc::clone(&board),
+        )
+    });
     // The pump of the scheduler: a task of the service, posted at the return of the lots of
     // service of the main track (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
     let upkeep = crate::tasks::upkeep::start_pump(PumpParts {
@@ -448,6 +461,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     // holds of the scheduler and of the registry.
     let mut pump_held = PumpOnRefusal(true);
     host.set_core_settings(Box::new(CoreSink {
+        copies: copy_measure.clone(),
         socle,
         commands: Arc::clone(&commands),
         board: Arc::clone(&board),
@@ -607,6 +621,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     services.upkeep = Some(upkeep);
     services.wait = Some(wait_out);
     services.measure = Some(measure);
+    services.copies = copy_measure;
     services.events = Some(FacadeSorter { sorter, rest });
     // Every world born on a track of its own is made with the rules of the main world, on a
     // track of the step mode of the main track, at its rate unless the birth asks another

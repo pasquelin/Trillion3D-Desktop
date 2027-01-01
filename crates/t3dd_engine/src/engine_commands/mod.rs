@@ -11,7 +11,7 @@ mod loading;
 pub(crate) mod memory;
 pub(crate) mod tracks;
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use t3dd_alloc::{InstalledAllocator, MachineMemoryFacts};
@@ -54,8 +54,16 @@ pub(crate) struct FoundationFacts {
     /// The role the program plays (`engine.role`), resolved at the start.
     pub(crate) role: RoleChoice,
     /// The threads past which a copy of memory saturates (`memory.copy_saturation_threads`),
-    /// when the start was given it.
-    pub(crate) copy_saturation_threads: Option<u64>,
+    /// 0 until the launch gives it or the host measures it: written by the measure of the host,
+    /// read by `engine.info`.
+    pub(crate) copy_saturation_threads: Arc<AtomicU64>,
+}
+
+impl FoundationFacts {
+    /// The threads past which a copy of memory saturates, once given or measured.
+    fn copy_saturation(&self) -> Option<u64> {
+        Some(self.copy_saturation_threads.load(Ordering::Relaxed)).filter(|&threads| threads > 0)
+    }
 }
 
 /// The options of the multiplayer a crate of the foundation declares, each with whether this
@@ -108,7 +116,7 @@ pub(crate) struct StopAsk {
     state: AtomicU8,
     /// How many runs of the conductor ended.
     #[cfg(any(unix, windows))]
-    runs_ended: std::sync::atomic::AtomicU64,
+    runs_ended: AtomicU64,
     conductor: OnceLock<ConductorStop>,
     /// The waker of the loop of a host without a track, which takes the request at its next lot.
     service_loop: OnceLock<Arc<LoopWaker>>,
@@ -1058,7 +1066,7 @@ mod set {
                 .filter(|(_, built)| *built)
                 .map(|(option, _)| (*option).to_owned())
                 .collect(),
-            copy_saturation_threads: facts.copy_saturation_threads,
+            copy_saturation_threads: facts.copy_saturation(),
         })
     }
 

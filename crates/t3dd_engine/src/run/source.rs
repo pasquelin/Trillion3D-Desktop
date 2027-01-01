@@ -43,6 +43,7 @@ use t3dd_tasks::{
 };
 
 use super::births::WorldBirths;
+use super::copies::CopyMeasure;
 use super::costs::{PropagationMeasure, TopologyFollow};
 use super::pressure::PressureTimer;
 use super::sink::TaskValues;
@@ -456,6 +457,8 @@ struct ApplyJob {
     /// Told when the scheduler takes a topology that changed: the costs of the propagation are
     /// measured again.
     topology: Option<TopologyFollow>,
+    /// Told the same: the saturation of the copies is measured again.
+    copies: Option<Arc<CopyMeasure>>,
     /// For the tests: what replaces the application, and what runs between the state given back
     /// and the bit read again.
     #[cfg(test)]
@@ -474,6 +477,12 @@ impl ApplyJob {
             return;
         }
         let changed = crate::tasks::upkeep::apply_task_values(&self.control, config);
+        if let Some(copies) = &self.copies {
+            match &changed {
+                Some(changed) => copies.topology_changed(changed),
+                None => copies.applied(),
+            }
+        }
         if let Some(topology) = &self.topology {
             match changed {
                 Some(changed) => topology.topology_changed(changed),
@@ -751,6 +760,9 @@ pub(crate) struct FacadeServices {
     pub(crate) wait: Option<Arc<super::sink::WaitOut>>,
     /// The measure of the costs of the propagation, once the host has it.
     pub(crate) measure: Option<PropagationMeasure>,
+    /// The measure of the saturation of the copies, once the host has it; none when the launch
+    /// gives its fact.
+    pub(crate) copies: Option<Arc<CopyMeasure>>,
     /// The worlds born and let go on tracks of their own, once the host has its main track
     /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
     pub(crate) births: Option<WorldBirths>,
@@ -823,6 +835,7 @@ impl FacadeServices {
             upkeep: None,
             wait: None,
             measure: None,
+            copies: None,
             births: None,
             events: None,
             #[cfg(test)]
@@ -1151,6 +1164,7 @@ impl FacadeServices {
             applying: Arc::clone(&self.applying),
             board: Arc::clone(&self.board),
             topology: self.measure.as_ref().map(PropagationMeasure::follow),
+            copies: self.copies.clone(),
             #[cfg(test)]
             trial: self.trial.apply.clone(),
         };
@@ -1567,6 +1581,9 @@ impl ServiceSource for FacadeServices {
             if main_back && let Some(measure) = &self.measure {
                 measure.post_due(&self.scheduler);
             }
+            if main_back && let Some(copies) = &self.copies {
+                copies.post_due(&self.scheduler);
+            }
         }
         // Before the end of the loan: a trim that goes on, that waits, or that the pressure asks
         // now, is read by the cycle that follows this return. Atomic reads when none is asked.
@@ -1598,7 +1615,9 @@ impl ServiceSource for FacadeServices {
             .upkeep
             .as_ref()
             .is_some_and(|upkeep| upkeep.facts_waiting());
-        if self.main != Some(track) || !(self.board.facts_pending() || out.facts_waiting() || pump)
+        let copies = self.copies.as_ref().filter(|copies| copies.fact_waiting());
+        if self.main != Some(track)
+            || !(self.board.facts_pending() || out.facts_waiting() || pump || copies.is_some())
         {
             return;
         }
@@ -1607,6 +1626,9 @@ impl ServiceSource for FacadeServices {
         out.take_facts(&mut facts);
         if let Some(upkeep) = &self.upkeep {
             upkeep.take_facts(&mut facts);
+        }
+        if let Some(copies) = copies {
+            copies.take_fact(&mut facts);
         }
         entries.push(SettingsEntry::Facts(facts));
     }
@@ -2194,6 +2216,7 @@ mod tests {
             given: FactSet::new(),
         });
         let sink = CoreSink {
+            copies: None,
             socle,
             commands,
             board,
@@ -5119,6 +5142,7 @@ mod tests {
             applying: Arc::clone(&applying),
             board: Arc::clone(&board),
             topology: None,
+            copies: None,
             trial: Some(Arc::new(ApplyTrial {
                 panics: true,
                 ..ApplyTrial::default()
