@@ -721,17 +721,6 @@ impl ModuleHost {
         self.values = values;
     }
 
-    /// The main world changed its keys: the graphs bound to the old ones would be refused, so a
-    /// recipe is built with the types `types` at the next pass of node S3. Before the lot that
-    /// follows, by whoever rekeys the main world.
-    pub fn types_changed(&mut self, types: Arc<FrozenTypes>) {
-        if let Some(main) = self.main_world() {
-            main.base.types = types;
-            main.due = true;
-        }
-        self.board.wake();
-    }
-
     /// Attaches the frozen registry of the commands, once it is made with the board published
     /// (`RegistryBuilder::publish`): the preparations asked later read it, and each change of
     /// state is said on it (`module.started`, `module.stopped`, `module.stop_left_over`). The
