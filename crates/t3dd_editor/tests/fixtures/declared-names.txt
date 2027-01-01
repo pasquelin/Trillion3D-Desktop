@@ -686,6 +686,7 @@ setting editor.present.rest_updates
 setting editor.project.after_last_close
 setting editor.project.at_launch
 setting editor.project.confirm_quit
+setting editor.project.new_folder
 setting editor.project.one_at_a_time
 setting editor.project.open_second
 setting editor.project.outside_file

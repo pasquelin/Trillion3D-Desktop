@@ -12,6 +12,7 @@ use std::time::Duration;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_command::{CommandError, Registry, command_args, command_result};
 use t3dd_mcp::{McpSettings, SettingsInbox};
+use t3dd_project_settings::VcsSettings;
 use t3dd_utcp::{TEMPLATES_MOST, UtcpSettings};
 
 use crate::http::{HttpGate, HttpRunning};
@@ -50,6 +51,8 @@ pub(crate) struct ToolContext {
     /// `cli.provider.*`, as the registry published it last; the launch of the provider `dev`
     /// reads it at each call.
     pub(crate) provider: Arc<Mutex<ProviderSettings>>,
+    /// `project.vcs.*`, as the registry published it last: what `project.create` prepares for git.
+    pub(crate) vcs: Mutex<VcsSettings>,
     /// `mcp.*`, as the registry published it last: what a server of MCP made later starts with.
     pub(crate) mcp: Mutex<McpSettings>,
     /// The box of the settings of the server of MCP of the standard input, in `t3dd mcp`.

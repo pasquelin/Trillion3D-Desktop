@@ -3,8 +3,10 @@ use std::path::{Path, PathBuf};
 use super::*;
 use crate::command::codes;
 use crate::history::Point;
-use crate::session::Host;
-use crate::test_kit::{box_made, chosen, opened, played};
+use crate::scene_file::{Answer, Job, SceneFiles};
+use crate::scene_thread::SceneThread;
+use crate::session::{FilesAsk, Host};
+use crate::test_kit::{box_made, chosen, opened, played, until};
 
 const RATE_HZ: u32 = 60;
 const CASTLE: &str = "/work/Castle";
@@ -168,6 +170,154 @@ fn ten_tabs_opened_and_closed_leave_nothing_and_changes_are_asked_for() {
         );
         assert!(session.editor.tabs.take_parked().is_empty());
     }
+}
+
+/// A project that was not read, or not made, changes nothing of the one shown, whose engine serves
+/// still: the next one opened in a tab keeps it in its own. Fault posed: the step of the change alone
+/// looked at → the project shown closes without a word, its tab gone.
+#[test]
+fn a_project_not_made_leaves_the_one_shown_its_tab() {
+    let (mut host, mut session) = on(CASTLE);
+    let create = r#"{"name": "Taken", "folder": "/work", "tab": true}"#;
+    let asked = call(&mut host, &mut session, "editor.project.create", create);
+    assert_eq!(asked["status"], "pending", "{asked}");
+    let taken = crate::engine_host::NotStarted::default();
+    session.editor.change.fail(taken);
+    let create = r#"{"name": "Forest", "folder": "/work", "tab": true}"#;
+    let asked = call(&mut host, &mut session, "editor.project.create", create);
+    assert_eq!(asked["status"], "pending", "{asked}");
+    assert!(goes_to(&mut session, FOREST), "a scene of its own");
+    assert_eq!(
+        session.editor.tabs.folders(),
+        [CASTLE, FOREST].map(PathBuf::from)
+    );
+}
+
+/// The window, for a test without one: what the commands asked of the files of the scenes goes to
+/// their thread, by the functions of the editor, and its answers take their place in the session.
+struct Files {
+    scenes: SceneThread,
+}
+
+impl Files {
+    /// Does what is asked of the files of the scenes, to its end.
+    fn follow(&mut self, session: &mut Session) {
+        for asked in session.editor.take_files_asked() {
+            let job = match asked {
+                FilesAsk::Save(ask) => {
+                    session.editor.scene.saving += 1;
+                    self.scenes.save_job(session, ask)
+                }
+                FilesAsk::Rescue => continue,
+                FilesAsk::Open { path, forgetting } => {
+                    let boxes = session.swarm.swarm();
+                    session.editor.making = Some(boxes);
+                    Job::Open {
+                        project: session.editor.scene.bounds_of(path.as_deref()),
+                        path,
+                        key: session.ids.next(),
+                        most_bytes: session.settings.followed().scene_file.now().most_bytes,
+                        boxes,
+                        rate_hz: RATE_HZ,
+                        forgetting,
+                        rescue: None,
+                    }
+                }
+            };
+            assert!(self.scenes.give(job, || SceneFiles::start(|| {})).is_ok());
+            let mut came = None;
+            assert!(until(|| {
+                came = self.scenes.take();
+                came.is_some()
+            }));
+            match came {
+                Some(Ok(Answer::Opened { path, opened, .. })) => {
+                    session.editor.making = None;
+                    let opened = opened.unwrap_or_else(|why| panic!("{path:?}: {why}"));
+                    let scenes = &mut self.scenes;
+                    crate::world_swap::scene_opened(session, scenes, path, *opened, RATE_HZ)
+                        .unwrap_or_else(|why| panic!("{why}"));
+                }
+                Some(Ok(Answer::Saved {
+                    id,
+                    path,
+                    point,
+                    written,
+                })) => {
+                    session.editor.scene.saving -= 1;
+                    assert_eq!(written, Ok(None), "{}", path.display());
+                    let _ = session.editor.saved(id, &path, point);
+                }
+                _ => panic!("the answer of the job given"),
+            }
+        }
+    }
+}
+
+/// A program goes the whole way by commands alone: it makes a project, which opens on its first
+/// scene, empty; puts an entity in it, is refused the close while it is not saved, saves, closes the
+/// project, opens it again, and the entity is there. The window is played by the functions it calls;
+/// no engine and no window. Faults posed: the first scene not asked → the entity goes in the scene of
+/// example, without a file, and its saving is refused; the scene not written → the project comes back
+/// empty.
+#[test]
+fn a_program_makes_edits_saves_closes_and_opens_a_project_by_commands_alone() {
+    const OPEN: &str = "editor.scene.open";
+    let place = crate::test_kit::HostTestFolder::new(None);
+    let shown = place.project().display().to_string();
+    let (mut host, mut session) = on(&shown);
+    let mut files = Files {
+        scenes: SceneThread::default(),
+    };
+    let first = serde_json::json!({ "path": t3dd_project_settings::FIRST_SCENE }).to_string();
+    let scene = |session: &Session| (session.swarm.entities(), session.editor.history.unsaved());
+
+    let create = serde_json::json!({ "name": "Castle", "folder": shown }).to_string();
+    let asked = call(&mut host, &mut session, "editor.project.create", &create);
+    assert_eq!(asked["status"], "pending", "{asked}");
+    let make = session.editor.make_asked.take();
+    assert!(make.is_some_and(|make| make.make().is_ok()));
+    let folder = place.project().join("Castle");
+    let castle = folder.display().to_string();
+    let found = crate::panels::project_found(&folder, crate::test_kit::WHOLE_WALK);
+    let scenes = found.map(|found| found.scenes).unwrap_or_default();
+    assert_eq!(scenes.len(), 1);
+    assert!(!goes_to(&mut session, &castle), "in place of the one shown");
+    session.editor.scene.in_project(folder.clone());
+    let opened = call(&mut host, &mut session, OPEN, &first);
+    assert!(opened["error"].is_null(), "{opened}");
+    files.follow(&mut session);
+    assert_eq!(scene(&session), (0, false), "an empty scene");
+
+    let _made = box_made(&mut host, &mut session);
+    let with_one = session.swarm.entities();
+    assert_eq!(with_one, 1);
+    let refused = call(&mut host, &mut session, "editor.project.close", "{}");
+    assert_eq!(refused["error"]["code"], codes::UNSAVED.as_str());
+    let saved = call(&mut host, &mut session, "editor.scene.save", "{}");
+    assert!(saved["error"].is_null(), "{saved}");
+    files.follow(&mut session);
+    assert!(!session.editor.history.unsaved(), "saved");
+
+    let closed = call(&mut host, &mut session, "editor.project.close", "{}");
+    assert_eq!(closed["status"], "pending", "{closed}");
+    session.editor.change.engine_stopped();
+    session.editor.change.close();
+    session.editor.scene.open_asked = Some(None);
+    files.follow(&mut session);
+    let refused = call(&mut host, &mut session, "editor.entity.create", "{}");
+    assert_eq!(refused["error"]["code"], codes::NO_PROJECT.as_str());
+
+    let again = serde_json::json!({ "folder": castle }).to_string();
+    let asked = call(&mut host, &mut session, "editor.project.open", &again);
+    assert_eq!(asked["status"], "pending", "{asked}");
+    assert!(!goes_to(&mut session, &castle));
+    let opened = call(&mut host, &mut session, OPEN, &first);
+    assert!(opened["error"].is_null(), "{opened}");
+    files.follow(&mut session);
+    assert_eq!(scene(&session), (with_one, false), "as it was saved");
+    let second = call(&mut host, &mut session, "editor.project.create", &create);
+    assert_eq!(second["error"]["code"], "project.already_exists");
 }
 
 /// The tab shown closed, the one beside it takes its place as it was left; the last one closed, no

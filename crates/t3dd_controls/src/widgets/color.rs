@@ -24,6 +24,7 @@ use std::fmt::Write;
 
 use super::number::NumberFace;
 use super::pointer::Pointer;
+use super::window_frame::foot_height;
 use super::{
     Button, ButtonKind, ButtonState, Cursor, Event, FieldKind, Intent, Key, Look, NumberField,
     NumberSpec, Rect, ResetButton, Small, TextField, paint,
@@ -357,11 +358,18 @@ impl ColorField {
         (width, look.gap * PICKER_GAPS + square + hues + look.control)
     }
 
-    /// The size of the content of the window of the picker: the picker, and the row of its two
-    /// buttons under it.
+    /// What the window of the picker adds to the space the picker keeps around itself, for the
+    /// margins every window has (`WindowPlaces::of`).
+    fn window_margin(look: &Look) -> i64 {
+        (look.dialog_padding - look.gap).max(0)
+    }
+
+    /// The size of the content of the window of the picker: the picker within the margins of a
+    /// window, and the foot of its two buttons under it.
     pub fn window_size(look: &Look) -> (i64, i64) {
         let (width, height) = Self::picker_size(look);
-        (width, height + look.control + look.gap)
+        let margin = Self::window_margin(look);
+        (width + TWICE * margin, margin + height + foot_height(look))
     }
 
     /// The parts of the content of the window of the picker, `size` large, `words` the words of
@@ -372,12 +380,13 @@ impl ColorField {
         frame: Rect,
         (keep, put_back): PickerWords<'_>,
     ) -> (Picker, [Rect; PICKER_BUTTONS]) {
-        let row = look.control + look.gap;
-        let picker = Self::picker(look, frame.split_bottom(row).0);
-        let y = frame.bottom() - look.gap - look.control;
+        let (over, foot) = frame.split_bottom(foot_height(look));
+        let margin = Self::window_margin(look);
+        let picker = Self::picker(look, over.inset_x(margin).split_top(margin).1);
+        let y = foot.y + look.gap;
         let keep_width = Button::width(text, look, keep);
         let keep_rect = Rect::new(
-            frame.right() - look.gap - keep_width,
+            foot.right() - look.dialog_padding - keep_width,
             y,
             keep_width,
             look.control,

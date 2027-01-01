@@ -96,6 +96,11 @@ A few words are shortcuts to commands of the catalogue:
 | `t3dd script run <file>` | `script.run`, the text of the file as its script |
 | `t3dd utcp manual` | `utcp.get_manual` |
 
+`t3dd project create --name Castle --folder ~/Games` makes a new project without an editor: a folder
+of that name with its folders, an empty first scene, its settings and its files for git. A folder
+that holds something is refused (`project.already_exists`). An editor makes one, then opens it, by
+`editor.project.create`.
+
 A command that runs as a job (every command that writes files does, and `launch`) answers
 `pending` at once; the terminal waits for the end of the job and writes it: the end itself for a
 job of the tool or of the tooling `dev`, by `job.wait` asked of the host for a job of a host. A job

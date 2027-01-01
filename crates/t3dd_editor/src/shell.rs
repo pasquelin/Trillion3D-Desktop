@@ -45,6 +45,8 @@ pub(crate) enum Row {
     Recent,
     /// Asks the system's box for the folder of a project, opened by `editor.project.open`.
     OpenProject,
+    /// The page of the window of a new document that makes a project.
+    NewProject,
     /// Asks the system's box for the file of a scene, opened by `editor.scene.open`; one out of the
     /// project asks how first.
     OpenFile,
@@ -229,7 +231,7 @@ pub(crate) const MENUS: [(Label, &[Line]); MENU_COUNT] = [
                 Action::Window(WindowKind::NewDocument, true),
                 Label::MenuNewDocument,
             ),
-            inert(Label::ProjectNew, "Alt+Meta+KeyN"),
+            does(Row::NewProject, Label::ProjectNew, "Alt+Meta+KeyN"),
             sub(Label::MenuNewFile, NEW_FILE),
             RULE,
             does(Row::OpenProject, Label::OpenProject, "Meta+KeyO"),
@@ -409,6 +411,7 @@ impl Row {
             | Self::Sub(_)
             | Self::Recent
             | Self::OpenProject
+            | Self::NewProject
             | Self::OpenFile
             | Self::Save
             | Self::SaveAs
@@ -515,7 +518,7 @@ const PROJECT_CLOSE_LINE: usize = 2;
 const PROJECT_MANAGE_LINE: usize = 6;
 
 /// Fixed (structure): the line of the menu of the chooser of the project that makes one.
-const PROJECT_CREATE_LINE: usize = 4;
+pub(crate) const PROJECT_CREATE_LINE: usize = 4;
 
 /// Fixed (structure): the line of the menu of the chooser of the project that opens one, by the
 /// system's box of folders.
@@ -596,7 +599,6 @@ pub(crate) fn project_lines<'a>(
 pub(crate) fn project_action(line: usize) -> Option<Action> {
     match line {
         PROJECT_CLOSE_LINE => Some(Action::ProjectClose),
-        PROJECT_CREATE_LINE => Some(Action::Window(WindowKind::NewDocument, true)),
         PROJECT_MANAGE_LINE => Some(Action::Window(WindowKind::Projects, true)),
         _ => None,
     }
@@ -2017,10 +2019,8 @@ mod tests {
                 Some(("boat", Some(Icon::Folder), None, false)),
             ]
         );
-        let new = Some(Action::Window(WindowKind::NewDocument, true));
-        assert_eq!(project_action(4), new);
-        // Opening one asks the system's box, no command yet: the window plays it.
-        for line in [0, PROJECT_OPEN_LINE, 8] {
+        // Making one asks its name first, opening one the system's box: the window plays them.
+        for line in [0, PROJECT_CREATE_LINE, PROJECT_OPEN_LINE, 8] {
             assert_eq!(project_action(line), None, "the line {line}");
         }
         assert_eq!(project_action(2), Some(Action::ProjectClose));
@@ -2151,6 +2151,7 @@ mod tests {
                             | Row::Debug
                             | Row::Recent
                             | Row::OpenProject
+                            | Row::NewProject
                             | Row::OpenFile
                             | Row::Save
                             | Row::SaveAs

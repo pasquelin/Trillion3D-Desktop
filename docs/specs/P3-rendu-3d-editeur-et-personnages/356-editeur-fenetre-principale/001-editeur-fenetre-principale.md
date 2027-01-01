@@ -148,7 +148,7 @@ Les trois dernières crates s'ajoutent à la liste de départ. Sans les deux pre
 - Après un échec, l'éditeur ouvre la liaison sur son propre registre. L'IA lit l'erreur et peut réessayer. Cette liaison a son fil dédié, `t3dd_link::THREAD_NAME`, joint à sa fermeture. Raison : aucun ordonnanceur ne tourne alors. Si l'éditeur n'a jamais eu de moteur, elle ne s'ouvre pas.
 - Cette liaison garde les droits que la personne a retirés aux IA pendant que le moteur tournait. Si elle ne s'ouvre pas, l'essai suivant la rouvre.
 
-## Fenêtre des projets, et un seul projet actif (demande 328)
+## Fenêtre des projets, et un seul projet actif (#2)
 
 ### Ce que fait l'éditeur
 
@@ -157,7 +157,8 @@ Les trois dernières crates s'ajoutent à la liste de départ. Sans les deux pre
 | Lancer l'éditeur | Le dernier projet, ou la fenêtre des projets, selon `editor.project.at_launch`. Le projet d'exemple ne s'ouvre plus seul. | `--project` |
 | Fermer la fenêtre principale, ou Fichier › Fermer le projet | Le projet se ferme, la fenêtre des projets s'ouvre. L'éditeur ne quitte pas. | `editor.project.close` |
 | Quitter (⌘Q), ou fermer la fenêtre des projets sans projet ouvert | L'éditeur quitte. `editor.project.confirm_quit` ajoute une question. | `editor.app.close` |
-| Ouvrir un projet quand un autre est ouvert | Une question : dans un onglet, dans une nouvelle fenêtre, ou annuler. `editor.project.open_second` garde le choix ; il propose aussi « à la place ». | `editor.project.open`, avec `tab` ou `window` |
+| Ouvrir un projet quand un autre est ouvert | Une question : dans un onglet, dans une nouvelle fenêtre, à la place, ou annuler. `editor.project.open_second` garde le choix. | `editor.project.open`, avec `tab` ou `window` |
+| Créer un projet | La page « Nouveau projet » : un nom, un emplacement, un modèle. Le dossier est créé, puis le projet s'ouvre. Fichier › Nouveau projet (⌥⌘N), le menu du projet et le bouton de la fenêtre des projets mènent à cette page. | `editor.project.create` ; sans éditeur, `project.create` |
 | Aller à un autre onglet | Un clic, ⌥⌘→ ou ⌥⌘←. Le projet revient comme la personne l'a laissé : scène, changements, annulations, sélection, caméra, panneaux. | `editor.project.open`, `editor.project.open_next` |
 | Fermer un onglet | Son bouton. Le projet affiché laisse sa place à l'onglet voisin. | `editor.project.close`, avec `folder` |
 | Lister les onglets | La bande de l'en-tête, visible dès deux projets. Un point marque les changements non enregistrés. | `editor.project.list` : champs `open`, `tab`, `unsaved` |
@@ -176,7 +177,8 @@ Un travail non enregistré pose la question existante avant toute fermeture. Un 
 | Autre fenêtre | Un second processus de l'éditeur, lancé avec `--project` | Un moteur par processus : aucune mémoire partagée, aucun arrêt commun |
 | Projet inactif, dans une autre fenêtre | En pause : sa fenêtre garde sa dernière image et le dit. Son moteur reste en mémoire. | Le retour est immédiat |
 | Projet inactif, dans un onglet | Son moteur est arrêté. L'éditeur garde sa place en mémoire. | Un seul moteur par fenêtre ; la mémoire du moteur est rendue |
-| Question du second projet | Trois boutons : onglet, nouvelle fenêtre, annuler | Une alerte du système porte trois boutons au plus. « À la place » reste dans le réglage et par commande. |
+| Question du second projet | Quatre boutons : onglet, nouvelle fenêtre, à la place, annuler. Entrée choisit l'onglet. | L'onglet ne ferme rien. « À la place » pose ensuite la question des changements non enregistrés. |
+| Question du second projet, sur un système qui ne la montre pas (Windows et Linux aujourd'hui, spec 405) | Le projet s'ouvre dans un onglet | Le geste n'est jamais sans effet, et un onglet ne ferme rien |
 | Travail en cours dans le moteur quitté | Une question : finir d'abord, arrêter, rester. Une commande est refusée (`editor.work_under_way`), sauf avec `stop_work`. | Aucun travail ne s'arrête sans accord |
 | Quitter avec des changements dans un onglet non affiché | Une question par projet : l'afficher, ne pas enregistrer, annuler. Une commande est refusée (`editor.unsaved`). | Rien n'est perdu sans accord |
 | Commande d'une IA vers un onglet non affiché | Refusée ; l'erreur nomme `editor.project.open`, qui affiche le projet | L'IA sait quoi faire ensuite |
@@ -193,10 +195,31 @@ Un travail non enregistré pose la question existante avant toute fermeture. Un 
 | Fenêtre visible sans le focus | `editor.project.unfocused_rate_hz` images par seconde, 30 par défaut. Le monde garde son pas. | Seules les images coûtent |
 | Lecture par un programme | Le champ `runs` de `editor.project.get_change` : `whole`, `limited`, `paused_unseen`, `paused_elsewhere` | Une IA sait pourquoi rien ne bouge |
 | Commande d'une IA à un projet en pause | Elle s'applique. Le monde n'avance pas. | Aucun ordre n'est perdu |
-| Boutons d'un projet | Au pied de la fenêtre, pas dans un menu du clic droit | Un débutant les voit |
+| Actions d'un projet | Au pied de la fenêtre, et dans le menu du clic droit de sa ligne : ouvrir, dans une nouvelle fenêtre, montrer le dossier, retirer de la liste | Un débutant voit les boutons ; le clavier les atteint. Le menu est le geste rapide. |
+| Ligne grisée du menu | Sa bulle dit pourquoi, comme pour le bouton | La personne sait quoi faire |
 | Échap | Vide la recherche. Ne quitte jamais l'éditeur. | Aucune sortie par erreur |
 | Réglages sans projet | La fenêtre des réglages se lit, sans se modifier : le moteur héberge les réglages | Un seul lieu pour les écrire |
 | Cloner, Apprendre | Grisés, avec la raison | La fonction n'existe pas |
+
+### Créer un projet
+
+| Sujet | Choix | Raison |
+|---|---|---|
+| Deux commandes, une seule fonction | `project.create` crée, sans éditeur (terminal, MCP, UTCP). `editor.project.create` crée, puis ouvre. Les deux appellent `t3dd_project_settings::NewProject`. | Une IA sans éditeur crée aussi un projet. Aucun code n'est écrit deux fois. |
+| Contenu | Un dossier par sorte de document, `Scenes/Main.scene.toml` vide, `settings/project.toml` sans valeur, `.gitignore`, `.gitattributes`. Un fichier vide garde chaque dossier vide dans git. | L'éditeur et `t3dd` ouvrent le projet sans remarque |
+| Modules | Le fichier de réglages n'en nomme aucun : le jeu par défaut du moteur vaut | Un défaut écrit dans chaque projet vieillirait |
+| Première scène | Sans `editor.scene_file.open_at_start`, un projet s'ouvre sur `Scenes/Main.scene.toml` s'il l'a | Un projet neuf ne montre pas la scène d'exemple. Le réglage de la personne passe avant. Un fichier déjà ouvert reste. Une scène illisible se dit dans le journal : la scène d'exemple reste, le fichier n'est pas touché. |
+| Fichiers pour git | Ceux de `project.vcs.*`. `project.vcs.prepare` les éteint. | Un seul lieu les décrit |
+| Création | Dans un dossier temporaire à côté, puis un renommage | Un disque plein ou une panne ne laisse pas un projet à moitié fait. |
+| Création arrêtée brutalement | La création suivante au même endroit efface ce qui reste. Un verrou à côté du dossier temporaire (`.t3dd-new-project-….lock`) dit s'il sert encore. | Un dossier sans verrou, ou dont le verrou est tenu, n'est jamais touché. Sur un disque sans verrou, le reste demeure. |
+| Dossier existant | Vide : il est pris. Sinon : refus (`project.already_exists`), sans accord possible. | Écrire dans un dossier plein n'a pas d'usage sûr |
+| Nom | Refusé sur tous les systèmes selon les règles les plus strictes : caractères et noms réservés de Windows, point au début ou à la fin, signe invisible, longueur | Un projet passe d'un système à l'autre |
+| Refus | La page revient, remplie comme avant, avec la raison. Un nom refusé se dit pendant la frappe. | La personne corrige sans tout refaire |
+| Emplacement proposé | `editor.project.new_folder` ; vide, le dossier du dernier projet ; sinon le dossier de la personne | Un projet neuf va près des autres |
+| Modèles | « Vide » seul. Les autres restent gris, avec la raison. | Leur contenu n'existe pas |
+| Disque | Le fil qui lit les projets écrit aussi le projet neuf | Aucune image n'attend |
+
+Restent à leur spec : le manifeste Rust du projet, qui attend du code de jeu ; la cuisson ; le pilote de fusion des graphes. La commande ne lance pas git.
 
 ### Preuves
 
@@ -204,6 +227,15 @@ Chaque essai de ce tableau a été vu rouge sous sa faute, sur une branche suppr
 
 | Règle | Essai |
 |---|---|
+| Un projet créé par sa commande : entier, jamais sur un autre, rien d'écrit sur le fil des images | `a_project_is_made_by_its_command_whole_and_never_over_another` |
+| Un projet créé, ouvert, enregistré, ouvert de nouveau, sans fenêtre | `a_project_made_opens_is_saved_and_opens_again`, `a_project_made_opens_with_an_engine_on_its_first_scene` |
+| Un projet créé sans éditeur, par une commande de la classe de ce qui écrit | `a_project_is_made_without_an_editor`, `a_creation_is_of_the_class_of_what_writes` |
+| Créer, changer, enregistrer, fermer et rouvrir par commandes seules | `a_program_makes_edits_saves_closes_and_opens_a_project_by_commands_alone` |
+| Plusieurs créations du même nom à la fois : un seul projet | `several_creations_of_one_name_make_one_project` |
+| Un lien au nom du projet n'est jamais suivi | `a_link_at_the_name_is_never_followed` |
+| Un projet qui n'a pas pu être créé ne ferme pas l'onglet du projet affiché | `a_project_not_made_leaves_the_one_shown_its_tab` |
+| La première scène ne remplace jamais un fichier déjà ouvert | `the_first_scene_never_takes_the_place_of_a_file_opened` |
+| La page « Nouveau projet » au clavier, ses refus | `a_new_project_is_named_placed_and_asked_with_the_keys_alone` |
 | Un projet fermé, dix fois : aucun moteur ne reste, un autre s'ouvre, une commande qui édite est refusée | `a_project_closed_leaves_no_engine_and_another_opens`, `a_project_closed_leaves_none_open_until_another_serves` |
 | Deux projets en onglets, des changements non enregistrés dans chacun : aller et retour sans perte | `two_projects_with_changes_not_saved_go_and_come_back_without_a_loss` |
 | Trois projets en onglets : un seul moteur. Dix onglets ouverts puis fermés : la mémoire comptée ne monte pas | `three_projects_in_tabs_have_one_engine_and_ten_tabs_leave_no_memory`, `ten_tabs_opened_and_closed_leave_nothing_and_changes_are_asked_for` |
@@ -225,15 +257,46 @@ Chaque essai de ce tableau a été vu rouge sous sa faute, sur une branche suppr
 | Un projet en pause n'avance pas, même si une image est demandée | `the_swarm_moves_unless_paused` |
 | La fenêtre en pause le dit | `a_project_paused_for_another_says_it_over_its_last_image` |
 | Le chemin entier par commandes : lister, fermer, montrer, oublier | `a_program_lists_closes_shows_and_forgets_projects_by_commands_alone` |
+| La question du second projet offre chaque place ; Entrée ne ferme rien | `the_question_of_another_project_offers_every_place` |
+| Le clic droit ouvre le menu du projet sous le pointeur ; une ligne grisée dit sa raison | `a_right_click_on_a_project_opens_its_menu` |
+| Cloner et Apprendre disent leur raison | `what_the_page_cannot_do_yet_says_it` |
+| Une création efface le reste d'une création arrêtée, et rien d'autre | `a_creation_clears_what_one_that_stopped_short_left_and_nothing_else` |
+| Sans le focus, la carte reçoit les images de la limite et le monde joue chaque pas | `without_the_focus_the_card_gets_the_images_of_the_limit_and_the_world_every_step` |
 | Un dossier disparu reste en gris | `a_project_whose_folder_is_gone_stays_greyed_and_can_only_leave_the_list` |
 | Le menu de l'en-tête change de projet | `the_menu_of_the_project_lists_the_projects_then_closing_then_making_opening_and_managing` |
 | Une ligne grisée se voit et ne montre pas la main | `a_table_greys_a_row_and_draws_the_glyph_of_another`, `a_line_of_a_list_greyed_shows_no_hand` |
 
+Les essais du tableau suivant n'ont pas encore été vus rouges sous leur faute.
+
+| Règle | Essai |
+|---|---|
+| Fermer la fenêtre principale ferme le projet et montre la fenêtre des projets ; fermer celle-ci quitte | `the_main_window_closed_leads_to_the_projects_and_these_closed_quit` |
+| `editor.project.after_last_close` et `editor.project.confirm_quit` agissent comme ils sont écrits | `the_settings_of_the_way_out_quit_or_ask_as_they_are_written` |
+| Un fichier hors du projet s'ouvre seul, ou avec son dossier, selon le bouton pressé | `the_person_opens_a_file_out_of_the_project_alone_or_with_its_folder` |
+| Des projets en onglets et en fenêtres : un seul demande des images, autant que s'il était seul | `projects_in_tabs_and_in_windows_have_one_engine_that_draws` |
+| Le focus rendu : l'image suivante vient tout de suite, puis à pleine cadence | `the_focus_given_back_asks_an_image_at_once_at_the_whole_rate` |
+| Sans question possible, le second projet s'ouvre dans un onglet | `another_project_opens_in_a_tab_where_no_question_shows` |
+| Dix ouvertures et fermetures : ni les fils ni la mémoire comptée ne montent (macOS) | `ten_projects_opened_and_closed_leave_no_thread_and_no_memory` |
+
+Limites de ces essais : aucune fenêtre du système n'est ouverte. Les essais jouent les règles et les commandes que la fenêtre emploie. Dans l'essai des onglets et des fenêtres, seule la fenêtre à onglets a de vrais moteurs. Les autres fenêtres y sont leur tour de passage.
+
 Pas essayé : l'éditeur ouvert à la main. Aucune fenêtre n'a été ouverte. La cadence sans le focus, l'aspect de la bande des onglets et deux éditeurs côte à côte restent à voir.
+
+### Mesures
+
+Une seule commande donne les images par seconde avec un puis trois projets ouverts, la durée du retour à un onglet et la mémoire par projet. Elle n'ouvre aucune fenêtre. Lance-la au calme.
+
+```
+cargo test --release -p t3dd_editor --lib --config profile.release.package.t3dd_base.debug-assertions=true _costs_the_ -- --ignored --nocapture
+```
+
+- Les images sont celles que le processeur dessine. Le temps de la carte et la cadence de l'écran n'y sont pas.
+- Le temps de la carte sans le focus se lit dans le panneau des statistiques de l'éditeur ouvert.
+- Aucun chiffre n'est publié : la machine était chargée.
 
 ### Reste à faire
 
-| Promesse de demande 328 | État |
+| Promesse de #2 | État |
 |---|---|
 | Déposer un fichier dans la fenêtre | pas fait : aucune crate de fenêtre ne reçoit un dépôt de fichier. Il faut d'abord cette réception dans la crate-frontière de chaque système. Fichier › Ouvrir sert en attendant. |
 | Copie de secours après un arrêt forcé (`kill`, panne de courant) | pas faite, pour aucun projet : l'éditeur écrit ses copies à sa fin, pas pendant le travail |

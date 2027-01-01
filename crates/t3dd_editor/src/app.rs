@@ -57,6 +57,7 @@ use crate::scene_thread::{ClosingFiles, NO_ANSWER, NotGiven, RescueEnd, begin_re
 #[cfg(feature = "self-test")]
 use crate::selftest::SelfTest;
 use crate::session::{FilesAsk, Host, PanelId, PanelZone, SCROLL_PLACES, Session, WindowKind};
+use crate::settings::OpenSecond;
 use crate::shell::{self, FrameState};
 use crate::space::{self, Shot, Space};
 use crate::surfaces::{Owner, SurfaceHost};
@@ -1468,9 +1469,11 @@ struct Running {
     /// The project to open while another is, and who asked it, until no box of the system is open;
     /// then the question of where it opens, while it shows.
     second_due: Option<(String, Source)>,
-    second_ask: Option<(Pending<asks::Keep>, (String, Source))>,
+    second_ask: Option<(Pending<asks::PlaceChosen>, (String, Source))>,
     /// What the tabs of the projects wait for and ask.
     tab_asks: project_tabs::TabAsks,
+    /// What the page of a new project waits for, and the project it makes.
+    new_project: new_project::NewProjectAsks,
     /// What says to the person that a folder could not be read, the project before still open,
     /// while it shows.
     change_notice: Option<Pending<()>>,
@@ -3792,17 +3795,7 @@ impl Running {
     /// The system's button closed the window of the editor at `index`.
     fn close_window_by_system(&mut self, index: usize) {
         if let Some(kind) = self.windows.get(index).map(|window| window.kind()) {
-            self.call(self.closing_of(kind), Source::Button);
-        }
-    }
-
-    /// The command that closes the window `kind`: that of the projects quits an editor without a
-    /// project, which has no other.
-    fn closing_of(&self, kind: WindowKind) -> Action {
-        if kind == WindowKind::Projects && self.alone {
-            Action::Quit
-        } else {
-            Action::Window(kind, false)
+            self.call(ways_out::closing_of(kind, self.alone), Source::Button);
         }
     }
 
@@ -3869,7 +3862,7 @@ impl Running {
                 closing_action(route, |index| self.windows.get(index).map(|one| one.kind()))
             {
                 let action = match action {
-                    Action::Window(kind, false) => self.closing_of(kind),
+                    Action::Window(kind, false) => ways_out::closing_of(kind, self.alone),
                     action => action,
                 };
                 self.call(action, Source::Window);
@@ -3946,6 +3939,26 @@ impl Running {
         pane.present(&mut self.gpu)
     }
 
+    /// The menu of a project open in the window of the projects: the rank of that window, the menu
+    /// and its lines.
+    fn project_line_menu(&self) -> Option<(usize, &widgets::Menu, editor_windows::MenuLines)> {
+        let mut windows = self.windows.iter().enumerate();
+        windows.find_map(|(index, window)| {
+            let (menu, lines) = window.menu()?;
+            Some((index, menu, lines))
+        })
+    }
+
+    /// Closes that menu once another window of the editor took the focus.
+    fn close_project_line_left(&mut self) {
+        let Some((index, ..)) = self.project_line_menu() else {
+            return;
+        };
+        if !self.windows[index].pane.window.has_focus() && !self.surface.has_focus() {
+            self.give_window(index, widgets::Event::FocusLost);
+        }
+    }
+
     /// What a control of a window opens over the content now, if anything: whose it is, the
     /// surface it gives, and whether it opens from the window of settings (else the main
     /// window).
@@ -3956,6 +3969,11 @@ impl Running {
             .and_then(|config| config.surface((&self.text, &self.inputs.look)))
         {
             return Some((Owner::Settings, surface, true));
+        }
+        if let Some(surface) = self.project_line_menu().and_then(|(_, menu, lines)| {
+            menu.surface((&self.text, &self.inputs.look), &widgets::Entries(&lines))
+        }) {
+            return Some((Owner::ProjectLine, surface, false));
         }
         let setup = (&self.text, &self.inputs.look);
         let state = (view_tools::Held::of(&self.session.editor), self.language);
@@ -4306,10 +4324,20 @@ impl Running {
         let proxy = self.proxy.clone();
         let walk = scene_walk(&self.session);
         let read_in = folder.clone();
+        // A project to make is made there first, whole or not at all.
+        let make = if launch {
+            None
+        } else {
+            let asked = self.session.editor.make_asked.take();
+            asked.filter(|make| make.is_at(&folder))
+        };
         let wake = move || {
             proxy.send(Wake::ProjectRead);
         };
         let read = crate::answering::start(PROJECT_READER, wake, move || {
+            if let Some(make) = make {
+                make.make()?;
+            }
             let path = std::path::Path::new(&read_in);
             panels::project_found(path, walk)
         });
@@ -4364,9 +4392,11 @@ impl Running {
     fn change_not_read(&mut self, folder: &str, why: NotStarted) {
         let change = &mut self.session.editor.change;
         if change.reads(folder) {
-            change.fail(why);
-            // Said to the person, who is asked what follows without an engine.
-            self.change_ask_due = !self.quiet;
+            change.fail(why.clone());
+            // Said to the person, who is asked what follows without an engine; of a project that was
+            // not made, on its page.
+            let again = self.ask_new_project_again(folder, &why);
+            self.change_ask_due = !self.quiet && !again;
         }
     }
 
@@ -4401,11 +4431,25 @@ impl Running {
             self.follow_project();
             return;
         };
+        if found.is_ok() {
+            self.new_project.made(&folder);
+        }
         match found {
             Ok(project) if launch => {
-                // The project of the launch: the browser shows its folders and scenes.
+                // The project of the launch: the browser shows its folders and scenes, and its first
+                // scene opens when the start named none and nothing opened since.
+                let start = self.session.settings.followed().scene_file.now();
+                let file = self.session.editor.scene.file.is_some();
+                self.first_scene_due = start.open_at_start.is_empty()
+                    && !file
+                    && engine_change::first_scene("", &project).is_some();
                 self.project = project;
                 self.stale_panel(PanelId::Files);
+            }
+            Ok(_) if self.session.editor.change.opens_apart(&folder) => {
+                self.session.editor.change.opened_apart();
+                self.session.editor.apart_asked = Some(folder);
+                self.show_change();
             }
             Ok(_) if !self.scene_may_leave(&folder) => {}
             Ok(project) => {
@@ -4530,6 +4574,7 @@ impl Running {
             || self.change_ask.is_some()
             || self.second_ask.is_some()
             || self.tab_asks.open()
+            || self.new_project.open()
             || self.change_notice.is_some()
             || self.consent_shown()
     }
@@ -4584,26 +4629,48 @@ impl Running {
     /// Opens the project in `folder`, asked by `source`: when another is open, where the person set
     /// it (`editor.project.open_second`), asked if so; one open in a tab is shown again.
     fn open_another(&mut self, folder: String, source: Source) {
+        self.new_project.give_up();
+        self.open_where_set(folder, source);
+    }
+
+    /// As [`Self::open_another`], for a project there already or to be made.
+    fn open_where_set(&mut self, folder: String, source: Source) {
         let change = &self.session.editor.change;
         let second = !change.no_engine()
             && command::commands::changes_project(&self.session.editor, &folder)
             && !command::commands::keeps_place(&self.session.editor, &folder, false);
         let place = self.session.settings.followed().project.now().open_second;
-        match place {
-            crate::settings::OpenSecond::Ask if second && !self.quiet => {
-                self.second_due = Some((folder, source));
-                self.woken = true;
-            }
-            crate::settings::OpenSecond::Window if second => self.open_apart(folder, source),
-            crate::settings::OpenSecond::Tab if second => {
-                self.leave_now(Leaving::Tab(folder), false, source);
-            }
-            _ => self.open_project(folder, source),
+        if second && place == OpenSecond::Ask && !self.quiet {
+            self.second_due = Some((folder, source));
+            self.woken = true;
+        } else if second {
+            self.open_at(place, folder, source);
+        } else {
+            self.open_project(folder, source);
         }
     }
 
-    /// Opens the project in `folder` in a window of its own, by its command.
+    /// Opens the project in `folder` at `place`, another being open: in place of it when none is said.
+    fn open_at(&mut self, place: OpenSecond, folder: String, source: Source) {
+        match place {
+            OpenSecond::Tab => self.leave_now(Leaving::Tab(folder), false, source),
+            OpenSecond::Window => self.open_apart(folder, source),
+            OpenSecond::Replace | OpenSecond::Ask => self.open_project(folder, source),
+        }
+    }
+
+    /// Opens the project in `folder` in a window of its own, by its command; made first, by the one
+    /// that makes it, when it is the new one asked.
     fn open_apart(&mut self, folder: String, source: Source) {
+        if let Some(asked) = self.new_project.to_make(&folder) {
+            let args = command::ProjectCreateArgs {
+                window: true,
+                ..asked
+            };
+            let name = command::commands::ProjectCreateCommand::REF.name;
+            self.send(name, &args, source);
+            return;
+        }
         let args = command::ProjectArgs {
             folder,
             window: true,
@@ -4617,16 +4684,12 @@ impl Running {
     }
 
     /// Asks where another project opens, once no other box of the system is open, and opens it
-    /// there: in a tab, in a window of its own, or nowhere. An alert of the systems has three
-    /// buttons: opening in place of the one shown stays a choice of the setting, a tab closed coming
-    /// to the same.
+    /// there: in a tab, in a window of its own, in place of the one shown, or nowhere.
     fn follow_second_ask(&mut self) {
         if let Some((answer, (folder, source))) = answered(&mut self.second_ask) {
             self.woken = true;
-            match answer {
-                asks::Keep::Save => self.leave_now(Leaving::Tab(folder), false, source),
-                asks::Keep::Discard => self.open_apart(folder, source),
-                asks::Keep::Stay => {}
+            if let Some(place) = answer {
+                self.open_at(place, folder, source);
             }
             return;
         }
@@ -4637,19 +4700,17 @@ impl Running {
             return;
         };
         let language = self.language;
-        let title = Label::SecondProjectTitle.text(language);
         let name = command::commands::project_name(&folder);
-        let said = (
-            labels::filled(title, &[&name]),
-            Label::SecondProjectMessage.text(language).to_owned(),
-        );
+        let title = labels::filled(Label::SecondProjectTitle.text(language), &[&name]);
+        let said = (title.as_str(), Label::SecondProjectMessage.text(language));
         let words = [
             Label::SecondProjectTab,
             Label::ProjectOpenWindow,
+            Label::SecondProjectReplace,
             Label::SetCancel,
         ];
         let words = words.map(|label| label.text(language));
-        let shown = asks::choose(said, words, false, self.box_window());
+        let shown = asks::place(said, words, self.box_window());
         self.second_ask = Some((shown, (folder, source)));
     }
 
@@ -4657,15 +4718,8 @@ impl Running {
     /// (`editor.project.confirm_quit`): whether it did.
     fn asks_to_quit(&mut self) -> bool {
         let asks = self.session.settings.followed().project.now().confirm_quit;
-        if !asks || self.quiet {
+        let Some(question) = ways_out::quit_question(asks, self.quiet, self.language) else {
             return false;
-        }
-        let words = |label: Label| label.text(self.language);
-        let question = Question {
-            title: words(Label::QuitTitle).to_owned(),
-            message: words(Label::QuitMessage).to_owned(),
-            confirm: words(Label::Quit),
-            cancel: words(Label::SetCancel),
         };
         self.asked = Some((question, Asker::Quit));
         self.woken = true;
@@ -4703,6 +4757,9 @@ impl Running {
         use command::commands as calls;
         let source = Source::Button;
         match asked {
+            ProjectAsk::New => self.show_new_project(None),
+            ProjectAsk::Create { name, folder } => self.create_project(name, folder),
+            ProjectAsk::Place => self.ask_new_project_folder(),
             ProjectAsk::Open(folder) => self.open_another(folder, source),
             ProjectAsk::OpenInWindow(folder) => self.open_apart(folder, source),
             ProjectAsk::Reveal(folder) => {
@@ -4928,17 +4985,27 @@ impl Running {
             Leaving::Project(folder) | Leaving::Tab(folder) => {
                 let folder = folder.clone();
                 let tab = matches!(leaving, Leaving::Tab(_));
-                self.send_leave(
-                    calls::ProjectOpenCommand::REF.name,
-                    &command::ProjectArgs {
-                        folder,
+                if let Some(asked) = self.new_project.to_make(&folder) {
+                    let args = command::ProjectCreateArgs {
                         discard,
                         tab,
                         stop_work,
-                        ..command::ProjectArgs::default()
-                    },
-                    source,
-                )
+                        ..asked
+                    };
+                    self.send_leave(calls::ProjectCreateCommand::REF.name, &args, source)
+                } else {
+                    self.send_leave(
+                        calls::ProjectOpenCommand::REF.name,
+                        &command::ProjectArgs {
+                            folder,
+                            discard,
+                            tab,
+                            stop_work,
+                            ..command::ProjectArgs::default()
+                        },
+                        source,
+                    )
+                }
             }
         };
         if let Some(invocation) = sent {
@@ -6086,8 +6153,12 @@ impl Running {
         }
         let from_settings = matches!(asked, Some((_, _, true)));
         let asked = asked.map(|(owner, surface, _)| (owner, surface));
-        let opener = apart
-            .map(|index| &self.detached[index].pane.window)
+        let of_project = asked.is_some_and(|(owner, _)| owner == Owner::ProjectLine);
+        let of_window = self.project_line_menu().map(|(index, ..)| index);
+        let opener = of_window
+            .filter(|_| of_project)
+            .map(|index| &self.windows[index].pane.window)
+            .or_else(|| apart.map(|index| &self.detached[index].pane.window))
             .unwrap_or_else(|| opener_of(&self.window, self.settings_pane.as_ref(), from_settings));
         self.surface
             .follow((turn, &mut self.gpu, main), (opener, &floating), asked)?;
@@ -6123,26 +6194,27 @@ impl Running {
         // A window of the editor under the pointer says its own, beside it.
         let window_tip = (of_controls != TipDrawer::Nobody)
             .then(|| {
-                self.windows.iter().enumerate().find_map(|(index, window)| {
-                    let (anchor, tip) = window.tip((&self.text, &self.inputs.look))?;
-                    Some((index, anchor, tip))
+                let menu = self.project_line_tip();
+                menu.or_else(|| {
+                    self.windows.iter().enumerate().find_map(|(index, window)| {
+                        let (anchor, tip) = window.tip((&self.text, &self.inputs.look))?;
+                        Some((index, anchor, widgets::Placement::Bottom, tip))
+                    })
                 })
             })
             .flatten();
-        if let Some((index, anchor, tip)) = window_tip {
+        if let Some((index, anchor, placement, tip)) = window_tip {
             tooltip.follow(Some(anchor), now);
             let shown = if of_controls == TipDrawer::System {
                 tooltip.say(&tip);
                 let window = self.windows[index].pane.window.id();
-                self.system_tips.asked = Some((window, anchor));
+                let in_menu = self.surface.id().zip(self.surface.within(anchor));
+                let in_menu = in_menu.filter(|_| placement == widgets::Placement::Right);
+                self.system_tips.asked = Some(in_menu.unwrap_or((window, anchor)));
                 None
             } else if tooltip.shown(now, &self.inputs.look) {
                 tooltip.say(&tip);
-                tooltip.surface(
-                    now,
-                    (&self.text, &self.inputs.look),
-                    widgets::Placement::Bottom,
-                )
+                tooltip.surface(now, (&self.text, &self.inputs.look), placement)
             } else {
                 None
             };
@@ -6465,6 +6537,13 @@ impl Running {
                 );
                 self.take_scene_menu(intent);
             }
+            Some(Owner::ProjectLine) => {
+                let at = self.project_line_menu().map(|(index, ..)| index);
+                let window = at.and_then(|index| self.windows.get_mut(index));
+                let asked =
+                    window.and_then(|window| window.event_menu(event, (&self.inputs.look, size)));
+                self.play_asked(asked);
+            }
             Some(Owner::PanelMenu) => {
                 let Some((panel, places)) = self.panel_places() else {
                     return;
@@ -6629,6 +6708,11 @@ impl Running {
                     .scene_menu
                     .cursor_at((level, &look), &widgets::Entries(&lines), at)
             }
+            Some(Owner::ProjectLine) => self
+                .project_line_menu()
+                .map_or(widgets::Cursor::Default, |(_, menu, lines)| {
+                    menu.cursor_at((level, &look), &widgets::Entries(&lines), at)
+                }),
             Some(Owner::PanelMenu) => match self.panel_places() {
                 Some((panel, places)) => {
                     let lines = self.panel_lines(panel, &places);
@@ -6759,6 +6843,18 @@ impl Running {
                 let state = self.scene_state();
                 let lines = crate::scene_menu::lines(self.language, state, &self.session.shortcuts);
                 let menu = &self.inputs.scene_menu;
+                host_of(level, &mut self.surface, &mut self.sub_surface).draw(
+                    (&mut self.gpu, main, &look),
+                    |canvas, size| {
+                        menu.draw_surface((level, canvas), setup, &widgets::Entries(&lines), size);
+                    },
+                )
+            }
+            Some(Owner::ProjectLine) => {
+                let Some((_, menu, lines)) = self.project_line_menu() else {
+                    return Ok(());
+                };
+                let menu = *menu;
                 host_of(level, &mut self.surface, &mut self.sub_surface).draw(
                     (&mut self.gpu, main, &look),
                     |canvas, size| {
@@ -6937,6 +7033,8 @@ impl Running {
         if let Intent::Chosen(line) = intent {
             if line == shell::PROJECT_OPEN_LINE {
                 self.project_asked = true;
+            } else if line == shell::PROJECT_CREATE_LINE {
+                self.show_new_project(None);
             } else if let Some(action) = shell::project_action(line) {
                 self.call(action, Source::Menu);
             } else if let Some(folder) = shell::project_chosen(line, self.session.projects_known())
@@ -6983,6 +7081,19 @@ impl Running {
             &lines,
             (placed, size, pointer),
         )
+    }
+
+    /// The bubble of the line under the pointer of the menu of a project, if it waits, with the rank of
+    /// the window the menu opened from.
+    fn project_line_tip(&self) -> Option<(usize, Rect, widgets::Placement, widgets::Tip<'static>)> {
+        let (index, menu, lines) = self.project_line_menu()?;
+        let at = (
+            self.surface.placed()?,
+            self.surface.size(),
+            self.surface.pointer()?,
+        );
+        let (anchor, placement, tip, _) = menu_line_tip(menu, &self.inputs.look, &lines, at)?;
+        Some((index, anchor, placement, tip))
     }
 
     /// A right click on the row `index` of the tree at `point`: the row of an entity is chosen
@@ -7427,6 +7538,11 @@ impl Running {
             Some(Owner::Settings) => {
                 self.give_settings(widgets::Event::FocusLost);
             }
+            Some(Owner::ProjectLine) => {
+                if let Some((index, ..)) = self.project_line_menu() {
+                    self.give_window(index, widgets::Event::FocusLost);
+                }
+            }
             Some(_) => {
                 self.give_focused(widgets::Event::FocusLost);
                 self.focus = None;
@@ -7554,7 +7670,7 @@ impl Running {
                         Err(message) => {
                             t3dd_base::say_error!("t3dd-editor: {message}");
                             // Not open: what is kept says so, by the command that closes it.
-                            self.call(self.closing_of(kind), Source::Button);
+                            self.call(ways_out::closing_of(kind, self.alone), Source::Button);
                         }
                     }
                 }
@@ -7806,6 +7922,10 @@ impl Running {
             let shape = window.cursor_at((&self.text, look), point_of(at));
             window.pane.follow_pointer(shape);
         }
+        // The keys of its window walk the menu of a project.
+        if self.surface.owner() == Some(Owner::ProjectLine) {
+            self.surface.touch();
+        }
         self.play_asked(asked);
     }
 
@@ -7977,6 +8097,11 @@ impl Running {
         if row == Some(shell::Row::OpenProject) {
             self.project_asked = true;
             self.woken = true;
+            return;
+        }
+        // File › New project: the page that makes one.
+        if row == Some(shell::Row::NewProject) {
+            self.show_new_project(None);
             return;
         }
         // File › Open: the system's box of files.
@@ -11416,6 +11541,7 @@ impl App {
             second_due: None,
             second_ask: None,
             tab_asks: project_tabs::TabAsks::default(),
+            new_project: new_project::NewProjectAsks::default(),
             change_notice: None,
             first_scene_due: false,
             save_box_due: None,
@@ -14351,13 +14477,14 @@ impl App {
             running.woken = true;
         }
         match event {
-            PlatformEvent::CloseRequested { .. } => match self.running.as_mut() {
-                // The project closes, the editor stays: it shows its projects again.
-                Some(running) if !running.quiet => {
-                    running.call(Action::ProjectClose, Source::Window);
+            PlatformEvent::CloseRequested { .. } => {
+                let quiet = self.running.as_ref().map(|running| running.quiet);
+                let asked = self.running.as_mut().zip(ways_out::closing_main(quiet));
+                match asked {
+                    Some((running, action)) => running.call(action, Source::Window),
+                    None => turn.exit(),
                 }
-                _ => turn.exit(),
-            },
+            }
             PlatformEvent::Modifiers { held, .. } => {
                 if let Some(running) = self.running.as_mut() {
                     running.modifiers = *held;
@@ -14555,9 +14682,12 @@ impl App {
         if let Some(running) = self.running.as_mut()
             && std::mem::take(&mut running.focus_lost)
             && !testing
-            && !running.active()
         {
-            running.leave();
+            if running.active() {
+                running.close_project_line_left();
+            } else {
+                running.leave();
+            }
         }
         // The question asked is shown by the system; its answer is read when it comes. While the
         // self-test runs, none is shown: the test answers it.
@@ -14586,6 +14716,7 @@ impl App {
             running.follow_first_scene();
             running.follow_project_box();
             running.read_project_box();
+            running.follow_new_project();
             running.follow_change_ask();
             running.follow_second_ask();
             running.follow_tabs();
@@ -15738,6 +15869,7 @@ mod engine_window;
 pub(crate) mod hosted;
 mod kept_frame;
 mod lent_windows;
+mod new_project;
 // What each window other than the main one does of its events.
 mod pane_receiver;
 mod project_tabs;
@@ -15745,6 +15877,7 @@ mod system_stop;
 mod system_tip;
 mod turns;
 mod view_notice;
+mod ways_out;
 
 use engine_window::{EngineWindow, WindowAsk};
 pub(crate) use hosted::WINDOW;
