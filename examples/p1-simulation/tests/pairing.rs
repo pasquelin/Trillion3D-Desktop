@@ -127,6 +127,15 @@ fn pairs(commands: &Registry) -> Vec<serde_json::Value> {
         .clone()
 }
 
+/// The count `name` of what a command answered: 64 bits travel as a text, which every reader of JSON
+/// keeps whole.
+fn count(said: &serde_json::Value, name: &str) -> u64 {
+    said[name]
+        .as_str()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or_else(|| panic!("the count {name}: {said}"))
+}
+
 /// Calls `name`, which must not be refused.
 fn asked(commands: &Registry, name: &str, args: &str) {
     if let Some(said) = answer(commands, name, args) {
@@ -145,17 +154,12 @@ fn play(commands: &Registry) -> bool {
         return *phase == Phase::Alone;
     };
     assert_eq!(pair["mirror"], 0, "the main track is the mirror: {pair}");
-    assert_eq!(pair["differing"], 0, "{pair}");
-    let (Some(authority), Some(mirror)) = (
-        pair["authority_tick"].as_u64(),
-        pair["mirror_tick"].as_u64(),
-    ) else {
-        panic!("the steps of the pair: {pair}");
-    };
+    assert_eq!(count(pair, "differing"), 0, "{pair}");
+    let [authority, mirror] = ["authority_tick", "mirror_tick"].map(|side| count(pair, side));
     match *phase {
         Phase::Plays if authority >= PLAYED => {
             let compared = &pair["compared"];
-            assert!(compared["tick"].as_u64().is_some(), "compared: {pair}");
+            assert!(count(compared, "tick") > 0, "compared: {pair}");
             assert_eq!(compared["parted"], serde_json::json!([]), "{pair}");
             asked(commands, "frame.pause", "{}");
             *phase = Phase::Pauses;
@@ -570,9 +574,9 @@ fn end_game(commands: &Registry) {
     if worlds > 1 {
         let pairs = pairs(commands);
         assert_eq!(pairs.len(), 1, "{pairs:?}");
-        assert_eq!(pairs[0]["late"], 0, "{pairs:?}");
-        assert_eq!(pairs[0]["differing"], 0, "{pairs:?}");
-        assert!(pairs[0]["copied"].as_u64() > Some(0), "{pairs:?}");
+        assert_eq!(count(&pairs[0], "late"), 0, "{pairs:?}");
+        assert_eq!(count(&pairs[0], "differing"), 0, "{pairs:?}");
+        assert!(count(&pairs[0], "copied") > 0, "{pairs:?}");
     }
     ask_stop(commands);
 }
@@ -775,8 +779,7 @@ fn part(commands: &Registry) -> bool {
     let Some(pair) = pairs.first() else {
         return false;
     };
-    let [authority, mirror] =
-        ["authority_tick", "mirror_tick"].map(|side| pair[side].as_u64().unwrap_or(u64::MAX));
+    let [authority, mirror] = ["authority_tick", "mirror_tick"].map(|side| count(pair, side));
     let mut phase = PARTED.locked();
     match *phase {
         Parted::Plays if authority >= PLAYED => {
@@ -895,8 +898,7 @@ fn change_rate(commands: &Registry) -> bool {
     let Some(pair) = pairs.first() else {
         return false;
     };
-    let [authority, mirror] =
-        ["authority_tick", "mirror_tick"].map(|side| pair[side].as_u64().unwrap_or(0));
+    let [authority, mirror] = ["authority_tick", "mirror_tick"].map(|side| count(pair, side));
     let mut phase = NEW_RATE.locked();
     match *phase {
         NewRate::Plays if authority >= PLAYED => {
@@ -914,7 +916,7 @@ fn change_rate(commands: &Registry) -> bool {
             *phase = NewRate::Resumes(authority);
         }
         NewRate::Resumes(from) if authority >= from + PLAYED => {
-            assert_eq!(pair["differing"], 0, "{pair}");
+            assert_eq!(count(pair, "differing"), 0, "{pair}");
             *phase = NewRate::Taken;
             return true;
         }
