@@ -40,7 +40,7 @@ use t3dd_base::{
 };
 use t3dd_collections::{BoundedQueue, FastMap, SequencedRing, WORD_BITS};
 use t3dd_command::{Capabilities, Registry};
-use t3dd_ecs::{AuthorityCheck, FrozenTypes, TypeRegistry};
+use t3dd_ecs::{AuthorityCheck, TypeRegistry};
 use t3dd_frame::step::StepSystem;
 use t3dd_settings::{DeclaredKey, FieldBits, SettingKey, SettingsRegistry};
 use t3dd_tasks::{JobSpawner, ModulePresence, TaskOpener, ThreadWatch};

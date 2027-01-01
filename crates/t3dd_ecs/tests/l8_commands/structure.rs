@@ -7,8 +7,8 @@ use t3dd_command::{EventSorter, Registry, SourceId, TopicId};
 use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::commands::{
     COMPONENT_CHANGED, ChangeListResult, ENTITY_CREATED, ENTITY_DESTROYED, EventListResult,
-    IDENTITY_REFUSED, TYPES_RELOADED, WorldChangeListCommand, WorldEventListCommand,
-    WorldStatusCommand, WorldStatusResult, WorldTypesReloadCommand,
+    IDENTITY_REFUSED, TYPES_RELOADED, TypesReloadResult, WorldChangeListCommand,
+    WorldEventListCommand, WorldStatusCommand, WorldStatusResult, WorldTypesReloadCommand,
 };
 use t3dd_ecs::test_support::type_key;
 use t3dd_ecs::{
