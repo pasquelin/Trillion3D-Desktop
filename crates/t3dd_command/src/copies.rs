@@ -344,6 +344,35 @@ pub fn copies_of_group(
     Ok(found)
 }
 
+/// The `count` copies of a file to drop, out of `held`, oldest first, once `group` keeps one more: the
+/// oldest, but what a call wrote on its way before what it found. So the copies of a group that stay
+/// always hold what the file was before its call, or none does and the group says it is incomplete. The
+/// first copy of `group` itself stays whatever `count` asks.
+fn dropped_of(
+    mut held: Vec<(StoragePath, CopyName)>,
+    group: &CopyGroup,
+    count: usize,
+) -> Vec<StoragePath> {
+    let group_at = |copy: &(StoragePath, CopyName)| copy.1.kept.as_ref().map(|(_, of)| of.clone());
+    let mut dropped = Vec::new();
+    while dropped.len() < count {
+        let Some(oldest) = held.first().map(group_at) else {
+            break;
+        };
+        let on_its_way = held
+            .iter()
+            .skip(1)
+            .position(|copy| oldest.is_some() && group_at(copy) == oldest);
+        let at = match on_its_way {
+            Some(after_the_oldest) => after_the_oldest + 1,
+            None if oldest.as_ref() == Some(group) => break,
+            None => 0,
+        };
+        dropped.push(held.remove(at).0);
+    }
+    dropped
+}
+
 /// Where the next kept copy of `path` goes in the group of the call, and the copies to drop to keep
 /// `kept` in all.
 fn next_copy(
@@ -359,17 +388,17 @@ fn next_copy(
         .iter()
         .filter_map(|(_, name)| Some(name.kept.as_ref()?.1.order()))
         .max();
+    let group = storage.copy_group(seen.unwrap_or(0));
     let name = CopyName {
         number: last.saturating_add(1),
-        kept: Some((origin, storage.copy_group(seen.unwrap_or(0)))),
+        kept: Some((origin, group.clone())),
     };
     let next = folder
         .join(&name.to_string())
         .ok_or_else(|| bad_path(&path.to_text()))?;
     let keep = usize::try_from(kept).unwrap_or(usize::MAX);
     let drop_count = (existing.len() + 1).saturating_sub(keep);
-    let dropped = existing.into_iter().take(drop_count);
-    Ok((next, dropped.map(|(copy, _)| copy).collect()))
+    Ok((next, dropped_of(existing, &group, drop_count)))
 }
 
 /// Keeps a copy of the file `path` in the group of the call, by a link when it can: where it is,
@@ -443,6 +472,8 @@ pub(crate) fn drop_copies(
     dropped: Vec<StoragePath>,
 ) -> Vec<StoragePath> {
     let mut left = Vec::new();
+    // Each group once, whatever the copies it loses: its files are read one by one.
+    let mut groups = Vec::new();
     for old in dropped {
         if let Err(error) = storage.remove(&old) {
             left.push(old);
@@ -450,9 +481,14 @@ pub(crate) fn drop_copies(
                 // Run again from its start once the answer is there.
                 return left;
             }
-        } else if let Some(group) = group_of(&old)
-            && forget_group(storage, &group)
-                .is_err_and(|error| error.code() == codes::STORAGE_WAITING)
+        } else {
+            groups.extend(group_of(&old));
+        }
+    }
+    groups.sort_unstable();
+    groups.dedup();
+    for group in groups {
+        if forget_group(storage, &group).is_err_and(|error| error.code() == codes::STORAGE_WAITING)
         {
             return left;
         }
@@ -526,5 +562,44 @@ mod tests {
             assert_eq!(CopyName::parse(no_copy), None, "{no_copy}");
         }
         assert!(group(9).to_string() < group(10).to_string());
+    }
+
+    /// What a file was before a call outlives what the call wrote on its way, and the first copy of the
+    /// call under way is never dropped. Fault this test is made to see: the oldest copies dropped
+    /// whatever their group.
+    #[test]
+    fn what_a_call_found_is_dropped_last() {
+        let group = |order| CopyGroup {
+            order,
+            batch: "b0-0".to_owned(),
+        };
+        let held = |orders: &[u64]| -> Vec<(StoragePath, CopyName)> {
+            (1..)
+                .zip(orders)
+                .filter_map(|(number, order)| {
+                    let name = CopyName {
+                        number,
+                        kept: Some((CopyOrigin::Replaced, group(*order))),
+                    };
+                    let path = StoragePath::new(StorageRoot::Backup, &name.to_string())?;
+                    Some((path, name))
+                })
+                .collect()
+        };
+        for (orders, call, count, expected) in [
+            (&[1, 2][..], 3, 1, &["1"][..]),
+            (&[1, 1, 1], 2, 1, &["2"]),
+            (&[1, 1, 1], 2, 3, &["2", "3", "1"]),
+            (&[1, 1], 1, 2, &["2"]),
+            (&[1], 1, 1, &[]),
+            (&[1, 2, 2], 2, 2, &["1", "3"]),
+        ] {
+            let dropped = dropped_of(held(orders), &group(call), count);
+            let numbers: Vec<_> = dropped
+                .iter()
+                .map(|copy| number_of_copy(copy).trim_start_matches('0'))
+                .collect();
+            assert_eq!(numbers, expected, "{orders:?}, {call}, {count}");
+        }
     }
 }
