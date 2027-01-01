@@ -5,7 +5,7 @@
 use core::any::Any;
 
 use t3dd_alloc::{TrimReport, TrimScope};
-use t3dd_base::{Nanos, TrackId};
+use t3dd_base::{ErrorCode, Nanos, TrackId};
 use t3dd_ecs::AuthorityCheck;
 use t3dd_ecs::spatial::PropagationCosts;
 use t3dd_settings::SettingsEntry;
@@ -148,6 +148,11 @@ pub struct ServiceBundle {
     /// was emptied, the conductor keeps the graph bound, pauses the track and tries again at
     /// its next lot of service; otherwise the graph before stays.
     pub step_graph_refused: Option<FrameError>,
+    /// Why the reload of the types its world waits for was refused. Written by the facade when it
+    /// could not build the graphs of the track for the new types: node S6 then ends the reload by
+    /// that refusal. Written by node S6 when a graph is missing or the world refuses the new keys:
+    /// the graphs brought are gone, those before stay.
+    pub types_refused: Option<ErrorCode>,
     /// The trim the demand of the lot carries (`ServiceDemand::TRIM`), when it was asked with a
     /// scope and waits for an answer; none otherwise, and the lot then trims everything and
     /// answers nobody. Boxed: a lot without a trim carries one empty word.
@@ -165,6 +170,7 @@ impl ServiceBundle {
             removals: Vec::new(),
             load: None,
             step_graph_refused: None,
+            types_refused: None,
             trim: None,
         }
     }
@@ -180,6 +186,7 @@ impl core::fmt::Debug for ServiceBundle {
             .field("removals", &self.removals.len())
             .field("load", &self.load.is_some())
             .field("step_graph_refused", &self.step_graph_refused.is_some())
+            .field("types_refused", &self.types_refused)
             .field("trim", &self.trim)
             .finish()
     }
@@ -235,6 +242,16 @@ pub trait ServiceSource {
     /// only when the mode the world waits for changes. Nothing by default.
     fn authority_waits(&mut self, track: TrackId, mode: AuthorityCheck) {
         let _ = (track, mode);
+    }
+
+    /// The world of `track` waits for the new keys of a reload of the types
+    /// (`world.types.reload`): whether the facade builds the graphs of the track for the types
+    /// published now, which a later bundle of the track brings (`CompiledTrackGraphs::types`), or
+    /// says why it cannot (`ServiceBundle::types_refused`). Told once per reload; another asked
+    /// meanwhile takes its place. `false` by default, which refuses the reload.
+    fn types_wait(&mut self, track: TrackId) -> bool {
+        let _ = track;
+        false
     }
 
     /// A graph of steps of `track` was installed: one a lot carried, installed on its return,

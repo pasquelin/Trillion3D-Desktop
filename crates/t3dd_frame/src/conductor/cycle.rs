@@ -85,6 +85,7 @@ use lend::Lending;
 mod hold;
 mod lend;
 mod limit;
+mod rekey;
 
 /// The graphs a track is born with, compiled off the frame and bound: its steps, its service,
 /// and any other (the graph of resimulation of a predicting track): the conductor installs
@@ -345,6 +346,9 @@ struct TrackEntry {
     held_for_lending: Option<Nanos>,
     /// The watch of the memory its publication keeps after a peak.
     peak: PeakWatch,
+    /// Since when its graphs left their slots for the new keys of its types (`rekey`): it counts
+    /// as out until the graphs built for them are installed. Counted in `rekeying`.
+    rekey_since: Option<Nanos>,
 }
 
 impl TrackEntry {
@@ -1183,6 +1187,8 @@ pub struct FrameConductor {
     /// The lists of the main service state, reserved while it is out.
     spare_owner_lists: SpareOwnerLists,
     in_flight: usize,
+    /// The tracks whose graphs left their slots for the new keys of their types (`rekey`).
+    rekeying: u32,
     /// The tracks whose steps wait on the lot of another track (`TrackEntry::waits_on`): none,
     /// and no track is looked at for it.
     waiting: u32,
@@ -1869,6 +1875,7 @@ impl FrameConductor {
             gathered_returns: Vec::with_capacity(owners),
             spare_owner_lists: SpareOwnerLists::default(),
             in_flight: 0,
+            rekeying: 0,
             waiting: 0,
             blocked: 0,
             returns_over_half: 0,
@@ -3275,6 +3282,7 @@ impl FrameConductor {
             group: MemberHold::default(),
             held_for_lending: None,
             peak: PeakWatch::default(),
+            rekey_since: None,
         };
         let place = usize::from(id.to_raw());
         while self.entries.len() <= place {
@@ -5997,6 +6005,9 @@ impl FrameConductor {
                         self.phase_master_moved(scheduler);
                     }
                 }
+                LotKind::Service if lot.service.rekey.as_deref().is_some_and(|load| load.out) => {
+                    self.rekey_back(scheduler, services, track, back);
+                }
                 LotKind::Service | LotKind::Image => {
                     self.service_back(scheduler, services, track, back)
                 }
@@ -6354,7 +6365,12 @@ impl FrameConductor {
         });
         // The graph of steps the lot bound; else the one kept from a refusal, installed again.
         entry.keep_superseded(lot);
-        let kept = entry.step_kept.take().map(|(graph, _)| graph);
+        // The one kept leaves with the graphs of the keys before when the lot prepared new ones.
+        let kept = if lot.service.rekey.is_none() {
+            entry.step_kept.take().map(|(graph, _)| graph)
+        } else {
+            None
+        };
         let retried = step_graph.is_none() && kept.is_some();
         // The code of a refusal that paused the track, its slot of steps empty.
         let mut unplaced = None;
@@ -6567,6 +6583,7 @@ impl FrameConductor {
                 entry.images_wanted = ImagesWanted::Each;
             }
         }
+        Self::follow_types(services, (sim, entry), lot, &mut self.rekeying, now);
         entry.carrier = Some(back.input);
         if authority != entry.authority_told {
             entry.authority_told = authority;
@@ -6596,7 +6613,9 @@ impl FrameConductor {
                     self.status.events.births_refused += 1;
                 }
             }
-            services.give_back(bundle);
+            if let Some(bundle) = self.keep_for_exchange(track, bundle) {
+                services.give_back(bundle);
+            }
         }
         if let Some(mut load) = main {
             // A new measure of the costs of the propagation the facade took off the frame,
@@ -7665,6 +7684,7 @@ impl FrameConductor {
             self.main_steps_held = true;
             release_waiting_on(&mut self.entries, &mut self.waiting, main);
         }
+        self.launch_rekeys(scheduler, now, report);
         // The calls that wait for worlds, every track they need home: the lot of the main track
         // leaves with them (`lend`).
         let lends = self.lend_due();
@@ -8004,10 +8024,10 @@ impl FrameConductor {
         // leaves until the new one is installed in that same slot.
         let emptied = entry.step_retired;
         let retires = !emptied
-            && bundle
-                .graphs
-                .as_ref()
-                .is_some_and(|graphs| graphs.authority.is_some() && graphs.step.is_some());
+            && bundle.graphs.as_ref().is_some_and(|graphs| {
+                // Those of new types leave their slots after node S6 prepared the keys.
+                graphs.authority.is_some() && graphs.step.is_some() && graphs.types.is_none()
+            });
         if retires && scheduler.clear_graph(entry.slots.step).is_ok() {
             entry.step_retired = true;
         }
@@ -8048,9 +8068,16 @@ impl FrameConductor {
         // Its slot of steps already empty, no lot of steps plays the calls that wait for the track:
         // this one does, the track out of its sleep first, as before a lot of no step. One test of
         // a flag for any other lot.
+        // So does one that brings the graphs of new types, when a system sent a command at the last
+        // step: the world prepares no new keys while one waits.
         lot.service.plays_calls = false;
-        if emptied
-            && (lot.boundary.calls_waiting(track) || lot.world.sent_commands_pending())
+        lot.service.more_graphs = entry.slots.more.len();
+        let brings_types = bundle
+            .graphs
+            .as_ref()
+            .is_some_and(|graphs| graphs.types.is_some());
+        if ((emptied && lot.boundary.calls_waiting(track))
+            || ((emptied || brings_types) && lot.world.sent_commands_pending()))
             && let Some(sim) = self.tracks.get_mut(track)
         {
             if matches!(sim.state, TrackState::Asleep { .. }) {
@@ -9317,6 +9344,14 @@ impl FrameConductor {
             let Some(entry) = self.entry(id) else {
                 continue;
             };
+            // Its slots emptied for new keys, the lot of rekey not left yet.
+            if self.rekeying != 0
+                && entry.rekey_since.is_some()
+                && entry.carrier.is_some()
+                && let Some(Retry::At(retry)) = entry.retry_at
+            {
+                deadline = earlier(deadline, retry.max(now));
+            }
             // Held for a loan: nothing of it leaves before the loan, which waits for a return,
             // unless it plays all the same (`held_play`), its lot home: lent, its lot is out.
             if entry.flight.is_some()

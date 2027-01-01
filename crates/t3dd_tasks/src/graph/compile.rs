@@ -118,6 +118,13 @@ impl CompiledGraph {
 }
 
 impl BoundGraph {
+    /// Whether nothing else holds the graph: once out of its slot (`Scheduler::clear_graph`), the
+    /// scheduler keeps it until no participant may read it. Dropped then, it gives back at once
+    /// what its nodes hold of a world. One atomic read.
+    pub fn is_sole_holder(&self) -> bool {
+        Arc::strong_count(&self.body) == 1
+    }
+
     /// The nodes of the graph.
     pub fn node_count(&self) -> u32 {
         self.body.len()

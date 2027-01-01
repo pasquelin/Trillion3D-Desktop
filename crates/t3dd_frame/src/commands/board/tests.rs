@@ -721,6 +721,8 @@ fn records_read_back_as_written() {
                 lend_wanted: 148,
                 lend_holds: 149,
                 lend_held_ns_max: 150,
+                rekeys: 151,
+                rekey_pause_ns_max: 152,
                 stages_added: 135,
                 stages_removed: 136,
                 stage_names_not_kept: 137,

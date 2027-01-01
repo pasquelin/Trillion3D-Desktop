@@ -596,6 +596,10 @@ mod tests {
         let Ok(Some(back)) = scheduler.clear_graph(slot) else {
             panic!("the graph comes back");
         };
+        assert!(
+            !back.is_sole_holder(),
+            "the participant that ran it keeps it until it rests"
+        );
         // Empty: its run refused, its place kept, emptied again for nothing.
         assert_eq!(run(&mut me).err(), Some(GraphError::UnknownGraph));
         let other = reserved_slot(&scheduler);

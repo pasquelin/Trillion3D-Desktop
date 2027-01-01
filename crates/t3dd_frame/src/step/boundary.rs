@@ -178,6 +178,11 @@ impl ExclusiveTask for BoundaryNode {
                 lot.wants_service = true;
             }
             played = played || report.applied > 0 || report.play_applied > 0;
+            // A reload of the types asked here waits for the point of service: read only when a
+            // command was played.
+            if played && !lot.types_told && lot.world.types_waiting() {
+                lot.wants_service = true;
+            }
             // The end of the budget of this boundary, for the reads node 2 plays; a lot without
             // a step runs no node 2, nor a lot cut below: either plays them itself once its
             // settings are applied.

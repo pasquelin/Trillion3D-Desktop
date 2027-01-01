@@ -476,6 +476,7 @@ fn an_authority_switch_passes_with_the_service_graph_bound() {
                 step: Some(step),
                 service: None,
                 authority: Some(AuthorityCheck::Remote),
+                types: None,
             })),
             back: Vec::new(),
         };

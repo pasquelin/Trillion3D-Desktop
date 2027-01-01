@@ -106,6 +106,8 @@ fn the_conductor_is_answered_as_before() -> Result<(), String> {
                 lend_wanted: 54,
                 lend_holds: 55,
                 lend_held_ns_max: 56,
+                rekeys: 57,
+                rekey_pause_ns_max: 58,
                 stages_added: 41,
                 stages_removed: 42,
                 stage_names_not_kept: 48,
