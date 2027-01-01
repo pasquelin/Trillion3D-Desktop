@@ -27,7 +27,7 @@ use crate::state::{ButtonsPlace, DrawnButtons, InterfaceBecause, Shared, SystemB
 /// What tells the other threads that the buttons of a window changed.
 pub(crate) type Tell = Box<dyn Fn(WindowId)>;
 
-/// What starts the following of the desktop, at the first window served.
+/// What starts the following of the desktop, at the first turn of the loop.
 pub(crate) type FollowDesktop = Box<dyn FnOnce()>;
 
 /// What gives the instant of a press.

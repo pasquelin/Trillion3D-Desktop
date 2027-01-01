@@ -14,8 +14,8 @@ mod set {
     #[reflect(name = "system_ui.desktop_result", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub(crate) struct Desktop {
-        /// `followed`, `refused` when the desktop does not answer, `not_asked` before the first
-        /// window whose buttons are drawn here opens, and on a system that draws them itself.
+        /// `followed`, `refused` when the desktop does not answer, `not_asked` before the first turn
+        /// of the loop of the windows, and on a system that draws the buttons itself.
         #[reflect(trusted)]
         pub source: String,
         /// Why the desktop does not answer.

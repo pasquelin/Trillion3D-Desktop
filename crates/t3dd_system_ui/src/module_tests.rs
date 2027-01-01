@@ -3,7 +3,6 @@
 
 use std::thread::JoinHandle;
 
-#[cfg(any(target_os = "linux", windows))]
 use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 use t3dd_base::{ErrorCode, HostKind, HostSet};
 use t3dd_module::PresentModule;
@@ -164,11 +163,26 @@ fn the_buttons_to_draw_are_read_by_a_command() {
     );
 }
 
+/// The desktop is asked from the first turn of the loop under Linux, where its answer comes at any
+/// time after; never elsewhere. Where it does not answer, the fallbacks of the settings hold. Fault
+/// posed: the following of the desktop never started → not asked for ever under Linux.
 #[test]
 fn what_the_desktop_chose_is_said_on_every_system() {
     let mut hosted = Hosted::new();
-    let said = hosted.call("system_ui.desktop.get", "{}");
-    assert!(said.contains("\"source\":\"not_asked\""), "{said}");
+    let mut said = hosted.call("system_ui.desktop.get", "{}");
+    if cfg!(target_os = "linux") {
+        until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            said = hosted.call("system_ui.desktop.get", "{}");
+            !said.contains("\"source\":\"not_asked\"")
+        });
+        if said.contains("\"source\":\"followed\"") {
+            // A machine with a desktop: what is used is its choice.
+            return;
+        }
+        assert!(said.contains("\"source\":\"refused\""), "{said}");
+    } else {
+        assert!(said.contains("\"source\":\"not_asked\""), "{said}");
+    }
     assert!(
         said.contains("\"layout_used\":\":minimize,maximize,close\""),
         "{said}"

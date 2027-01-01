@@ -16,7 +16,7 @@ use crate::sleeper::Sleeper;
 /// Where the choices of the desktop come from.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub enum DesktopSource {
-    /// Not asked: no window whose buttons are drawn here opened yet.
+    /// Not asked: the loop of the windows made no turn yet, or the system draws the buttons itself.
     #[default]
     NotAsked,
     /// The desktop answers, and says each change.
