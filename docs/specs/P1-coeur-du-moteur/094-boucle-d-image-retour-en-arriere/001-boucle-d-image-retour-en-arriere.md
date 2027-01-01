@@ -295,3 +295,11 @@ trouvé cinq défauts, corrigés dans ce lot :
 | l'autorité née d'une autre graine (passage 53134519883) | `local_pair_role_starts_a_pair`, `solo_matches_paired` |
 | une cadence neuve prise par une paire en marche (passage 53149519656) | `a_new_rate_waits_for_the_pause_of_its_pair` |
 | les actions d'un script non copiées à l'autorité (passage 53153597715) | `script_and_ui_same_player_in_pair` |
+| la reprise ne compare plus les ressources (passage 53204365506, comme les sept lignes suivantes) | `a_pair_whose_resources_differ_does_not_resume` |
+| la clé d'un effet change quand son pas est rejoué | `an_effect_is_played_once_and_a_correction_is_told` |
+| l'entrée d'une cellule prise pour un chargement | `dated_cell_entry_replays_under_rewind`, `rollback_refused_when_cell_unavailable` |
+| le retour non marqué comme un saut | `rewind_publishes_a_teleport` |
+| le crochet d'une paire défaite laissé en place | `a_pair_ended_on_the_march_leaves_no_hook` |
+| le monde du jeu seul né d'une autre graine | `solo_matches_paired` |
+| l'horloge des pas quittés non gardée | `rollback_restore_then_replay_gives_the_same_world`, `rollback_replay_twice_swaps_branches` |
+| la règle du graphe non vérifiée à sa recompilation | `resim_check_reruns_on_recompile`, `the_scope_all_refuses_a_graph_that_breaks_its_rule` |
