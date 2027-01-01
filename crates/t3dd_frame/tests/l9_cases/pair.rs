@@ -187,12 +187,14 @@ fn pair_player_changes_apply_same_step() {
         let mut bench = bench_of(WORKERS);
         let pair = paired_counting(&mut bench, "l9.players");
         resume(&mut bench, pair.mirror);
-        for asked_on in [pair.mirror, pair.authority] {
+        // The number of a player gone is not given again.
+        for (asked_on, player) in [(pair.mirror, 1), (pair.authority, 2)] {
             let add = bench.call(asked_on, "play.player.add", "{}");
             let answer = bench.final_answer(add);
             assert_eq!(answer.status, Status::Done, "{answer:?}");
             bench.steps_of_time(3);
-            let remove = bench.call(asked_on, "play.player.remove", "{\"player\":1}");
+            let player = format!("{{\"player\":{player}}}");
+            let remove = bench.call(asked_on, "play.player.remove", &player);
             let answer = bench.final_answer(remove);
             assert_eq!(answer.status, Status::Done, "{answer:?}");
             bench.steps_of_time(3);
