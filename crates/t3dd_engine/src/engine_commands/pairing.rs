@@ -6,10 +6,7 @@
 //! first two deposit their request as `world.track.open` and `world.track.close` do, and answer at
 //! once; the events `frame.pairing.created` and `frame.pairing.destroyed` say what came of it.
 
-pub(crate) use set::{CREATED, DESTROYED, SET as PAIRING_SET};
-
-/// The name of the command that creates a pair: in the registry, the build has the option.
-pub(crate) const CREATE: &str = set::FramePairingCreateCommand::NAME;
+pub(crate) use set::{CREATE, CREATED, DESTROYED, SET as PAIRING_SET};
 
 #[t3dd_command::command_set]
 mod set {
@@ -23,6 +20,9 @@ mod set {
     use t3dd_command::{CommandError, ControlCtx, DestroyCtx, NoArgs, ObserveCtx, Plan, published};
     use t3dd_frame::commands::{PairPrints, PairRecord, StatusReader};
     use t3dd_frame::pairing::codes::{PAIRING_EXISTS, PAIRING_NEEDS_FRESH_TRACK, PAIRING_UNKNOWN};
+
+    /// The name of the command that creates a pair: in the registry, the build has the option.
+    pub(crate) const CREATE: &str = FramePairingCreateCommand::NAME;
 
     /// The pairs of the host, in the order they were formed.
     fn pairs_of(registry: &t3dd_command::Registry) -> Vec<PairRecord> {
@@ -164,8 +164,9 @@ mod set {
         args: &PairDestroyArgs,
         ctx: &mut DestroyCtx<'_>,
     ) -> Result<PairDestroyResult, CommandError> {
-        let pair = pair_of(ctx.registry(), args.pair)?;
-        let asks = asks_of(ctx.registry())?;
+        let registry = ctx.site().registry();
+        let pair = pair_of(registry, args.pair)?;
+        let asks = asks_of(registry)?;
         Ok(PairDestroyResult {
             authority: pair.authority.to_raw(),
             mirror: pair.mirror.to_raw(),

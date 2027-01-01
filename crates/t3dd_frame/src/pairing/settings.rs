@@ -56,7 +56,7 @@ pub(crate) fn impose_settings(
                     crate::CHANNEL,
                     "the settings of the track {} are not those of its pair: {}",
                     on,
-                    error.to_string()
+                    error.to_string().as_str()
                 );
             }
         }

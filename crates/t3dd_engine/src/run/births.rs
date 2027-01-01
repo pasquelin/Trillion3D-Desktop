@@ -157,7 +157,7 @@ impl PrepareJob {
                         warn,
                         crate::CHANNEL,
                         "the graphs of the authority of a pair are refused: {}",
-                        refused
+                        refused.to_string().as_str()
                     );
                 }
                 refused.code
@@ -350,7 +350,7 @@ impl WorldBirths {
                 // freed its place), the birth untouched. It goes with the next lot.
                 (None, None) => self.again.push((birth, carried)),
                 (Some(refused), _) => {
-                    self.let_unpaired_go(carried.ask, &birth);
+                    let_unpaired_go(&self.asks, carried.ask, &birth);
                     opened(commands, carried.ask, NO_TRACK, Some(refused.code));
                 }
             }
@@ -382,7 +382,7 @@ impl WorldBirths {
                 // Neither made nor refused: it goes with the next lot, as in `back`.
                 (None, None) => self.again.push((birth, carried)),
                 (Some(refused), _) => {
-                    self.let_unpaired_go(carried.ask, &birth);
+                    let_unpaired_go(&self.asks, carried.ask, &birth);
                     opened(commands, carried.ask, NO_TRACK, Some(refused.code));
                 }
             }
@@ -455,17 +455,6 @@ impl WorldBirths {
             if refused.is_none() {
                 self.twins.swap_remove(at);
             }
-        }
-    }
-
-    /// A track born whose pair was refused — the main track played meanwhile — is removed: alone,
-    /// it is of no use. Node S2 took the pair of a birth it made.
-    fn let_unpaired_go(&self, ask: OpenAsk, birth: &TrackBirth) {
-        if ask.pair.is_some()
-            && birth.pair.is_none()
-            && let Some(place) = birth.place
-        {
-            self.asks.board().ask_track_close(place);
         }
     }
 
@@ -605,6 +594,17 @@ impl WorldBirths {
             None => self.waiting = Some(prepared.ask),
             Some(code) => opened(commands, prepared.ask, NO_TRACK, Some(code)),
         }
+    }
+}
+
+/// A track born whose pair was refused — the main track played meanwhile — is removed: alone, it is
+/// of no use. Node S2 took the pair of a birth it made.
+fn let_unpaired_go(asks: &TrackAsks, ask: OpenAsk, birth: &TrackBirth) {
+    if ask.pair.is_some()
+        && birth.pair.is_none()
+        && let Some(place) = birth.place
+    {
+        asks.board().ask_track_close(place);
     }
 }
 

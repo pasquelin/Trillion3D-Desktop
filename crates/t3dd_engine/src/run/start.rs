@@ -49,7 +49,7 @@ use crate::boot::{StartParts, apply_facts, error};
 use crate::engine_commands::StopAsk;
 use crate::engine_commands::tracks::{PairAsk, TrackAsks};
 use crate::events::HostSorter;
-use crate::settings::foundation::EngineSettings;
+use crate::settings::foundation::{EngineSettings, RoleChoice};
 use crate::settings::resolved;
 use crate::tasks::upkeep::PumpParts;
 
