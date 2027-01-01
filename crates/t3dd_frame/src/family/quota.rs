@@ -923,8 +923,8 @@ impl StepQuota<'_> {
     }
 
     /// The units the node may serve at this step, all its tasks together: its share of the quota
-    /// of the family, or the rows of its window when its query is narrowed; what is left waits
-    /// for the next step.
+    /// of the family, or the length asked of its window when its query is narrowed, which may be
+    /// more than the rows there are; what is left waits for the next step.
     pub fn units(&self) -> u32 {
         self.narrowed
             .unwrap_or_else(|| self.state().map_or(0, |state| state.share_of(self.slot)))
@@ -958,8 +958,9 @@ impl StepQuota<'_> {
     }
 
     /// The task served `units` more units since it was given the parameter, or since its last
-    /// report, those of every task of the node added: what the next quota of the family is computed from. Each report counts the time
-    /// since the one before, so that a node may report piece by piece.
+    /// report; those of every task of the node are added, and so are their durations: what the
+    /// next quota of the family is computed from. Each report counts the time since the one
+    /// before, so that a task may report piece by piece.
     pub fn served(&self, units: u32) {
         let now = self.steps.clock.now();
         let elapsed = now.0.saturating_sub(self.since.replace(now).0);
@@ -1070,8 +1071,8 @@ mod tests {
     use t3dd_ecs::system;
 
     use super::{
-        DueRule, FamilyNode, FamilyNodes, FamilySteps, LEAST_QUOTA, MemberLap, RateOpening,
-        WorldVersion, next_quota,
+        Cell, DueRule, FamilyNode, FamilyNodes, FamilySteps, LEAST_QUOTA, MemberLap, Nanos,
+        Ordering, RateOpening, WorldVersion, next_quota,
     };
 
     use crate::clock::{SimClock, SimInstant};
@@ -1278,6 +1279,36 @@ mod tests {
         // The weight of the new measure: 1 000 + w × (3 000 − 1 000).
         assert_eq!(mean_after(0.125)?, 1_250.0);
         assert_eq!(mean_after(0.5)?, 2_000.0);
+        Ok(())
+    }
+
+    #[test]
+    fn the_tasks_of_a_node_add_their_units_and_their_time() -> Outcome {
+        let families = one("crowd", FamilyCadence::EveryStep)?;
+        let clock_of_tasks = MonotonicClock::start();
+        let mut world = world(0)?;
+        let steps = FamilySteps::new(&families, &[layout(2, 1, 1)], clock_of_tasks, &world);
+        world.insert_resource(steps)?;
+        // Two tasks of the node, both begun at the origin of the clock: each lasted at least
+        // until now.
+        let least = clock_of_tasks.now().0;
+        assert!(least > 0);
+        for units in [3, 4] {
+            let task = StepQuota {
+                steps: world.resource::<FamilySteps>()?,
+                at: 0,
+                slot: 0,
+                narrowed: None,
+                pass: 0,
+                due: None,
+                since: Cell::new(Nanos(0)),
+            };
+            task.served(units);
+        }
+        let steps = world.resource::<FamilySteps>()?;
+        let reports = &steps.families.first().ok_or("the family")?.reports;
+        assert_eq!(reports.served.load(Ordering::Relaxed), 7);
+        assert!(reports.spent_ns.load(Ordering::Relaxed) >= 2 * least);
         Ok(())
     }
 

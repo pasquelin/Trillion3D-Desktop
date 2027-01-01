@@ -11,8 +11,8 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{PERMILLE, Rate, TickIndex, TrackId};
 use t3dd_ecs::{
-    AuthorityCheck, Component, DeferredWriter, EcsError, Query, ReflectedValues, WakeAt, World,
-    system,
+    AuthorityCheck, Component, DeferredWriter, EcsError, EntityHandle, Query, ReflectedValues,
+    WakeAt, World, system,
 };
 use t3dd_frame::clock::SimClock;
 use t3dd_frame::conductor::FrameSettings;
@@ -153,14 +153,19 @@ pub(super) fn track_in(
     (rig, track)
 }
 
-/// Creates a mark of each of the values `values` in the world of `track`, at home.
-pub(super) fn add_marks(rig: &mut Rig, track: TrackId, values: Range<u64>) {
+/// Creates a mark of each of the values `values` in the world of `track`, at home; their
+/// entities, in the order of the values.
+pub(super) fn add_marks(rig: &mut Rig, track: TrackId, values: Range<u64>) -> Vec<EntityHandle> {
     let lot = rig.home_lot(track);
-    for value in values {
-        let made = lot
-            .world
-            .create_now(&mut ReflectedValues(&[(Mark::DECL, &Mark { value })]));
-        assert!(made.is_ok());
+    let made: Result<Vec<_>, _> = values
+        .map(|value| {
+            lot.world
+                .create_now(&mut ReflectedValues(&[(Mark::DECL, &Mark { value })]))
+        })
+        .collect();
+    match made {
+        Ok(made) => made,
+        Err(error) => panic!("the marks enter the world: {error}"),
     }
 }
 

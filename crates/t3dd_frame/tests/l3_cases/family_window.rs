@@ -111,6 +111,12 @@ fn cut(quota: StepQuota<'_>, mut marks: Query<'_, &Mark>) -> Result<(), EcsError
     Ok(())
 }
 
+#[system(module = "trial", family = "trial_fewer")]
+fn fewer(quota: StepQuota<'_>, mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
+    note("fewer", &quota, values_of!(marks));
+    Ok(())
+}
+
 #[system(module = "trial", family = "trial_repeat")]
 fn repeat(quota: StepQuota<'_>, mut marks: Query<'_, &Mark>) -> Result<(), EcsError> {
     note("repeat", &quota, values_of!(marks));
@@ -269,6 +275,52 @@ fn family_share_served_once_whatever_the_cut() {
                 );
                 cursor = (cursor + units.min(MARKS)) % MARKS;
             }
+        }
+    });
+}
+
+#[test]
+fn rows_destroyed_leave_the_same_windows_on_any_machine() {
+    within(|| {
+        let share = 9_001;
+        let left: Vec<u64> = (0..MARKS).filter(|value| value % 3 != 0).collect();
+        let mut first = None;
+        for (workers, l1d) in MACHINES {
+            let machine = format!("{workers} workers, {l1d} bytes");
+            let mut world = trial_world_with_l1d(l1d);
+            impose(&mut world, &[(0, share)]);
+            let (mut rig, track) = track_in(
+                workers,
+                &[StepSystem::core(&FEWER)],
+                family("trial_fewer", FamilyCadence::EveryStep, None),
+                world,
+            );
+            let made = add_marks(&mut rig, track, 0..MARKS);
+            let start = rig.conductor.time();
+            // The cursor is past the rows there are once one mark in three is destroyed.
+            play(&mut rig, start, 0..2);
+            let lot = rig.home_lot(track);
+            for entity in made.into_iter().step_by(3) {
+                assert_eq!(lot.world.destroy_now(entity), Ok(()));
+            }
+            play(&mut rig, start, 2..5);
+            let calls = take_calls("fewer");
+            let steps: Vec<Vec<u64>> = (2..5)
+                .map(|tick| served(&calls, "fewer", tick, 0))
+                .collect();
+            for rows in &steps {
+                assert_eq!(t3dd_base::saturated_u32(rows.len()), share, "{machine}");
+            }
+            // Two windows hold more than the rows left: each was served, and no other.
+            let mut all = steps[..2].concat();
+            all.sort_unstable();
+            all.dedup();
+            assert_eq!(all, left, "{machine}");
+            assert_eq!(
+                first.get_or_insert_with(|| steps.clone()),
+                &steps,
+                "{machine}"
+            );
         }
     });
 }
