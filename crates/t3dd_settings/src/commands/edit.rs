@@ -255,14 +255,7 @@ impl FileWork {
         else {
             return Ok(None);
         };
-        #[cfg(feature = "author-files")]
-        let author = self
-            .is_author_file()
-            .then(|| crate::file::author_source_text(source, index));
-        // A build without the files of the author refuses one before its work.
-        #[cfg(not(feature = "author-files"))]
-        let author = None;
-        let text = author.unwrap_or_else(|| {
+        let of_player = || {
             let mut text = String::new();
             crate::file::write_player_file(
                 index,
@@ -272,7 +265,16 @@ impl FileWork {
                 &mut text,
             )
             .map(|()| text)
-        })?;
+        };
+        #[cfg(feature = "author-files")]
+        let text = if self.is_author_file() {
+            crate::file::author_source_text(source, index)
+        } else {
+            of_player()
+        }?;
+        // A build without the files of the author refuses one before its work.
+        #[cfg(not(feature = "author-files"))]
+        let text = of_player()?;
         Ok(Some(text).filter(|text| read.is_none_or(|read| read.text != *text)))
     }
 
@@ -1027,9 +1029,11 @@ fn run_work(
         return Err(refusal);
     }
     // What the call itself writes, which its caller may: the gate asked a person.
-    let mut own_keys = written.clone();
     #[cfg(feature = "author-files")]
-    own_keys.extend(limited.as_ref().map(|(key, _)| *key));
+    let limited_key = limited.as_ref().map(|(key, _)| *key);
+    #[cfg(not(feature = "author-files"))]
+    let limited_key = None;
+    let own_keys: Vec<_> = written.iter().copied().chain(limited_key).collect();
     // A work that carries the file of the project reads the files of the player at the most
     // the cap of every list admits, as a launch does: the project may raise the cap, and its
     // swap, first, makes the cap each is judged at.

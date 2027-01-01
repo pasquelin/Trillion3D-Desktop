@@ -14,14 +14,14 @@ use crate::error::CommandError;
 use crate::persist::{StoragePath, StorageRoot};
 use crate::registry::Registry;
 
-/// Fixed (security): the roots kept whole: the files of the user, the copies, the checkpoints.
+/// Fixed (structure): the roots kept whole: the files of the user, the copies, the checkpoints.
 pub(crate) const KEPT_ROOTS: [StorageRoot; 3] = [
     StorageRoot::User,
     StorageRoot::Backup,
     StorageRoot::Checkpoint,
 ];
 
-/// Fixed (security): what is kept in the folder of a project: the file of its settings, and the
+/// Fixed (structure): what is kept in the folder of a project: the file of its settings, and the
 /// folder of its platforms.
 pub(crate) const KEPT_IN_PROJECT: [&str; 2] = ["settings/project.toml", "settings/platforms"];
 
