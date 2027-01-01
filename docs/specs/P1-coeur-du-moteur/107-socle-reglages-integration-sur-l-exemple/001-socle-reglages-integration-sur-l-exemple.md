@@ -38,7 +38,7 @@ Les cinq sont faits, dans `tests/settings_integration.rs`.
 | `tracks_apply_version_concurrently` | La seconde piste applique la version pendant que la piste principale est retenue dans son pas. | une seconde piste qui attend la principale |
 | `render_slot_keeps_its_settings` | L'image N garde ses réglages ; l'image N+1 prend les nouveaux. | une image qui lit les copies du monde |
 | `no_work_when_nothing_changes` | Sur 1 000 pas sans écriture : aucune version, aucun événement de réglage, aucune relecture du budget. | une écriture de plus pendant ces pas |
-| `version_applied_at_recorded_tick_on_replay` | Une vraie session est exportée : deux écritures en pause, une en jeu, et une seconde piste. Son rejeu applique chaque version au pas relevé, sur les deux pistes. Il le fait en temps réel sur un worker, puis au plus vite sur quatre. | une ligne jouée à la frontière d'avant ; un export qui ne dit pas le pas de la seconde piste |
+| `version_applied_at_recorded_tick_on_replay` | Une vraie session est exportée : deux écritures en pause, une en jeu, et une seconde piste. Son rejeu applique chaque version au pas relevé, sur les deux pistes. Il le fait en temps réel sur un worker, puis au plus vite sur quatre. | une version datée un pas trop tard ; un export qui ne dit pas le pas de la seconde piste ; une piste principale qui n'attend pas l'écriture |
 
 ### Choix pris
 

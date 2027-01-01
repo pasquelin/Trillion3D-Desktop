@@ -833,8 +833,9 @@ fn replay(script: &str, before: u64, more: &[&str]) -> Applied {
 /// Each version of a session exported, then replayed, is applied by each track at the step it was
 /// applied at when recorded, written in a pause or while the tracks play: in real time on one worker
 /// as well as fast as possible on four, from another step of another engine. Faults to see failing: a
-/// version dated a step later than the first step not planned; an export that puts a write before its
-/// pause; a replay that lets a track run past the step of a write not applied yet.
+/// version dated a step later than the first step not planned; an export that does not say where the
+/// second track applied a version; a replay that lets the main track run past the step of a write not
+/// applied yet.
 #[test]
 fn version_applied_at_recorded_tick_on_replay() {
     let _alone = alone();
