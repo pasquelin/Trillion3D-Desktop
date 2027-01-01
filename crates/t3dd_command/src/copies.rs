@@ -561,7 +561,8 @@ mod tests {
         for no_copy in ["", "a", "7-", "00000007-replaced", "00000007-lost-1-b0-0"] {
             assert_eq!(CopyName::parse(no_copy), None, "{no_copy}");
         }
-        assert!(group(9).to_string() < group(10).to_string());
+        // In hexadecimal: one digit, then two.
+        assert!(group(0xf).to_string() < group(0x10).to_string());
     }
 
     /// What a file was before a call outlives what the call wrote on its way, and the first copy of the

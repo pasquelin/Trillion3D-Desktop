@@ -76,6 +76,6 @@ Ne retirent rien : `journal.clear` et `gpu.validate.clear` déplacent une marque
 Le lot fait tout le contenu de la ligne, et ce qu'il a reçu de la spec 189. Le contrôle `tools/check.sh --lot` tourne sur GitHub, à chaque envoi de la branche `lot/destruction-annulable`.
 
 - **Fait** : les marques et leur contrôle au gel (`check_decl`), les copies par groupe et leur ordre, `backup.list`, `backup.restore {group}`, `StorageReads::facts`, `set_aside`, l'accord d'une personne pour ce qui perd son travail, l'octet rendu dans `Plan`.
-- **Essais** : ceux du point 74, dans `crates/t3dd_command/src/tests/destruction.rs`. Chacun dit la faute qu'il doit voir. Deux s'ajoutent : `a_restore_is_undone_by_another` et `a_group_with_a_copy_gone_is_not_put_back_by_halves`.
+- **Essais** : ceux du point 74, dans `crates/t3dd_command/src/tests/destruction.rs`. Chacun dit la faute qu'il doit voir. S'ajoutent : `a_restore_is_undone_by_another`, `a_group_with_a_copy_gone_is_not_put_back_by_halves`, `what_a_call_found_is_dropped_last` et `a_federated_loss_asks_a_person_at_each_call`.
 - **Faute vue rouge** : un travail de fond perdait son retour en chemin, et sa réponse disait `way_back: null`. Six essais l'ont vue sur GitHub. La réponse reprend maintenant ce que chaque pas du travail a dit.
 - **Pas dans le lot** : `link.connection.close` et `link.connection.set_grants` n'existent pas encore. La spec qui les écrit leur donne leur marque : `check_decl` la demande.
