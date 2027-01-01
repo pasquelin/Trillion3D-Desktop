@@ -5,19 +5,21 @@
 //! board; the facade compiles it, carries its graphs to the lot of the track of its world, and
 //! tells the host their fate by the identity of the recipe, which names the world. A world other
 //! than the main one runs no system of a module: its recipe holds none, and only its graph of steps
-//! is compiled.
+//! is compiled. The twin of the main world, the authority of a pair
+//! (`docs/specs/P1-coeur-du-moteur/094-boucle-d-image-retour-en-arriere/001-boucle-d-image-retour-en-arriere.md`),
+//! is the exception: its graph of steps runs the systems of simulation of the modules in the set.
 
 use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::{EngineError, TrackId};
-use t3dd_ecs::{AuthorityCheck, SystemDecl, WorldId};
+use t3dd_ecs::{AuthorityCheck, WorldId};
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_settings::{Address, SettingKey, SettingType, SettingsRegistry, TrackName};
 
-use super::ModuleHost;
 use super::graph_reload::{Round, authority_key};
 use super::recipe::{GraphRecipe, RecipeId};
+use super::{ModuleHost, Phase};
 use crate::codes;
 
 /// Fixed (structure): the recipes of one world whose mode of authority the host remembers by
@@ -58,6 +60,9 @@ pub(super) struct HeldWorld {
     /// authority its track resolves, a named track's own files included — and makes its recipe
     /// due if either moved since (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
     pub(super) check: bool,
+    /// The twin of the main world, with the generation of the set of modules its last recipe was
+    /// built for; none for every other world.
+    twin: Option<u64>,
 }
 
 impl HeldWorld {
@@ -75,6 +80,7 @@ impl HeldWorld {
             built: [None; MODES_KEPT],
             held_since,
             check: false,
+            twin: None,
         }
     }
 
@@ -201,6 +207,31 @@ impl ModuleHost {
         track: TrackId,
         target: OwnedStepTarget,
     ) -> Result<(), EngineError> {
+        self.hold(track, target, None)
+    }
+
+    /// Holds the twin of the main world on `track`, as `hold_world_graph` holds any world, its
+    /// graph of steps in force compiled by `recipe` (`twin_recipe`): compiled again when the set of
+    /// modules changes too, it follows the systems of the main world.
+    ///
+    /// # Errors
+    ///
+    /// Those of `hold_world_graph`.
+    pub fn hold_twin_graph(
+        &mut self,
+        track: TrackId,
+        recipe: GraphRecipe,
+    ) -> Result<(), EngineError> {
+        self.hold(track, recipe.target, Some(recipe.generation))
+    }
+
+    /// `hold_world_graph`, for a twin whose graph was compiled at the generation `twin`.
+    fn hold(
+        &mut self,
+        track: TrackId,
+        target: OwnedStepTarget,
+        twin: Option<u64>,
+    ) -> Result<(), EngineError> {
         let Some(main) = self.held_main() else {
             return Err(EngineError::new(
                 codes::WORLD_NOT_HELD,
@@ -220,15 +251,24 @@ impl ModuleHost {
                 ),
             ));
         }
-        // Only the systems every world brings itself: no system of a module.
-        let passes =
-            OwnedStepSettings::passes_room(&mut core::iter::empty::<&'static SystemDecl>());
+        // The systems every world brings itself, and, for a twin, those of the modules.
+        let parts = if twin.is_some() {
+            self.parts.as_ref()
+        } else {
+            &[]
+        };
+        let passes = OwnedStepSettings::passes_room(
+            &mut parts
+                .iter()
+                .flat_map(|part| part.systems.iter().map(|system| system.decl)),
+        );
         let mut base = target;
         let counts = &mut base.settings.counts;
         counts.reserve(passes.saturating_sub(counts.len()));
         let mut held = HeldWorld::new(Some(track), base, self.recipes_filled);
         // The registry may have moved since the target was copied: node S3 compares it once.
         held.check = true;
+        held.twin = twin;
         self.board.wake();
         match self.world_at(Some(track)) {
             Some(at) => self.worlds[at] = held,
@@ -255,6 +295,32 @@ impl ModuleHost {
             authority,
             ..main.base.clone()
         })
+    }
+
+    /// The recipe of the graph of steps of the twin of the main world, being born of the identity
+    /// `world` under the mode of authority `authority`: the systems of simulation and the families
+    /// of the modules of the set wanted now. None before the recipe of the launch. Off the frame.
+    pub fn twin_recipe(&self, world: WorldId, authority: AuthorityCheck) -> Option<GraphRecipe> {
+        let target = self.birth_target(world, authority)?;
+        let mut recipe = GraphRecipe::new(
+            Arc::clone(&self.parts),
+            target,
+            Arc::clone(&self.board),
+            self.clock,
+        );
+        recipe.twin = true;
+        recipe.generation = self.board.wanted_generation();
+        for (place, included) in recipe.included.iter_mut().enumerate() {
+            *included = self.in_set(place);
+        }
+        Some(recipe)
+    }
+
+    /// Whether a module is being switched on: its preparation runs, or waits for its installation.
+    pub fn modules_starting(&self) -> bool {
+        self.modules
+            .iter()
+            .any(|module| matches!(module.phase, Phase::Preparing | Phase::Prepared(_)))
     }
 
     /// Lets go of the world of `track`, its track ended: its waits hold back no `Reloaded` any
@@ -345,7 +411,7 @@ impl ModuleHost {
     }
 
     /// Fills `recipe` for the world at `at`: for the main world, the generation and the modules
-    /// of the set wanted; for another, none; the counts of passes read in `registry` when it is
+    /// of the set wanted; for its twin, these modules; for another, none; the counts of passes read in `registry` when it is
     /// given — the systems every world brings itself, then those of the modules in the set —,
     /// the target of the world, and the mode of authority: the one the main world waits for, or
     /// the effective value of the setting of another world, carried by the graphs when it is not
@@ -359,15 +425,17 @@ impl ModuleHost {
     ) {
         let track = self.worlds[at].track;
         let main = track.is_none();
-        let generation = if main {
-            self.board.wanted_generation()
-        } else {
-            0
-        };
+        let wanted_generation = self.board.wanted_generation();
+        let generation = if main { wanted_generation } else { 0 };
+        let twin = &mut self.worlds[at].twin;
+        recipe.twin = twin.is_some();
+        if let Some(built) = twin {
+            *built = wanted_generation;
+        }
         recipe.track = track;
         recipe.generation = generation;
         for (place, included) in recipe.included.iter_mut().enumerate() {
-            *included = main && self.in_set(place);
+            *included = (main || recipe.twin) && self.in_set(place);
         }
         let asked = main.then(|| self.board.authority_waited()).flatten();
         let effective = match (registry, track) {
@@ -459,7 +527,10 @@ impl ModuleHost {
         let mut built = 0;
         for at in 0..self.worlds.len() {
             let world = &self.worlds[at];
-            if world.track.is_none() || !world.due {
+            let another_set = world
+                .twin
+                .is_some_and(|built| built != self.board.wanted_generation());
+            if world.track.is_none() || !(world.due || another_set) {
                 continue;
             }
             let Some(mut recipe) = self.recipe_home(world.track) else {

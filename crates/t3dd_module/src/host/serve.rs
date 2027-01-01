@@ -2147,7 +2147,17 @@ impl ModuleHost {
         };
         let name = module.present.name;
         let mut output = StartOutput::new();
-        let installed = match caught(|| prepared.install(ctx, &mut output)) {
+        // Its resources of the simulation first, as at the birth of a world: one switched on again
+        // starts from them again. What it installs may read them.
+        let made = ctx
+            .world
+            .make_resources_of(name.0)
+            .map_err(|error| resources_not_made(name, &error));
+        let installed = match made {
+            Err(error) => Some(Err(error)),
+            Ok(()) => caught(|| prepared.install(ctx, &mut output)),
+        };
+        let installed = match installed {
             Some(installed) => installed.and_then(|running| {
                 match undeclared_withheld(&module.declarations, &output) {
                     // Never stopped: it has done nothing yet but its installation, which the
@@ -3248,6 +3258,18 @@ fn capability_unknown(module: ModuleName, capability: &str) -> EngineError {
             module = module.0,
             capability = capability;
             hint = "declare the capability with ModuleDeclarations::capability"
+        ),
+    )
+}
+
+/// The world refused to make the resources of `module`.
+fn resources_not_made(module: ModuleName, error: &t3dd_ecs::EcsError) -> EngineError {
+    EngineError::new(
+        t3dd_base::HasErrorCode::code(error),
+        t3dd_base::message!(
+            "the resources of the module {module} could not be made: {reason}",
+            module = module.0,
+            reason = error
         ),
     )
 }

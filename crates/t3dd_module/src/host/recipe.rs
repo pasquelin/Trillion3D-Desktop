@@ -74,6 +74,8 @@ pub struct GraphRecipe {
     /// The track of the world it compiles, `None` for the main world.
     pub(crate) track: Option<TrackId>,
     pub(crate) generation: u64,
+    /// Whether it compiles the twin of the main world: the systems of simulation alone.
+    pub(crate) twin: bool,
     /// Its identity, given at each fill.
     pub(crate) id: RecipeId,
     /// Whether each module present, in the order of the start, is in the set compiled.
@@ -101,6 +103,7 @@ impl GraphRecipe {
         Self {
             track: None,
             generation: 0,
+            twin: false,
             id: RecipeId::default(),
             included: vec![false; parts.len()],
             parts,
@@ -115,6 +118,11 @@ impl GraphRecipe {
     /// The generation of the set of modules it compiles; 0 for a world other than the main one.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// The target of the graphs it compiles.
+    pub fn target(&self) -> &OwnedStepTarget {
+        &self.target
     }
 
     /// Its identity, as node S3 last filled it: what the facade gives back with its graphs.
@@ -140,7 +148,8 @@ impl GraphRecipe {
     /// Compiles the graphs of its world, off the frame, by `compiler`: the graph of its steps,
     /// assembled from `step` with the families and the systems of the modules in the set (the
     /// modules in the order of the start, the systems of each in the order of their
-    /// declaration; none for a world other than the main one), for the owned target; and, for
+    /// declaration; none for a world other than the main one; for its twin, those that simulate
+    /// alone), for the owned target; and, for
     /// the main world, its graph of service from `service`, with node S3 first before the trim,
     /// and the trim of the modules after the trim of the frame when a module is present. The
     /// graph of service of another world depends on nothing a recipe changes: none is compiled.
@@ -160,7 +169,8 @@ impl GraphRecipe {
         service: ServiceTemplate,
         hook: Option<(TrackId, &mut dyn TrackHook)>,
     ) -> Result<CompiledTrackGraphs, FrameError> {
-        if self.track.is_none() && !service.is_main() {
+        let main = self.track.is_none() && !self.twin;
+        if main && !service.is_main() {
             return Err(FrameError::new(
                 crate::codes::RECIPE_NOT_MAIN,
                 t3dd_base::message!(
@@ -192,11 +202,16 @@ impl GraphRecipe {
                 count: &counts,
             }),
         };
+        let step = if self.twin {
+            step.simulation_alone()
+        } else {
+            step
+        };
         let step = step
             .with_families(families)
             .assemble(&target, &systems)?
             .compile_with(compiler, hook)?;
-        if self.track.is_some() {
+        if !main {
             return Ok(CompiledTrackGraphs {
                 step: Some(step),
                 service: None,
