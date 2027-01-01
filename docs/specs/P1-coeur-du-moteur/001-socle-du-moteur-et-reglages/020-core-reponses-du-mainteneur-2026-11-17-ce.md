@@ -166,10 +166,8 @@ que le cook (P4) en attend se dit dans `docs/specs/P8-editeur-complet-export-web
   qu'aucune page ne se libère. Après une grosse scène déchargée, le jeu garde aux yeux du
   système la mémoire de son pic ; il la réutilise lui-même sans rien redemander au système.
 - **L'étalonnage de `quanta`** au premier appel prend de 0,5 à 200 ms (constantes de sa
-  source) : il tombe dans le démarrage, avant tout thread du moteur (§3.7), et `bench/demarrage`
-  le publie ; s'il dépassait le budget de démarrage, la façade le lancerait en tâche de fond
-  avant le premier usage du chronomètre d'un fil (`ThreadStopwatch`, seul à lire `quanta` hors du
-  navigateur depuis l'ancien texte `002-ce-que-la-compilation-de-core-l1-a-trouve` (archive)), par amendement.
+  source). Il tombait dans le démarrage ; depuis la spec 172, c'est une tâche de service, et
+  `ThreadStopwatch` lit l'horloge du système jusqu'à sa fin (§3.3). `bench/demarrage` publie sa durée.
 - **Lectures d'horloge prévues par les autres designs** (l'ancien texte `002-ce-que-la-compilation-de-core-l1-a-trouve` (archive), DEC-228). Ils nomment
   `MonotonicClock`, qui reste juste partout puisqu'elle tient l'ordre entre fils ; seul le coût
   change (environ 17 ns au lieu de 1,3 ns). Aucun ne compare entre fils une lecture qu'il voulait

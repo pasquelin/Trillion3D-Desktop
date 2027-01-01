@@ -1,7 +1,7 @@
 # 172 — `demarrage-etalonnage`
 
 - **Famille** : P1
-- **État** : PAS FAIT
+- **État** : EN COURS (code écrit ; `bench/demarrage` écrit, pas encore mesuré)
 - **Ce que c'est** : l'étalonnage du chronomètre sort du chemin de démarrage : environ 210 ms observés sur 450 
 
 ## La ligne du plan, telle qu'écrite
@@ -14,6 +14,60 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 - **Dépend de** : `core-L7a`
 - **Critère de fin** : `bench/demarrage` confirme
 - **Tests et bancs portés** : à fixer à son départ
+
+## Ce que fait le lot
+
+### Fichiers possédés, fixés au départ
+
+- Socle : `crates/t3dd_base/src/time.rs`, `crates/t3dd_base/tests/stopwatch_before_calibration.rs`.
+- Façade : `crates/t3dd_engine/src/run/copies.rs`, `crates/t3dd_engine/src/run/copies/tests.rs`, `crates/t3dd_engine/tests/stopwatch_in_the_background.rs` ; leurs points d'appel dans `src/boot/mod.rs`, `src/engine_commands/mod.rs`, `src/run/` (`start.rs`, `source.rs`, `sink.rs`).
+- Tâches : `TaskContext::frame_run_open`, une lecture atomique, dans `crates/t3dd_tasks/src/participant/context.rs`.
+- Banc : `bench/demarrage/`.
+
+### L'étalonnage du chronomètre
+
+1. `ThreadStopwatch::start` lit le compteur du processeur s'il est étalonné, sinon l'horloge du système. Il n'étalonne jamais.
+2. Un chronomètre garde l'horloge de son départ jusqu'à sa fin. Une mesure ne mêle donc jamais deux horloges : elle n'est ni fausse ni négative.
+3. La façade poste `ThreadStopwatch::calibrate` en tâche de service bloquante, à la fin du démarrage.
+4. Sans worker de service, rien n'étalonne : l'horloge du système reste. C'est plus lent à lire, jamais faux.
+5. Une machine sans compteur stable garde l'horloge du système : `quanta` le décide.
+
+### La mesure de saturation des copies
+
+| Question | Choix |
+|----------|-------|
+| Quand | au démarrage, si le fait n'est ni donné ni rangé ; de nouveau quand la topologie change |
+| Sur quels fils | une tâche de service prépare et rend les tampons ; les copies tournent sur les workers de frame, ceux dont la publication se sert |
+| Jamais dans une frame | un tour se poste entre deux pas ; il s'arrête dès qu'une frame s'ouvre, et se refait |
+| Quel chiffre | le meilleur de `rounds` tours par nombre de fils ; la règle est `copy_saturation_threads` |
+| Abandon | au-delà de `rounds` tours perdus, la série s'arrête ; rien n'est rangé ; le fait reste absent jusqu'au démarrage suivant |
+| Rangement | un fichier par machine, `t3dd/copy-saturation-<empreinte>`, sous `os.user_cache_dir`, écrit à côté puis renommé |
+| Cache abîmé, absent ou d'une autre machine | la mesure se refait, sans erreur |
+| Un réglage de la sonde a changé | le fichier dit ses réglages : il ne sert plus, et la mesure suivante le remplace |
+| Publication | `engine.info` dit le fait dès qu'il existe ; les réglages dérivés se recalculent |
+
+Le meilleur de plusieurs tours, des tampons plus grands que les caches et la première écriture hors de la mesure suivent les règles publiques de STREAM (<https://www.cs.virginia.edu/stream/ref.html>). L'étalonnage d'au plus 200 ms vient de la source publique de `quanta`.
+
+### Essais
+
+| Essai | Ce qu'il tient |
+|-------|----------------|
+| `stopwatch_before_calibration` | avant l'étalonnage, l'horloge du système ; un chronomètre en cours ne change pas d'horloge |
+| `thread_stopwatch_never_goes_back_on_one_thread` | aucun recul, sur les deux horloges |
+| `the_start_leaves_the_calibration_to_a_worker_of_service` | le démarrage n'étalonne pas ; un worker de service le fait |
+| `a_round_gives_way_to_an_image` | un tour cède à une frame |
+| `the_answer_is_kept_per_machine` | le fichier relu, refait s'il est abîmé |
+| `the_loop_of_a_host_measures_and_gives_the_fact` | la boucle d'un hôte mesure et publie |
+| `a_fact_given_wins_over_the_measure` | un fait donné évite la mesure |
+
+### Banc
+
+`cargo run --locked --manifest-path bench/demarrage/Cargo.toml --target-dir target/bench/demarrage`. Il reste à mesurer, machine au repos.
+
+### Limites
+
+- Un jeu très chargé perd ses tours : il reste sans le fait jusqu'au démarrage suivant.
+- Les tampons sont touchés par un seul fil : le cas de plusieurs nœuds de mémoire n'est pas prouvé.
 
 ## Rapport
 

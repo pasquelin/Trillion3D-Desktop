@@ -95,8 +95,12 @@ n'ajoutent rien à une recompilation incrémentale ; la mesure « socle » de §
     l'assembleur en ligne, donc `unsafe` et une crate-frontière, refusées (DEC-083, DEC-228).
   **L'étalonnage de `quanta` se fait au premier appel, une fois par processus** : au moins 500 tours
   d'une microseconde, au plus 200 ms (constantes de `src/lib.rs`) ; la façade le déclenche par
-  `ThreadStopwatch::calibrate()` à la première étape du démarrage (§3.7), avant tout fil du moteur,
-  jamais dans une frame, et `bench/demarrage` en publie la durée. Sur une cible sans compteur,
+  `ThreadStopwatch::calibrate()` dans une tâche de service bloquante, postée à la fin du démarrage
+  (§3.7), jamais sur son chemin ni dans une frame, et `bench/demarrage` en publie la durée. Jusqu'à
+  sa fin, `ThreadStopwatch` lit l'horloge du système (`MonotonicClock`) : il n'appelle jamais
+  `quanta`, ce qui l'étalonnerait. Un chronomètre garde toute sa vie l'horloge de son départ : une
+  mesure ne mêle jamais les deux, donc elle n'est ni fausse ni négative. Sans worker de service, rien
+  n'étalonne, et l'horloge du système reste (spec 172). Sur une cible sans compteur,
   `quanta` retombe de lui-même sur l'horloge du système. Seul `t3dd_base` nomme `quanta` : aucune
   autre crate ne la met dans son manifeste, sans quoi un `quanta::Instant`, lui `Send`, pourrait
   passer d'un fil à l'autre (revue de conformité).

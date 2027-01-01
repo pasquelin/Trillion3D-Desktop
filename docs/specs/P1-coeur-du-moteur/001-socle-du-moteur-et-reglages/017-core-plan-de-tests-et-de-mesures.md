@@ -132,7 +132,7 @@ bruit face à `apple-m1`. Rotation en série, mesurée à part (`bench/resultats
 | handle compact (T-CPU-11) | un témoin de 32 bits face à `RawHandle` | **B6**, `bench/pool` (L9) | règle de §6.7, lue avec DEC-130 (gagnant partout : ajouté ; gagnant ici et perdant là : au choix par pool) |
 | projet prêt pour git (DEC-145) | `project.create` dans un dossier vide, puis `project.vcs.generate` deux fois, puis avec `project.vcs.prepare = false`, puis sans Git LFS dans le chemin | `project_create_prepares_git`, `vcs_generate_is_idempotent`, `vcs_prepare_off_writes_nothing`, `lfs_missing_is_reported` (L8, CI des trois systèmes) | fichiers et configuration attendus ; le second passage ne change rien ; rien d'écrit si coupé ; LFS absent dit, le reste fait |
 | manifeste facile à fusionner | ajouts et retraits de modules dans le désordre | `module_manifest_lines_sorted` (L8) | dépendances de module rangées par nom, une par ligne |
-| étalonnage de l'horloge selon la plateforme | durée de l'étalonnage de `quanta` au démarrage (`ThreadStopwatch::calibrate` depuis l'ancien texte `002-ce-que-la-compilation-de-core-l1-a-trouve` (archive)) | `bench/demarrage` (L9) | publiée par plateforme quand c'est possible ; si elle pèse sur un démarrage (téléphone, console), un amendement la sort du chemin de démarrage (`core-L7`) |
+| étalonnage de l'horloge selon la plateforme | durée de l'étalonnage de `quanta` au démarrage (`ThreadStopwatch::calibrate` depuis l'ancien texte `002-ce-que-la-compilation-de-core-l1-a-trouve` (archive)) | `bench/demarrage` (L9) | publiée par plateforme quand c'est possible ; elle est hors du chemin de démarrage depuis la spec 172 |
 
 **Tests et mesures de la troisième passe** (2026-11-18) :
 

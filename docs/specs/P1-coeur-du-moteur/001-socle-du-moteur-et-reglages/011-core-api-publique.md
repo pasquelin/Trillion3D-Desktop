@@ -73,7 +73,8 @@ pub struct MonotonicClock { origin: std::time::Instant }               // Copy, 
 impl MonotonicClock { pub fn start() -> Self; pub fn now(&self) -> Nanos; }   // Nanos since `origin`; never lower than a reading published earlier by any thread; ~17 ns
 pub struct ThreadStopwatch { started: quanta::Instant, _one_thread: PhantomData<Rc<()>> }   // neither Send nor Sync: its readings never meet another thread's
 impl ThreadStopwatch {
-    pub fn calibrate();                                                // quanta's one calibration per process; the facade's first step (§3.7), never in a frame
+    pub fn calibrate();                                                // quanta's one calibration per process; a task of service of the facade (§3.3), never in a frame
+    pub fn calibrated() -> bool;                                       // the counter is calibrated: the next stopwatches read it
     pub fn start() -> Self;                                            // one counter reading, ~1.3 ns
     pub fn elapsed(&self) -> NanoDuration;                             // since `start` or the last `lap`; saturates at zero; never an instant
     pub fn lap(&mut self) -> NanoDuration;                             // `elapsed`, then restarts from this same reading

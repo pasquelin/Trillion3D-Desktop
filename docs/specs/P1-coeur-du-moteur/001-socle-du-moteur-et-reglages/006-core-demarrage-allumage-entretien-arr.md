@@ -69,9 +69,9 @@ aussi un travail du lot de service.
 **L'ordre de démarrage du moteur entier** (accords avec `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md` et `docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`) :
 
 1. La façade lance l'horloge monotone (`MonotonicClock::start`, §4 : l'origine de `Nanos`, sans
-   étalonnage depuis l'ancien texte `002-ce-que-la-compilation-de-core-l1-a-trouve` (archive)) et déclenche l'étalonnage du chronomètre d'un fil
-   (`ThreadStopwatch::calibrate`, §4) : `quanta` s'y étalonne, une seule fois pour tout le
-   processus (§3.3), avant tout thread du moteur ; elle passe l'horloge monotone au journal
+   étalonnage depuis l'ancien texte `002-ce-que-la-compilation-de-core-l1-a-trouve` (archive)) ; l'étalonnage du chronomètre d'un fil
+   (`ThreadStopwatch::calibrate`, §4) n'est plus ici : la façade le poste en tâche de service à la fin
+   du démarrage, une seule fois pour tout le processus (§3.3, spec 172) ; elle passe l'horloge monotone au journal
    (`t3dd_journal::set_clock`, §3.5) ; elle
    tire aussi de l'entropie du système la graine des tables à graine (`install_hash_seed`, §3.4).
    `t3dd_alloc` lit **une fois** la page, la ligne de cache, la mémoire physique et la mémoire
