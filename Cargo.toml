@@ -243,7 +243,7 @@ x11rb = { version = "0.13.2", default-features = false }
 # thread and its runtime are part of what the spec allows. Its runtime on the calling thread and its
 # proxies alone: no service, no tracing. MIT; the 14 packages it adds to Cargo.lock are MIT or
 # "MIT OR Apache-2.0". Time of compilation not measured.
-zbus = { version = "=6.10.0", default-features = false, features = ["default-rt", "proxy"] }
+zbus = { version = "=6.12.0", default-features = false, features = ["default-rt", "proxy"] }
 # The boxes of files of the desktop of Linux, asked of its portal
 # (docs/specs/P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers/001-fenetre-boites-de-fichiers.md).
 # Pinned, as zbus. Over the zbus above and its runtime, never tokio, its default; the hand of a window

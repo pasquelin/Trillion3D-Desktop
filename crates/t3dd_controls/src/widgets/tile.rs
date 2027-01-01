@@ -203,6 +203,9 @@ pub struct Tiles {
     hover: Option<usize>,
     /// The tile chosen.
     pub chosen: Option<usize>,
+    /// How many of them, from the first, are played: the others are greyed, neither chosen nor
+    /// lit; none, all are.
+    pub ready: Option<usize>,
 }
 
 /// How tiles lie.
@@ -231,6 +234,24 @@ impl Tiles {
         self.hover
     }
 
+    /// How many of `count` tiles are played, from the first.
+    fn playable(&self, count: usize) -> usize {
+        self.ready.map_or(count, |ready| ready.min(count))
+    }
+
+    /// The greyed tile under `point` of `count` tiles in `rect`, and where it lies.
+    pub fn greyed_at(
+        &self,
+        (text, look): (&Text, &Look),
+        rect: Rect,
+        (lay, count): (TileLay, usize),
+        point: (f32, f32),
+    ) -> Option<Rect> {
+        Self::at(text, look, (rect, 0), (lay, count), point)
+            .filter(|index| *index >= self.playable(count))
+            .map(|index| Self::place(text, look, (rect, 0), lay, index))
+    }
+
     /// What the pointer looks like over it: the hand, every tile being chosen by a click.
     pub fn cursor(&self) -> super::Cursor {
         super::Cursor::hand(false)
@@ -245,7 +266,8 @@ impl Tiles {
         (lay, count): (TileLay, usize),
         point: (f32, f32),
     ) -> super::Cursor {
-        if Self::at(text, look, (rect, offset), (lay, count), point).is_some() {
+        let under = Self::at(text, look, (rect, offset), (lay, count), point);
+        if under.is_some_and(|index| index < self.playable(count)) {
             self.cursor()
         } else {
             super::Cursor::Default
@@ -336,7 +358,11 @@ impl Tiles {
         // A source that shrank: no tile past its end stays chosen or under the pointer.
         self.chosen = self.chosen.filter(|index| *index < count);
         self.hover = self.hover.filter(|index| *index < count);
-        let under = |point| Self::at(text, look, (rect, offset), (lay, count), point);
+        let lay_count = (lay, count);
+        let count = self.playable(count);
+        let under = |point| {
+            Self::at(text, look, (rect, offset), lay_count, point).filter(|index| *index < count)
+        };
         let columns = Self::columns(look, lay, rect);
         let last = count.saturating_sub(1);
         // A page: as many whole rows as the view shows, one at least.
@@ -452,7 +478,11 @@ impl Tiles {
                     (text, look),
                     place,
                     spec,
-                    (chosen, self.hover == Some(index)),
+                    (
+                        chosen,
+                        self.hover == Some(index),
+                        index >= self.playable(count),
+                    ),
                 ),
             }
         }
@@ -460,13 +490,14 @@ impl Tiles {
     }
 
     /// Draws a card at `card`: a field, on the soft accent if `chosen`, raised if under the
-    /// pointer; the glyph of its kind in its color and its name under it, the two at its middle.
+    /// pointer, faded if `disabled`; the glyph of its kind in its color and its name under it, the
+    /// two at its middle.
     fn draw_card(
         canvas: &mut Canvas,
         (text, look): (&Text, &Look),
         card: Rect,
         spec: &TileSpec<'_>,
-        (chosen, hover): (bool, bool),
+        (chosen, hover, disabled): (bool, bool, bool),
     ) {
         let ground = if chosen {
             look.accent_soft
@@ -487,6 +518,7 @@ impl Tiles {
         let words = text.line_height(Style::Label);
         let top = card.centred_y(glyph + space + words);
         let (icon, color) = spec.kind;
+        let color = look.faded(color, disabled);
         text.icon(canvas, icon, card.centred_x(glyph), top, glyph, color);
         let room = (card.w - TWICE * padding).max(0);
         let fitted = text.fit_cut(Style::Label, spec.title, room, Cut::End);
@@ -495,7 +527,7 @@ impl Tiles {
             canvas,
             (x, top + glyph + space),
             Style::Label,
-            look.text,
+            look.faded(look.text, disabled),
             fitted,
         );
     }

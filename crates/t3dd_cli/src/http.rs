@@ -1341,6 +1341,7 @@ mod tests {
             http_settings: Arc::default(),
             http_grants: Mutex::new(t3dd_command::Grants::NONE),
             provider: Arc::default(),
+            vcs: Mutex::default(),
             mcp: Mutex::default(),
             mcp_inbox: std::sync::OnceLock::new(),
             host: Mutex::default(),

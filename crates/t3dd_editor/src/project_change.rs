@@ -6,6 +6,7 @@
 
 use t3dd_base::{BuiltDetail, ErrorMessage, NoNames};
 use t3dd_command::{StoragePath, StorageRoot};
+use t3dd_project_settings::{NewProject, VcsSettings};
 
 use crate::engine_host::NotStarted;
 use crate::history::Point;
@@ -116,6 +117,29 @@ pub(crate) struct ProjectChange {
     admitted: Option<Point>,
     /// Whether no project is open: closed, until the engine of another serves.
     closed: bool,
+    /// Whether the project asked opens in an editor of its own: this one stays as it is.
+    apart: bool,
+}
+
+/// A project to make on the disk before its folder is read, prepared for git as `git` says when
+/// given.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ToMake {
+    pub(crate) project: NewProject,
+    pub(crate) git: Option<VcsSettings>,
+}
+
+impl ToMake {
+    /// Whether its folder is `folder`.
+    pub(crate) fn is_at(&self, folder: &str) -> bool {
+        self.project.folder() == std::path::Path::new(folder)
+    }
+
+    /// Makes it, whole or not at all, off the images.
+    pub(crate) fn make(&self) -> Result<(), t3dd_base::EngineError> {
+        let made = self.project.create(self.git.as_ref());
+        made.map(|_| ()).map_err(|refused| refused.error())
+    }
 }
 
 impl ProjectChange {
@@ -140,6 +164,26 @@ impl ProjectChange {
         self.project = folder;
         self.error = NotStarted::default();
         self.admitted = Some(admitted);
+        self.apart = false;
+    }
+
+    /// The project of `folder` is asked by the call `invocation`, to open in an editor of its own.
+    pub(crate) fn ask_apart(&mut self, folder: String, admitted: Point, invocation: u64) {
+        self.ask(folder, admitted, invocation);
+        self.apart = true;
+    }
+
+    /// Whether the folder `folder`, read, opens in an editor of its own.
+    pub(crate) fn opens_apart(&self, folder: &str) -> bool {
+        self.apart && self.reads(folder)
+    }
+
+    /// The project asked opens in an editor of its own: nothing changed here.
+    pub(crate) fn opened_apart(&mut self) {
+        self.give_up_close();
+        if self.closed {
+            self.step = ChangeStep::Closed;
+        }
     }
 
     /// The project open is asked to close by the call `invocation`, the scene standing at
@@ -324,8 +368,22 @@ pub(crate) fn said(why: &NotStarted, project: &str, language: Language) -> Strin
             filled(Label::ProjectFileFaulty, &words)
         }
         Some(file) => filled(Label::ProjectFileUnread, &[&file.path, &file.fault]),
-        None => why.text.clone(),
+        None => match why
+            .refused
+            .as_ref()
+            .and_then(|refused| not_made(refused.code))
+        {
+            Some(label) => label.text(language).to_owned(),
+            None => why.text.clone(),
+        },
     }
+}
+
+/// What the person reads of a project that was not made, refused with `code`; none for the refusal
+/// of anything else, or one whose own words say more.
+pub(crate) fn not_made(code: t3dd_base::ErrorCode) -> Option<Label> {
+    let ours = t3dd_project_settings::codes::LIST.number_of(code) != 0;
+    ours.then(|| crate::command::refusal_label(code)).flatten()
 }
 
 #[cfg(test)]
@@ -413,6 +471,29 @@ mod tests {
         change.goes_on(ChangeStep::Stopping);
         assert!(!change.reads("/two"), "read already");
         assert_eq!(change.waits_for(), NOTHING, "nothing holds it any more");
+    }
+
+    /// A project made for an editor of its own leaves this one as it was, closed comprised. Fault posed:
+    /// always ready after → commands play on a project that is not there.
+    #[test]
+    fn a_project_opened_apart_changes_nothing_here() {
+        let point = History::new(1).point();
+        let mut change = ProjectChange::default();
+        change.serves("/one".to_owned(), false);
+        change.ask_apart("/two".to_owned(), point, 4);
+        assert!(change.opens_apart("/two") && change.step().under_way());
+        change.opened_apart();
+        assert_eq!(
+            (change.project(), change.step()),
+            ("/one", ChangeStep::Ready)
+        );
+        assert_eq!(change.invocation(), 4, "its caller knows its end");
+        change.close();
+        change.ask_apart("/two".to_owned(), point, 5);
+        change.opened_apart();
+        assert_eq!(change.step(), ChangeStep::Closed);
+        change.ask("/two".to_owned(), point, 6);
+        assert!(!change.opens_apart("/two"), "the next one opens here");
     }
 
     /// Changes made after the call admitted it are asked about, never lost. Fault posed: any point

@@ -1243,14 +1243,20 @@ fn claim<'a>(
 /// one walk of the places.
 pub(crate) fn drop_left(shared: &Shared) {
     for held in &shared.jobs.places {
-        match held.work.pop() {
-            Some(Work::Command { task, registry }) => {
-                if let Some(registry) = registry.upgrade() {
-                    registry.keep_job_of_a_stopped_runner(task, refusal(&TaskError::Stopping));
-                }
+        let_go(held);
+    }
+}
+
+/// Takes the job of `held`, if one is there, and lets it go because the scheduler stops: the job
+/// of a command goes back to its registry, as `drop_left` says, any other falls.
+fn let_go(held: &JobPlace) {
+    match held.work.pop() {
+        Some(Work::Command { task, registry }) => {
+            if let Some(registry) = registry.upgrade() {
+                registry.keep_job_of_a_stopped_runner(task, refusal(&TaskError::Stopping));
             }
-            left => drop(left),
         }
+        left => drop(left),
     }
 }
 
@@ -1283,7 +1289,7 @@ fn goes_on_unless_stopped(
 }
 
 /// A step that answered `Continue` reads the stop written: it does not post its job again, and
-/// takes it back from its place to let it go — what it guards gives its outcome as it drops —,
+/// takes it back from its place to let it go (`let_go`) — what it guards gives its outcome —,
 /// unless the walk of the stop took it first. Its place leaves the phase of a step under way for
 /// that of a job put back, never posted, as the walk of the stop leaves the others: once the
 /// stop is written, `stepped_state` reads such a place as ended. Once per job, at the stop.
@@ -1291,7 +1297,7 @@ fn goes_on_unless_stopped(
 #[inline(never)]
 fn let_go_at_the_stop(held: &JobPlace, generation: u64) {
     held.word.store(word(generation, QUEUED), Ordering::Release);
-    drop(held.work.pop());
+    let_go(held);
 }
 
 /// Puts `work` back in its place, empty while its step ran: never refused.
@@ -1301,10 +1307,29 @@ fn put_work(held: &JobPlace, work: Work) {
 }
 
 /// Puts `work` in the place `claim` gave — empty, a free place holding no job — then posts its
-/// first step.
-fn start(shared: &Shared, held: &JobPlace, place: u32, generation: u64, work: Work) {
+/// first step. Its caller read no stop, and one may have been written since, whose walk of the
+/// places passed already: the barriers of `goes_on_unless_stopped` face it here too. The stop
+/// read, nothing is posted, and the work comes back to the caller, which refuses it, its place
+/// free again — unless the walk took it first, which let it go as any job it finds.
+#[must_use = "the work given back is refused to who asked it"]
+fn start(
+    shared: &Shared,
+    held: &JobPlace,
+    place: u32,
+    generation: u64,
+    work: Work,
+) -> Option<Work> {
     put_work(held, work);
+    core::sync::atomic::fence(Ordering::SeqCst);
+    if shared.stopping.load(Ordering::Relaxed) {
+        let back = held.work.pop();
+        if back.is_some() {
+            free_place(&shared.jobs, place);
+        }
+        return back;
+    }
     requeue(shared, held, place, generation, PostedBy::Other);
+    None
 }
 
 /// Takes a free place of `free` for `job`, a job in steps with `traits`, and posts its first
@@ -1313,7 +1338,7 @@ fn start(shared: &Shared, held: &JobPlace, place: u32, generation: u64, work: Wo
 ///
 /// # Errors
 ///
-/// `task.job_table_full`.
+/// `task.job_table_full`; `task.stopping` when the stop was written since the caller read it.
 fn claim_and_start(
     shared: &Shared,
     free: &BoundedQueue<u32>,
@@ -1321,8 +1346,10 @@ fn claim_and_start(
     job: Box<dyn SteppedJob>,
 ) -> Result<JobHandle, TaskError> {
     let (held, place, generation) = claim(shared, free, traits).ok_or(TaskError::JobTableFull)?;
-    start(shared, held, place, generation, Work::Stepped(job));
-    Ok(JobHandle { place, generation })
+    match start(shared, held, place, generation, Work::Stepped(job)) {
+        Some(_refused) => Err(TaskError::Stopping),
+        None => Ok(JobHandle { place, generation }),
+    }
 }
 
 /// Ends the job of `place` as `ending`: its place is free again, its end kept for its handle
@@ -1339,6 +1366,11 @@ fn end(shared: &Shared, place: u32, ending: Ending) {
     );
     held.word
         .store(word(generation + 1, FREE), Ordering::Release);
+    free_place(table, place);
+}
+
+/// Puts `place`, which holds no job any more, back in the free list `claim` took it from.
+fn free_place(table: &JobTable, place: u32) {
     let free = if place < table.command_places {
         &table.free_command
     } else {
@@ -1534,10 +1566,8 @@ pub(crate) fn run_step(
                 None
             };
             if continues {
-                if let Some(spent_ns) = past_budget {
-                    send_back_to_service(shared, held, name, spent_ns);
-                }
-                requeue(shared, held, place, generation, by);
+                let past_budget = past_budget.map(|spent_ns| (name, spent_ns));
+                goes_on_unless_stopped(shared, held, place, generation, by, past_budget);
             } else {
                 end(shared, place, Ending::Finished);
             }
@@ -1808,8 +1838,10 @@ impl BackgroundRunner for JobRunner {
             task: job,
             registry: Weak::clone(&self.registry),
         };
-        start(shared, held, place, generation, work);
-        Ok(())
+        match start(shared, held, place, generation, work) {
+            Some(Work::Command { task, .. }) => Err(refuse(task, TaskError::Stopping)),
+            _ => Ok(()),
+        }
     }
 
     /// A refusal because the scheduler stops (`task.stopping`): the job refused keeps every
@@ -2197,6 +2229,52 @@ mod bound_tests {
         assert!(stops.contains(&TaskError::Stopping.to_string()), "{stops}");
         assert!(full.contains("is full"), "{full}");
         assert_ne!(stops, full);
+    }
+}
+
+#[cfg(test)]
+mod late_start_tests {
+    use std::sync::Arc;
+
+    use super::{JobPriority, JobStep, JobTraits, SteppedJob, claim_and_start};
+    use crate::test_support::threadless_on_one_core;
+    use crate::{SchedulerConfig, TaskContext, TaskError};
+
+    /// A job that never runs, and is there as long as its mark is.
+    struct Marked {
+        _mark: Arc<()>,
+    }
+
+    impl SteppedJob for Marked {
+        fn step(&mut self, _: &TaskContext<'_>) -> JobStep {
+            JobStep::Done
+        }
+    }
+
+    /// A start that read no stop, then finds the stop written and its walk of the places over: the
+    /// job is refused and falls, its place free again. The order is forced: the whole stop passes
+    /// between the look of `spawn_stepped` and the rest of its work. Fault posed: the stop not read
+    /// again once the job is in its place → the job stays there, which nobody takes out.
+    #[test]
+    fn a_job_put_in_its_place_behind_the_stop_is_refused_and_falls() {
+        let scheduler = threadless_on_one_core(&SchedulerConfig::for_tests(0, 0));
+        let _report = scheduler.stop_here();
+        let shared = &scheduler.shared;
+        let mark = Arc::new(());
+        let job = Box::new(Marked {
+            _mark: Arc::clone(&mark),
+        });
+        let traits = JobTraits {
+            priority: JobPriority::Normal,
+            blocking: false,
+            indivisible: false,
+            preparation: false,
+        };
+        let free = shared.jobs.free_stepped.len();
+        let started = claim_and_start(shared, &shared.jobs.free_stepped, traits, job);
+        assert!(matches!(started, Err(TaskError::Stopping)));
+        assert_eq!(Arc::strong_count(&mark), 1, "the job outlived the stop");
+        assert_eq!(shared.jobs.free_stepped.len(), free, "its place is free");
     }
 }
 
