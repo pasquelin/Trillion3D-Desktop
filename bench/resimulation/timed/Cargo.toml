@@ -1,0 +1,69 @@
+# The measured program of the bench `resimulation` (README.md of the bench): a track that goes back
+# and plays its steps again, led by the conductor of the frame loop (`t3dd_frame`) through its public
+# commands. Built once by the bench's command (`bench/resimulation/`); launched alone, it is not a
+# measure. Its usage is at the head of src/main.rs.
+#
+# A project of its own, outside the engine's workspace (its own `[workspace]` table): its
+# dependencies enter neither the engine's Cargo.lock nor its crate checks.
+
+[package]
+name = "resimulation-timed"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace]
+
+[dependencies]
+# The crate measured, with the option that keeps the steps of a track, and those its interface names:
+# the scheduler (`t3dd_tasks`), the instants (`t3dd_base`), the commands it is led by
+# (`t3dd_command`), the world of the track (`t3dd_ecs`, and `t3dd_reflect` for its types), the facts of
+# the memory the world is made on (`t3dd_alloc`), the sets of settings (`t3dd_settings`).
+t3dd_frame = { path = "../../../crates/t3dd_frame", features = ["rollback"] }
+t3dd_tasks = { path = "../../../crates/t3dd_tasks" }
+t3dd_base = { path = "../../../crates/t3dd_base" }
+t3dd_command = { path = "../../../crates/t3dd_command" }
+t3dd_ecs = { path = "../../../crates/t3dd_ecs" }
+t3dd_reflect = { path = "../../../crates/t3dd_reflect" }
+t3dd_alloc = { path = "../../../crates/t3dd_alloc" }
+t3dd_settings = { path = "../../../crates/t3dd_settings" }
+# What every measured program of the scheduler shares: the topology read, the busy threads checked.
+timed-tasks = { path = "../../timed-tasks" }
+serde_json = "=1.0.157"
+# The spread of a series, the parameters read and the result printed.
+bench-runner = { path = "../../shared", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(t3dd_web_analysis)"] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+todo = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# A dependency declared in [dependencies] or [build-dependencies] and never used is
+# refused when Cargo compiles every non-test target of this project (check, build,
+# clippy, test, or run without a target filter): the bench step of tools/check.sh
+# (clippy --all-targets) does, and so does the bench command (a full build). A
+# command that selects its targets (--lib, --bin) does not lint [dependencies], nor do
+# doc, fmt, tree or metadata; Cargo never checks [dev-dependencies]. In the workspace,
+# tools/check.sh refuses it through CARGO_BUILD_WARNINGS=deny.
+[lints.cargo]
+unused_dependencies = "deny"
