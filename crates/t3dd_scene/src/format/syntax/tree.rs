@@ -958,7 +958,6 @@ pub(crate) const VALUE: &str = "value";
 pub(crate) const ADD: &str = "add";
 
 /// Fixed (format): the key of an override that removes its component, or its object.
-#[cfg(feature = "engine")]
 pub(crate) const REMOVE: &str = "remove";
 
 /// Fixed (format): the key that names the parent of an object, in its record and in an

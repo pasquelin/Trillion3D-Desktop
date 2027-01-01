@@ -17,8 +17,8 @@ use t3dd_base::{STABLE_ID_TEXT_BYTES, StableId};
 use t3dd_collections::{FastMap, FastSet};
 
 use crate::diff::tree::{
-    EntrySides, MAX_SIDES, ObjectSides, Place, TableSides, TreeVisitor, TreeWalk, VARIANT_NAME,
-    is_merge_conflict,
+    EntrySides, MAX_SIDES, NAME_PARTS, ObjectSides, Place, TableSides, TreeVisitor, TreeWalk,
+    VARIANT_NAME, is_merge_conflict,
 };
 use crate::format::syntax::TreeWriter;
 use crate::format::syntax::copy::{
@@ -224,32 +224,26 @@ impl Row<'_> {
             _ => self.sides.address.names().len(),
         };
         group(self.kind()) == group(other.kind())
-            && (0..names).all(|part| self.name(part) == other.name(part))
+            && self
+                .names()
+                .iter()
+                .take(names)
+                .eq(other.names().iter().take(names))
     }
 
-    /// The text `part` of what names the unit: that of the table, but for an override or a
-    /// track, whose component is taken without its version. Two versions of a type name the
-    /// same field.
-    fn name(&self, part: usize) -> &str {
-        let name = self.sides.address.name(part);
-        let component = match self.kind() {
-            TableKind::VariantOverride => 2,
-            TableKind::Override
-            | TableKind::ObjectOverride
-            | TableKind::Track
-            | TableKind::Curve => 1,
-            _ => return name,
-        };
-        if part == component {
-            type_of(name)
+    /// What names the unit: the names of the table, but for an override or a track, whose
+    /// component is taken without its version. Two versions of a type name the same field.
+    fn names(&self) -> [&str; NAME_PARTS] {
+        let mut names = *self.sides.address.names();
+        let component = if is_addressed(self.kind()) {
+            names.get_mut(component_at(self.kind()))
         } else {
-            name
+            None
+        };
+        if let Some(component) = component {
+            *component = type_of(component);
         }
-    }
-
-    /// The names of the unit, in the order of the walk.
-    fn names(&self) -> [&str; 4] {
-        [0, 1, 2, 3].map(|part| self.name(part))
+        names
     }
 }
 
@@ -274,6 +268,12 @@ fn is_override(kind: TableKind) -> bool {
 /// Whether a table of this kind is named by a component at its version.
 fn is_addressed(kind: TableKind) -> bool {
     is_override(kind) || group(kind) == TableKind::Track
+}
+
+/// The place of the component in the names of an override or a track: after the target, and after
+/// the variant that holds it.
+fn component_at(kind: TableKind) -> usize {
+    1 + usize::from(kind == TableKind::VariantOverride)
 }
 
 /// Whether the order of the tables of this kind is the one of the file, which the canonical
@@ -844,21 +844,23 @@ impl<'t> Merging<'t, '_> {
             let unit = core::slice::from_ref(row);
             pick(|a, b| self.same_rows(unit, a, b, same_values)) == Pick::Changed(side)
         };
-        let in_variant = |row: &Row<'_>| usize::from(row.kind() == TableKind::VariantOverride);
         // What names an override: its variant, its target, its component.
         let named = |row: &Row<'t>| {
-            let at = in_variant(row);
-            let address = &row.sides.address;
-            let variant = if at == 1 { address.name(0) } else { "" };
-            (variant, address.name(at), type_of(address.name(at + 1)))
+            let (at, address) = (component_at(row.kind()), &row.sides.address);
+            let in_variant = row.kind() == TableKind::VariantOverride;
+            let variant = if in_variant { address.name(0) } else { "" };
+            (variant, address.name(at - 1), type_of(address.name(at)))
         };
         let mut under: FastSet<(Side, (&str, &str, &str))> = FastSet::default();
         for row in rows.iter().filter(|row| is_override(row.kind())) {
             for side in [Side::Ours, Side::Theirs] {
-                if changed(row, side) && side.of(&row.sides.tables).is_some() {
+                let Some(table) = side.of(&row.sides.tables) else {
+                    continue;
+                };
+                if changed(row, side) {
                     let (variant, target, component) = named(row);
                     under.insert((side, (variant, target, "")));
-                    if !row.sides.address.name(in_variant(row) + 2).is_empty() {
+                    if self.tree(side).entry(&table, FIELD).is_some() {
                         under.insert((side, (variant, target, component)));
                     }
                 }
