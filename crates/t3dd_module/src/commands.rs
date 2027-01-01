@@ -1142,6 +1142,7 @@ mod set {
     #[command(
         name = "module.disable",
         effect = control,
+        undone_by(command = "module.enable", while = "without `cascade`"),
         phase = immediate,
         scope = global,
         switches_module = "name",
@@ -1162,7 +1163,24 @@ mod set {
         let sense = SwitchSense::Off {
             cascade: args.cascade,
         };
-        deposit(&args.name, sense, result, ctx)
+        let done = deposit(&args.name, sense, result, ctx)?;
+        if done != Applied::Unchanged {
+            if args.cascade {
+                ctx.site().not_undone(
+                    "the modules switched off with it, each switched on again by its own call"
+                        .to_owned(),
+                    false,
+                );
+            } else {
+                ctx.site().undone_by(
+                    ModuleEnableCommand::NAME,
+                    &NameArgs {
+                        name: args.name.clone(),
+                    },
+                );
+            }
+        }
+        Ok(done)
     }
 
     /// The modules `module.disable` would switch off, in order, on the state published last.

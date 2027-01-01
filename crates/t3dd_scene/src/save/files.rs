@@ -19,7 +19,7 @@
 use t3dd_base::STABLE_ID_TEXT_BYTES;
 use t3dd_collections::ContentHash;
 use t3dd_command::persist::{
-    COPY_PATH_EXTRA_BYTES, PendingWrite, StorageCalls, StoragePath, StorageRoot,
+    COPY_PATH_EXTRA_BYTES, PendingWrite, StoragePath, StorageReads, StorageRoot,
     TEMPORARY_NAME_EXTRA_BYTES, pending_write,
 };
 
@@ -122,7 +122,7 @@ pub struct ReadSceneFile {
 /// Reads the file at `path`: its bytes, their hash, and the interrupted write that concerns it,
 /// without writing anything.
 pub fn read_scene_file(
-    storage: &mut StorageCalls<'_>,
+    storage: &mut StorageReads<'_>,
     path: &StoragePath,
 ) -> Result<ReadSceneFile, SaveError> {
     let pending = pending_write(storage, path)?;
@@ -164,7 +164,7 @@ pub(crate) enum OnDisk {
 /// What the disk holds of `file`: read whole once, compared to its bytes before any hash — the
 /// storage of the engine has no call that hashes a file as it reads it (`005-projection-chargement-et-enregistrement.md` A28.21).
 pub(crate) fn on_disk(
-    storage: &mut StorageCalls<'_>,
+    storage: &mut StorageReads<'_>,
     file: &SaveFile<'_>,
 ) -> Result<OnDisk, SaveError> {
     let bytes = match storage.read(file.path) {
@@ -188,7 +188,7 @@ pub(crate) fn on_disk(
 /// changed it), unless `overwrite`. A file that holds the bytes about to be written is no
 /// conflict, nor a file gone since (the save writes it again), nor one the document never had.
 pub fn check_unchanged(
-    storage: &mut StorageCalls<'_>,
+    storage: &mut StorageReads<'_>,
     files: &[SaveFile<'_>],
     overwrite: bool,
 ) -> Result<(), SaveError> {

@@ -591,6 +591,7 @@ mod set {
     #[command(
         name = "task.counter.clear",
         effect = control,
+        no_way_back(reason = "what every participant counted"),
         phase = immediate,
         scope = global,
         idempotent,

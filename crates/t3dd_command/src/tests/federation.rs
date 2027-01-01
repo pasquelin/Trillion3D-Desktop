@@ -202,6 +202,7 @@ fn entry(name: &str, effect: &str, doc: &str) -> Value {
         "scope": "global",
         "module": null,
         "undo": "none",
+        "way_back": null,
         "idempotent": false,
         "connection_state": false,
         "admin": false,
@@ -1155,6 +1156,35 @@ fn a_connection_that_saw_an_older_generation_asks_a_person_first() -> Outcome {
         CallRequest::json("dev.check.run", "{}"),
     )?;
     assert!(again.job.is_some());
+    Ok(())
+}
+
+/// The command of a provider that loses the work of a person waits for her at each call, whatever its
+/// caller was granted. Fault this test is made to see: the mark of its entry left unread.
+#[test]
+fn a_federated_loss_asks_a_person_at_each_call() -> Outcome {
+    let (registry, jobs) = federated_registry(&settings())?;
+    let (script, _) = declare_dev(&registry)?;
+    let mut loses = entry("dev.check.run", "destroy", "how many steps");
+    loses["way_back"] = json!({"kind": "none", "reason": "the notes", "loses_work": true});
+    enable(&registry, &jobs, &script, catalogue(&[loses]))?;
+    let mut agent = linked_agent(7);
+    agent.set_grants(agent.grants().grant_admin());
+    sees_the_catalogue(&registry, &mut agent)?;
+    for call in 1..=2 {
+        let request = CallRequest::json("dev.check.run", "{}");
+        let asked = answered_now(&registry, &mut agent, request)?;
+        assert_eq!(
+            asked.error_code(),
+            Some(codes::NEEDS_CONFIRMATION),
+            "{asked:?}"
+        );
+        assert_eq!(script.handed.load(Ordering::Relaxed), call - 1);
+        registry.approve(token_of(&registry, &asked)?)?;
+        let _answered = registry.service_waits(&mut agent);
+        jobs.run_once(&registry);
+        assert_eq!(script.handed.load(Ordering::Relaxed), call, "she agreed");
+    }
     Ok(())
 }
 

@@ -91,6 +91,7 @@ pub mod commands {
 
     /// Remove nothing, as a command that waits for a person.
     #[command(name = "probe.text.remove", effect = destroy,
+    no_way_back(reason = "the text of the probe"),
               example(args = r#"{"bytes": 1}"#))]
     fn remove(_args: &ProbeArgs, _ctx: &mut DestroyCtx<'_>) -> Result<NoResult, CommandError> {
         Ok(NoResult::default())

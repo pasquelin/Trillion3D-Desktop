@@ -28,7 +28,7 @@ use crate::catalog::{self, Catalog, CatalogBytes, CatalogEntry, CatalogRef};
 use crate::codes;
 use crate::decl::{
     Capabilities, CommandDecl, CommandId, CommandRef, CommandSet, Effect, Entry, LENT_TRACKS_MOST,
-    PlayKind, Scope,
+    PlayKind, Scope, WayBack,
 };
 use crate::envelope::Envelope;
 use crate::error::{CommandError, RegistrationError, built, refused};
@@ -1608,6 +1608,7 @@ impl RegistryBuilder {
         }
         for command in &commands {
             check_after_pending(command.decl, &commands, &by_name)?;
+            check_undone_by(command.decl, &by_name)?;
         }
         let module_names: Vec<&str> = modules.iter().map(|module| module.name).collect();
         let catalog_entries: Vec<CatalogEntry<'_>> = commands
@@ -2288,6 +2289,61 @@ fn check_lends_tracks(decl: &'static CommandDecl) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The rules of a destructive command (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md
+/// §3.3, DEC-270): an observation is none; any other says its way back or the mark that it has none,
+/// which a command that takes nothing away never says; a step of undo is written by what receives
+/// an `EditCtx`; what keeps a copy (`undo = recoverable`) takes something away. That the command of
+/// a way back is one of the catalogue is told once every set is there (`check_undone_by`).
+fn check_way_back(decl: &'static CommandDecl) -> Result<(), &'static str> {
+    if decl.destructive && decl.effect() == Effect::Observe {
+        return Err("an observe command changes nothing: it is never declared destructive");
+    }
+    if !decl.is_destructive() {
+        return if decl.way_back.is_some() {
+            Err("it says a way back but is not declared destructive: nothing is taken away")
+        } else if decl.undo == crate::decl::UndoKind::Recoverable {
+            Err(
+                "it keeps a copy of what it takes away (`undo = recoverable`): it is destructive, \
+                 and says the command that puts the copy back",
+            )
+        } else {
+            Ok(())
+        };
+    }
+    let writes_a_step = matches!(decl.entry, Entry::Edit(_)) || decl.apply.is_some();
+    match decl.way_back {
+        None => Err(
+            "a destructive command says its way back (`way_back = step`, `undone_by = …`), or the \
+             mark that nothing undoes it (`no_way_back(reason = …)`)",
+        ),
+        Some(WayBack::Step) if !writes_a_step => Err(
+            "a step of undo is recorded at the boundary of a track: by an edit, or by the end of a \
+             job applied there",
+        ),
+        Some(WayBack::Never { reason: "", .. }) => {
+            Err("a command that nothing undoes says what is lost")
+        }
+        Some(_) => Ok(()),
+    }
+}
+
+/// The command that undoes `decl` is one of the registry.
+fn check_undone_by(
+    decl: &'static CommandDecl,
+    by_name: &FastMap<&'static str, CommandId>,
+) -> Result<(), RegistrationError> {
+    match decl.way_back {
+        Some(WayBack::Command { command, .. }) if !by_name.contains_key(command) => Err(refused(
+            codes::DECLARATION_INVALID,
+            format!(
+                "the command {}: it is undone by {command}, which no module declares",
+                decl.name
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Checks a declaration against the rules of the registry.
 fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
     let invalid = |reason: &str| {
@@ -2317,11 +2373,7 @@ fn check_decl(decl: &'static CommandDecl) -> Result<(), RegistrationError> {
              say what they change by their class",
         ));
     }
-    if decl.destructive && decl.effect() != crate::decl::Effect::External {
-        return Err(invalid(
-            "only an external command is declared destructive; a destroy command always is",
-        ));
-    }
+    check_way_back(decl).map_err(invalid)?;
     let is_edit = matches!(decl.entry, crate::decl::Entry::Edit(_));
     match (decl.takes_several_boundaries, is_edit) {
         (Some(_), false) => {

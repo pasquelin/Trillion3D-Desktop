@@ -2992,7 +2992,7 @@ pub mod commands {
     ///
     /// Of the class that loses something for good (DEC-270): called by name, a person agrees
     /// first, as the question of the window asks. Refused without a copy (`editor.no_rescue`).
-    #[command(name = "editor.rescue.remove", effect = destroy, errors(codes::NO_RESCUE),
+    #[command(name = "editor.rescue.remove", effect = destroy, no_way_back(reason = "the changes the rescue copy keeps", loses_work), errors(codes::NO_RESCUE),
               example(args = "{}"))]
     pub(crate) fn rescue_remove(
         _args: &NoArgs,
@@ -5205,7 +5205,7 @@ pub mod commands {
     ///
     /// Its folder leaves File › Recent projects and the window of the projects; no file is removed.
     /// Refused for a folder that is not among them (`editor.unknown_name`).
-    #[command(name = "editor.recent_project.remove", effect = control,
+    #[command(name = "editor.recent_project.remove", effect = control, no_way_back(reason = "the place of the project among those opened"),
               errors(codes::NO_NAME, codes::UNKNOWN_NAME),
               example(args = r#"{"folder": "Games/Castle"}"#))]
     pub(crate) fn recent_project_remove(
@@ -6067,7 +6067,7 @@ pub mod commands {
     }
 
     /// Clear every line of the log; its filters stay as they are.
-    #[command(name = "editor.log.clear", effect = control, example(args = "{}"))]
+    #[command(name = "editor.log.clear", effect = control, no_way_back(reason = "the lines of the log"), example(args = "{}"))]
     pub(crate) fn log_clear(
         _args: &NoArgs,
         ctx: &mut ControlCtx<'_>,
@@ -6120,7 +6120,7 @@ pub mod commands {
     /// something for good (DEC-270): called by name, a person agrees first, as the alert of the
     /// window asks; its answer done says it cannot be undone. Refused when there is nothing to
     /// forget.
-    #[command(name = "editor.history.clear", effect = destroy, errors(codes::NOTHING_TO_UNDO),
+    #[command(name = "editor.history.clear", effect = destroy, no_way_back(reason = "the steps of undo and redo of the scene"), errors(codes::NOTHING_TO_UNDO),
               example(args = "{}"))]
     pub(crate) fn history_clear(
         _args: &NoArgs,
@@ -6944,7 +6944,7 @@ pub mod commands {
     /// Put back the keys of the profile of the navigation for every action.
     ///
     /// The keys a person gave are forgotten. Unchanged when none was given.
-    #[command(name = "editor.shortcut.restore", effect = control, example(args = "{}"))]
+    #[command(name = "editor.shortcut.restore", effect = control, no_way_back(reason = "the keys a person gave"), example(args = "{}"))]
     pub(crate) fn shortcut_restore(
         _args: &NoArgs,
         _result: &mut NoResult,

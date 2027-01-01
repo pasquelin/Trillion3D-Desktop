@@ -597,6 +597,7 @@ pub fn envelope_schema(result: Value) -> Value {
     // The argument of the command that reads an outcome again, written once; the keys and the
     // statuses the writer of the envelope writes, read where they are written.
     let invocation = crate::registry::AFTER_PENDING_ARGUMENT;
+    use crate::catalog::WAY_BACK_KEY;
     use crate::envelope::{
         CODE_KEY, DRY_RUN_KEY, ERROR_KEY, FORMAT_KEY, MESSAGE_KEY, RESULT_KEY, STATUS_KEY, Status,
         WARNINGS_DROPPED_KEY, WARNINGS_KEY,
@@ -637,6 +638,8 @@ pub fn envelope_schema(result: Value) -> Value {
             "stamp": {"type": ["object", "null"]},
             "undo": {"type": ["object", "null"]},
             "undoable": {"type": "boolean"},
+            // How what the call took away comes back (§3.5.2): a reason may cite data, as a hint.
+            (WAY_BACK_KEY): {"type": ["object", "null"], UNTRUSTED_MARK: true},
             "job": {"type": ["string", "null"]},
             (DRY_RUN_KEY): {"type": "boolean"},
             (WARNINGS_KEY): {"type": "array", "items": {"type": "string"}},

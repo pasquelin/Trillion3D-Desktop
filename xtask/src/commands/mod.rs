@@ -240,6 +240,7 @@ fn root_of(op: &StorageOp<'_>) -> StorageRoot {
         StorageOp::Read(path)
         | StorageOp::Exists(path)
         | StorageOp::Remove(path)
+        | StorageOp::Facts(path)
         | StorageOp::List(path)
         | StorageOp::ListFolders(path)
         | StorageOp::RemoveFolder(path)

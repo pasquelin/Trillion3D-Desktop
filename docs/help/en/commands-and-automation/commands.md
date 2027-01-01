@@ -180,6 +180,54 @@ A reference holds these two keys alone. Anything else beside `$step`, or a step 
 before, is refused before the first command runs (`command.ref_dangling`). When your own arguments
 hold a key named `$step`, write it `$$step`: the command receives `$step`.
 
+## Undo what a command took away
+
+A command that takes something away, or puts something in its place, says how it comes back. Read
+the member `way_back` of its answer:
+
+| `way_back` | What to do |
+|------------|------------|
+| `{"kind": "step"}` | call `history.undo` on the document |
+| `{"kind": "command", "command": …, "args": …}` | call that command with those arguments, as they are |
+| `{"kind": "result"}` | create it again from what `result` gives: a window, several batches of aids |
+| `{"kind": "none", "reason": …, "loses_work": …}` | nothing undoes it; `reason` says what is lost |
+| `null` | nothing was taken away, or the call failed |
+
+`command.describe` and a dry run give `way_back` before the call. They do not know the arguments yet.
+`{"kind": "result"}` there means that the answer will name the command, or give what it takes. `while` says when the way back
+holds: `module.disable` is undone by `module.enable` as long as it switched off one module alone. A tool
+of MCP that nothing undoes says « Cannot be undone. » in its description, with what is lost.
+
+A command that replaces or removes files keeps a copy of each one first. When a copy cannot be kept,
+it touches no file. The copies of one call form a group, and `way_back` gives that group to
+`backup.restore`:
+
+```
+t3dd backup list --path project:scenes/a.toml
+t3dd backup list --group <group>
+t3dd backup restore --group <group>
+t3dd backup restore --path project:scenes/a.toml --copy 1
+```
+
+- `backup.list` gives the newest copy of each file first. `origin` says why it was kept: `replaced`, `removed`, or
+  `discarded` (given up, never written anywhere else). `group` names the call. Without `path` and
+  `group`, it lists every copy.
+- `backup.restore` with `group` puts every file of the call back at once. It waits for a person, except
+  for a caller that has the scope `admin`. With `path`, it puts one file back; `copy` is its rank, 1 for
+  the newest.
+- A restore keeps a copy of what it writes over. Its own `way_back` undoes it.
+- The groups are still there after a restart. `persist.backups_kept` says how many copies of each file
+  are kept. When one copy of a group is gone, `backup.list` names its file in `missing`, and
+  `backup.restore` puts nothing of that group back (`backup.unknown_copy`).
+- A call that writes one file many times keeps what the file held before the call for the longest. The
+  versions in between go first. The file can then have one copy more than `persist.backups_kept`, until
+  the next call that writes it.
+- A file that did not exist before the call has no copy. Its restore cannot remove it again.
+
+A command marked `loses_work` loses the work of a person, as `editor.rescue.remove` does. It waits for a
+person each time, whatever the connection was granted, `admin` too. An approval for the session never
+covers it, and no agent can approve it.
+
 ## Follow events
 
 ```

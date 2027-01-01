@@ -57,6 +57,12 @@ pub const JOB_WAIT: &str = "job.wait";
 /// The name of `job.cancel`, which a cancellation of MCP calls.
 pub const JOB_CANCEL: &str = "job.cancel";
 
+/// The command that puts back a copy kept, or a whole group of them.
+pub const BACKUP_RESTORE: &str = "backup.restore";
+
+/// The command that binds the calling source to a player, which another call of it undoes.
+const PLAY_BINDING_SET: &str = "play.binding.set";
+
 /// The name of `event.read`: the command whose answer is a stream.
 pub const EVENT_READ: &str = "event.read";
 
@@ -91,17 +97,20 @@ mod declared {
 
     use crate::codes;
     use crate::context::{ControlCtx, EditCtx, JobCtx, ObserveCtx, PersistCtx};
-    use crate::decl::{Applied, CommandDecl, HandlerResult, JobStep, Plan};
+    use crate::copies::{self, CopyGroup};
+    use crate::decl::{Applied, CommandDecl, Effect, HandlerResult, JobStep, Plan};
     use crate::envelope::Status;
     use crate::error::{CommandError, built};
     use crate::history::{
         HistoryFailed, OpenDocuments, UndoCall, UndoRequest, selective_blocked, unknown_document,
     };
     use crate::ids::{DocumentId, JobId, StepGroup, StepNumber};
-    use crate::persist::{self, StoragePath};
+    use crate::persist::{self, FileWrite, StoragePath};
     use crate::play::{PlayerKnown, PlayerTable};
     use crate::registry::Registry;
     use crate::settings::LiveSettings;
+
+    use super::{BACKUP_RESTORE, PLAY_BINDING_SET};
 
     /// The greatest counter given in arguments or in results (an event, a step, a batch, a
     /// gesture, a subscription): the greatest integer a JSON number holds exactly, the one
@@ -1129,6 +1138,7 @@ mod declared {
     #[command(
         name = "job.cancel",
         effect = control,
+        undone_by = result,
         phase = immediate,
         example(args = "{\"id\":\"0v1\"}"),
     )]
@@ -1916,6 +1926,7 @@ mod declared {
     #[command(
         name = "confirmation.reject",
         effect = control,
+        undone_by = result,
         phase = immediate,
         example(args = "{\"token\":\"100000001\"}"),
     )]
@@ -1925,7 +1936,21 @@ mod declared {
         ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let token = token_of(ctx, &args.token)?;
-        ctx.registry().reject(token)?;
+        let registry = ctx.site.registry;
+        // What its caller calls again, read before the request goes.
+        let call = registry
+            .confirmations
+            .waiting(registry.clock.now().0)
+            .into_iter()
+            .find(|parked| parked.token == token)
+            .and_then(|parked| {
+                let decl = registry.decl(parked.command?)?;
+                Some((decl.name, serde_json::from_str(&parked.args).ok()?))
+            });
+        registry.reject(token)?;
+        if let Some((command, args)) = call {
+            ctx.site.warnings.undone_by(command, args);
+        }
         Ok(Applied::Done)
     }
     /// What `confirmation.reject` would change.
@@ -2148,7 +2173,7 @@ mod declared {
         args: &HistoryArgs,
         page: &mut HistoryPage,
         ctx: &mut EditCtx<'_>,
-        nothing: t3dd_base::ErrorCode,
+        (nothing, back): (t3dd_base::ErrorCode, Option<&'static str>),
         act: HistoryAct,
     ) -> HandlerResult {
         let document = document_of(&args.document)?;
@@ -2205,6 +2230,15 @@ mod declared {
             ctx.site.warn(nothing);
             return Ok(Applied::Unchanged);
         }
+        if let Some(back) = back {
+            ctx.site.undone_by(
+                back,
+                &HistoryArgs {
+                    document: args.document.clone(),
+                    ..HistoryArgs::default()
+                },
+            );
+        }
         Ok(Applied::Done)
     }
 
@@ -2231,6 +2265,7 @@ mod declared {
     #[command(
         name = "history.undo",
         effect = edit,
+        undone_by = "history.redo",
         // A long undo or redo is said by its entry (`UndoEntry::takes_several_boundaries`), which a
         // batch reads before any effect; the command stays a step of a batch for a short one.
         takes_several_boundaries = false,
@@ -2251,7 +2286,7 @@ mod declared {
             args,
             out,
             ctx,
-            codes::NOTHING_TO_UNDO,
+            (codes::NOTHING_TO_UNDO, Some("history.redo")),
             |store, document, args, documents, call| {
                 let request = undo_request(args, store)?;
                 store.undo(document, request, documents, call)
@@ -2268,6 +2303,7 @@ mod declared {
     #[command(
         name = "history.redo",
         effect = edit,
+        undone_by = "history.undo",
         takes_several_boundaries = false,
         example(args = "{\"document\":\"0v1\"}"),
         errors(codes::NOTHING_TO_REDO, codes::STEP_FAILED),
@@ -2281,7 +2317,7 @@ mod declared {
             args,
             out,
             ctx,
-            codes::NOTHING_TO_REDO,
+            (codes::NOTHING_TO_REDO, Some("history.undo")),
             |store, document, _, documents, call| store.redo(document, documents, call),
         )
     }
@@ -2295,6 +2331,7 @@ mod declared {
     #[command(
         name = "history.clear",
         effect = edit,
+        undone_by = "history.restore",
         takes_several_boundaries = false,
         example(args = "{\"document\":\"0v1\"}"),
         undo = recoverable,
@@ -2309,7 +2346,7 @@ mod declared {
             args,
             out,
             ctx,
-            codes::NOTHING_TO_CLEAR,
+            (codes::NOTHING_TO_CLEAR, Some("history.restore")),
             |store, document, _, _, _| Ok(store.clear(document)?),
         )
     }
@@ -2336,7 +2373,7 @@ mod declared {
             args,
             out,
             ctx,
-            codes::NOTHING_TO_RESTORE,
+            (codes::NOTHING_TO_RESTORE, None),
             |store, document, _, _, _| Ok(store.restore(document)?),
         )
     }
@@ -2564,26 +2601,91 @@ mod declared {
         Ok(Applied::Done)
     }
 
-    /// A logical path and a kept copy.
+    /// A kept copy of a file, or the copies one call kept together.
     #[crate::command_args]
     #[reflect(name = "backup.args", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct BackupArgs {
-        /// The path, `root:relative`.
+        /// The path, `root:relative`. With a group, one of its files: it is found sooner.
         #[reflect(length(1..=PATH_ARG_MAX_BYTES), path)]
-        pub path: String,
-        /// The copy, 1 for the most recent; 0 for the most recent too.
+        pub path: Option<String>,
+        /// The copy, 1 for the most recent; 0 for the most recent too. Not with a group.
         pub copy: u32,
+        /// The group: every copy one call kept, put back together or not at all.
+        #[reflect(length(1..=NAME_ARG_MAX_BYTES))]
+        pub group: Option<String>,
     }
 
-    /// The kept copies of a path, newest first.
+    /// The copies to list.
+    #[crate::command_args]
+    #[reflect(name = "backup.list_args", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct BackupListArgs {
+        /// The path, `root:relative`; every file with a copy when absent.
+        #[reflect(length(1..=PATH_ARG_MAX_BYTES), path)]
+        pub path: Option<String>,
+        /// The group: its copies alone.
+        #[reflect(length(1..=NAME_ARG_MAX_BYTES))]
+        pub group: Option<String>,
+        /// The `next_cursor` of the page before.
+        pub cursor: u32,
+    }
+
+    /// A kept copy.
+    #[crate::command_result]
+    #[reflect(name = "backup.copy", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct BackupCopy {
+        /// The file it is a copy of.
+        #[reflect(untrusted)]
+        pub path: String,
+        /// Its rank among the copies of that file, 1 the most recent: `copy` of `backup.restore`.
+        pub rank: u32,
+        /// Where the copy is.
+        #[reflect(untrusted)]
+        pub copy: String,
+        /// Its date, in milliseconds since 1970 (UTC); none on a storage that keeps no date.
+        #[reflect(range(0..=COUNTER_MAX))]
+        pub modified_ms: Option<u64>,
+        /// Its bytes.
+        #[reflect(range(0..=COUNTER_MAX))]
+        pub bytes: u64,
+        /// The fingerprint of what it holds.
+        #[reflect(trusted)]
+        pub hash: String,
+        /// Why it was kept: `replaced`, `removed`, or `discarded` (given up, written nowhere else).
+        #[reflect(trusted)]
+        pub origin: String,
+        /// The group of the call that kept it; empty for a copy of an older version of the engine.
+        #[reflect(trusted)]
+        pub group: String,
+    }
+
+    /// The kept copies, newest first for each file.
     #[crate::command_result]
     #[reflect(name = "backup.list", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct BackupList {
-        /// The copies.
+        /// The copies; a page of at most `command.list_limit`.
+        pub copies: Vec<BackupCopy>,
+        /// With a group: its files whose copy is gone. It is incomplete then, and not put back.
+        #[reflect(untrusted)]
+        pub missing: Vec<String>,
+        /// The cursor of the next page; 0 at the end.
+        pub next_cursor: u32,
+    }
+
+    /// The files put back.
+    #[crate::command_result]
+    #[reflect(name = "backup.restored", default)]
+    #[derive(Clone, Debug, Default, PartialEq)]
+    pub struct BackupRestored {
+        /// The copies put back, each in the place of its file.
         #[reflect(untrusted)]
         pub copies: Vec<String>,
+        /// The files put back.
+        #[reflect(untrusted)]
+        pub files: Vec<String>,
     }
 
     fn path_of(text: &str) -> Result<StoragePath, CommandError> {
@@ -2595,17 +2697,41 @@ mod declared {
         })
     }
 
-    /// The kept copies of `path`, newest first.
-    fn copies_newest_first(
-        storage: &mut persist::StorageCalls<'_>,
-        path: &StoragePath,
-    ) -> Result<Vec<StoragePath>, CommandError> {
-        let mut copies = persist::copies_of(storage, path)?;
-        copies.reverse();
-        Ok(copies)
+    fn group_of(text: &str) -> Result<CopyGroup, CommandError> {
+        CopyGroup::parse(text).ok_or_else(|| {
+            built(
+                codes::INVALID_ARGUMENTS,
+                format!("not a group of copies, as `backup.list` gives it: {text}"),
+            )
+        })
     }
 
-    /// List the kept copies of a file, newest first.
+    /// The copies `path` or `group` names, newest first for each file, and the files of the group
+    /// whose copy is gone; every copy when none is named.
+    fn copies_named(
+        storage: &mut persist::StorageReads<'_>,
+        path: Option<&str>,
+        group: Option<&str>,
+    ) -> Result<copies::GroupCopies, CommandError> {
+        let path = path.map(path_of).transpose()?;
+        if let Some(group) = group {
+            return copies::copies_of_group(storage, &group_of(group)?, path.as_ref());
+        }
+        let files = match path {
+            Some(path) => vec![path],
+            None => copies::files_with_copies(storage)?,
+        };
+        let mut found = copies::GroupCopies::default();
+        for file in &files {
+            found.copies.extend(copies::kept_copies(storage, file)?);
+        }
+        Ok(found)
+    }
+
+    /// List the kept copies of a file, of a group, or of every file, newest first.
+    ///
+    /// A group holds every copy one call kept: `backup.restore` with that group puts them back
+    /// together.
     #[command(
         name = "backup.list",
         effect = observe,
@@ -2613,41 +2739,116 @@ mod declared {
         example(args = "{\"path\":\"project:scenes/a.toml\"}"),
     )]
     fn backup_list(
-        args: &BackupArgs,
+        args: &BackupListArgs,
         out: &mut BackupList,
         ctx: &mut ObserveCtx<'_>,
     ) -> HandlerResult {
-        let path = path_of(&args.path)?;
-        let copies = copies_newest_first(&mut ctx.site().files()?, &path)?;
-        out.copies = copies.iter().map(StoragePath::to_text).collect();
+        let limit = LiveSettings::get(&ctx.site.registry.live.list_limit);
+        let limit = usize::try_from(limit).unwrap_or(0);
+        let start = usize::try_from(args.cursor).unwrap_or(usize::MAX);
+        let mut storage = ctx.site().files()?;
+        let found = copies_named(&mut storage, args.path.as_deref(), args.group.as_deref())?;
+        out.missing = found.missing.iter().map(StoragePath::to_text).collect();
+        for (rank, held) in found.copies.into_iter().enumerate().skip(start) {
+            if out.copies.len() >= limit {
+                out.next_cursor = t3dd_base::noise::saturated_u32(rank);
+                break;
+            }
+            let facts = storage.facts(&held.copy).map_err(persist::io)?;
+            let bytes = storage.read(&held.copy).map_err(persist::io)?;
+            out.copies.push(BackupCopy {
+                path: held.path.to_text(),
+                rank: held.rank,
+                copy: held.copy.to_text(),
+                modified_ms: facts.modified,
+                bytes: facts.len,
+                hash: t3dd_collections::ContentHash::of(&bytes).to_string(),
+                origin: held.origin.as_str().to_owned(),
+                group: held
+                    .group
+                    .map_or_else(String::new, |group| group.to_string()),
+            });
+        }
         Ok(Applied::Done)
     }
 
-    /// Put a kept copy back; the version it replaces is kept in turn.
+    /// The scopes of `backup.restore`: its class; and a group, whose files are not read here, waits
+    /// for a person whoever calls without the scope `admin`.
+    fn check_restore(
+        registry: &Registry,
+        args: &BackupArgs,
+        grants: crate::endpoint::Grants,
+    ) -> Result<bool, CommandError> {
+        let confirm = registry.admit_class(Effect::Persist, grants)?;
+        Ok(confirm || (args.group.is_some() && !grants.admin()))
+    }
+
+    /// The copies `args` names to put back: one of a file, or a whole group.
+    fn copies_to_restore(
+        storage: &mut persist::StorageReads<'_>,
+        args: &BackupArgs,
+    ) -> Result<Vec<copies::KeptCopy>, CommandError> {
+        if args.path.is_none() && args.group.is_none() {
+            return Err(built(
+                codes::INVALID_ARGUMENTS,
+                "name the file (`path`) or the group of copies (`group`) to put back".to_owned(),
+            ));
+        }
+        let mut found = copies_named(storage, args.path.as_deref(), args.group.as_deref())?;
+        if args.group.is_none() {
+            let rank = args.copy.max(1);
+            found.copies.retain(|copy| copy.rank == rank);
+        }
+        if let Some(missing) = found.missing.first() {
+            return Err(built(
+                codes::UNKNOWN_COPY,
+                format!("the copy of {missing} is gone: nothing of its group is put back"),
+            ));
+        }
+        if found.copies.is_empty() {
+            return Err(CommandError::new(
+                codes::UNKNOWN_COPY,
+                t3dd_base::message!("no kept copy of that number or group"; hint_command = "backup.list"),
+            ));
+        }
+        Ok(found.copies)
+    }
+
+    /// Put a kept copy back, or every copy of a group, all or none; the versions replaced are kept.
+    ///
+    /// The answer names, in `way_back`, the group of the versions replaced: this command puts them
+    /// back in turn. A group waits for a person, unless the caller holds the scope `admin`.
     #[command(
         name = "backup.restore",
         effect = persist,
+        undone_by = BACKUP_RESTORE,
         example(args = "{\"path\":\"project:scenes/a.toml\",\"copy\":1}"),
         undo = recoverable,
         errors(codes::UNKNOWN_COPY),
+        checked_by = check_restore,
     )]
     fn backup_restore(
         args: &BackupArgs,
-        out: &mut BackupList,
+        out: &mut BackupRestored,
         ctx: &mut PersistCtx<'_>,
     ) -> HandlerResult {
-        let path = path_of(&args.path)?;
-        let copies = copies_newest_first(&mut ctx.files()?, &path)?;
-        let rank = usize::try_from(args.copy.max(1) - 1).unwrap_or(usize::MAX);
-        let copy = copies.get(rank).ok_or_else(|| {
-            CommandError::new(
-                codes::UNKNOWN_COPY,
-                t3dd_base::message!("no kept copy of that number"; hint_command = "backup.list"),
-            )
-        })?;
-        let bytes = ctx.files()?.read(copy).map_err(persist::io)?;
-        ctx.replace_file(&path, &bytes)?;
-        out.copies = vec![copy.to_text()];
+        let mut storage = ctx.files()?;
+        let held = copies_to_restore(&mut storage, args)?;
+        let mut bytes = Vec::with_capacity(held.len());
+        for copy in &held {
+            bytes.push(storage.read(&copy.copy).map_err(persist::io)?);
+        }
+        let files: Vec<FileWrite<'_>> = held
+            .iter()
+            .zip(&bytes)
+            .map(|(copy, bytes)| FileWrite {
+                path: &copy.path,
+                bytes,
+            })
+            .collect();
+        ctx.replace_files(&files)?;
+        out.copies = held.iter().map(|copy| copy.copy.to_text()).collect();
+        out.files = held.iter().map(|copy| copy.path.to_text()).collect();
         Ok(Applied::Done)
     }
     /// What `backup.restore` would change.
@@ -2672,7 +2873,8 @@ mod declared {
     #[reflect(name = "persist.pending_list", default)]
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct PendingList {
-        /// One line per batch: its name, its files, and what was done.
+        /// One line per batch: its name, its files, and what was done; once resumed, `kept in` and
+        /// the group of the copies of what it replaced, which `backup.restore` puts back.
         #[reflect(untrusted)]
         pub writes: Vec<String>,
     }
@@ -2703,6 +2905,7 @@ mod declared {
     #[command(
         name = "persist.pending.resume",
         effect = persist,
+        undone_by = result,
         example(args = "{}"),
         undo = recoverable,
         errors(codes::WRITE_TORN),
@@ -2714,7 +2917,7 @@ mod declared {
     ) -> HandlerResult {
         let registry = ctx.site.registry;
         let outcomes = persist::resume(
-            &mut ctx.files()?,
+            &mut ctx.site.storage()?,
             args.batch.as_deref(),
             args.accept,
             &registry.persist_options(),
@@ -2736,8 +2939,27 @@ mod declared {
         }
         out.writes = outcomes
             .iter()
-            .map(|outcome| format!("{} {}", outcome.batch, outcome.kind.as_str()))
+            .map(|outcome| {
+                let mut line = format!("{} {}", outcome.batch, outcome.kind.as_str());
+                if let Some(group) = &outcome.group {
+                    line.push_str(" kept in ");
+                    line.push_str(&group.to_string());
+                }
+                line
+            })
             .collect();
+        // One write: the call that puts its files back. Several: the line of each says its group.
+        if let [outcome] = outcomes.as_slice()
+            && let Some(group) = &outcome.group
+        {
+            ctx.site.undone_by(
+                BACKUP_RESTORE,
+                &BackupArgs {
+                    group: Some(group.to_string()),
+                    ..BackupArgs::default()
+                },
+            );
+        }
         Ok(if outcomes.is_empty() {
             Applied::Unchanged
         } else {
@@ -2863,7 +3085,7 @@ mod declared {
     /// A change of players passes alone, at the boundary of its track: it cannot be a step of
     /// `command.run_batch`. In a group of tracks, the answer is `pending`: the change waits for
     /// the step the group dates it at.
-    #[command(name = "play.player.remove", effect = control, example(args = "{\"player\":1}"))]
+    #[command(name = "play.player.remove", effect = control, no_way_back(reason = "its actions dated past this step, which are refused"), example(args = "{\"player\":1}"))]
     fn play_player_remove(
         args: &PlayArgs,
         out: &mut PlayerList,
@@ -2888,6 +3110,7 @@ mod declared {
     #[command(
         name = "play.binding.set",
         effect = control,
+        undone_by = PLAY_BINDING_SET,
         phase = immediate,
         example(args = "{\"player\":0}"),
         errors(codes::UNKNOWN_PLAYER),
@@ -2918,7 +3141,8 @@ mod declared {
             )
         })?;
         out.player = player.to_raw();
-        if source.bindings.player(track) == player {
+        let before = source.bindings.player(track);
+        if before == player {
             return Ok(Applied::Unchanged);
         }
         // The buttons it holds for the player it leaves: its releases go to the other from now on.
@@ -2931,6 +3155,13 @@ mod declared {
             registry.mark_live_left(source.leaving(), [played]);
         }
         source.bindings.set(track, player);
+        ctx.site.undone_by(
+            PLAY_BINDING_SET,
+            &PlayArgs {
+                player: before.to_raw(),
+                track: args.track,
+            },
+        );
         Ok(Applied::Done)
     }
     /// What `play.binding.set` would change.
@@ -3063,6 +3294,7 @@ mod declared {
     #[command(
         name = "script.run",
         effect = edit,
+        undone_by = result,
         phase = background,
         priority = background,
         example(args = "{\"script\":\"t3dd.script.v1\\n\",\"timing\":\"asap\"}"),
@@ -3094,6 +3326,7 @@ mod declared {
     #[command(
         name = "command.run_batch",
         effect = edit,
+        undone_by = result,
         takes_several_boundaries = false,
         example(args = "{\"steps\":[{\"name\":\"command.list\",\"args\":{}}],\"atomic\":true}"),
         errors(codes::REF_DANGLING, codes::LIMIT_EXCEEDED),
