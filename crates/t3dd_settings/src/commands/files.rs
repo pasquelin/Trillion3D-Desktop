@@ -1527,7 +1527,10 @@ fn put_back_prepare(
 ) -> Result<Prepared, CommandError> {
     let place = published_place(ctx);
     let prepared = crate::commands::edit::prepare(ctx, |service| {
-        let files = known_files(service, place.as_ref(), path);
+        let mut files = known_files(service, place.as_ref(), path);
+        // A build without the files of the author reads none again: the call says so of those it
+        // puts back.
+        files.retain(|file| cfg!(feature = "author-files") || !file.is_author_file());
         Ok(AuthorWork::new(service, files))
     })?;
     Ok(match prepared {
@@ -1553,6 +1556,13 @@ fn put_back_read(
             put.and_then(|put| put.backup.clone())
         })
         .collect();
+    for put in &written.files {
+        if reads_as_settings(&put.path) && work.files().iter().all(|file| file.path != put.path) {
+            let name = put.path.to_text();
+            let unknown = crate::commands::edit::no_file_read(&name);
+            read.refused.push(not_in_force(name, &unknown));
+        }
+    }
     if copies.is_empty() {
         return Ok(());
     }
@@ -1567,32 +1577,65 @@ fn put_back_read(
             None => None,
         });
     }
-    let work = handed_work(ctx.handed())?;
-    work.forget_kept(&replaced);
-    let files: Vec<String> = work
-        .files()
-        .iter()
-        .map(|file| file.path.to_text())
-        .collect();
+    handed_work(ctx.handed())?.forget_kept(&replaced);
+    let waits = |error: &CommandError| error.code() == t3dd_command::codes::STORAGE_WAITING;
     let mut result = FileWritten::default();
-    match crate::commands::edit::run(&mut result, ctx) {
-        Ok(_) => {
-            read.files = files;
-            read.changed = result.changed;
-            read.refused = result.refused.into_iter().map(put_back_refused).collect();
+    let mut ran = crate::commands::edit::run(&mut result, ctx);
+    if ran.as_ref().is_err_and(|error| !waits(error)) {
+        // A file that does not read holds back none of the others.
+        let unread = crate::commands::edit::unread(ctx)?;
+        if !unread.is_empty() {
+            let work = handed_work(ctx.handed())?;
+            work.keep_files(|file| unread.iter().all(|(path, _)| *path != file.path));
+            ran = if work.files().is_empty() {
+                work.takes_nothing_in();
+                Ok(JobStep::Done)
+            } else {
+                crate::commands::edit::run(&mut result, ctx)
+            };
         }
-        Err(error) if error.code() == t3dd_command::codes::STORAGE_WAITING => return Err(error),
-        // The file is back all the same: the call says it is not in force, and why.
+        let said = unread
+            .iter()
+            .map(|(path, error)| not_in_force(path.to_text(), error));
+        read.refused.extend(said);
+    }
+    let work = handed_work(ctx.handed())?;
+    let files = work.files().iter().map(|file| file.path.to_text());
+    match ran {
+        Ok(_) => {
+            read.files = files.collect();
+            read.changed = result.changed;
+            let refused = result.refused.into_iter().map(put_back_refused);
+            read.refused.extend(refused);
+        }
+        Err(error) if waits(&error) => return Err(error),
+        // The files are back all the same: the call says they are not in force, and why.
         Err(error) => {
-            handed_work(ctx.handed())?.takes_nothing_in();
-            read.refused.push(PutBackRefused {
-                name: files.join(", "),
-                code: String::from(error.code().as_str()),
-                message: error.to_string(),
-            });
+            read.refused
+                .extend(files.map(|name| not_in_force(name, &error)));
+            work.takes_nothing_in();
         }
     }
     Ok(())
+}
+
+/// Whether `path` is where the settings of a project are read: a start reads it.
+fn reads_as_settings(path: &StoragePath) -> bool {
+    use crate::commands::edit::{PLATFORMS_FOLDER, PROFILES_FOLDER, PROJECT_FILE};
+    path.root == t3dd_command::StorageRoot::Project
+        && (path.relative == PROJECT_FILE
+            || [PLATFORMS_FOLDER, PROFILES_FOLDER]
+                .iter()
+                .any(|folder| std::path::Path::new(&path.relative).starts_with(folder)))
+}
+
+/// The file `name` put back and not in force, for `error`.
+fn not_in_force(name: String, error: &CommandError) -> PutBackRefused {
+    PutBackRefused {
+        name,
+        code: String::from(error.code().as_str()),
+        message: error.to_string(),
+    }
 }
 
 /// The sources read swapped in the pass, as the end applied of `setting.file.reload` does.

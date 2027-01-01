@@ -248,8 +248,12 @@ mod files {
 
     use std::collections::BTreeMap;
 
+    use serde_json::json;
     use t3dd_base::test_support::Outcome;
-    use t3dd_command::{BACKUP_RESTORE, StoragePath, StorageRoot};
+    use t3dd_command::persist::{PersistOptions, replace_files};
+    use t3dd_command::{
+        BACKUP_RESTORE, FileWrite, PersistSync, StorageCalls, StoragePath, StorageRoot,
+    };
     use t3dd_settings::PROJECT_FILE;
     use t3dd_settings::commands::SETTING_COMMANDS;
     use t3dd_settings::commands::commands::{
@@ -527,9 +531,72 @@ mod files {
         let answer = undo(&mut host, &removed)?;
         let said = answer.json_value(&host.commands)["result"].clone();
         assert!(files(&host).contains_key(&path.to_text()), "it is back");
-        assert_eq!(said["read_again"], serde_json::json!([]), "{said}");
+        let others: Vec<&str> = (said["files"].as_array().into_iter().flatten())
+            .filter_map(|file| file.as_str())
+            .filter(|file| *file != path.to_text())
+            .collect();
+        assert_eq!(said["read_again"], serde_json::json!(others), "{said}");
         assert_eq!(said["refused"][0]["name"], path.to_text(), "{said}");
         assert_eq!(value(&mut host, "calls.count")?, without);
+        Ok(())
+    }
+
+    /// The group of the copies of `texts`, each held by its file when one call replaced them all.
+    fn group_of(host: &Host, texts: &[(&StoragePath, &str)]) -> Outcome<String> {
+        let mut files = Vec::new();
+        for (path, text) in texts {
+            host.put(path, text);
+            files.push(FileWrite {
+                path,
+                bytes: b"another version",
+            });
+        }
+        let written = replace_files(
+            &mut StorageCalls::immediate(&*host.storage),
+            &files,
+            &PersistOptions {
+                sync: PersistSync::Full,
+                backups_kept: 2,
+                keeps_copies: true,
+                cut: None,
+            },
+        )?;
+        Ok(written.group.ok_or("a group")?.to_string())
+    }
+
+    /// A file put back holds back none of the others when it does not read, and a file no source of
+    /// this host holds is said so. Faults this test is made to see: a valid file left out with its
+    /// neighbour, under one name; a file not read, and nothing said.
+    #[test]
+    fn a_group_put_back_says_each_file_that_is_not_in_force() -> Outcome {
+        let mut first = with_files();
+        let (path, _) = FILES.first().ok_or("the file of the platform")?;
+        let platform = project_path(path);
+        let project = project_path(PROJECT_FILE);
+        let held = first.file(&project).ok_or("the file of the project")?;
+        let broken = "format = [";
+        // One call that replaced the two files: the group of their copies.
+        let changed = held.replace("format", "# changed\nformat");
+        let group = group_of(&first, &[(&project, &changed), (&platform, broken)])?;
+        let args = json!({ "group": group }).to_string();
+        let answer = done(&mut first, "backup.restore", &args);
+        let said = answer.json_value(&first.commands)["result"].clone();
+        assert_eq!(said["read_again"], json!([project.to_text()]), "{said}");
+        assert_eq!(said["refused"].as_array().map(Vec::len), Some(1), "{said}");
+        assert_eq!(said["refused"][0]["name"], platform.to_text(), "{said}");
+        // A host that never read the platform puts it back, and says that it reads it nowhere.
+        let mut second = Host::new(Start {
+            project: Some(SHAPED),
+            user_place: true,
+            ..Start::default()
+        });
+        let group = group_of(&second, &[(&platform, "x = 1")])?;
+        let args = json!({ "group": group }).to_string();
+        let answer = done(&mut second, "backup.restore", &args);
+        let said = answer.json_value(&second.commands)["result"].clone();
+        assert_eq!(said["files"], json!([platform.to_text()]), "{said}");
+        assert_eq!(said["read_again"], json!([]), "{said}");
+        assert_eq!(said["refused"][0]["name"], platform.to_text(), "{said}");
         Ok(())
     }
 

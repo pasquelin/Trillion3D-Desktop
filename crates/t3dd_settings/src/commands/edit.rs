@@ -324,7 +324,7 @@ impl FileWork {
     /// Whether it is a file of the author (TOML), which a build without them neither reads nor
     /// writes: by the one rule of the format (`files::file_format`, by its layer then its
     /// extension), which a build without them answers by `AUTHOR_FILES_ABSENT`.
-    fn is_author_file(&self) -> bool {
+    pub(crate) fn is_author_file(&self) -> bool {
         match crate::commands::files::file_format(&self.path.relative, self.layer) {
             Ok(format) => matches!(format, SettingsFileFormat::Toml),
             Err(error) => error.code == codes::AUTHOR_FILES_ABSENT,
@@ -782,6 +782,41 @@ pub(crate) fn handed_work(
     handed
         .and_then(|handed| handed.downcast_mut::<AuthorWork>())
         .ok_or_else(crate::commands::session::internal)
+}
+
+/// The files of the work that do not read at all, each with why; the storage that answers later is
+/// the error.
+pub(crate) fn unread(
+    ctx: &mut JobCtx<'_>,
+) -> Result<Vec<(StoragePath, CommandError)>, CommandError> {
+    let catalog = catalog(ctx.registry())?;
+    let work = handed_work(ctx.handed())?;
+    let limits = work.limits;
+    let paths: Vec<StoragePath> = work.files.iter().map(|file| file.path.clone()).collect();
+    let mut unread = Vec::new();
+    for (at, path) in paths.into_iter().enumerate() {
+        let read = match read_settings_text(&mut ctx.files(), &path, &limits) {
+            Ok(read) => read,
+            Err(error) if error.is_waiting() => return Err(settings_file_error(&error)),
+            Err(error) => {
+                unread.push((path, settings_file_error(&error)));
+                continue;
+            }
+        };
+        let work = handed_work(ctx.handed())?;
+        if let (Some(read), Some(file)) = (read, work.files.get(at))
+            && let Err(error) = crate::commands::files::parse_file(
+                &path,
+                file.layer,
+                &read.text,
+                read.content,
+                (catalog.index(), &work.own, &limits),
+            )
+        {
+            unread.push((path, error));
+        }
+    }
+    Ok(unread)
 }
 
 /// The job of a work on the files: reads, changes, writes in one batch, reads back as sources
