@@ -57,7 +57,8 @@ pub const APPLE_MOBILE_TARGETS: &[&str] = &[IOS_TARGET];
 /// code is here too. Among them, the Metal layer, whose surface takes a view of UIKit there
 /// (docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md §12, the criterion that the UIKit path compiles), the model of the GPU
 /// layer, whose column of realizations is Metal on every system of Apple, and the external
-/// entry point of a host, which reads its system's limits through `sysctl` there. A test of the
+/// entry point of a host, which reads its system's limits through `sysctl` there, and the frame loop,
+/// whose conductor may wait on a strict timer of the kernel there. A test of the
 /// tool holds the list to exactly the crates of the engine that name one of those systems, and
 /// the options of each to those behind which such code sits.
 pub const APPLE_MOBILE_CRATES: &[AppleMobileCrate] = &[
@@ -66,6 +67,7 @@ pub const APPLE_MOBILE_CRATES: &[AppleMobileCrate] = &[
     AppleMobileCrate::plain("t3dd_base"),
     AppleMobileCrate::plain("t3dd_collections"),
     AppleMobileCrate::plain("t3dd_engine"),
+    AppleMobileCrate::plain("t3dd_frame"),
     AppleMobileCrate::plain("t3dd_gpu"),
     AppleMobileCrate::plain("t3dd_gpu_metal"),
     AppleMobileCrate::plain("t3dd_gpu_module"),

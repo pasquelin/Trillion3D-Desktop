@@ -305,9 +305,9 @@
         "106.1 node",
         "17.9 com.apple.Virtualization.VirtualMachine",
         "10.4 WindowServer",
-        "9.2 Warp.app",
+        "9.2 <another application>",
         "8.0 WallpaperSonomaExtension",
-        "3.3 Docker.app",
+        "3.3 <another application>",
         "3.0 VTDecoderXPCService"
       ],
       "compilers_running": [],
@@ -340,9 +340,9 @@
         "130.0 node",
         "21.3 com.apple.Virtualization.VirtualMachine",
         "9.1 WindowServer",
-        "7.9 claude",
+        "7.9 <another tool>",
         "6.7 WallpaperSonomaExtension",
-        "6.1 Warp.app",
+        "6.1 <another application>",
         "3.6 VTDecoderXPCService"
       ],
       "compilers_running": [],

@@ -563,7 +563,7 @@
       "wait_method": {
         "type": "string",
         "x-t3dd-kind": "text",
-        "description": "How it waits: `park`, `park_then_spin`, `helper_sleep` or `futex_deadline`."
+        "description": "How it waits: `park`, `park_then_spin`, `helper_sleep`, `futex_deadline` or\n`strict_timer`."
       },
       "wait_samples": {
         "type": "integer",

@@ -105,7 +105,7 @@
       "busiest_processes": [
         "41.0 com.apple.Virtualization.VirtualMachine",
         "29.3 qemu-system-aarch64-headless",
-        "8.5 Warp.app",
+        "8.5 <another application>",
         "5.3 WindowServer",
         "5.2 backboardd",
         "3.3 frame-pipeline",
@@ -138,11 +138,11 @@
         "Note: No CPU power status has been recorded"
       ],
       "busiest_processes": [
-        "44.9 CleanMyMac_5_HealthMonitor.app",
+        "44.9 <another application>",
         "37.5 com.apple.Virtualization.VirtualMachine",
         "16.1 qemu-system-aarch64-headless",
         "8.4 frame-pipeline",
-        "5.5 Warp.app",
+        "5.5 <another application>",
         "3.2 WindowServer",
         "2.9 diagnosticd"
       ],
@@ -445,8 +445,8 @@
           "36.7 com.apple.Virtualization.VirtualMachine",
           "32.5 (facetimemessages)",
           "18.2 qemu-system-aarch64-headless",
-          "9.7 CleanMyMac_5_HealthMonitor.app",
-          "6.9 Warp.app",
+          "9.7 <another application>",
+          "6.9 <another application>",
           "4.9 frame-pipeline",
           "3.9 WindowServer"
         ],

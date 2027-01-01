@@ -240,6 +240,17 @@ pub(crate) fn test_texture_desc_in(
     )
 }
 
+/// The texels of an image of `SIZE` in `format`, a pattern no clear writes.
+pub(crate) fn pattern_in(format: t3dd_gpu::TextureFormat) -> Vec<u8> {
+    /// Fixed (test): the bytes after which the pattern begins again: a prime, so that no row
+    /// repeats the one above.
+    const PATTERN_TURN: u64 = 251;
+    let bytes = u64::from(SIZE[0]) * u64::from(SIZE[1]) * format.texel_bytes();
+    (0..bytes)
+        .map(|at| u8::try_from(at % PATTERN_TURN).unwrap_or(0))
+        .collect()
+}
+
 /// The images of `counters` presented, and lost for any reason.
 pub(crate) fn presented_and_lost(counters: &crate::counters::OutputCounters) -> (u64, u64) {
     let lost = crate::counters::LostReason::ALL
@@ -270,14 +281,21 @@ impl Rig {
 
     /// The rig, its surfaces made, resized and destroyed on `surface_thread`.
     fn on(surface_thread: crate::handoff::SurfaceThread) -> Self {
-        let Some((scheduler, device)) = watched_device(
+        Self::on_device(surface_thread, &|| open_reference().map(Some))
+            .unwrap_or_else(|| panic!("the reference backend has its adapter"))
+    }
+
+    /// The rig on the device `open` gives; `None` when it gives none (no adapter at the floor).
+    fn on_device(
+        surface_thread: crate::handoff::SurfaceThread,
+        open: &dyn Fn() -> Result<Option<GpuDevice>, t3dd_gpu::GpuError>,
+    ) -> Option<Self> {
+        let (scheduler, device) = watched_device(
             &SchedulerConfig::for_tests(1, 1),
             &one_level_machine(t3dd_topology::test_support::TEST_CORES),
-            &|| open_reference().map(Some),
+            open,
         )
-        .unwrap_or_else(|error| panic!("the device of the reference: {error}")) else {
-            panic!("the reference backend has its adapter");
-        };
+        .unwrap_or_else(|error| panic!("the device of the rig: {error}"))?;
         let access = device
             .image_access()
             .unwrap_or_else(|error| panic!("the gate: {error}"));
@@ -288,7 +306,7 @@ impl Rig {
             .client
             .register_line(Box::new(PresentLine::new(Arc::clone(&handoff))))
             .unwrap_or_else(|error| panic!("the line: {error}"));
-        Self {
+        Some(Self {
             client: started.client,
             events: started.events,
             handoff,
@@ -298,7 +316,7 @@ impl Rig {
             access,
             device: Some(device),
             _scheduler: scheduler,
-        }
+        })
     }
 
     /// Waits until `done`, waking the loop at each look, at most `ASLEEP_WAIT`: below the sleep of
@@ -1311,6 +1329,114 @@ impl OutputHooks for NoHooks {
     }
 }
 
+/// A scheduler whose graphs the thread of the test plays: no worker of frame, and the service never
+/// helping it, so that the thread attached runs every node of a graph as it waits for its run.
+fn scheduler_of_the_test() -> Scheduler {
+    let config = SchedulerConfig {
+        service_helps_frame: t3dd_tasks::Choice::Off,
+        ..SchedulerConfig::for_tests(0, 1)
+    };
+    Scheduler::start_with(
+        &config,
+        &one_level_machine(t3dd_topology::test_support::TEST_CORES),
+        Box::new(NativeThreads),
+    )
+    .unwrap_or_else(|error| panic!("a scheduler: {error}"))
+}
+
+/// The thread of the test, attached to `scheduler`.
+fn attached(scheduler: &Scheduler) -> t3dd_tasks::AttachedThread {
+    scheduler
+        .attach_current_thread(
+            t3dd_tasks::AttachedRole::Participant("test"),
+            t3dd_tasks::CoreOccupancy::Sleeping,
+        )
+        .unwrap_or_else(|error| panic!("the test attached: {error}"))
+}
+
+/// The graph of the images of `form`, with the nodes of `hooks`, installed on `scheduler`.
+fn installed(
+    scheduler: &Scheduler,
+    form: &Arc<OutputImage>,
+    hooks: &dyn OutputHooks,
+) -> t3dd_tasks::GraphSlot {
+    let compiler = scheduler.graph_compiler();
+    let bound = t3dd_render_graph::image_graph(&compiler, form, hooks, crate::MODULE_NAME)
+        .unwrap_or_else(|code| panic!("the graph of the image: {code}"));
+    let graph = scheduler
+        .reserve_graph_slot()
+        .unwrap_or_else(|error| panic!("a place of graph: {error}"));
+    if let Err(refused) = scheduler.install_graph(graph, bound) {
+        panic!("the graph installed: {}", refused.error);
+    }
+    graph
+}
+
+/// One run of `graph` to its end on the thread `me`: whether it ran.
+fn ran_once(me: &mut t3dd_tasks::AttachedThread, graph: t3dd_tasks::GraphSlot) -> bool {
+    use t3dd_tasks::{Band, RunOutcome, RunWait, VersionBase};
+    let done = me
+        .run_graph(graph, Band::Frame, VersionBase(0))
+        .ok()
+        .and_then(|ticket| me.wait(ticket).ok());
+    matches!(done, Some(RunWait::Finished(RunOutcome::Done)))
+}
+
+/// `the_card_copies_the_image_shown_byte_for_byte` (P1.19): on the card of Metal, without a window
+/// nor a surface, the graph of a window copies the image shown into its output byte for byte: the
+/// same bytes the copy made before the graph gave. The second half, the output into the image of
+/// the layer, is `the_layer_holds_the_image_presented_byte_for_byte` (`t3dd_metal_bridge`,
+/// `tests/surface.rs`). Said skipped without an adapter at the floor. Fault seen failing: the copy
+/// of the graph one row less.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_card_copies_the_image_shown_byte_for_byte() {
+    use t3dd_gpu::conformance::{NO_ADAPTER_AT_THE_FLOOR, ServedCard, open_auto_device};
+    /// Fixed (test): the bytes of a reading back: above those of an image of `SIZE`.
+    const CHUNK: u32 = 1 << 16;
+    let Some(rig) = Rig::on_device(crate::handoff::SurfaceThread::OF_THE_TARGET, &|| {
+        open_auto_device(
+            &t3dd_gpu_metal::REALIZATION,
+            &t3dd_gpu::DeviceOptions::default(),
+        )
+    }) else {
+        eprintln!("skipped: {NO_ADAPTER_AT_THE_FLOOR}");
+        return;
+    };
+    let (_entry, shared, parts) = rig.output_parts();
+    let device = rig.device.as_ref().unwrap_or_else(|| panic!("the device"));
+    let mut output = None;
+    crate::thread::make_output_for_tests(&parts, device, SIZE, &mut output);
+    let output = output.unwrap_or_else(|| panic!("the output"));
+    let shown = device
+        .create_texture(&test_texture_desc(SIZE), None)
+        .unwrap_or_else(|error| panic!("the image shown: {error}"));
+    let card = ServedCard::of(Arc::clone(device), "present.test", CHUNK, TEST_WAIT_LIMIT)
+        .unwrap_or_else(|error| panic!("the card served by hand: {error}"));
+    let format = crate::test_support::SDR_FORMAT;
+    let pattern = pattern_in(format);
+    card.write_texture(shown, SIZE, &pattern)
+        .unwrap_or_else(|error| panic!("the image shown written: {error}"));
+    card.write_texture(output, SIZE, &vec![u8::MAX; pattern.len()])
+        .unwrap_or_else(|error| panic!("the output written: {error}"));
+    shared.show(Some((shown, SIZE, format)));
+    let (form, _outcome) = rig.image_of(&shared);
+    let scheduler = scheduler_of_the_test();
+    let mut me = attached(&scheduler);
+    let graph = installed(&scheduler, &form, &NoHooks);
+    assert!(ran_once(&mut me, graph), "the image of the graph ran");
+    drop(me);
+    assert_eq!(form.counts.images_lost.load(Ordering::Relaxed), 0);
+    let held = card
+        .read_texture(output, SIZE, format)
+        .unwrap_or_else(|error| panic!("the output read back: {error}"));
+    assert!(
+        held == pattern,
+        "the output holds the image shown, byte for byte"
+    );
+    scheduler.stop();
+}
+
 /// The conductor's side of an image allocates nothing in steady state: the image due, the graph
 /// of the image (the head, the plan, the copy into the output, the lend, the encoding, the
 /// submission, the take back, the notice), another image shown each time, the image done, the
@@ -1322,10 +1448,7 @@ impl OutputHooks for NoHooks {
 #[test]
 fn the_image_path_of_the_conductor_allocates_nothing() {
     use t3dd_frame::conductor::{ImageReport, OutputStage};
-    use t3dd_tasks::{
-        AttachedRole, AttachedThread, Band, BoundGraph, Choice, CoreOccupancy, GraphSlot,
-        RunOutcome, RunWait, VersionBase,
-    };
+    use t3dd_tasks::{AttachedThread, GraphSlot};
 
     let rig = Rig::new();
     let (entry, shared, parts) = rig.output_parts();
@@ -1339,48 +1462,14 @@ fn the_image_path_of_the_conductor_allocates_nothing() {
     let show = || shared.show(Some((shown, SIZE, crate::test_support::SDR_FORMAT)));
     drop(device);
     let (form, mut stage) = rig.stage(&entry, &shared);
-    // No worker of frame, and the service never helping it: the thread of the test runs every
-    // node of a graph as it waits for its run.
-    let config = SchedulerConfig {
-        service_helps_frame: Choice::Off,
-        ..SchedulerConfig::for_tests(0, 1)
-    };
-    let scheduler = Scheduler::start_with(
-        &config,
-        &one_level_machine(t3dd_topology::test_support::TEST_CORES),
-        Box::new(NativeThreads),
-    )
-    .unwrap_or_else(|error| panic!("a scheduler: {error}"));
-    let mut me = scheduler
-        .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
-        .unwrap_or_else(|error| panic!("the test attached: {error}"));
+    let scheduler = scheduler_of_the_test();
+    let mut me = attached(&scheduler);
     // Each node of the module notes a run off this thread.
     let _ = shared.nodes_on.set(thread::current().id());
-    let install = |bound: Result<BoundGraph, t3dd_base::ErrorCode>| -> GraphSlot {
-        let bound = bound.unwrap_or_else(|code| panic!("the graph of the image: {code}"));
-        let graph = scheduler
-            .reserve_graph_slot()
-            .unwrap_or_else(|error| panic!("a place of graph: {error}"));
-        if let Err(refused) = scheduler.install_graph(graph, bound) {
-            panic!("the graph installed: {}", refused.error);
-        }
-        graph
-    };
-    let compiler = scheduler.graph_compiler();
     let hooks = crate::graph::PresentHooks::new(&shared);
-    let of_hooks = |hooks: &dyn OutputHooks| {
-        t3dd_render_graph::image_graph(&compiler, &form, hooks, crate::MODULE_NAME)
-    };
-    let graph = install(of_hooks(&hooks));
-    let card_graph = install(of_hooks(&NoHooks));
-    // One run of `graph` to its end: whether it ran.
-    let run = |me: &mut AttachedThread, graph: GraphSlot| -> u64 {
-        let done = me
-            .run_graph(graph, Band::Frame, VersionBase(0))
-            .ok()
-            .and_then(|ticket| me.wait(ticket).ok());
-        u64::from(matches!(done, Some(RunWait::Finished(RunOutcome::Done))))
-    };
+    let graph = installed(&scheduler, &form, &hooks);
+    let card_graph = installed(&scheduler, &form, &NoHooks);
+    let run = |me: &mut AttachedThread, graph: GraphSlot| u64::from(ran_once(me, graph));
     let copies = t3dd_settings::PublishedCopies::default();
     let mut now = t3dd_base::Nanos(0);
     let mut due = 0_u64;

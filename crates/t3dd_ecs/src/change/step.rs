@@ -550,6 +550,19 @@ impl RunVersions {
         TickIndex(self.tick.load(Ordering::Acquire))
     }
 
+    /// The step the track opens next, after the last it opened: the first of all while it
+    /// opened none.
+    pub(crate) fn next_tick(&self) -> TickIndex {
+        let none_opened = self.anchor_rate.load().is_none()
+            && self.variable_tick.load(Ordering::Acquire) == NO_VARIABLE_STEP;
+        let tick = self.tick();
+        if none_opened {
+            tick
+        } else {
+            TickIndex(tick.0.saturating_add(1))
+        }
+    }
+
     /// The anchor of the rate of the track; `None` before the first fixed step opened by a
     /// track, and under a variable step.
     pub(crate) fn anchor(&self) -> Option<RateAnchor> {

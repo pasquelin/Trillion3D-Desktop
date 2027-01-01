@@ -9,6 +9,8 @@
 mod components;
 #[path = "l8_commands/entities.rs"]
 mod entities;
+#[path = "l8_commands/moving.rs"]
+mod moving;
 #[path = "l8_commands/play.rs"]
 mod play;
 #[path = "l8_commands/relation.rs"]
@@ -19,5 +21,7 @@ mod structure;
 mod support;
 #[path = "common/track.rs"]
 mod track;
+#[path = "l8_commands/values.rs"]
+mod values;
 #[path = "l8_commands/world.rs"]
 mod world;

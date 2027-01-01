@@ -34,4 +34,4 @@ Note: No CPU power status has been recorded
   8.3 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
   5.5 /System/Library/ExtensionKit/Extensions/WallpaperSonomaExtension.appex/Contents/MacOS/WallpaperSonomaExtension
   3.7 <another tool>
-  3.5 com.macpaw.CleanMyMac5.HealthMonitor
+  3.5 <another application>

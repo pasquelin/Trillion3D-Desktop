@@ -70,8 +70,8 @@ use crate::counters::{LostReason, OutputCounters};
 use crate::module::DeviceFound;
 use crate::stage::{OutputShared, OutputState};
 use crate::tests::{
-    HZ, SIZE, period, period_at, presented_and_lost, reference_loop, test_texture_desc_in,
-    window_spec,
+    HZ, SIZE, pattern_in, period, period_at, presented_and_lost, reference_loop,
+    test_texture_desc_in, window_spec,
 };
 
 /// The module `gpu` on the reference backend alone.
@@ -204,9 +204,6 @@ const SIZES: u32 = 20;
 const REPLACED: u32 = 3;
 /// Fixed (test): every recording fails.
 const ALL_FAIL: u32 = u32::MAX;
-/// Fixed (test): the bytes after which the pattern of the image shown begins again: a prime, so
-/// that no row repeats the one above.
-const PATTERN_TURN: u64 = 251;
 /// Fixed (test): the contribution of another module than `present`.
 const OTHER_CONTRIBUTION: ContributionId = ContributionId(1);
 /// Fixed (test): the name of its pass.
@@ -1224,10 +1221,7 @@ impl Bench {
         let shown = self
             .shown_in(format)
             .unwrap_or_else(|| panic!("the image shown"));
-        let bytes = u64::from(SIZE[0]) * u64::from(SIZE[1]) * format.texel_bytes();
-        let pattern: Vec<u8> = (0..bytes)
-            .map(|at| u8::try_from(at % PATTERN_TURN).unwrap_or(0))
-            .collect();
+        let pattern = pattern_in(format);
         self.send_texels(shown, format, &pattern);
         pattern
     }
@@ -2792,9 +2786,10 @@ fn the_format_is_chosen_among_those_the_surface_carries() {
 /// longer carries the format the surface was made with, the surface is configured again in the
 /// first format of the standard range it carries, its output made again in it,
 /// `present.hdr_changed` said for its window, `present.status` counts the change, and the output
-/// presents on. Faults seen failing: the read that never asks the system (nothing changes, no
-/// event); the configuration skipped (the output kept in the format before: no image presented
-/// after, each copy refused).
+/// presents on. The form of the graph, which drew the window in the format before, stays in force and
+/// copies the image shown in the new format byte for byte (P1.7). Faults seen failing: the read that
+/// never asks the system (nothing changes, no event); the configuration skipped (the output kept in
+/// the format before: no image presented after, each copy refused).
 #[test]
 fn a_read_again_configures_the_surface_in_a_format_it_carries() {
     let mut bench = Bench::new(true);
@@ -2806,6 +2801,7 @@ fn a_read_again_configures_the_surface_in_a_format_it_carries() {
         Some(t3dd_gpu::TextureFormat::Bgra8Unorm),
         "made in the first format preferred"
     );
+    let form = bench.form_of(window).number();
     let mut listener = bench.listen(&["present.hdr_changed"]);
     bench.announce_rgba_only(true);
     assert!(
@@ -2849,6 +2845,11 @@ fn a_read_again_configures_the_surface_in_a_format_it_carries() {
         "never failed: {}",
         bench.status()
     );
+    let pattern = bench.show_a_pattern(&shared);
+    // The second image from now is launched after the pattern was sent.
+    assert!(bench.presents_more(window, &shared, 2));
+    bench.assert_output_holds(&shared, &pattern);
+    assert_eq!(bench.form_of(window).number(), form, "the form stays");
 }
 
 /// A change of the brightness of the display alone (its headroom now) is said for the window by

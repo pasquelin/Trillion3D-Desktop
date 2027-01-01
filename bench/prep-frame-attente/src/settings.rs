@@ -2,6 +2,7 @@
 //! lock and the build. The machine side's own settings are `bench-runner`'s.
 
 use crate::fields;
+use crate::pieces::Resume;
 use bench_runner::{DERIVED, Stop, setting_text, whole_setting, wholes_setting_in};
 use serde_json::{Value, json};
 
@@ -9,8 +10,21 @@ use serde_json::{Value, json};
 pub const PARTS: [&str; 4] = ["A", "B", "C", "D"];
 /// The loads of part A, by the demand's names.
 pub const LOADS: [&str; 3] = ["A-repos", "A-charge", "A-charge-12"];
-/// The forms of part A; `W3` stands for one form per margin.
-pub const FORMS: [&str; 5] = [
+/// The forms of part A; `W3` stands for one form per margin; `W5`, the semaphore of the dispatch
+/// library of Apple (`002-boucle-d-image` A22.7, way A2'), and `W6`, the strict timer of its kernel
+/// (way A3), on Apple's systems only.
+pub const FORMS: [&str; 7] = [
+    fields::W1,
+    fields::W2,
+    "W3",
+    fields::W4_DEFAULT,
+    fields::W4_SPIN_HINT,
+    fields::W5,
+    fields::W6,
+];
+/// The forms by default: the five of the demand, as the published measure ran them; `W5` and `W6` are
+/// asked by name (« Mesure du retard du réveil » of the fiche).
+const DEFAULT_FORMS: [&str; 5] = [
     fields::W1,
     fields::W2,
     "W3",
@@ -33,14 +47,21 @@ pub const WAKER_STATES: [&str; 2] = [fields::IDLE, fields::COMPUTING];
 pub const CONDUCTOR_STATES: [&str; 2] = [fields::ASLEEP, fields::AWAKE];
 pub const PASSES: [&str; 2] = [fields::D1, fields::D2];
 /// The classes of the waiting threads of part A, one thread each: none posed (the class of a new
-/// thread), or the highest of the platform
-/// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.5,
-/// Q-W2). Two classes are measured in the same launch, in turn, and read against each other
-/// (`rules.rs`, `conductor_class`).
-pub const CONDUCTOR_CLASSES: [&str; 2] = [fields::UNSET, fields::CRITICAL];
+/// thread), the highest of the platform (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md` §3.5, Q-W2), or a POSIX policy of fixed
+/// priority at its highest priority (`002-boucle-d-image` A22.7, way A4'). Several classes are
+/// measured in the same launch, in turn; `critical` is read against `unset` (`rules.rs`,
+/// `conductor_class`). The load threads take their classes among the same.
+pub const CONDUCTOR_CLASSES: [&str; 4] = [
+    fields::UNSET,
+    fields::CRITICAL,
+    fields::FIFO,
+    fields::ROUND_ROBIN,
+];
 /// The classes by default: none posed, on a new thread; the published measure waited on the
 /// main thread.
 const DEFAULT_CONDUCTOR_CLASSES: [&str; 1] = [fields::UNSET];
+/// The classes of the load threads by default: none posed, as the published measure ran them.
+const DEFAULT_LOAD_CLASSES: [&str; 1] = [fields::UNSET];
 /// "No deadline" in the list of periods of part C.
 pub const NO_DEADLINE: &str = "none";
 
@@ -55,16 +76,22 @@ const DEFAULT_LOAD_THREADS: u64 = 8;
 const DEFAULT_MARGINS_US: &str = "25,50,100,200,500";
 pub const DEFAULT_DEADLINES_NS: &str = "500000,1000000,4000000,8333333,16666667,33333333,100000000";
 const DEFAULT_WAITS: u64 = 1000;
+/// The waits of every series of the second pass of part A, run only for the way chosen among those
+/// that hold the budget on the first pass (spec 380, the choices of the maintainer of
+/// 2026-12-21): the 10⁵ of `002-boucle-d-image` A22.7.
+const DEFAULT_SECOND_PASS_WAITS: u64 = 100_000;
 /// The least waits per series of a measure: a 99.9th percentile needs a thousand. A series
 /// with fewer (a long deadline cut by the series limit, a short grid) publishes no 99.9th
 /// percentile.
 const LEAST_WAITS: u64 = 1000;
 const DEFAULT_SERIES_LIMIT_S: u64 = 40;
 const DEFAULT_ROUND_WAITS: u64 = 20;
-pub const DEFAULT_GRID_HZ: &str = "60,120,144,240";
+pub const DEFAULT_GRID_HZ: &str = "30,60,120,144,240";
 const DEFAULT_GRID_SECONDS: u64 = 60;
 const DEFAULT_WARMUP_WAITS: u64 = 10;
 const DEFAULT_SETTLE_MS: u64 = 2000;
+/// No limit on the time of a command that resumes part A.
+const NO_TIME_LIMIT: u64 = 0;
 
 const DEFAULT_B_WAKES: u64 = 100_000;
 const LEAST_B_WAKES: u64 = 1000;
@@ -121,10 +148,16 @@ pub struct Settings {
     pub parts: Vec<&'static str>,
     /// The classes of the waiting threads of part A, one thread each.
     pub conductor_classes: Vec<&'static str>,
+    /// The classes of the load threads of part A, taken in turn.
+    pub load_classes: Vec<&'static str>,
     pub seed: u64,
     pub steps_per_second: u64,
     pub images_per_second: u64,
     pub a: Value,
+    /// The waits of every series of the second pass of part A (`second_pass.rs`).
+    pub a_second_pass_waits: u64,
+    /// Part A in pieces kept from one command to the next (`pieces.rs`); `None`: in one go.
+    pub a_resume: Option<Resume>,
     pub loads: Vec<(String, u64)>,
     pub b: Value,
     pub c_periods_ns: Vec<u64>,
@@ -154,6 +187,14 @@ fn count(name: &str, auto: u64) -> Result<(u64, String), Stop> {
 // The variables of the settings named more than once: each written here once.
 /// The variable of the setting `a_conductor_classes`.
 const A_CONDUCTOR_CLASSES_VAR: &str = "T3DD_PREP_FRAME_A_CONDUCTOR_CLASSES";
+/// The variable of the setting `a_load_classes`.
+const A_LOAD_CLASSES_VAR: &str = "T3DD_PREP_FRAME_A_LOAD_CLASSES";
+/// The variable of the setting `a_resume`.
+const A_RESUME_VAR: &str = "T3DD_PREP_FRAME_A_RESUME";
+/// The variable of the time of a command that resumes part A.
+const A_MINUTES_VAR: &str = "T3DD_PREP_FRAME_A_MINUTES";
+/// What the name of a result says before the classes of the load threads.
+const LOAD_CLASSES_IN_THE_NAME: &str = "charge";
 /// The variable of the setting `b_kept_percent`.
 const B_KEPT_PERCENT_VAR: &str = "T3DD_PREP_FRAME_B_KEPT_PERCENT";
 /// The variable of the setting `b_round_wakes`.
@@ -201,29 +242,82 @@ fn whole_rounds(wakes: u64, round_wakes: u64) -> Result<(u64, u64), Stop> {
 }
 
 /// What the result file of a measure adds to the published name: the parts run, when not all
-/// (`a`, `d`, `ad`…); then the classes of part A, when they are not the default (`unset-critical`).
-/// The classes are part of the name only when part A runs: [`read`] refuses them otherwise.
-fn variant_parts(parts: &[&str], conductor_classes: &[&str]) -> Vec<String> {
+/// (`a`, `d`, `ad`…); then the classes of the waiting threads of part A, when they are not the
+/// default (`unset-critical`); then those of its load threads, when they are not the default
+/// (`charge-critical`). The classes are part of the name only when part A runs: [`read`] refuses
+/// them otherwise.
+fn variant_parts(parts: &[&str], conductor_classes: &[&str], load_classes: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
     if parts != PARTS {
         out.push(parts.iter().map(|p| p.to_lowercase()).collect());
     }
-    if conductor_classes != DEFAULT_CONDUCTOR_CLASSES && parts.contains(&"A") {
+    if !parts.contains(&"A") {
+        return out;
+    }
+    if conductor_classes != DEFAULT_CONDUCTOR_CLASSES {
         out.push(conductor_classes.join("-"));
+    }
+    if load_classes != DEFAULT_LOAD_CLASSES {
+        out.push(format!(
+            "{LOAD_CLASSES_IN_THE_NAME}-{}",
+            load_classes.join("-")
+        ));
     }
     out
 }
 
 /// Classes other than the default asked without part A: refused, they would measure nothing.
-fn classes_need_part_a(parts: &[&str], conductor_classes: &[&str]) -> Result<(), Stop> {
-    if conductor_classes != DEFAULT_CONDUCTOR_CLASSES && !parts.contains(&"A") {
-        return Err(Stop::Usage(format!(
-            "{A_CONDUCTOR_CLASSES_VAR}={} asks for part A, which \
-             {PARTS_VAR} leaves out",
-            conductor_classes.join(bench_runner::LIST_SEPARATOR)
-        )));
+fn classes_need_part_a(
+    parts: &[&str],
+    conductor_classes: &[&str],
+    load_classes: &[&str],
+) -> Result<(), Stop> {
+    if parts.contains(&"A") {
+        return Ok(());
+    }
+    for (var, classes, default) in [
+        (
+            A_CONDUCTOR_CLASSES_VAR,
+            conductor_classes,
+            &DEFAULT_CONDUCTOR_CLASSES,
+        ),
+        (A_LOAD_CLASSES_VAR, load_classes, &DEFAULT_LOAD_CLASSES),
+    ] {
+        if classes != default {
+            return Err(Stop::Usage(format!(
+                "{var}={} asks for part A, which {PARTS_VAR} leaves out",
+                classes.join(bench_runner::LIST_SEPARATOR)
+            )));
+        }
     }
     Ok(())
+}
+
+/// The resumption asked by `name` and `minutes`. The name is that of a folder: letters, digits and
+/// dashes only. Part A alone runs in pieces: another part would run again at every command.
+fn resume_of(parts: &[&str], name: Option<String>, minutes: u64) -> Result<Option<Resume>, Stop> {
+    let Some(name) = name else {
+        if minutes == NO_TIME_LIMIT {
+            return Ok(None);
+        }
+        return Err(Stop::Usage(format!(
+            "{A_MINUTES_VAR}={minutes} needs {A_RESUME_VAR}: what a command leaves is lost without it"
+        )));
+    };
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(Stop::Usage(format!(
+            "{A_RESUME_VAR} must be letters, digits and dashes, not '{name}'"
+        )));
+    }
+    if parts != ["A"] {
+        return Err(Stop::Usage(format!(
+            "{A_RESUME_VAR} resumes part A alone: set {PARTS_VAR}=A"
+        )));
+    }
+    Ok(Some(Resume {
+        name,
+        minutes: (minutes != NO_TIME_LIMIT).then_some(minutes),
+    }))
 }
 
 /// The performance cores, as the system gives them; `None` on a machine with one kind of core
@@ -268,7 +362,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         DEFAULT_MARGINS_US,
         1,
     )?;
-    let forms: Vec<String> = names("T3DD_PREP_FRAME_A_FORMS", &FORMS, &FORMS)?
+    let forms: Vec<String> = names("T3DD_PREP_FRAME_A_FORMS", &DEFAULT_FORMS, &FORMS)?
         .into_iter()
         .flat_map(|f| {
             if f == "W3" {
@@ -284,10 +378,16 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
         &DEFAULT_CONDUCTOR_CLASSES,
         &CONDUCTOR_CLASSES,
     )?;
-    classes_need_part_a(&parts, &conductor_classes)?;
+    let load_classes = names(
+        A_LOAD_CLASSES_VAR,
+        &DEFAULT_LOAD_CLASSES,
+        &CONDUCTOR_CLASSES,
+    )?;
+    classes_need_part_a(&parts, &conductor_classes, &load_classes)?;
     let tick_change_count = bench_runner::own_clock_step_changes(TICK_CHANGES, &setting_text)?;
     let a = json!({
         fields::CONDUCTOR_CLASSES: conductor_classes,
+        fields::LOAD_CLASSES: load_classes,
         fields::TICK_CHANGES: tick_change_count,
         fields::FORMS: forms,
         "margins_us": margins,
@@ -297,12 +397,24 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
             .saturating_mul(NANOS_PER_SECOND),
         fields::ROUND_WAITS: whole_setting("T3DD_PREP_FRAME_A_ROUND_WAITS", DEFAULT_ROUND_WAITS, 1)?,
         fields::GRID_HZ: wholes_setting_in(&setting_text, "T3DD_PREP_FRAME_A_GRID_HZ", DEFAULT_GRID_HZ, 1)?,
+        fields::GRID_RATES_BEFORE: 0,
         fields::GRID_SECONDS: whole_setting("T3DD_PREP_FRAME_A_GRID_SECONDS", DEFAULT_GRID_SECONDS, 1)?,
         fields::WARMUP_WAITS: whole_setting("T3DD_PREP_FRAME_A_WARMUP_WAITS", DEFAULT_WARMUP_WAITS, 0)?,
         fields::SETTLE_MS: whole_setting("T3DD_PREP_FRAME_A_SETTLE_MS", DEFAULT_SETTLE_MS, 0)?,
         fields::P99_9_LEAST_WAITS: LEAST_WAITS,
         fields::SEED: seed,
     });
+
+    let a_second_pass_waits = whole_setting(
+        "T3DD_PREP_FRAME_A_SECOND_PASS_WAITS",
+        DEFAULT_SECOND_PASS_WAITS,
+        least_waits,
+    )?;
+    let a_resume = resume_of(
+        &parts,
+        setting_text(A_RESUME_VAR)?,
+        whole_setting(A_MINUTES_VAR, NO_TIME_LIMIT, 0)?,
+    )?;
 
     // Part B.
     let least_wakes = bench_runner::least_in(trial, LEAST_B_WAKES);
@@ -424,10 +536,13 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
     Ok(Settings {
         parts,
         conductor_classes,
+        load_classes,
         seed,
         steps_per_second,
         images_per_second,
         a,
+        a_second_pass_waits,
+        a_resume,
         loads,
         b,
         c_periods_ns,
@@ -444,7 +559,7 @@ pub fn read(trial: bool) -> Result<Settings, Stop> {
 impl Settings {
     /// What the result file adds to the published name ([`variant_parts`]).
     pub fn variant_parts(&self) -> Vec<String> {
-        variant_parts(&self.parts, &self.conductor_classes)
+        variant_parts(&self.parts, &self.conductor_classes, &self.load_classes)
     }
 
     /// The settings as the result writes them.
@@ -455,6 +570,8 @@ impl Settings {
             "steps_per_second": self.steps_per_second,
             "images_per_second": self.images_per_second,
             "a": self.a,
+            "a_second_pass_waits": self.a_second_pass_waits,
+            "a_resume": self.a_resume.as_ref().map(|r| json!({ "name": r.name, "minutes": r.minutes })),
             "a_loads": self.loads.iter().map(|(l, t)| json!({ fields::LOAD: l, fields::LOAD_THREADS: t })).collect::<Vec<_>>(),
             "b": self.b,
             "c": {
@@ -478,12 +595,13 @@ mod tests {
 
     #[test]
     fn a_variant_never_takes_the_published_name() {
-        let named = |parts: &[&str], classes: &[&str]| {
+        let named_with = |parts: &[&str], classes: &[&str], loads: &[&str]| {
             bench_runner::variant_name(
                 "bench/resultats/P1/prep-frame-attente.json",
-                &variant_parts(parts, classes),
+                &variant_parts(parts, classes, loads),
             )
         };
+        let named = |parts: &[&str], classes: &[&str]| named_with(parts, classes, &["unset"]);
         assert_eq!(
             named(&PARTS, &["unset"]),
             "bench/resultats/P1/prep-frame-attente.json"
@@ -500,18 +618,66 @@ mod tests {
             named(&["D"], &["unset"]),
             "bench/resultats/P1/prep-frame-attente-d.json"
         );
+        // The classes of the load threads, when not the default, after those of the waiting
+        // threads: the two measures of the wake never take one name.
+        assert_eq!(
+            named_with(&["A"], &["unset", "critical", "fifo"], &["critical"]),
+            "bench/resultats/P1/prep-frame-attente-a-unset-critical-fifo-charge-critical.json"
+        );
+        assert_eq!(
+            named_with(
+                &["A"],
+                &["unset", "critical", "fifo"],
+                &["unset", "critical"]
+            ),
+            "bench/resultats/P1/prep-frame-attente-a-unset-critical-fifo-charge-unset-critical.json"
+        );
+        assert_eq!(
+            named_with(&["A"], &["unset", "critical", "fifo"], &["unset"]),
+            "bench/resultats/P1/prep-frame-attente-a-unset-critical-fifo.json"
+        );
+    }
+
+    /// A resumption is a folder name, for part A alone; a time without one is refused.
+    #[test]
+    fn a_resumption_is_a_plain_name_for_part_a_alone() {
+        let night = || Some("night-1".to_owned());
+        assert!(matches!(resume_of(&PARTS, None, 0), Ok(None)));
+        assert!(matches!(
+            resume_of(&["A"], night(), 0),
+            Ok(Some(Resume { minutes: None, .. }))
+        ));
+        assert!(matches!(
+            resume_of(&["A"], night(), 60),
+            Ok(Some(Resume { name, minutes: Some(60) })) if name == "night-1"
+        ));
+        for (parts, name, minutes) in [
+            (&["A"][..], None, 60),
+            (&PARTS[..], night(), 0),
+            (&["A"][..], Some("../out".to_owned()), 0),
+            (&["A"][..], Some(String::new()), 0),
+        ] {
+            assert!(matches!(
+                resume_of(parts, name, minutes),
+                Err(Stop::Usage(_))
+            ));
+        }
     }
 
     /// Classes asked without part A: refused, and never in the name.
     #[test]
     fn classes_without_part_a_are_refused() {
         assert!(matches!(
-            classes_need_part_a(&["D"], &["unset", "critical"]),
+            classes_need_part_a(&["D"], &["unset", "critical"], &["unset"]),
             Err(Stop::Usage(_))
         ));
-        assert!(classes_need_part_a(&["D"], &["unset"]).is_ok());
-        assert!(classes_need_part_a(&["A", "D"], &["critical"]).is_ok());
-        assert_eq!(variant_parts(&["D"], &["critical"]), ["d"]);
+        assert!(matches!(
+            classes_need_part_a(&["D"], &["unset"], &["critical"]),
+            Err(Stop::Usage(m)) if m.contains(A_LOAD_CLASSES_VAR)
+        ));
+        assert!(classes_need_part_a(&["D"], &["unset"], &["unset"]).is_ok());
+        assert!(classes_need_part_a(&["A", "D"], &["critical"], &["critical"]).is_ok());
+        assert_eq!(variant_parts(&["D"], &["critical"], &["critical"]), ["d"]);
     }
 
     /// A count of wakes that leaves a shorter last round is refused, by the names of both

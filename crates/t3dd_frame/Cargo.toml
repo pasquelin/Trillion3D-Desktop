@@ -102,6 +102,12 @@ t3dd_tasks = { path = "../t3dd_tasks" }
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 rustix = { workspace = true }
 
+# The systems of Apple
+# (docs/specs/P1-coeur-du-moteur/381-boucle-d-image-reveil-precis/001-boucle-d-image-reveil-precis.md):
+# the wait of the conductor on a strict timer of the kernel, through a queue of events (`kqueue`).
+[target.'cfg(target_vendor = "apple")'.dependencies]
+nix = { workspace = true, features = ["event"] }
+
 # For the tests only, never in what the crate ships: counts the allocations of one thread,
 # for the tests that prove the paths of a frame allocate nothing; a machine given rather
 # than read, for the scheduler the conductor's tests start.

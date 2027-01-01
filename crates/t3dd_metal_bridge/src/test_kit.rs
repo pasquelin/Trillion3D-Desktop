@@ -1,8 +1,9 @@
 //! What the tests of the crates over this one play or hold of AppKit: the choice of a person in the list
-//! of a method of input, and a window its close releases. Under both barriers of the test aids, never in
-//! a shipped build.
+//! of a method of input, and a window its close releases; and the texture of an image of a layer, to
+//! read it back. Under both barriers of the test aids, never in a shipped build.
 
 use core::mem::ManuallyDrop;
+use std::sync::Arc;
 
 use objc2::rc::{Retained, Weak, autoreleasepool};
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
@@ -10,8 +11,9 @@ use objc2_app_kit::{NSBackingStoreType, NSView, NSWindow, NSWindowStyleMask};
 use objc2_foundation::{NSNotFound, NSRange, NSRect, NSString};
 use raw_window_handle::WindowHandle;
 
+use crate::memory::NativeObject;
 use crate::system_sheet::view_of_window;
-use crate::{BridgeError, SurfaceImage};
+use crate::{BridgeDevice, BridgeError, NativeSlot, SurfaceImage, TextureFormat, TextureUsage};
 
 /// The view of `window`, on which a test plays the events of a person.
 ///
@@ -54,6 +56,29 @@ pub fn link_left_by_its_target(dead: bool, main: MainThreadMarker) -> (bool, boo
 /// When `image` is expected to show: the time of the update it was given for; none without one.
 pub fn expected_of(image: &SurfaceImage) -> Option<f64> {
     image.expected()
+}
+
+/// The texture of `image`, of `format`, inscribed in the table of `device` as one the card copies
+/// from alone: what a layer of the path `copy` holds once its image is presented is read back
+/// through it. It stays inscribed as long as the device lives.
+///
+/// # Errors
+///
+/// `gpu.usage_mismatch` for an image presented already, and the refusals of the table.
+pub fn texture_of(
+    device: &BridgeDevice,
+    image: &SurfaceImage,
+    format: TextureFormat,
+) -> Result<NativeSlot, BridgeError> {
+    crate::autorelease::per_call(|| {
+        let texture = image.texture().ok_or(BridgeError::UsageMismatch)?;
+        let reservation = device.table().reserve(None)?;
+        let mut object = crate::surface::layer_texture_object(&texture, format);
+        if let NativeObject::LayerTexture(read) = &mut object {
+            read.usage = TextureUsage::COPY_SOURCE;
+        }
+        Ok(reservation.publish_owned(Arc::new(object)))
+    })
 }
 
 /// A window held as the frame of a menu of AppKit holds its glass: made by code, never shown, and

@@ -28,6 +28,27 @@ bench-runner = { path = "../../shared" }
 # of DEC-108).
 gdt-cpus = { version = "=0.2606.1", default-features = false }
 
+# The POSIX policies of fixed priority of the threads of part A, `fifo` and `round-robin` (way A4'
+# of `002-boucle-d-image` A22.7), posed and read back through its safe interface; the version of
+# the engine (root Cargo.toml).
+[target.'cfg(unix)'.dependencies]
+thread-priority = "=3.1.1"
+
+# W5, the wait on a semaphore of the dispatch library of Apple with a deadline (way A2' of
+# `002-boucle-d-image` A22.7), through its safe interface; the version of the engine's Cargo.lock
+# (DEC-249). Apple only: the library is Apple's.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+dispatch2 = { version = "=0.3.1", default-features = false, features = ["std"] }
+# W6, the strict timer of Apple's kernel (way A3 of `002-boucle-d-image` A22.7): the queue of events
+# through the safe interface of `nix`, the version of the engine (root Cargo.toml).
+nix = { version = "=0.32.0", default-features = false, features = ["event"] }
+
+# B8, the energy per frame (spec 380, the choice of the maintainer of 2026-12-21): the energy of
+# the process, read without administrator rights through the boundary crate of the engine, on
+# macOS, the one system its code covers (`src/energy.rs`).
+[target.'cfg(target_os = "macos")'.dependencies]
+t3dd_apple_process_energy = { path = "../../../crates/t3dd_apple_process_energy" }
+
 # The release profile of the engine (root Cargo.toml, T-BUILD-1), restated: the profiles of
 # the root do not apply to a project outside the workspace. Built without instrumentation
 # (DEC-094): no profiler client is a dependency.

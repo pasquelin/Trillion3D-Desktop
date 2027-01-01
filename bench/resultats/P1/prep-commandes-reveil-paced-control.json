@@ -293,7 +293,7 @@
         "98.0 mediaanalysisd",
         "21.6 com.apple.Virtualization.VirtualMachine",
         "7.2 WindowServer",
-        "7.1 com.macpaw.CleanMyMac5.HealthMonitor",
+        "7.1 <another application>",
         "5.2 WallpaperSonomaExtension",
         "2.7 syspolicyd"
       ],
@@ -429,8 +429,8 @@
             "124.6 node",
             "100.6 com.apple.Virtualization.VirtualMachine",
             "8.0 WindowServer",
-            "6.7 Docker Desktop Helper (Renderer).app",
-            "5.7 Warp.app",
+            "6.7 <another application>",
+            "5.7 <another application>",
             "4.7 WallpaperSonomaExtension"
           ],
           "compilers_running": [],
@@ -470,7 +470,7 @@
             "39.1 (git)",
             "23.1 com.apple.Virtualization.VirtualMachine",
             "9.0 WindowServer",
-            "7.2 Warp.app",
+            "7.2 <another application>",
             "6.1 WallpaperSonomaExtension"
           ],
           "compilers_running": [],
@@ -507,7 +507,7 @@
           "busiest_processes": [
             "129.4 node",
             "59.8 com.apple.Virtualization.VirtualMachine",
-            "21.4 Warp.app",
+            "21.4 <another application>",
             "20.1 gh",
             "19.8 gh",
             "8.9 WindowServer",
@@ -573,8 +573,8 @@
                 "112.7 node",
                 "19.1 com.apple.Virtualization.VirtualMachine",
                 "10.4 WindowServer",
-                "6.6 Warp.app",
-                "6.2 Docker Desktop Helper (Renderer).app",
+                "6.6 <another application>",
+                "6.2 <another application>",
                 "6.1 WallpaperSonomaExtension",
                 "2.9 VTDecoderXPCService"
               ],
@@ -611,12 +611,12 @@
               ],
               "busiest_processes": [
                 "201.8 node",
-                "20.3 Warp.app",
+                "20.3 <another application>",
                 "15.2 com.apple.Virtualization.VirtualMachine",
                 "10.1 WindowServer",
-                "5.9 Docker.app",
+                "5.9 <another application>",
                 "5.4 WallpaperSonomaExtension",
-                "5.4 claude"
+                "5.4 <another tool>"
               ],
               "compilers_running": [],
               "benches_or_measured_programs_running": []
@@ -652,11 +652,11 @@
               "busiest_processes": [
                 "134.5 com.apple.Virtualization.VirtualMachine",
                 "125.0 node",
-                "22.7 Warp.app",
+                "22.7 <another application>",
                 "11.8 WindowServer",
-                "7.2 Docker.app",
+                "7.2 <another application>",
                 "5.9 WallpaperSonomaExtension",
-                "2.9 claude"
+                "2.9 <another tool>"
               ],
               "compilers_running": [],
               "benches_or_measured_programs_running": []
@@ -693,10 +693,10 @@
                 "159.8 node",
                 "98.0 mediaanalysisd",
                 "21.6 com.apple.Virtualization.VirtualMachine",
-                "7.1 com.macpaw.CleanMyMac5.HealthMonitor",
+                "7.1 <another application>",
                 "6.8 WindowServer",
                 "5.2 WallpaperSonomaExtension",
-                "2.2 com.macpaw.CleanMyMac5.Menu"
+                "2.2 <another application>"
               ],
               "compilers_running": [],
               "benches_or_measured_programs_running": []
@@ -736,8 +736,8 @@
                 "39.9 com.apple.Virtualization.VirtualMachine",
                 "9.3 WindowServer",
                 "7.8 WallpaperSonomaExtension",
-                "7.4 Warp.app",
-                "5.9 Docker.app",
+                "7.4 <another application>",
+                "5.9 <another application>",
                 "3.0 VTDecoderXPCService"
               ],
               "compilers_running": [],
@@ -775,7 +775,7 @@
                 "51.3 node",
                 "17.9 com.apple.Virtualization.VirtualMachine",
                 "13.9 node",
-                "12.3 com.macpaw.CleanMyMac5.HealthMonitor",
+                "12.3 <another application>",
                 "8.9 WindowServer",
                 "6.1 WallpaperSonomaExtension",
                 "2.7 VTDecoderXPCService"
@@ -814,11 +814,11 @@
               "busiest_processes": [
                 "100.0 node",
                 "22.2 com.apple.Virtualization.VirtualMachine",
-                "17.3 Warp.app",
+                "17.3 <another application>",
                 "9.7 WindowServer",
                 "7.0 WallpaperSonomaExtension",
                 "2.9 VTDecoderXPCService",
-                "1.5 Docker.app"
+                "1.5 <another application>"
               ],
               "compilers_running": [],
               "benches_or_measured_programs_running": []
@@ -855,9 +855,9 @@
                 "139.7 node",
                 "19.0 com.apple.Virtualization.VirtualMachine",
                 "8.8 WindowServer",
-                "7.1 Warp.app",
+                "7.1 <another application>",
                 "5.6 WallpaperSonomaExtension",
-                "3.8 claude",
+                "3.8 <another tool>",
                 "2.8 VTDecoderXPCService"
               ],
               "compilers_running": [],

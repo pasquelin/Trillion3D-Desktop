@@ -6,8 +6,8 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use t3dd_base::FieldPath;
 use t3dd_reflect::{
     FieldDesc, Reflect, ReflectError, Reflected, TypeDesc, ValueKind, ValueVisitor,
-    check_field_paths_fit, copy_value, resolve, resolve_mut, value_as, visit_composite,
-    write_path_names,
+    check_field_paths_fit, copy_value, read_path_names, resolve, resolve_mut, value_as,
+    visit_composite, write_path_names,
 };
 
 use crate::Outcome;
@@ -43,6 +43,47 @@ fn paths_in_names() -> Outcome {
     let mut empty = FieldPath::EMPTY;
     empty.mark_truncated();
     assert_eq!(names(&empty)?, "/…");
+    Ok(())
+}
+
+#[test]
+fn names_read_back_as_the_path_that_wrote_them() -> Outcome {
+    let cases: [&[u32]; 9] = [
+        &[],
+        &[0],
+        &[11],
+        &[11, 3, 0],
+        &[6, 1, 0],
+        &[6, 2, 0],
+        &[6, 3, 1],
+        &[9, 0],
+        &[5],
+    ];
+    for ranks in cases {
+        let expected = path(ranks)?;
+        let text = names(&expected)?;
+        assert_eq!(
+            read_path_names(Spawn::TYPE_DESC, &text),
+            Some(expected),
+            "{text}"
+        );
+    }
+    // Without its first `/`, a field and a variant the type does not have, an index that is not
+    // a number, a step past a plain value.
+    for refused in [
+        "",
+        "count",
+        "/missing",
+        "/shape/missing",
+        "/items/last",
+        "/count/more",
+    ] {
+        assert_eq!(
+            read_path_names(Spawn::TYPE_DESC, refused),
+            None,
+            "{refused}"
+        );
+    }
     Ok(())
 }
 

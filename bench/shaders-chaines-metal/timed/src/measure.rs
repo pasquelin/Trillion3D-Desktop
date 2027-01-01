@@ -159,6 +159,7 @@ pub fn run(reader: &ParamsReader<'_>) -> Result<Value, String> {
         }
         written.push(json!({
             fields::WAY: way.route.as_str(),
+            fields::BY_DEFAULT: way.route == MetalRoute::default(),
             fields::REFUSED: way.refused,
             fields::TIMES: times,
             fields::GAPS: gaps,

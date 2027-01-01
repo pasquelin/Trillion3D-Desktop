@@ -59,3 +59,9 @@ Lot `bench-prep-shaders-metal`, fusionné le 2026-12-24. La spec n'est pas finie
 - **Conformité** : faite par un autre agent neuf. Le code tient la spec.
 - **Contrôles** : GitHub vert sur macOS et Linux (passage 51525037628), et `shader chains` vert (passage 51525037617), tête `a3f1cb68e`.
 - **Reste** : la mesure sur le Mac, d'environ 15 minutes ; la chaîne 4 et rust-gpu, après les questions 7 et 5.
+
+Reprise du 2026-12-31, lot `shaders-metal` :
+
+- Le code du banc est complet pour les chaînes admises. Rien n'a été ajouté au banc.
+- Les questions 5 et 7 n'ont pas de réponse écrite dans le dépôt.
+- Les durées ne sont pas mesurées : la machine était chargée. Commande : `cargo xtask call dev.bench.run --arg bench prep-shaders-metal`.

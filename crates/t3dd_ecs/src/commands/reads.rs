@@ -5,7 +5,7 @@
 //! of its step: between two pages, the entities may move.
 
 use t3dd_collections::{BitSet, NameId};
-use t3dd_reflect::value_as;
+use t3dd_reflect::{Reflect, value_as};
 
 use crate::change::WorldVersion;
 use crate::entity::EntityHandle;
@@ -213,19 +213,51 @@ impl WorldCells {
         Ok(named)
     }
 
+    /// Calls `f` with the component `key` of `entity`, a type that is not a link, borrowed in
+    /// shared mode: `NoComponent` when the entity does not have it. A type without a value (a
+    /// marker) gives its starting value, made for the call; `NotCopyable` when the entity has it
+    /// and it declares none: there is nothing to give.
+    pub(crate) fn with_component(
+        &self,
+        entity: EntityHandle,
+        key: ComponentKey,
+        f: &mut dyn FnMut(&dyn Reflect),
+    ) -> Result<(), EcsError> {
+        let at = self.entities()?.locate(entity)?;
+        let decl = self.types.decl(key)?;
+        if decl.relation.is_some() {
+            return Err(EcsError::WrongType);
+        }
+        if decl.storage == Storage::Keyed {
+            let store = self.keyed(key)?.shared()?;
+            f(store.value(entity).ok_or(EcsError::NoComponent)?);
+            return Ok(());
+        }
+        if !self.archetypes.shared()?.get(at.archetype)?.has(key) {
+            return Err(EcsError::NoComponent);
+        }
+        if self.stores.has_store(key) {
+            return self.stores.read(key, at.archetype, at.row, f);
+        }
+        let made = decl.desc.default_value.ok_or(EcsError::NotCopyable)?;
+        f(&*made());
+        Ok(())
+    }
+
     /// Calls `f` with each pair `entity` is on the side `side` of, by the type of link `key`:
-    /// its targets (it is their source) or its sources (it is their target).
+    /// its targets (it is their source) or its sources (it is their target), each with the
+    /// payload of the pair.
     pub(crate) fn pairs_of(
         &self,
         key: ComponentKey,
         entity: EntityHandle,
         side: Side,
-        f: &mut dyn FnMut(EntityHandle),
+        f: &mut dyn FnMut(EntityHandle, &dyn Reflect),
     ) -> Result<(), EcsError> {
         let pairs = self.pairs(key)?.shared()?;
         match side {
-            Side::Source => pairs.targets_of(entity, &mut |other, _| f(other)),
-            Side::Target => pairs.sources_of(entity, &mut |other, _| f(other)),
+            Side::Source => pairs.targets_of(entity, f),
+            Side::Target => pairs.sources_of(entity, f),
         }
         Ok(())
     }

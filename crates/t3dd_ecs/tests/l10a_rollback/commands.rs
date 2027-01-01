@@ -165,6 +165,7 @@ fn rollback_settings_shown_in_editor() -> Outcome {
             EcsRollbackSettings::MEMORY_FRACTION_NAME,
             EcsRollbackSettings::DERIVED_FLOOR_BYTES_NAME,
             EcsRollbackSettings::DERIVED_CAP_BYTES_NAME,
+            EcsRollbackSettings::BLOCK_COPY_MARGIN_NAME,
         ]
     );
     // Each is read, and has its effect: the window opened by `window_ticks`, the part of the
