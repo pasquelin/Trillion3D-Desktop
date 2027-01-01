@@ -326,8 +326,8 @@ impl RunningModule for Watching {
     t3dd_module::trims_nothing!();
 
     fn serve(&mut self, ctx: &mut ServiceContext<'_>) {
-        let Some(board) = ctx.output else { return };
-        if self.lease.is_none()
+        if self.service_due().is_some()
+            && let Some(board) = ctx.output
             && let Some(request) = stage_request(board)
         {
             // The board full: made again at the next service.
