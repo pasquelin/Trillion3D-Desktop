@@ -9318,11 +9318,11 @@ impl FrameConductor {
                 continue;
             };
             // Held for a loan: nothing of it leaves before the loan, which waits for a return,
-            // unless it plays all the same (`held_play`).
+            // unless it plays all the same (`held_play`), its lot home: lent, its lot is out.
             if entry.flight.is_some()
                 || entry.waits_on.is_some()
                 || entry.blocked == Blocked::Slot
-                || (entry.held_for_lending.is_some() && !held_play)
+                || (entry.held_for_lending.is_some() && (!held_play || entry.carrier.is_none()))
             {
                 continue;
             }
