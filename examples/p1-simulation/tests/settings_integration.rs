@@ -694,67 +694,113 @@ fn tracks_apply_version_concurrently() {
     });
 }
 
-/// How far after the step `paused` of the first pause the copies of the main world took the seven
-/// births, then the eight.
-fn taken_after(paused: u64) -> [u64; 2] {
-    [7, 8].map(|spawn| {
+/// How far after the step `paused` of the first pause the copies of the main world took each of the
+/// births a session writes.
+fn taken_after(paused: u64) -> [u64; 3] {
+    [7, 8, 9].map(|spawn| {
         let step = seen_from(spawn);
         step.unwrap_or_else(|| panic!("{spawn} births reach the world")) - paused
     })
 }
 
-/// The steps a session plays between its two writes.
-const BETWEEN_WRITES: u64 = 30;
-
-/// Waits until the main track stands paused at the step `at`, or at any when absent: that step. The
-/// answer of a control says it asked; the next one is refused until the conductor took it.
-fn stands_paused(caller: &mut Caller, at: Option<u64>) -> u64 {
+/// Waits until the main track stands paused: that step. The answer of a control says it asked; the
+/// next one is refused until the conductor took it.
+fn stands_paused(caller: &mut Caller) -> u64 {
     let mut paused = None;
     wait_for("the pause of the main track", || {
         paused = track(caller, "main")
             .filter(|track| track["state"] == "paused")
-            .map(|track| count(&track["state_tick"]))
-            .filter(|step| at.is_none_or(|at| at == *step));
+            .map(|track| count(&track["state_tick"]));
         paused.is_some()
     });
     paused.unwrap_or_default()
 }
 
-/// The same session of a person in an engine started with `more`, after `before` steps: the main
-/// track paused, a write, `BETWEEN_WRITES` steps, a write, a step more. How far after the pause
-/// each version reached the world.
-fn session(before: u64, more: &[&str]) -> [u64; 2] {
+/// The main track paused, `value` written in that pause, the track resumed: the step of the pause.
+fn write_in_a_pause(caller: &mut Caller, value: &str) -> u64 {
+    caller.done("frame.pause", &json!({}));
+    let paused = stands_paused(caller);
+    caller.write(SPAWN, value);
+    caller.done("frame.resume", &json!({}));
+    paused
+}
+
+/// Starts an engine with `more`, its notes empty, and gives `calls` its caller once the main track
+/// began `before` steps.
+fn after_steps<T: Send + 'static>(
+    before: u64,
+    more: &[&str],
+    calls: impl FnOnce(&mut Caller) -> T + Send + 'static,
+) -> T {
     *NOTES.locked() = Notes::default();
     STEPS_BEGUN.store(0, Ordering::Release);
     let folder = Folder::new();
-    let engine = started(&folder, &PRESENT, more);
-    during_run(engine, move |caller| {
+    during_run(started(&folder, &PRESENT, more), move |caller| {
         play(before);
-        caller.done("frame.pause", &json!({}));
-        let paused = stands_paused(caller, None);
-        caller.write(SPAWN, "7");
-        caller.done("frame.step", &json!({"steps": BETWEEN_WRITES}));
-        let between = stands_paused(caller, Some(paused + BETWEEN_WRITES));
-        caller.write(SPAWN, "8");
-        caller.done("frame.step", &json!({"steps": 1}));
-        stands_paused(caller, Some(between + 1));
+        calls(caller)
+    })
+}
+
+/// Fixed (test): the steps a session plays between two of its writes.
+const BETWEEN_WRITES: u64 = 30;
+
+/// The session of a person: a write in a pause, `BETWEEN_WRITES` steps, a write in another pause, as
+/// many steps, a write while the track plays. Its export, and how far after the first pause each
+/// version reached the world.
+fn recorded_session() -> (String, [u64; 3]) {
+    after_steps(2, &[SESSION_SEED], |caller| {
+        let first = write_in_a_pause(caller, "7");
+        play(BETWEEN_WRITES);
+        let second = write_in_a_pause(caller, "8");
+        play(BETWEEN_WRITES);
+        caller.write(SPAWN, "9");
+        play(2);
+        let taken = taken_after(first);
+        assert_eq!(
+            taken[..2],
+            [0, second - first],
+            "a write made in a pause takes effect at the step the track plays next"
+        );
+        let export = caller.done("session.export_script", &json!({}));
+        let script = export["script"].as_str().unwrap_or_default();
+        (script.to_owned(), taken)
+    })
+}
+
+/// Replays `script` in an engine started with `more`, once it played `before` steps: how far after
+/// the first pause each version reached the world.
+fn replay(script: &str, before: u64, more: &[&str]) -> [u64; 3] {
+    let call = json!({"script": script, "stop_on_error": true});
+    after_steps(before, more, move |caller| {
+        let report = caller.done("script.run", &call);
+        assert_eq!(report["status"], "done", "{report}");
+        let lines = report["lines"].as_array().into_iter().flatten();
+        let paused = lines
+            .filter_map(|line| serde_json::from_str::<Value>(line.as_str()?).ok())
+            .map(|line| line["result"]["paused_at"].clone())
+            .find(|tick| !tick.is_null())
+            .map_or_else(
+                || panic!("the pause is replayed: {report}"),
+                |tick| count(&tick),
+            );
+        play(2);
         taken_after(paused)
     })
 }
 
-/// A session done again applies each version at the same step, in real time on one worker as well
-/// as fast as possible on four: a write made in a pause takes effect at the step the track plays
-/// next. Its replay by `script.run` is not proved here: the engine does not write the step of a
-/// version in the record of a session yet (the report of the spec 107). Fault to see failing: a
-/// version dated a step later than the first step not planned.
+/// Each version of a session exported, then replayed, is applied at the step it was applied at when
+/// recorded, written in a pause or while the track plays: in real time on one worker as well as fast
+/// as possible on four, from another step of another engine. Faults to see failing: a version dated a
+/// step later than the first step not planned; an export that puts a write before its pause; a replay
+/// that lets the track run past the step of a write not applied yet.
 #[test]
-fn a_session_done_again_applies_each_version_at_the_same_step() {
+fn version_applied_at_recorded_tick_on_replay() {
     let _alone = alone();
-    let expected = [0, BETWEEN_WRITES];
-    let in_real_time = session(2, &[SESSION_SEED, "--set=task.frame_workers=1"]);
-    assert_eq!(in_real_time, expected, "in real time");
-    let fastest = session(300, &[SESSION_SEED, FASTEST, FOUR_WORKERS]);
-    assert_eq!(fastest, expected, "as fast as possible");
+    let (script, recorded) = recorded_session();
+    let in_real_time = replay(&script, 2, &[SESSION_SEED, "--set=task.frame_workers=1"]);
+    assert_eq!(in_real_time, recorded, "in real time: {script}");
+    let fastest = replay(&script, 300, &[SESSION_SEED, FASTEST, FOUR_WORKERS]);
+    assert_eq!(fastest, recorded, "as fast as possible: {script}");
 }
 
 /// An image keeps the settings it extracted: a version that reaches the world while the image N is
@@ -845,7 +891,7 @@ fn no_work_when_nothing_changes() {
         let same = caller.done("setting.set", &json!({"name": SPAWN, "value": "7"}));
         assert!(same["version"].is_null(), "an identical write: {same}");
         caller.done("frame.pause", &json!({}));
-        stands_paused(caller, None);
+        stands_paused(caller);
         assert_eq!(heard.since(&caller.registry, 1), [], "no event");
         assert_eq!(NOTES.locked().moved, moved, "none applied");
         assert_eq!(budget_reads(caller), reads, "no copy read again");
