@@ -159,7 +159,7 @@ fn expected(base: &Model, ours: &Model, theirs: &Model) -> (Model, BTreeSet<Name
     // The objects that keep our parent, found by merging again while the result holds a loop.
     let mut kept_ours = BTreeSet::new();
     loop {
-        let (model, conflicts) = expected_with(base, ours, theirs, &kept_ours);
+        let (mut model, mut conflicts) = expected_with(base, ours, theirs, &kept_ours);
         let moved_by_theirs: Vec<u64> = on_loop(&model)
             .into_iter()
             .filter(|object| {
@@ -169,6 +169,13 @@ fn expected(base: &Model, ours: &Model, theirs: &Model) -> (Model, BTreeSet<Name
             })
             .collect();
         if moved_by_theirs.is_empty() {
+            // A loop a version broken already makes: its first object goes to the root.
+            while let Some(object) = on_loop(&model).into_iter().next() {
+                if let Some(leaves) = model.get_mut(&object) {
+                    leaves.remove(&("", "parent"));
+                }
+                conflicts.insert(("key", object, String::new(), "parent".to_owned()));
+            }
             return (model, conflicts);
         }
         kept_ours.extend(moved_by_theirs);

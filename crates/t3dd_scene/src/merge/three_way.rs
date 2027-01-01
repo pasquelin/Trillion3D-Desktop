@@ -313,6 +313,7 @@ impl<'t> TreeVisitor<'t> for Merging<'t, '_> {
         let _ = trees;
         self.end_head();
         self.bring_back();
+        self.undo_loops_left();
         self.out.begin_trailer();
         self.tail();
         self.trailer();
@@ -400,7 +401,8 @@ impl<'t> Merging<'t, '_> {
             let mut kept: Vec<StableId> = Vec::new();
             for object in &self.tree(Side::Theirs).objects {
                 let start = object.id;
-                // A loop neither version holds goes through a move of theirs.
+                // A loop of two versions without one goes through a move of theirs; the loops
+                // of a version broken already are left to `undo_loops_left`.
                 if !self.merged_parent(start).1 || met.contains(&start) {
                     continue;
                 }
@@ -561,6 +563,55 @@ impl<'t> Merging<'t, '_> {
                 Named::default(),
                 texts,
             );
+        }
+    }
+
+    /// Undoes the loops of parents no move of theirs made: a side whose own parents were broken
+    /// already, an object under one it had removed. One object of each loop goes to the root,
+    /// and its parent is listed.
+    fn undo_loops_left(&mut self) {
+        let mut met: FastSet<StableId> = FastSet::default();
+        let mut roots: Vec<StableId> = Vec::new();
+        for object in &self.out.objects {
+            if !met.insert(object.id) {
+                continue;
+            }
+            let mut path = vec![object.id];
+            let mut parent = object.parent;
+            while let Some(at) = parent {
+                if met.insert(at) {
+                    path.push(at);
+                    parent = self.out.object(at).and_then(ObjectNode::parent);
+                    continue;
+                }
+                if let Some(first) = path.iter().position(|&id| id == at) {
+                    roots.extend(path.iter().skip(first).min());
+                }
+                break;
+            }
+        }
+        for id in roots {
+            self.out.take_parent(id);
+            let named = Named {
+                field: Some(PARENT.to_owned()),
+                ..Named::default()
+            };
+            let listed = self.report.conflicts.iter().any(|conflict| {
+                conflict.kind == ConflictKind::Key
+                    && conflict.object == Some(id)
+                    && conflict.component.is_none()
+                    && conflict.field == named.field
+            });
+            if listed {
+                continue;
+            }
+            let texts = self.texts(|merging, side| {
+                let tree = merging.tree(side);
+                let keys = tree.tables(tree.object(id)?).first()?;
+                tree.entry(keys, PARENT)
+                    .map(|entry| tree.value(entry).to_owned())
+            });
+            self.conflict(ConflictKind::Key, Some(id), named, texts);
         }
     }
 

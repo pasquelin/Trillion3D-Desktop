@@ -331,6 +331,34 @@ impl SourceTree {
         self.table_range(object.tables)
     }
 
+    /// Takes the parent of the object `id` away, its key with it: the object lies at the root.
+    pub(crate) fn take_parent(&mut self, id: StableId) {
+        let Some(at) = self.index.get(&id).copied() else {
+            return;
+        };
+        let Some(object) = self.objects.get_mut(at as usize) else {
+            return;
+        };
+        object.parent = None;
+        let keys = object.tables.0 as usize;
+        let Some((start, end)) = self.tables.get(keys).map(|table| table.entries) else {
+            return;
+        };
+        let place = (start..end).find(|&entry| {
+            self.entries
+                .get(entry as usize)
+                .is_some_and(|entry| self.key(entry) == PARENT)
+        });
+        if let Some(place) = place {
+            if let Some(after) = self.entries.get_mut(place as usize..end as usize) {
+                after.rotate_left(1);
+            }
+            if let Some(table) = self.tables.get_mut(keys) {
+                table.entries.1 = end - 1;
+            }
+        }
+    }
+
     /// The entries of `table`.
     pub fn entries(&self, table: &Table) -> &[Entry] {
         self.entries

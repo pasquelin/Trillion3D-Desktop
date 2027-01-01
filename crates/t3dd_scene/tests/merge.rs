@@ -284,6 +284,37 @@ fn two_moves_that_close_a_loop_keep_our_parents() -> Outcome {
     Ok(())
 }
 
+/// Ours put 2 under 1, which it removed: it was broken already. Theirs put 1 under 2, so 1 comes
+/// back under it: one of the two goes to the root, and it is said.
+#[test]
+fn a_loop_of_a_version_broken_already_is_undone_and_listed() -> Outcome {
+    let root = "order = \"a\"".to_owned();
+    let under = |rank: u64| format!("parent = \"{}\"\norder = \"a\"", id(rank));
+    let base = scene(&format!(
+        "{}\n{}",
+        object(1, &root, ""),
+        object(2, &root, "")
+    ));
+    let ours = scene(&object(2, &under(1), ""));
+    let theirs = scene(&format!(
+        "{}\n{}",
+        object(1, &under(2), ""),
+        object(2, &root, "")
+    ));
+    let (text, report) = merged([&base, &ours, &theirs])?;
+    assert_eq!(
+        named(&report),
+        vec!["removed_and_changed 1", "key 1 parent"]
+    );
+    let wanted = scene(&format!(
+        "{}\n{}",
+        object(1, &root, ""),
+        object(2, &under(1), "")
+    ));
+    assert!(text.starts_with(&wanted), "{text}");
+    Ok(())
+}
+
 #[test]
 fn two_new_objects_of_one_identity_are_listed() -> Outcome {
     let root = object(1, "order = \"a\"", "");
