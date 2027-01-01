@@ -394,7 +394,8 @@ measure and are never saved.
 - **Close a project**: File › Close Project, or the button of the main window. The editor stays open.
   Quit (⌘Q) quits; `editor.project.confirm_quit` asks first, even with everything saved.
 - **Open a second project**: the editor asks where: in a tab, in a new window or in place of the one
-  open. `editor.project.open_second` keeps the answer. The menu of the
+  open. `editor.project.open_second` keeps the answer. Where the system cannot show the question
+  (Windows and Linux for now), the project opens in a tab. The menu of the
   project in the header lists the projects opened before.
 - **Projects in tabs**: the header shows a tab for each project once two are open. Click a tab, or
   press ⌥⌘→ and ⌥⌘←, to go from one to another. Each comes back as you left it: its scene, its changes
