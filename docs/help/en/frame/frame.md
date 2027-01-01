@@ -1104,6 +1104,7 @@ is written, so that whoever hears an event reads that state in `frame.status`:
 | `frame.slept` | a track fell asleep | `{track, since, until}` (until 2⁶⁴ − 1: until something wakes it) |
 | `frame.woke` | an asleep track woke | `{track, at}` |
 | `frame.rate_changed` | the rate of a track changed | `{track, num, den, from_tick}` |
+| `frame.track.role_changed` | the role of a track changed: a pair forms or ends, or the track begins or ends to predict | `{track, role, authority}`: 0 authority, 1 mirror, 2 predicting, 3 view; the track its role follows (2⁶⁴ − 1 for none) |
 | `frame.stepped` | the steps of a `frame.step` ended, said before the pause they end in, for a track alone and for each track of a group | `{track, from, to, cut_short}`: the step they began at, the step after the last one they played (where the control ended them, as its answer says, even when the track played on since), 1 when a pause or a resume ended them early |
 | `frame.time_dropped` | a track fell behind past what it may catch up, and its steps due beyond its backlog were dropped | `{track, ticks, ns}`: the steps dropped and the real time they stood for, since it last dropped time |
 | `frame.stage_failed` | a lot failed: a node of a step, of a point of service or of an image | `{kind, place, failures}`: 0 steps, 1 service, 2 image; the track or the stage; its lots of that kind that failed so far |

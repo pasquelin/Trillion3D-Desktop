@@ -45,6 +45,7 @@ with the paths of the code it describes, for the developers of the engine.
 |------|----------------|
 | [The scheduler](scheduler/scheduler.md) | look at the workers, the graphs and the speed probe from a terminal, resume a system suspended after a panic, the settings of the scheduler |
 | [The frame](frame/frame.md) | how a frame is cut into steps and published |
+| [Going back in a track](frame/rewind.md) | a track that keeps its last steps, going back to one of them, what comes back and what does not, `frame.resim.enable`, `.disable`, `frame.rollback.restore` |
 
 ### World and entities
 

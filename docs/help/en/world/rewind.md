@@ -15,10 +15,10 @@ The window, the count of steps a world keeps, is the setting `ecs.rollback.windo
 track. Left to `auto`, it is 0: the world keeps nothing. `World::set_rollback_scope` opens the
 window from the world as it is, at the steps the setting says: that state is the first floor.
 
-Coming with the replay of a track (not there yet): a track that turns predicting
-(`frame.resim.enable`) will write the window for itself, ⌈`command.play.max_lead_ms` ×
-`frame.sim.rate_hz` ÷ 1 000⌉ steps (30 steps at 120 steps per second for 250 ms), then call
-`World::set_rollback_scope`. Until then, set the window and call it yourself.
+`frame.resim.enable` opens the window of a track for you, and keeps its game actions, its clock and
+its families too: see [Going back in a track](../frame/rewind.md). Left to `auto`, the setting then
+gives ⌈`command.play.max_lead_ms` × `frame.sim.rate_hz` ÷ 1 000⌉ steps: 30 steps at 120 steps per
+second for 250 ms.
 
 A going back asked of a world whose window is 0 is refused (`ecs.rollback_off`): set
 `ecs.rollback.window_ticks` above 0 for its track, then call `World::set_rollback_scope` to
@@ -203,5 +203,5 @@ a world. Without them, the rows are kept one by one. The conductor does not call
 them yourself until it does. A block kept whole takes more room in the bound of the memory; a
 type `replace_recorded` always keeps its rows one by one.
 
-Going back in a track — the clock, the actions played again, the effects — is described on the
-page of the frame.
+Going back in a track — its clock, its game actions, its families — is described on
+[its own page](../frame/rewind.md).
