@@ -41,4 +41,22 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 **Essais.** `crates/t3dd_frame/tests/lent_worlds.rs`, `crates/t3dd_command/src/tests/lent.rs` et `the_room_of_the_worlds_lent_is_kept`. Aucun banc.
 
-La relecture complète et la conformité se font avant la fusion.
+**Relecture complète (2027-01-01).** Elle a trouvé trois défauts réels, tous corrigés :
+
+| Défaut | Correction | Essai |
+|--------|------------|-------|
+| Une piste tenue ne vidait plus sa boîte de réglages. Pleine, la boîte retenait le lot de service, donc le prêt : plus rien ne partait. | La piste tenue joue tant qu'un tampon attend une place (`held_play`). | `a_track_held_with_a_full_mailbox_empties_it` |
+| Des appels que le budget coupe gardaient les pistes tenues d'un prêt au suivant. | Entre deux prêts de suite, chaque piste joue ses pas dus. | `loans_in_a_row_leave_the_tracks_held_their_turn` |
+| `world.track.close` passait devant un déplacement accepté avant lui : les entités à sortir partaient avec la piste. | La façade garde la fermeture derrière l'appel qui attend. | `a_close_goes_behind_a_call_that_waits_for_its_world` |
+
+La correction ajoute aux fichiers hors liste `crates/t3dd_engine/src/run/births.rs` et `source.rs` (essai), et `crates/t3dd_command/src/test_support.rs`.
+
+**Contrôles sur GitHub (`tools/check.sh --lot`).** Vert avant la relecture : 53071520109 (`a3d960f`, macOS et Linux). Fautes vues rouges, une par essai du tableau : 53079828367 (Linux, branche jetable supprimée). Le contrôle d'après la relecture, `develop` et le lot `frame-noeud-parallele` réunis, se lit sur la tête de la branche.
+
+**Limites.**
+
+- Une commande globale qui lit ou écrit le monde principal sans déclarer `lends_tracks` passe devant un déplacement qui attend.
+- La marque d'une paire en marche est posée à la main dans l'essai : `frame-L9` la posera.
+- Aucune durée n'est mesurée par un banc.
+
+**Conformité** : (à écrire à la fusion)
