@@ -2238,8 +2238,9 @@ fn the_filling_follows_the_reservation_one_slice_behind() -> Outcome {
         whole.fingerprint(FingerprintForm::Content)?,
         sliced.fingerprint(FingerprintForm::Content)?
     );
-    // The first object names the last: the filling starts again once, with the last slice.
-    let last = format!("dddd000000000000-{:016x}", 0x1000 + 199);
+    // The first object names the last, by the order of the siblings (`a99`): the filling starts
+    // again once, with the last slice.
+    let last = format!("dddd000000000000-{:016x}", 0x1000 + 99);
     let named = text.replacen(
         "mass = 0.0\n",
         &format!("mass = 0.0\ntarget = \"{last}\"\n"),
@@ -2250,7 +2251,7 @@ fn the_filling_follows_the_reservation_one_slice_behind() -> Outcome {
     let first = world.find_stable(id(0x1000)).ok_or("the first")?;
     assert_eq!(
         crate_of(&world, first)?.target,
-        world.find_stable(id(0x1000 + 199)).map(EntityHandle::raw)
+        world.find_stable(id(0x1000 + 99)).map(EntityHandle::raw)
     );
     Ok(())
 }
