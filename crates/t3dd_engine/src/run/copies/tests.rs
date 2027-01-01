@@ -88,7 +88,8 @@ fn a_round_goes_on_over_its_slices() {
 }
 
 /// Each thread gaining, the answer is every worker of the frame; a machine that loses every slice
-/// is not measured. Fault seen failing: no bound to the slices lost.
+/// is not measured. Faults seen failing: no bound to the
+/// slices lost; the workers alone bound the threads.
 #[test]
 fn a_series_ends_at_the_workers_or_gives_up() {
     let mut gains = series(1, 3);
@@ -96,6 +97,12 @@ fn a_series_ends_at_the_workers_or_gives_up() {
     assert_eq!(gains.take(None), Verdict::Goes);
     assert_eq!(gains.take(slice(BLOCKS, 200)), Verdict::Goes);
     assert_eq!(gains.take(slice(BLOCKS, 400)), Verdict::Over(Some(3)));
+    // More workers than blocks: a part without a block would lose every slice.
+    let mut few = series(1, 8);
+    for speed in [100, 200, 400] {
+        assert_eq!(few.take(slice(BLOCKS, speed)), Verdict::Goes, "{speed}");
+    }
+    assert_eq!(few.take(slice(BLOCKS, 800)), Verdict::Over(Some(4)));
     let mut busy = series(2, 3);
     for lost in 0..6 {
         assert_eq!(busy.take(None), Verdict::Goes, "{lost}");

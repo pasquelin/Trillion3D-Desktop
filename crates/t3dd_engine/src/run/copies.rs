@@ -203,7 +203,9 @@ impl Series {
         self.throughputs.push(self.best);
         (self.best, self.counted) = (0, 0);
         let answer = copy_saturation_threads(&self.throughputs, self.probe.min_gain_permille);
-        if tried >= self.workers || answer != Some(tried) {
+        // A thread past the blocks would have none to copy.
+        let most = self.blocks.len().min(self.workers as usize);
+        if self.throughputs.len() >= most || answer != Some(tried) {
             return Verdict::Over(answer);
         }
         Verdict::Goes
@@ -685,14 +687,11 @@ impl CopyMeasure {
     /// The file of `machine`, one per machine: a folder shared by several keeps one for each.
     fn file(&self, machine: &str) -> Option<PathBuf> {
         let hash = ContentHash::of(machine.as_bytes());
-        let name = hash.0.iter().take(size_of::<u64>()).fold(
-            String::from("copy-saturation-"),
-            |mut name, byte| {
-                let _written = core::fmt::Write::write_fmt(&mut name, format_args!("{byte:02x}"));
-                name
-            },
-        );
-        Some(self.folder.as_ref()?.join(name))
+        Some(
+            self.folder
+                .as_ref()?
+                .join(format!("copy-saturation-{hash}")),
+        )
     }
 }
 
