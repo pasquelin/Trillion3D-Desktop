@@ -594,13 +594,14 @@ impl SceneKeeper {
         Ok(note)
     }
 
-    /// The saving `save` wrote the file at `path`: the copy its writing kept is known by it.
-    fn saved_by(&mut self, save: u64, path: &Path, saving: Saving) {
-        if let Some(group) = self.kept_last.take() {
-            let most = usize::try_from(saving.copies.max(1)).unwrap_or(usize::MAX);
-            keep_last(&mut self.replaced_by, most, |(_, of, _)| of == path);
-            self.replaced_by.push((save, path.to_path_buf(), group));
-        }
+    /// The saving `save` wrote the file at `path`: the copy its writing kept is known by it. How
+    /// many of that file are; none without a copy.
+    fn saved_by(&mut self, save: u64, path: &Path, saving: Saving) -> Option<usize> {
+        let group = self.kept_last.take()?;
+        let most = usize::try_from(saving.copies.max(1)).unwrap_or(usize::MAX);
+        self.replaced_by.push((save, path.to_path_buf(), group));
+        keep_last(&mut self.replaced_by, most, |(_, of, _)| of == path);
+        Some(most)
     }
 
     /// Writes again at `path` the version the saving `save` replaced there; what it takes the place of
@@ -873,11 +874,10 @@ fn files_with_copies(path: &Path) -> Result<(NativeFiles, StoragePath), &'static
     Ok((backend, file))
 }
 
-/// Takes from `list`, oldest first, what `of` names past the `most` less one last of it: room for
-/// one more.
+/// Takes from `list`, oldest first, what `of` names past the `most` last of it.
 pub(crate) fn keep_last<T>(list: &mut Vec<T>, most: usize, of: impl Fn(&T) -> bool) {
     let held = list.iter().filter(|one| of(one)).count();
-    let mut past = (held + 1).saturating_sub(most);
+    let mut past = held.saturating_sub(most);
     list.retain(|one| {
         let goes = past > 0 && of(one);
         past -= usize::from(goes);
@@ -1189,6 +1189,9 @@ pub(crate) enum Answer {
         path: PathBuf,
         point: Point,
         written: Written,
+        /// How many of the versions its savings replaced the file keeps, this one's among them;
+        /// none when this writing kept no copy.
+        kept: Option<usize>,
     },
     /// What came of the rescue copy asked.
     Rescued(Rescued),
@@ -1466,14 +1469,15 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Option<Answer> {
                     .and_then(|()| keeper.apply(&objects, key))
                     .and_then(|()| keeper.write(&path, saving, key)),
             });
-            if written.is_ok() {
-                keeper.saved_by(id, &path, saving);
-            }
+            let kept = (written.is_ok())
+                .then(|| keeper.saved_by(id, &path, saving))
+                .flatten();
             Answer::Saved {
                 id,
                 path,
                 point,
                 written,
+                kept,
             }
         }
         Job::Rescue(ask) => Answer::Rescued(keeper.rescue(*ask)),
@@ -1504,6 +1508,7 @@ fn refused(job: Job, why: String) -> Option<Answer> {
             path,
             point,
             written: Err(why),
+            kept: None,
         },
         Job::Rescue(ask) => Answer::Rescued(Rescued::not_written(ask.copy, why)),
         Job::RescueCopy(copy) => return copy.answer(),

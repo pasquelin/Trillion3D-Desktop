@@ -311,5 +311,24 @@ fn a_saving_names_what_puts_back_the_version_it_replaces() {
         .editor
         .written(asked.id, (&asked.path, asked.point), Some(&note));
     assert!(session.editor.history.unsaved(), "its file holds another");
+    // Answered: one copy of the file is kept, that of the last saving; a saving that replaced
+    // nothing is known no more.
+    let scene = &mut session.editor.scene;
+    assert_eq!(scene.written.len(), 2);
+    scene.copy_known(asked.id, &asked.path, Some(1));
+    assert_eq!(scene.written, [(asked.id, asked.path.clone())]);
+    scene.copy_known(asked.id, &asked.path, None);
+    let args = restored["way_back"]["args"].to_string();
+    assert!(
+        host.call_json("editor.scene_file.restore", &args).is_none(),
+        "asked at the boundary"
+    );
+    host.boundary(&mut session);
+    assert_eq!(
+        host.answer().and_then(|answer| answer.error_code()),
+        Some(t3dd_command::codes::UNKNOWN_COPY),
+        "refused at once, never in the log alone"
+    );
+    assert!(session.editor.scene.save_asked.is_empty());
     assert_eq!(session.editor.scene.file.as_ref(), Some(&ask.path));
 }

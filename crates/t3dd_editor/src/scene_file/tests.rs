@@ -558,6 +558,7 @@ fn the_thread_of_the_files_opens_and_saves_off_the_images() {
         path: saved,
         point: Point::Edit(4),
         written: Ok(None),
+        ..
     } = &answers[1]
     else {
         panic!("the scene saved");

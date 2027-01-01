@@ -243,6 +243,7 @@ impl Files {
                     path,
                     point,
                     written,
+                    ..
                 })) => {
                     session.editor.scene.saving -= 1;
                     assert_eq!(written, Ok(None), "{}", path.display());

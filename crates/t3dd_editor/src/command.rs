@@ -2898,8 +2898,6 @@ pub mod commands {
         // A version put back always leaves a copy of what it takes the place of.
         let copies = copies.max(u32::from(putting_back));
         if copies > 0 {
-            let most = usize::try_from(copies).unwrap_or(usize::MAX);
-            crate::scene_file::keep_last(&mut scene.written, most, |(_, of)| *of == ask.path);
             scene.written.push((id, ask.path.clone()));
         }
         scene.save_asked.push(ask);
@@ -2909,12 +2907,15 @@ pub mod commands {
                 t3dd_base::message!("the scene is not written: {why}", why = why),
             ));
         }
-        if copies > 0 {
+        // Written already while the editor closes, it may have replaced nothing.
+        let known = (session.editor.scene.written.iter()).any(|(by, _)| *by == id);
+        if known {
             let back = SceneSavingArgs { save: id };
             ctx.site().undone_by(SceneFileRestoreCommand::NAME, &back);
         } else {
             let lost = t3dd_base::message!(
-                "the version of the file it replaces: `editor.scene_file.copies_kept` keeps none"
+                "the version of the file it replaces, if any: no copy of it is kept \
+                 (`editor.scene_file.copies_kept`)"
             );
             ctx.site().not_undone(lost.to_string(), false);
         }

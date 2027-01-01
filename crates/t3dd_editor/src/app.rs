@@ -5573,7 +5573,9 @@ impl Running {
                     path,
                     point,
                     written,
+                    kept,
                 } => {
+                    self.session.editor.scene.copy_known(id, &path, kept);
                     self.scene_saved(id, (path, point), written);
                 }
                 crate::scene_file::Answer::RescueFound(found) => self.rescue_found(*found),

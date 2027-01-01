@@ -440,7 +440,8 @@ pub(crate) struct SceneDocument {
     /// is the one `editor.scene.save` writes into while it waits.
     pub(crate) last_save: Option<(u64, std::path::PathBuf)>,
     /// The file each saving asked wrote or is to write, by its number, oldest first: what
-    /// `editor.scene_file.restore` puts back. As many of a file as its copies kept.
+    /// `editor.scene_file.restore` puts back. Once answered, as many of a file as its copies kept
+    /// ([`Self::copy_known`]).
     pub(crate) written: Vec<(u64, std::path::PathBuf)>,
     /// The number the next saving asked is given: never twice, whatever was answered meanwhile.
     pub(crate) next_save: u64,
@@ -481,6 +482,18 @@ pub(crate) enum FilesAsk {
 }
 
 impl SceneDocument {
+    /// The saving `id` of the file at `path` is answered: `kept` of that file are known, this one
+    /// among them; none, it replaced nothing that can be put back.
+    pub(crate) fn copy_known(&mut self, id: u64, path: &std::path::Path, kept: Option<usize>) {
+        match kept {
+            // A saving asked since is not answered: it takes the place of none yet.
+            Some(most) => crate::scene_file::keep_last(&mut self.written, most, |(by, of)| {
+                *by <= id && of == path
+            }),
+            None => self.written.retain(|(by, _)| *by != id),
+        }
+    }
+
     /// The scene of example, no file, the project not read yet.
     fn example() -> Self {
         Self {

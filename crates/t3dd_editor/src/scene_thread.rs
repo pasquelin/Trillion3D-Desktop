@@ -373,7 +373,11 @@ impl ClosingFiles {
                     path,
                     point,
                     written,
-                } => (id, path, point, written),
+                    kept,
+                } => {
+                    session.editor.scene.copy_known(id, &path, kept);
+                    (id, path, point, written)
+                }
                 // A copy under way as the close began: held, it ends with its scene.
                 Answer::Rescued(mut rescued) => {
                     let kept = crate::rescue::keeping::answered(&mut session.editor, &mut rescued);
