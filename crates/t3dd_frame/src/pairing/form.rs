@@ -50,6 +50,26 @@ pub struct PairSpec {
 }
 
 impl PairSpec {
+    /// The bounds of a pair whose lots play `max_ticks` steps at most, for worlds that take
+    /// `per_step` game actions a step at most. The rule `auto` of
+    /// `command.play.pair_queue_capacity`: every action a mirror may copy before the authority reads
+    /// one, those of the steps it leads by and of the one it plays.
+    pub fn for_actions(max_ticks: u32, per_step: u32) -> Self {
+        let mut spec = Self {
+            max_ticks,
+            queue_capacity: 0,
+        };
+        spec.queue_capacity = spec
+            .lead()
+            .saturating_add(1)
+            .saturating_mul(per_step)
+            .clamp(
+                PLAY_PAIR_QUEUE_CAPACITY_LEAST,
+                PLAY_PAIR_QUEUE_CAPACITY_MOST,
+            );
+        spec
+    }
+
     /// The most steps the mirror leads the authority by.
     pub fn lead(&self) -> u32 {
         self.max_ticks.max(1).saturating_mul(LEAD_LOTS)
@@ -78,31 +98,18 @@ impl PairParts {
 }
 
 /// What the pair of a track born beside its mirror holds, reserved by the node that makes it: for
-/// the lots of `clock` at `rate`, under the bounds `limits` of the game actions. The rule `auto` of
-/// `command.play.pair_queue_capacity`: every action a mirror may copy before the authority reads
-/// one, those of the steps it leads by and of the one it plays.
+/// the lots of `clock` at `rate`, under the bounds `limits` of the game actions.
 pub(crate) fn parts_at_birth(
     pair: &PairBirth,
     clock: &TrackClockSettings,
     rate: Rate,
     limits: Option<PlayLimits>,
 ) -> PairParts {
-    let mut spec = PairSpec {
-        max_ticks: clock.catchup_limits(rate).max_ticks_per_job,
-        queue_capacity: 0,
-    };
+    let max_ticks = clock.catchup_limits(rate).max_ticks_per_job;
     let per_step = limits.map_or(0, |limits| {
         limits.max_per_tick.saturating_mul(limits.max_players)
     });
-    spec.queue_capacity = spec
-        .lead()
-        .saturating_add(1)
-        .saturating_mul(per_step)
-        .clamp(
-            PLAY_PAIR_QUEUE_CAPACITY_LEAST,
-            PLAY_PAIR_QUEUE_CAPACITY_MOST,
-        );
-    PairParts::new(&pair.registry, spec)
+    PairParts::new(&pair.registry, PairSpec::for_actions(max_ticks, per_step))
 }
 
 /// The state of a pair.

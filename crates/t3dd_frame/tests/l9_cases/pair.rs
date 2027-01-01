@@ -2,8 +2,11 @@
 //! before it plays again, its end.
 
 use t3dd_base::test_support::{Lift, allocations_of};
-use t3dd_base::{PlayerId, TickIndex, TrackId};
-use t3dd_command::{CORE_SET, PlayerTable, Status};
+use t3dd_base::{PlayerId, Rate, TickIndex, TrackId};
+use t3dd_command::{
+    CORE_SET, CallRequest, CallSource, CallTicket, Grants, PlayLimits, PlayValues, PlayerTable,
+    Status,
+};
 use t3dd_ecs::{Component, ReflectedValues, ResourceRead, ResourceWrite, WorldId, system};
 use t3dd_frame::clock::SimSpeed;
 use t3dd_frame::commands::{FRAME_SET, FramePauseCommand, FrameResumeCommand, FrameStepCommand};
@@ -402,6 +405,60 @@ fn the_mirror_waits_at_its_lead() {
         assert!(bench.steps(pair.authority) > before.0);
         assert!(bench.steps(pair.mirror) > before.1);
         pause(&mut bench, pair.mirror);
+        assert_equal(&mut bench, pair);
+    });
+}
+
+/// Two players at their full quota while the mirror catches up, all its lead long, before the authority
+/// reads one copy: the queue holds them all, and both worlds end equal. Alone: it raises `GATE`. Fault
+/// caught: a queue of the actions of fewer steps, which refuses one in the mirror.
+#[test]
+fn pair_queue_holds_a_catchup_lot() {
+    within_alone(|| {
+        let mut bench = bench_of(WORKERS);
+        let rate = Rate::whole(120);
+        let quota = PlayLimits::from_values(PlayValues::default(), rate).max_per_tick;
+        // The quota of two players.
+        let spec = PairSpec::for_actions(SPEC.max_ticks, 2 * quota);
+        let pair = paired(&mut bench, "l9.catchup", spec);
+        resume(&mut bench, pair.mirror);
+        let add = bench.call(pair.mirror, "play.player.add", "{}");
+        assert_eq!(bench.final_answer(add).status, Status::Done);
+        let registry = std::sync::Arc::clone(bench.registry());
+        let mut second = CallSource::interface(31);
+        second.set_grants(Grants::interface().grant_all());
+        let mut by_second = |name: &str, args: &str| {
+            let request = CallRequest {
+                track: Some(pair.mirror),
+                ..CallRequest::json(name, args)
+            };
+            registry.call(&mut second, request)
+        };
+        let bound = by_second("play.binding.set", "{\"player\":1}");
+        assert!(matches!(bound, CallTicket::Ready(said) if said.status == Status::Done));
+        bench.steps_of_time(TO_LEVEL);
+        let gate = Lift::holding(&GATE);
+        let held = bench.call(pair.authority, holds::GateCommand::NAME, "{}");
+        wait_for("the lot of the authority out", || {
+            bench.cycle();
+            bench.rig.conductor.track_lot(pair.authority).is_none()
+        });
+        let given = u64::from((spec.lead() + 1) * quota);
+        for _ in 0..given {
+            press(&mut bench, pair.mirror, 1);
+            let queued = by_second("tally.action.run", "{\"digit\":2}");
+            assert!(matches!(queued, CallTicket::Queued(_)));
+        }
+        wait_for("the mirror at its lead", || {
+            bench.leap(1);
+            bench.cycle();
+            status(&bench, pair.mirror).advance >= u64::from(spec.lead())
+        });
+        drop(gate);
+        assert_eq!(bench.final_answer(held).status, Status::Done);
+        bench.steps_of_time(2 * TO_LEVEL);
+        pause(&mut bench, pair.mirror);
+        assert_eq!(status(&bench, pair.mirror).copied, 2 * given);
         assert_equal(&mut bench, pair);
     });
 }

@@ -852,3 +852,74 @@ fn pairing_commands_reachable() {
     .map(|(name, code)| (name, code.to_owned()));
     assert_eq!(reached, expected);
 }
+
+/// Where the test of a new rate is: nothing written, then the steps of the authority when it was,
+/// then its pause asked, then the step both resumed from, then over.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NewRate {
+    Plays,
+    Waits(u64),
+    Pauses,
+    Resumes(u64),
+    Taken,
+}
+
+static NEW_RATE: Mutex<NewRate> = Mutex::new(NewRate::Plays);
+
+/// Whether the rate of each world, asked another, waits for its clock.
+fn rate_waits(commands: &Registry) -> [bool; 2] {
+    let names = r#"{"names": ["frame.sim.rate_hz@0", "frame.sim.rate_hz@1"]}"#;
+    let said = answer(commands, "setting.get", names)
+        .unwrap_or_else(|| panic!("the settings are read at once"));
+    let states = &said["result"]["states"];
+    [0, 1].map(|world: usize| {
+        let state = &states[world];
+        assert!(state.is_object(), "{said}");
+        !state["waits_for"].is_null()
+    })
+}
+
+/// One phase at a time, at each look; whether the pair played on with its new rate.
+fn change_rate(commands: &Registry) -> bool {
+    let pairs = pairs(commands);
+    let Some(pair) = pairs.first() else {
+        return false;
+    };
+    let [authority, mirror] =
+        ["authority_tick", "mirror_tick"].map(|side| pair[side].as_u64().unwrap_or(0));
+    let mut phase = NEW_RATE.locked();
+    match *phase {
+        NewRate::Plays if authority >= PLAYED => {
+            let rate = r#"{"name": "frame.sim.rate_hz", "value": "60"}"#;
+            asked(commands, "setting.set", rate);
+            *phase = NewRate::Waits(authority);
+        }
+        NewRate::Waits(from) if authority >= from + PLAYED => {
+            assert_eq!(rate_waits(commands), [true; 2], "no pause came");
+            asked(commands, "frame.pause", "{}");
+            *phase = NewRate::Pauses;
+        }
+        NewRate::Pauses if authority == mirror && rate_waits(commands) == [false; 2] => {
+            asked(commands, "frame.resume", "{}");
+            *phase = NewRate::Resumes(authority);
+        }
+        NewRate::Resumes(from) if authority >= from + PLAYED => {
+            assert_eq!(pair["differing"], 0, "{pair}");
+            *phase = NewRate::Taken;
+            return true;
+        }
+        _ => {}
+    }
+    false
+}
+
+/// A new rate waits while the pair plays, both worlds at the same rate, and both take it at the step
+/// they pause at. Fault caught: a clock reloaded in one world steps before the other.
+#[test]
+fn a_new_rate_waits_for_the_pause_of_its_pair() {
+    let _alone = ENGINES.locked();
+    let folder = Folder::new();
+    let (engine, commands) = started(&folder, &PRESENT, &["--set=engine.role=local_pair"]);
+    run_under_a_hand(engine, commands, change_rate);
+    assert_eq!(*NEW_RATE.locked(), NewRate::Taken);
+}

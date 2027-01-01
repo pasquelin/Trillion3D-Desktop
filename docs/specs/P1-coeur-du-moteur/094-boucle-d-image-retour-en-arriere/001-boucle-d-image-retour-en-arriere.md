@@ -130,12 +130,11 @@ Ce texte répond à la question ouverte de la ligne. Le choix vient de la consig
 
 **Reste à faire.**
 
-- **Le changement de cadence d'une paire** (point 4) n'a pas encore son essai.
 - **Registre des effets** (`EffectLedger`, clés d'effet, `EffectOutbox`) et **branche abandonnée** du journal
   (A24.1). Une première écriture, sans appelant, est dans l'historique au commit `2f592b4`. La relecture l'a
   sortie du lot : rien ne l'appelle avant le retour d'une piste. Sa branche du journal oubliait qu'un pas
   avait perdu des actions (`broken`) ; le second temps corrige ce défaut en la reprenant.
-- Essais de la paire qui manquent : `pair_queue_holds_a_catchup_lot` et `world_batch_same_cuts_solo_pair_burst`.
+- Essai de la paire qui manque : `world_batch_same_cuts_solo_pair_burst`, qui demande une rafale de resimulation.
 - Commandes, sujets et réglages : `frame.resim.*`, `frame.rollback.*`, `frame.effects.*`,
   `frame.rewind.from_start`.
 - Tenue du journal par une piste `predicting`, nœuds de photo dans son graphe, part de mémoire (A62.1).
