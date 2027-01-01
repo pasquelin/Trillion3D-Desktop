@@ -144,14 +144,30 @@ pub struct MergeConflict {
     pub theirs: Option<String>,
 }
 
+/// What names the place of a conflict: its kind, its object, its component, its field, its target.
+pub(crate) type ConflictPlace<'a> = (
+    ConflictKind,
+    Option<StableId>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
+
 impl MergeConflict {
     /// Whether `other` lies at the same place: same kind, object, component, field and target.
     pub fn same_place(&self, other: &Self) -> bool {
-        self.kind == other.kind
-            && self.object == other.object
-            && self.component == other.component
-            && self.field == other.field
-            && self.target == other.target
+        self.place() == other.place()
+    }
+
+    /// What names the place of the conflict.
+    pub(crate) fn place(&self) -> ConflictPlace<'_> {
+        (
+            self.kind,
+            self.object,
+            self.component.as_deref(),
+            self.field.as_deref(),
+            self.target.as_deref(),
+        )
     }
 
     /// The identifier of the conflict: a hash of its place, the same as long as the document

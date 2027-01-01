@@ -38,6 +38,12 @@ pub(crate) fn copy_entry_comments(from: &SourceTree, entry: &Entry, to: &mut Sou
 
 /// Copies `entry` of `from`, with its comments, to the last table of `to`.
 pub(crate) fn copy_entry(from: &SourceTree, entry: &Entry, to: &mut SourceTree) {
+    copy_value(from, entry, to);
+    copy_entry_comments(from, entry, to);
+}
+
+/// Copies the key and the value of `entry` of `from` to the last table of `to`, without comments.
+pub(crate) fn copy_value(from: &SourceTree, entry: &Entry, to: &mut SourceTree) {
     let key = to.store(from.key(entry));
     let value = to.store(from.value(entry));
     let decoded = match from.text(entry) {
@@ -45,7 +51,6 @@ pub(crate) fn copy_entry(from: &SourceTree, entry: &Entry, to: &mut SourceTree) 
         None => Span32::EMPTY,
     };
     to.push_stored(key, value, decoded, entry.shape());
-    copy_entry_comments(from, entry, to);
 }
 
 /// Copies `table` of `from`, its entries and its comments, to the current section of `to`.

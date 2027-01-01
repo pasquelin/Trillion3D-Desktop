@@ -5,9 +5,10 @@ use t3dd_base::StableId;
 
 use crate::diff::tree::is_merge_conflict;
 use crate::format::syntax::copy::{
-    ElementComments, copy_comments, copy_entry, copy_object, copy_table, entry_comments,
+    ElementComments, copy_comment, copy_comments, copy_entry, copy_entry_comments, copy_object,
+    copy_table, copy_value,
 };
-use crate::format::syntax::tree::{Entry, ObjectNode, SourceTree, Table, TableKind};
+use crate::format::syntax::tree::{ObjectNode, SourceTree, Table, TableKind};
 use crate::format::syntax::value::{NONE, to_u32};
 use crate::format::syntax::{SyntaxReader, write_source_tree};
 use crate::merge::conflict::{
@@ -419,7 +420,7 @@ impl Settling<'_> {
                 }
                 _ => (
                     copy_comments(tree, table.leading, out),
-                    crate::format::syntax::copy::copy_comment(tree, table.trailing, out),
+                    copy_comment(tree, table.trailing, out),
                 ),
             };
             if let Some(last) = out.tables.last_mut() {
@@ -443,8 +444,7 @@ impl Settling<'_> {
                 Change::Entry(value) if found && !is_id => {
                     if let Some(value) = value {
                         put_value(value, out);
-                        let comments = entry_comments(entry);
-                        set_entry_comments(tree, comments, out);
+                        copy_entry_comments(tree, entry, out);
                     }
                     self.placed = true;
                 }
@@ -456,7 +456,7 @@ impl Settling<'_> {
                     give_comments(comments, out);
                     self.placed = true;
                 }
-                _ if is_id => set_entry_comments(tree, entry_comments(entry), out),
+                _ if is_id => copy_entry_comments(tree, entry, out),
                 _ => copy_entry(tree, entry, out),
             }
         }
@@ -550,25 +550,8 @@ fn name_follows(table: &Table, conflict: &MergeConflict) -> bool {
 /// Puts the last entry of `value` in the last table of `out`, without its comments.
 fn put_value(value: &SourceTree, out: &mut SourceTree) {
     if let Some(entry) = value.entries.last() {
-        let plain = Entry {
-            leading: (0, 0),
-            trailing: NONE,
-            ..*entry
-        };
-        copy_entry(value, &plain, out);
+        copy_value(value, entry, out);
     }
-}
-
-fn set_entry_comments(
-    from: &SourceTree,
-    (leading, trailing): ElementComments,
-    out: &mut SourceTree,
-) {
-    let comments = (
-        copy_comments(from, leading, out),
-        crate::format::syntax::copy::copy_comment(from, trailing, out),
-    );
-    give_comments(comments, out);
 }
 
 /// Gives the last entry of `out` the comments `comments`, stored there.

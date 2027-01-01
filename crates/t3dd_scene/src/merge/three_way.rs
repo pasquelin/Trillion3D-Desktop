@@ -20,19 +20,17 @@ use crate::diff::tree::{
     EntrySides, MAX_SIDES, ObjectSides, Place, TableSides, TreeVisitor, TreeWalk, VARIANT_NAME,
     is_merge_conflict,
 };
+use crate::format::syntax::TreeWriter;
 use crate::format::syntax::copy::{
-    ElementComments, comments_of, copy_comment, copy_comments, copy_object, copy_table,
+    ElementComments, comments_of, copy_comment, copy_comments, copy_object, copy_table, copy_value,
     entry_comments, same_comments, same_table, same_tables, same_values,
 };
 use crate::format::syntax::read::SHARDS_KEY;
-use crate::format::syntax::tree::{
-    ADDRESS_KEYS, Entry, ObjectNode, PARENT, SourceTree, Span32, Table, TableKind,
-};
+use crate::format::syntax::tree::{ADDRESS_KEYS, ObjectNode, PARENT, SourceTree, Table, TableKind};
 use crate::format::syntax::value::NONE;
-use crate::format::syntax::{TreeWriter, ValueShape};
 use crate::merge::conflict::{
-    ConflictKind, FILE_COMPONENT, FILE_END, FILE_SCHEMA, INCLUDE_COMPONENT, MergeConflict,
-    VARIANT_COMPONENT,
+    ConflictKind, ConflictPlace, FILE_COMPONENT, FILE_END, FILE_SCHEMA, INCLUDE_COMPONENT,
+    MergeConflict, VARIANT_COMPONENT,
 };
 use crate::merge::error::MergeError;
 use crate::merge::naming::{Named, name_of, variant_name};
@@ -1025,7 +1023,7 @@ impl<'t> Merging<'t, '_> {
             }
             return;
         }
-        self.push_value(tree, &found);
+        copy_value(tree, &found, self.out);
         if let Some(last) = self.out.entries.last_mut() {
             (last.leading, last.trailing) = comments;
         }
@@ -1036,17 +1034,6 @@ impl<'t> Merging<'t, '_> {
         {
             self.out.set_instance(document, tree.instance_path(node));
         }
-    }
-
-    /// Puts the key and the value of `entry` of `tree` in the last table of the result.
-    fn push_value(&mut self, tree: &SourceTree, entry: &Entry) {
-        let key = self.out.store(tree.key(entry));
-        let value = self.out.store(tree.value(entry));
-        let decoded = match tree.text(entry) {
-            Some(text) if entry.shape() == ValueShape::Text => self.out.decoded_of(value, text),
-            _ => Span32::EMPTY,
-        };
-        self.out.push_stored(key, value, decoded, entry.shape());
     }
 
     // ---- comments ----
@@ -1102,7 +1089,12 @@ impl<'t> Merging<'t, '_> {
     /// by a side is gone, and one found again takes the place of the one kept there.
     fn trailer(&mut self) {
         let rows = core::mem::take(&mut self.rows);
-        let found: FastSet<PlaceOf<'_>> = self.report.conflicts.iter().map(place_of).collect();
+        let found: FastSet<ConflictPlace<'_>> = self
+            .report
+            .conflicts
+            .iter()
+            .map(MergeConflict::place)
+            .collect();
         for unit in rows.chunk_by(|a, b| a.sides.address.names() == b.sides.address.names()) {
             let held = |side: Side| unit.iter().any(|row| side.of(&row.sides.tables).is_some());
             let side = match pick(|a, b| self.same_rows(unit, a, b, same_table)) {
@@ -1114,7 +1106,7 @@ impl<'t> Merging<'t, '_> {
             let tree = side.of(&tree);
             for table in unit.iter().filter_map(|row| side.of(&row.sides.tables)) {
                 let again = MergeConflict::of_table(tree, &table)
-                    .is_some_and(|kept| found.contains(&place_of(&kept)));
+                    .is_some_and(|kept| found.contains(&kept.place()));
                 if again {
                     continue;
                 }
@@ -1242,23 +1234,4 @@ fn comments_text(tree: &SourceTree, (leading, trailing): ElementComments) -> Opt
     }
     text.push_str(tree.comment(trailing).unwrap_or_default());
     (!text.is_empty()).then_some(text)
-}
-
-/// What names the place of a conflict.
-type PlaceOf<'a> = (
-    ConflictKind,
-    Option<StableId>,
-    Option<&'a str>,
-    Option<&'a str>,
-    Option<&'a str>,
-);
-
-fn place_of(conflict: &MergeConflict) -> PlaceOf<'_> {
-    (
-        conflict.kind,
-        conflict.object,
-        conflict.component.as_deref(),
-        conflict.field.as_deref(),
-        conflict.target.as_deref(),
-    )
 }
