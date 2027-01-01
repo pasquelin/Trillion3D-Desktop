@@ -288,6 +288,7 @@ impl App {
                     | PlatformEvent::PointerLeft { .. }
                     | PlatformEvent::MouseButton { .. }
                     | PlatformEvent::Wheel { .. }
+                    | PlatformEvent::FileDropped { .. }
             )
     }
 

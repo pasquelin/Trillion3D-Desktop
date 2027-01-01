@@ -407,6 +407,9 @@ measure and are never saved.
 - **Open a file**: File › Open File… (⇧⌘O). For a scene outside the project, the editor asks: the file
   alone, or its folder as a project. `editor.project.outside_file` keeps the answer. A program passes
   `outside` to `editor.scene.open`: you are then asked each time, whatever answer is kept.
+- **Drop it on the window**: drop the folder of a project, or a scene, on any window of the editor. It
+  opens as by File › Open Project… or File › Open File…, with the same questions. Drop one item at a
+  time. The log says what does not open. A program uses `editor.project.open` or `editor.scene.open`.
 - **One project runs at a time**: the last window chosen. The other keeps its last image and says it
   is paused; click in it to resume. A hidden window pauses too (`editor.project.pause_out_of_sight`),
   and its title says so. A window that crashed pauses no other. A window seen without the focus draws `editor.project.unfocused_rate_hz`

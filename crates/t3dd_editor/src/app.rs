@@ -224,6 +224,8 @@ pub(crate) enum Wake {
     FoldersRead,
     /// The folder of a project asked by `editor.project.open` was read.
     ProjectRead,
+    /// What a person dropped on a window was read.
+    DropRead,
     Presentation,
     /// The host of the engine answered, or a value of a set the editor follows moved.
     EngineHost,
@@ -1474,6 +1476,8 @@ struct Running {
     tab_asks: project_tabs::TabAsks,
     /// What the page of a new project waits for, and the project it makes.
     new_project: new_project::NewProjectAsks,
+    /// What the person dropped on a window.
+    dropped: dropped::Dropped,
     /// What says to the person that a folder could not be read, the project before still open,
     /// while it shows.
     change_notice: Option<Pending<()>>,
@@ -11577,6 +11581,7 @@ impl App {
             second_ask: None,
             tab_asks: project_tabs::TabAsks::default(),
             new_project: new_project::NewProjectAsks::default(),
+            dropped: dropped::Dropped::default(),
             change_notice: None,
             first_scene_due: false,
             save_box_due: None,
@@ -14275,6 +14280,8 @@ impl App {
             }
             // Only the window that reads them draws again: the main one has nothing new.
             Wake::ProjectRead => running.take_project_read(),
+            // Opened by the turn that follows.
+            Wake::DropRead => running.woken = true,
             Wake::FoldersRead => {
                 for window in &mut running.windows {
                     window.take_read();
@@ -14474,8 +14481,17 @@ impl App {
                 PlatformEvent::Key { .. }
                     | PlatformEvent::MouseButton { .. }
                     | PlatformEvent::Wheel { .. }
+                    | PlatformEvent::FileDropped { .. }
             )
         {
+            return;
+        }
+        // On any window of the editor: it opens as by the menu.
+        if let (PlatformEvent::FileDropped { path, .. }, Some(running)) =
+            (event, self.running.as_mut())
+        {
+            running.drop_file(path);
+            running.woken = true;
             return;
         }
         match route {
@@ -15900,6 +15916,8 @@ mod closing_turn;
 mod consent;
 /// The debugging of the engine in the window.
 mod debugging;
+// What a person drops on a window.
+mod dropped;
 mod engine_change;
 mod engine_window;
 pub(crate) mod hosted;

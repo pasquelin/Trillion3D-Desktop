@@ -1405,7 +1405,8 @@ impl PumpCore {
             | PlatformEvent::Composition { .. }
             | PlatformEvent::PointerMoved { .. }
             | PlatformEvent::PointerLeft { .. }
-            | PlatformEvent::AppearanceChanged { .. } => {}
+            | PlatformEvent::AppearanceChanged { .. }
+            | PlatformEvent::FileDropped { .. } => {}
             PlatformEvent::Resumed => self.revoke_surfaces(false),
         }
     }

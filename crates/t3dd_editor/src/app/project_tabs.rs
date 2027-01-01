@@ -153,6 +153,7 @@ impl Running {
         self.follow_work_ask();
         self.follow_tab_ask();
         self.follow_shown();
+        self.follow_dropped();
         self.follow_file_box();
         self.follow_outside_ask();
         self.follow_one_at_a_time();
@@ -435,10 +436,10 @@ impl Running {
         }
     }
 
-    /// Opens the file `file` the person chose: a scene of the project shown opens in it, one of another
+    /// Opens the file `file` the person chose or dropped: a scene of the project shown opens in it, one of another
     /// project open in a tab shows that project first, another is out of the project; what is no scene
     /// is refused in the log.
-    fn open_file(&mut self, file: PathBuf) {
+    pub(super) fn open_file(&mut self, file: PathBuf) {
         if !crate::scene_file::is_scene(&file) {
             let why = labels::filled(
                 Label::RefusedNotAScene.text(self.language),

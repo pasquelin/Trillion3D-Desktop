@@ -163,6 +163,7 @@ Les trois dernières crates s'ajoutent à la liste de départ. Sans les deux pre
 | Fermer un onglet | Son bouton. Le projet affiché laisse sa place à l'onglet voisin. | `editor.project.close`, avec `folder` |
 | Lister les onglets | La bande de l'en-tête, visible dès deux projets. Un point marque les changements non enregistrés. | `editor.project.list` : champs `open`, `tab`, `unsaved` |
 | Ouvrir un fichier (⇧⌘O) | La boîte du système. Un fichier hors du projet pose une question : le fichier seul, ou son dossier comme projet, dans un onglet. `editor.project.outside_file` garde le choix. | `editor.scene.open`, avec `outside` |
+| Déposer un élément sur une fenêtre de l'éditeur | Un dossier s'ouvre comme projet. Une scène s'ouvre comme par Fichier › Ouvrir un fichier, avec les mêmes questions. Autre chose : le journal dit quoi déposer. | `editor.project.open` pour un dossier, `editor.scene.open` avec `outside` pour une scène |
 | Changer de projet depuis l'en-tête | Le menu du projet liste les projets récents sous un trait. | la même |
 | Chercher un projet | Le champ en haut de la fenêtre. | `editor.project.list` avec `search` |
 | Montrer le dossier | Le Finder, l'Explorateur ou le gestionnaire de fichiers. | `editor.project.open_files` |
@@ -183,6 +184,8 @@ Un travail non enregistré pose la question existante avant toute fermeture. Un 
 | Quitter avec des changements dans un onglet non affiché | Une question par projet : l'afficher, ne pas enregistrer, annuler. Une commande est refusée (`editor.unsaved`). | Rien n'est perdu sans accord |
 | Commande d'une IA vers un onglet non affiché | Refusée ; l'erreur nomme `editor.project.open`, qui affiche le projet | L'IA sait quoi faire ensuite |
 | Copie de secours | L'éditeur en écrit une par onglet modifié, pendant le travail puis à sa fin | La même règle que pour le projet affiché |
+| Plusieurs éléments déposés à la fois | Le premier s'ouvre. Le journal nomme les autres. | Une seule scène s'affiche : ouvrir les autres fermerait la première |
+| Lecture d'un élément déposé | Hors du fil des images | Un disque réseau lent ne bloque aucune image |
 | Fichier ouvert seul | Le projet affiché reste. Seul ce fichier est permis hors du dossier. | Aucun autre fichier n'est ouvert à tous |
 | Question de confiance | Aucune. Ouvrir un projet ne lance aucun code : les modules sont compilés dans le programme. | Une question sans danger réel serait inutile. À poser le jour où un projet apporte du code. |
 | Plusieurs projets actifs | Un avertissement quand la personne éteint `editor.project.one_at_a_time` | Le coût est dit au bon moment |
@@ -263,6 +266,7 @@ Chaque essai de ce tableau a été vu rouge sous sa faute, sur une branche suppr
 | Un éditeur qui échoue garde les changements de chaque onglet dans une copie de secours | `an_editor_that_fails_keeps_the_changes_of_each_tab_in_a_copy` |
 | Un éditeur tué laisse le travail au suivant (un vrai processus, tué) | `an_editor_killed_leaves_its_work_to_the_next_one` |
 | La copie pendant le travail : tenue, lue par parts, éteinte à 0, un refus dit une fois, un onglet non affiché, la fermeture | `the_work_goes_in_a_copy_held_while_its_editor_lives`, `a_scene_is_read_for_its_copy_a_part_at_a_turn`, `no_copy_is_written_while_working_with_a_time_of_zero`, `a_copy_refused_is_told_once_and_written_when_the_disk_takes_it`, `a_tab_not_shown_has_its_copy_and_leaves_the_document_shown`, `a_copy_under_way_as_the_editor_closes_goes_with_what_is_forgotten` |
+| Un dossier déposé est un projet ; un fichier, une scène ou rien | `a_folder_dropped_is_a_project_and_a_file_a_scene_or_nothing` |
 | La bande des onglets : elle paraît dès deux projets, un clic affiche, le bouton ferme | `the_header_shows_the_tabs_of_the_projects_once_two_are_open`, `a_tab_shows_its_project_and_its_button_closes_it` |
 | L'avertissement vient quand la personne éteint le réglage, pas au lancement | `several_projects_at_once_are_warned_of_when_the_switch_goes_off` |
 | L'éditeur s'ouvre sur le dernier projet, ou sur aucun | `the_editor_opens_on_the_last_project_or_on_none` |
@@ -318,7 +322,7 @@ cargo test --release -p t3dd_editor --lib --config profile.release.package.t3dd_
 
 | Promesse de #2 | État |
 |---|---|
-| Déposer un fichier dans la fenêtre | pas fait : aucune crate de fenêtre ne reçoit un dépôt de fichier. Il faut d'abord cette réception dans la crate-frontière de chaque système. Fichier › Ouvrir sert en attendant. |
+| Dépôt de fichier sous Wayland | La bibliothèque de fenêtres n'y dit pas encore un dépôt. Fichier › Ouvrir un fichier sert. |
 
 ## Rapport
 
