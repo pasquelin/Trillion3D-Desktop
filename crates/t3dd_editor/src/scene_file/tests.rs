@@ -848,9 +848,8 @@ fn write_with_unknown(file: &Path) {
     assert!(std::fs::write(file, &kept).is_ok());
 }
 
-/// `keeper` saves the scene of example into `file` ([`write_with_unknown`]): what the editor does not
-/// know stays.
-fn saving_keeps_the_unknown(keeper: &mut SceneKeeper, file: &Path) {
+/// `keeper` saves the scene of example, opened from `file`, into that file: how it went.
+fn save_again(keeper: &mut SceneKeeper, file: &Path) -> super::Written {
     let answer = run(
         keeper,
         Job::Save {
@@ -868,7 +867,13 @@ fn saving_keeps_the_unknown(keeper: &mut SceneKeeper, file: &Path) {
     let Some(Answer::Saved { written, .. }) = answer else {
         panic!("a saving answers a saving");
     };
-    assert_eq!(written, Ok(None));
+    written
+}
+
+/// `keeper` saves the scene of example into `file` ([`write_with_unknown`]): what the editor does not
+/// know stays.
+fn saving_keeps_the_unknown(keeper: &mut SceneKeeper, file: &Path) {
+    assert_eq!(save_again(keeper, file), Ok(None));
     let written = std::fs::read_to_string(file).unwrap_or_default();
     assert!(written.contains("power = 4.5"), "{written}");
     assert_eq!(head_id(file), format!("id = \"{}\"", test_id(900)));
@@ -903,6 +908,23 @@ fn a_copy_made_without_its_file_takes_nothing_from_that_file() {
     assert!(rescued.written.is_ok() && rescued.partial.is_some());
     write_with_unknown(&file);
     saving_keeps_the_unknown(&mut keeper, &file);
+}
+
+/// The file of a scene taken away while the editor holds no document of it (its tab came back): the
+/// scene is saved all the same, after its rescue copy too; its folder away with it, a disk unplugged,
+/// the saving is refused. Fault posed: a file gone taken for one that does not read → no saving is
+/// ever written, and the work stays in the editor alone.
+#[test]
+fn a_scene_whose_file_was_taken_away_is_saved() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let file = folder.project().join("Taken.scene.toml");
+    let mut keeper = without_document();
+    let rescued = keeper.rescue(rescue_again(&folder.project(), &file));
+    assert!(rescued.written.is_ok() && rescued.partial.is_some());
+    assert_eq!(save_again(&mut keeper, &file), Ok(None));
+    assert_eq!(read_back(&file).len(), example_objects().len());
+    let away = folder.project().join("Away/Taken.scene.toml");
+    assert!(save_again(&mut without_document(), &away).is_err());
 }
 
 /// The cut at the most entries visited falls on the first names in order, whatever order the

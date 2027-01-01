@@ -635,6 +635,16 @@ impl SceneKeeper {
         Ok(())
     }
 
+    /// [`Self::recover`], for a saving. A file taken away from its folder, which is still there, holds
+    /// nothing to lose: the scene is saved from what the editor shows. Refused, the person could save
+    /// her work nowhere, not even under another name.
+    fn recover_to_save(&mut self, opened_from: Option<&(PathBuf, u64)>) -> Result<(), String> {
+        match self.recover(opened_from) {
+            Err(_) if opened_from.is_some_and(|(file, _)| is_taken_away(file)) => Ok(()),
+            recovered => recovered,
+        }
+    }
+
     /// Writes the rescue copy `ask`: the document held, or read first from the copy restored or
     /// from the file of the scene, with the entities put into it. A file that can no longer be
     /// read holds back no copy: it is then made of what the editor shows alone, and why is
@@ -725,6 +735,13 @@ impl SceneKeeper {
             held,
         }
     }
+}
+
+/// Whether nothing is at `file` any more, not even a link whose target is away, while its folder is
+/// there: a disk away takes the folder too.
+fn is_taken_away(file: &Path) -> bool {
+    std::fs::symlink_metadata(file).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        && file.parent().is_some_and(Path::is_dir)
 }
 
 /// The document `text` holds, read with the types `types` and the migrations `migrations`, and
@@ -1358,7 +1375,7 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Option<Answer> {
                 .map(|values| SceneObject::named(values, &given))
                 .collect();
             let written = within_project(&path, project.as_deref())
-                .and_then(|()| keeper.recover(opened_from.as_ref()))
+                .and_then(|()| keeper.recover_to_save(opened_from.as_ref()))
                 .and_then(|()| keeper.apply(&objects, key))
                 .and_then(|()| keeper.write(&path, saving, key));
             Answer::Saved {
