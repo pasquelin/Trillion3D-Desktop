@@ -297,6 +297,7 @@ of the host (see « From a terminal » below).
 | `editor.rescue.get` | nothing of the window: the rescue copy offered, the file of its scene, whether that file changed since, whether it is offered without its lock (`unlocked`, a disk that keeps none); refused when there is none (`editor.no_rescue`) |
 | `editor.rescue.restore` | Restore, in the question of a rescue copy: its scene is shown with changes not saved, its file written only when you save. Refused without a copy (`editor.no_rescue`), and while the scene shown has changes not saved (`editor.unsaved`) unless `discard` forgets them |
 | `editor.rescue.remove` | Delete the Copy, in the same question: this cannot be undone; refused without a copy (`editor.no_rescue`) |
+| `editor.rescue.get_kept` | nothing of the window: the rescue copy written while you work, whether it holds every change, and why the last one was refused |
 
 The keys of a command are written once, in `src/command.rs`: the menus of the system, the tooltips
 and the page of the shortcuts read them there; each row, key and button names its command by the
@@ -478,7 +479,14 @@ measure and are never saved.
   changed since the copy. A scene restored is marked as changed, and the copy stays until you save
   it. With `editor.scene_file.rescue_offered` off, no copy is offered: it stays in its folder, and is
   offered the next time you open the project with the setting on. A damaged copy is never offered: it is put aside, its name ending in `.unread`, and the log
-  says why. An editor killed by force (`kill -9`), or a cut of the power, writes no copy.
+  says why.
+- **Rescue copy while you work**: an editor killed by force (`kill -9`), a crash or a cut of the power
+  loses little. While a scene has changes not saved, the editor writes its rescue copy every
+  `editor.scene_file.rescue_every_s` (30 seconds by default, 0 for never). Each project open in a tab
+  has its own. The file of your scene is not touched. Open the project again: the same question asks
+  Restore, Delete the Copy or Later. The copy goes once you save, or agree to lose the changes. If the
+  disk refuses the copy, the log says it once: save your scene. A large scene is read a part at a time
+  (`editor.scene_file.rescue_objects_a_turn`), so that no image waits.
 - **A secondary window that fails** (the settings, a panel taken out, a menu): it closes alone, and
   the log says which and why. Open it again to get a new one.
 
@@ -491,7 +499,8 @@ When another program, or another window of the editor, wrote the file since you 
 scene, the saving always keeps a copy of that version, even with 0 copies asked, and the log says
 where. If that copy cannot be kept, nothing is written: save the scene under another name.
 
-The settings: `editor.scene_file.durable`, `.ask_on_close`, `.close_notice_ms`, `.close_wait_most_ms`, `.rescue_wait_most_ms`, `.most_listed`, `.most_walked` (the
+The settings: `editor.scene_file.durable`, `.ask_on_close`, `.close_notice_ms`, `.close_wait_most_ms`, `.rescue_wait_most_ms`, `.rescue_every_s`,
+`.rescue_objects_a_turn`, `.most_listed`, `.most_walked` (the
 entries the walk of a project visits at most; each folder it reaches is read whole and sorted
 first, so that the cut is the same on every machine, and no folder is read past it), `.most_bytes` (a larger
 file is refused, never read) and `.open_at_start`, on the page « General » of the window of

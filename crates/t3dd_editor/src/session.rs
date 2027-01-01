@@ -393,6 +393,7 @@ pub(crate) struct EditorPlace {
     pub(crate) scene: SceneDocument,
     offered: Option<crate::rescue::Offer>,
     pub(crate) restored: Option<crate::rescue::Offer>,
+    pub(crate) keeping: crate::rescue::keeping::Keeping,
 }
 
 impl EditorPlace {
@@ -805,6 +806,15 @@ impl Editor {
         .then_some(crate::labels::Label::RefusedMaking)
     }
 
+    /// The thread of the files is gone with the rescue copies it was given: each is written again when
+    /// due.
+    pub(crate) fn rescues_lost(&mut self) {
+        self.rescue.keeping.lost();
+        for place in self.tabs.parked_mut() {
+            place.editor.keeping.lost();
+        }
+    }
+
     /// What the commands asked of the files of the scenes, taken, in the order it is given to their
     /// thread: the savings first, of the scene as it stood, before another takes its place.
     pub(crate) fn take_files_asked(&mut self) -> Vec<FilesAsk> {
@@ -938,6 +948,7 @@ impl Editor {
             scene: SceneDocument::example(),
             offered: None,
             restored: None,
+            keeping: crate::rescue::keeping::Keeping::default(),
         }
     }
 
@@ -953,6 +964,7 @@ impl Editor {
         std::mem::swap(&mut self.scene, &mut place.scene);
         std::mem::swap(&mut self.rescue.offered, &mut place.offered);
         std::mem::swap(&mut self.rescue.restored, &mut place.restored);
+        std::mem::swap(&mut self.rescue.keeping, &mut place.keeping);
         self.history.keep_as(&place.history);
         self.camera.set_speed(place.camera.speed());
         // Never the number of a saving asked in the other project.

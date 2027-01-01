@@ -168,7 +168,8 @@ fn a_copy_restored_without_its_lock_is_never_written_over() {
     let id = crate::swarm::test_id(1);
     let own = rescue.join(format!("{id}{EXTENSION}"));
     assert_ne!(own, copy, "a name of its own");
-    assert_eq!(followed.target(id), Some(own));
+    let over = target(&rescue, followed.restored.as_ref(), id);
+    assert_eq!(over, own);
 }
 
 /// What a search finds on a disk that keeps no lock: said for good, it is never waited for.
@@ -562,16 +563,13 @@ fn a_copy_is_asked_about_once_and_kept_until_the_scene_is_saved() {
     );
     assert!(followed.next_to_ask(false).is_some());
     assert!(followed.next_to_ask(false).is_none(), "once");
-    assert_ne!(
-        followed.target(id).as_ref(),
-        Some(&copy),
-        "a copy of its own"
-    );
+    let over = target(&rescue, followed.restored.as_ref(), id);
+    assert_ne!(over, copy, "a copy of its own");
     followed.restored = followed.offered.take();
-    assert_eq!(followed.target(id).as_ref(), Some(&copy));
+    let over = target(&rescue, followed.restored.as_ref(), id);
+    assert_eq!(over, copy);
     assert!(followed.done(true).is_none(), "not saved yet");
     assert!(followed.done(false).is_some());
-    assert!(Rescue::default().target(id).is_none(), "no folder, no copy");
 }
 
 /// A copy of another project is left as it lies, read no further than its head and never held: its

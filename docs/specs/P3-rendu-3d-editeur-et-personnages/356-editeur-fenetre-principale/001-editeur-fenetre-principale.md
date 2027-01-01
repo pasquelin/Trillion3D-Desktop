@@ -182,7 +182,7 @@ Un travail non enregistré pose la question existante avant toute fermeture. Un 
 | Travail en cours dans le moteur quitté | Une question : finir d'abord, arrêter, rester. Une commande est refusée (`editor.work_under_way`), sauf avec `stop_work`. | Aucun travail ne s'arrête sans accord |
 | Quitter avec des changements dans un onglet non affiché | Une question par projet : l'afficher, ne pas enregistrer, annuler. Une commande est refusée (`editor.unsaved`). | Rien n'est perdu sans accord |
 | Commande d'une IA vers un onglet non affiché | Refusée ; l'erreur nomme `editor.project.open`, qui affiche le projet | L'IA sait quoi faire ensuite |
-| Copie de secours | L'éditeur en écrit une par onglet modifié quand il échoue ou quand le système l'arrête | La même règle que pour le projet affiché |
+| Copie de secours | L'éditeur en écrit une par onglet modifié, pendant le travail puis à sa fin | La même règle que pour le projet affiché |
 | Fichier ouvert seul | Le projet affiché reste. Seul ce fichier est permis hors du dossier. | Aucun autre fichier n'est ouvert à tous |
 | Question de confiance | Aucune. Ouvrir un projet ne lance aucun code : les modules sont compilés dans le programme. | Une question sans danger réel serait inutile. À poser le jour où un projet apporte du code. |
 | Plusieurs projets actifs | Un avertissement quand la personne éteint `editor.project.one_at_a_time` | Le coût est dit au bon moment |
@@ -200,6 +200,24 @@ Un travail non enregistré pose la question existante avant toute fermeture. Un 
 | Échap | Vide la recherche. Ne quitte jamais l'éditeur. | Aucune sortie par erreur |
 | Réglages sans projet | La fenêtre des réglages se lit, sans se modifier : le moteur héberge les réglages | Un seul lieu pour les écrire |
 | Cloner, Apprendre | Grisés, avec la raison | La fonction n'existe pas |
+
+### Copie de secours pendant le travail
+
+Un éditeur tué (`kill -9`), une panne ou une coupure de courant ne perdent qu'un court travail. À la réouverture du projet, la question de la copie de secours revient : reprendre, supprimer la copie, plus tard. `editor.rescue.restore` et `editor.rescue.remove` font de même. C'est le système de la spec 009 (« La copie de secours ») : mêmes fichiers, même question, mêmes commandes.
+
+| Sujet | Choix | Raison |
+|---|---|---|
+| Quand | `editor.scene_file.rescue_every_s` après un changement, puis au plus une fois par cette durée : 30 s par défaut. 0 l'éteint. | C'est le travail perdu au plus. Une petite écriture par demi-minute ne se sent pas. |
+| Où | Le dossier `rescue` des préférences, une copie par projet ouvert, onglets non affichés compris | Le fichier de la personne n'est jamais touché |
+| `.t3dd/backup` | Un autre rôle : les versions qu'un enregistrement remplace. Rien n'y est écrit ici. | Aucun doublon |
+| Lecture de la scène | `editor.scene_file.rescue_objects_a_turn` objets par tour de la boucle, 4 096 par défaut. Un changement recommence la lecture. | Aucune image n'attend une grande scène. Coût par tour : non mesuré. |
+| Écriture | Par le fil des fichiers, dans un fichier à part puis un renommage | Une coupure laisse la copie d'avant entière |
+| Éditeur vivant | Un verrou tient la copie. Un autre éditeur ne la propose pas. | La question ne vient qu'après un arrêt |
+| Fin de la copie | La scène enregistrée, ou ses changements oubliés par accord, l'effacent | Rien n'est proposé sans raison |
+| Copie refusée (disque plein, droits) | Le journal le dit une fois. L'éditeur essaie encore. | La personne sait qu'elle doit enregistrer |
+| Lecture par un programme | `editor.rescue.get_kept` : la copie, si elle tient tous les changements, pourquoi la dernière a été refusée | Une IA sait ce qui serait perdu |
+
+Limite : une scène très grande qui change sans cesse recommence sa lecture. Sa copie attend alors une courte pause du travail.
 
 ### Créer un projet
 
@@ -243,6 +261,8 @@ Chaque essai de ce tableau a été vu rouge sous sa faute, sur une branche suppr
 | Une commande vers un onglet non affiché nomme celle qui l'affiche | `a_program_that_aims_at_a_tab_not_shown_reads_how_to_show_it` |
 | L'éditeur ne quitte pas sur les changements d'un onglet non affiché | `the_editor_does_not_quit_on_changes_of_a_tab_not_shown` |
 | Un éditeur qui échoue garde les changements de chaque onglet dans une copie de secours | `an_editor_that_fails_keeps_the_changes_of_each_tab_in_a_copy` |
+| Un éditeur tué laisse le travail au suivant (un vrai processus, tué) | `an_editor_killed_leaves_its_work_to_the_next_one` |
+| La copie pendant le travail : tenue, lue par parts, éteinte à 0, un refus dit une fois, un onglet non affiché, la fermeture | `the_work_goes_in_a_copy_held_while_its_editor_lives`, `a_scene_is_read_for_its_copy_a_part_at_a_turn`, `no_copy_is_written_while_working_with_a_time_of_zero`, `a_copy_refused_is_told_once_and_written_when_the_disk_takes_it`, `a_tab_not_shown_has_its_copy_and_leaves_the_document_shown`, `a_copy_under_way_as_the_editor_closes_goes_with_what_is_forgotten` |
 | La bande des onglets : elle paraît dès deux projets, un clic affiche, le bouton ferme | `the_header_shows_the_tabs_of_the_projects_once_two_are_open`, `a_tab_shows_its_project_and_its_button_closes_it` |
 | L'avertissement vient quand la personne éteint le réglage, pas au lancement | `several_projects_at_once_are_warned_of_when_the_switch_goes_off` |
 | L'éditeur s'ouvre sur le dernier projet, ou sur aucun | `the_editor_opens_on_the_last_project_or_on_none` |
@@ -299,7 +319,6 @@ cargo test --release -p t3dd_editor --lib --config profile.release.package.t3dd_
 | Promesse de #2 | État |
 |---|---|
 | Déposer un fichier dans la fenêtre | pas fait : aucune crate de fenêtre ne reçoit un dépôt de fichier. Il faut d'abord cette réception dans la crate-frontière de chaque système. Fichier › Ouvrir sert en attendant. |
-| Copie de secours après un arrêt forcé (`kill`, panne de courant) | pas faite, pour aucun projet : l'éditeur écrit ses copies à sa fin, pas pendant le travail |
 
 ## Rapport
 

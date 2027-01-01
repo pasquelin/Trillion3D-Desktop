@@ -1101,13 +1101,7 @@ fn a_job_on_the_rescue_copies_needs_no_keeper() {
     for way in [with_keeper, without_keeper] {
         let folder = crate::test_kit::HostTestFolder::new(None);
         let project = folder.project();
-        let rescue = crate::rescue::Rescue {
-            folder: Some(project.join("rescue")),
-            ..crate::rescue::Rescue::default()
-        };
-        let Some(copy) = rescue.target(KEY) else {
-            panic!("a folder of copies gives a copy");
-        };
+        let copy = crate::rescue::target(&project.join("rescue"), None, KEY);
         assert_eq!(
             crate::rescue::write(&copy, (&project, None), "format = \"t3dd.scene.v1\"\n"),
             Ok(crate::kept_files::Locking::Held)

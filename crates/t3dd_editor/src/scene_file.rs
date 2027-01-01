@@ -635,6 +635,21 @@ impl SceneKeeper {
     /// read holds back no copy: it is then made of what the editor shows alone, and why is
     /// answered. Written at a file of its own, the copy restored is removed.
     fn rescue(&mut self, ask: RescueJob) -> Rescued {
+        if !ask.apart {
+            return self.rescue_held(ask);
+        }
+        // Of a scene the window does not show: the document held is not its own, and comes back.
+        let held = (self.document.take(), self.file.take());
+        let shown = std::mem::take(&mut self.shown);
+        let unnamed = std::mem::take(&mut self.unnamed);
+        let rescued = self.rescue_held(ask);
+        (self.document, self.file) = held;
+        (self.shown, self.unnamed) = (shown, unnamed);
+        rescued
+    }
+
+    /// [`Self::rescue`], of the scene whose document is held, or of none.
+    fn rescue_held(&mut self, ask: RescueJob) -> Rescued {
         // Whether the document holds all the copy restored held: kept since its restoring, or read
         // from it now.
         let mut holds_restored = ask.restored.is_some() && self.document.is_some();
@@ -668,11 +683,18 @@ impl SceneKeeper {
             .into_iter()
             .map(|values| SceneObject::named(values, &ask.given))
             .collect();
+        let mut held = None;
         let written = self.apply(&objects, ask.key).and_then(|()| {
             let of = (ask.project.as_path(), ask.file.as_deref());
-            crate::rescue::write(&ask.copy, of, self.text()?)
+            let text = self.text()?;
+            let Some(bounds) = ask.hold else {
+                return crate::rescue::write(&ask.copy, of, text);
+            };
+            let (locking, offer) = crate::rescue::write_held(&ask.copy, of, text, bounds)?;
+            held = Some(Box::new(offer));
+            Ok(locking)
         });
-        // A copy restored without its lock is never written over (`Rescue::target`): the new one,
+        // A copy restored without its lock is never written over (`crate::rescue::target`): the new one,
         // written whole from it, holds all it held, and it goes, never offered again with older
         // work; a new copy partial, or not made from it, keeps it.
         // `holds_restored` implies `recovered` is whole: a document held, or the copy read. One
@@ -690,6 +712,7 @@ impl SceneKeeper {
             partial: recovered.err(),
             written,
             restored: told,
+            held,
         }
     }
 }
@@ -882,7 +905,7 @@ pub(crate) enum Job {
     /// Forget the document held, that of a scene read and never shown: the next saving reads its
     /// file first (`opened_from`). Nothing is answered.
     Forget,
-    /// Write the rescue copy of the scene, as the editor closes on a failure.
+    /// Write the rescue copy of a scene: while the person works, or as the editor ends.
     Rescue(Box<RescueJob>),
     /// Find, remove or let go of a rescue copy: no keeper is needed.
     RescueCopy(CopyJob),
@@ -952,6 +975,12 @@ pub(crate) struct RescueJob {
     pub(crate) opened_from: Option<(PathBuf, u64)>,
     /// The copy the scene was restored from, read in place of that file.
     pub(crate) restored: Option<RestoredFrom>,
+    /// Whether it is of a scene the window does not show: made apart from the document held, which
+    /// stays.
+    pub(crate) apart: bool,
+    /// The bounds of the taking of its lock, for a copy this editor does not hold yet and keeps
+    /// while it lives; none, the copy is left to the next launch.
+    pub(crate) hold: Option<crate::rescue::Bounds>,
 }
 
 /// The copy a scene was restored from: its file, the most bytes of scene it is read with, and what
@@ -980,6 +1009,21 @@ pub(crate) struct Rescued {
     pub(crate) partial: Option<String>,
     pub(crate) written: Result<Locking, String>,
     pub(crate) restored: Option<RestoredEnd>,
+    /// The copy written, held by this editor, when that was asked.
+    pub(crate) held: Option<Box<crate::rescue::Offer>>,
+}
+
+impl Rescued {
+    /// The copy `copy` not written, and why.
+    pub(crate) fn not_written(copy: PathBuf, why: String) -> Self {
+        Self {
+            copy,
+            partial: None,
+            written: Err(why),
+            restored: None,
+            held: None,
+        }
+    }
 }
 
 impl Job {
@@ -988,6 +1032,16 @@ impl Job {
         match self {
             Self::Save { id, path, .. } => Some((*id, path)),
             _ => None,
+        }
+    }
+
+    /// Whether the end of the thread waits for this job once it is begun: a saving, or a rescue
+    /// copy held, whose end says what is left on the disk.
+    fn waited_for(&self) -> bool {
+        match self {
+            Self::Save { .. } => true,
+            Self::Rescue(ask) => ask.hold.is_some(),
+            _ => false,
         }
     }
 
@@ -1054,7 +1108,8 @@ pub(crate) struct SceneFiles {
 struct FilesShared {
     /// Raised when the window lets go of the thread: an opening not begun is given up.
     closing: AtomicBool,
-    /// The savings given to the thread and not yet written: the close waits for them alone.
+    /// The savings given to the thread and not yet written, and the rescue copies written while the
+    /// person works ([`Job::waited_for`]): the close waits for them alone.
     savings: AtomicUsize,
 }
 
@@ -1074,10 +1129,13 @@ impl SceneFiles {
                 let answer = answer;
                 let mut keeper = SceneKeeper::new();
                 while let Ok(job) = taken.recv() {
-                    let saving = job.saving().is_some();
-                    // The window gone: an opening is read by nobody, a saving still reaches the
-                    // disk.
-                    if !saving && ends.closing.load(Ordering::SeqCst) {
+                    let waited = job.waited_for();
+                    // The window gone: an opening is read by nobody, nor a copy not begun; a saving
+                    // still reaches the disk.
+                    if job.saving().is_none() && ends.closing.load(Ordering::SeqCst) {
+                        if waited {
+                            ends.savings.fetch_sub(1, Ordering::SeqCst);
+                        }
                         continue;
                     }
                     let answered = match keeper.as_mut() {
@@ -1090,7 +1148,7 @@ impl SceneFiles {
                     // A window gone reads no answer: the savings after it are written all the same.
                     let read = answer.send(answered).is_ok();
                     // Counted down once its answer is given: none left, the close reads them all.
-                    if saving {
+                    if waited {
                         ends.savings.fetch_sub(1, Ordering::SeqCst);
                     }
                     if read {
@@ -1112,13 +1170,13 @@ impl SceneFiles {
         let Some(jobs) = self.jobs.as_ref() else {
             return Err(Box::new(job));
         };
-        let saving = job.saving().is_some();
+        let waited = job.waited_for();
         // Counted before it is given: the thread counts it down once written.
-        if saving {
+        if waited {
             self.shared.savings.fetch_add(1, Ordering::SeqCst);
         }
         jobs.send(job).map_err(|refused| {
-            if saving {
+            if waited {
                 self.shared.savings.fetch_sub(1, Ordering::SeqCst);
             }
             Box::new(refused.0)
@@ -1332,12 +1390,7 @@ fn refused(job: Job, why: String) -> Option<Answer> {
             point,
             written: Err(why),
         },
-        Job::Rescue(ask) => Answer::Rescued(Rescued {
-            copy: ask.copy,
-            partial: None,
-            written: Err(why),
-            restored: None,
-        }),
+        Job::Rescue(ask) => Answer::Rescued(Rescued::not_written(ask.copy, why)),
         Job::RescueCopy(copy) => return copy.answer(),
     })
 }

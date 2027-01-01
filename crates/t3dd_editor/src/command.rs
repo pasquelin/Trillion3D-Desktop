@@ -844,6 +844,19 @@ pub struct RescueOffer {
     pub unlocked: bool,
 }
 
+/// What `editor.rescue.get_kept` answers: the file of the rescue copy of the scene shown (empty while
+/// there is none), whether every change not saved is in it or in the file of the scene, and why the
+/// last writing was refused (empty when it was not).
+#[t3dd_command::command_result]
+#[reflect(name = "editor.rescue_kept", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RescueKept {
+    #[reflect(path)]
+    pub copy: String,
+    pub whole: bool,
+    pub refused: String,
+}
+
 /// Fixed (structure): the last place that folds: past the panels, the welcome
 /// ([`crate::panels::FOLD_PLACES`]).
 const LAST_FOLD_PLACE: u64 = crate::panels::FOLD_PLACES as u64 - 1;
@@ -1661,8 +1674,8 @@ pub mod commands {
         ProjectNextArgs, ProjectsListed, RankResult, SettingsOpenArgs, ViewToolArgs,
     };
     use super::{
-        CloseArgs, RescueArgs, RescueOffer, SceneOpenArgs, ScenePathArgs, SceneSaving, SceneState,
-        TabCloseArgs, project,
+        CloseArgs, RescueArgs, RescueKept, RescueOffer, SceneOpenArgs, ScenePathArgs, SceneSaving,
+        SceneState, TabCloseArgs, project,
     };
     use super::{DebugImage, DebugLine, DebugSetArgs, DebugState, DebugStep};
     use super::{
@@ -2908,6 +2921,31 @@ pub mod commands {
                 .unwrap_or_default(),
             changed: offer.changed,
             unlocked: offer.unlocked.is_some(),
+        })
+    }
+
+    /// The rescue copy of the scene shown, written while you work.
+    ///
+    /// The editor writes it every `editor.scene_file.rescue_every_s` seconds while the scene has
+    /// changes not saved, and removes it once they are saved or forgotten. An editor killed leaves
+    /// it: `editor.rescue.get` gives it at the next opening of the project.
+    #[command(name = "editor.rescue.get_kept", effect = observe, example(args = "{}"))]
+    pub(crate) fn rescue_get_kept(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<RescueKept, CommandError> {
+        let editor = &observed(ctx).ok_or_else(session_missing)?.editor;
+        let rescue = &editor.rescue;
+        let state = rescue
+            .keeping
+            .state(rescue.restored.as_ref(), &editor.history);
+        Ok(RescueKept {
+            copy: state
+                .copy
+                .map(|copy| copy.display().to_string())
+                .unwrap_or_default(),
+            whole: state.whole,
+            refused: state.refused.unwrap_or_default().to_owned(),
         })
     }
 

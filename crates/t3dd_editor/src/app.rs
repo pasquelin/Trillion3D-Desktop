@@ -5281,6 +5281,39 @@ impl Running {
         self.give_scene_job(job, Label::RescueRemove);
     }
 
+    /// Writes the rescue copies due of the scenes with changes not saved, a part of a scene read at a
+    /// turn, its file written off the images ([`crate::rescue::keeping`]): when to look again.
+    fn keep_rescues(&mut self, now: Instant) -> Option<Instant> {
+        let turn = crate::rescue::keeping::follow(&mut self.session, now);
+        if let Some(job) = turn.job
+            && !self.give_scene_job(job, Label::RescueNotKeptLog)
+        {
+            self.session.editor.rescues_lost();
+        }
+        turn.next
+    }
+
+    /// What came of a rescue copy written while the person works: the first of a scene is said in the
+    /// journal of the events, a refusal in the log too, once; the copy of a scene gone is removed.
+    fn rescue_kept(&mut self, mut rescued: crate::scene_file::Rescued) {
+        let kept = crate::rescue::keeping::answered(&mut self.session.editor, &mut rescued);
+        if let Some(offer) = kept.orphan {
+            self.remove_rescue(offer);
+        }
+        if !kept.told {
+            return;
+        }
+        if let Err(why) = &rescued.written {
+            let lies = rescued.copy.display().to_string();
+            self.log.noted(
+                [Label::RescueNotKeptLog.text(self.language), why, &lies],
+                (LogLevel::Warning, LogTopic::Document),
+            );
+            self.woken = true;
+        }
+        tell_rescue(&RescueEnd::Written(rescued), &mut self.events);
+    }
+
     /// What the search of a rescue copy found: the one offered, and those damaged, said in the
     /// log; one offered without its lock, or as saved and not removed, is said there too.
     fn rescue_found(&mut self, found: crate::rescue::Found) {
@@ -5468,6 +5501,7 @@ impl Running {
         if self.making.is_none() {
             self.session.editor.making = None;
         }
+        self.session.editor.rescues_lost();
         self.moved_outside = true;
         t3dd_base::say_error!("t3dd-editor: the thread of the files of the scenes stopped");
         // A saving it held is never written: the log says it, as of a saving refused.
@@ -5517,8 +5551,7 @@ impl Running {
                 crate::scene_file::Answer::RescueRemoved(Err(why)) => {
                     tell_not_removed(&why, &mut self.events);
                 }
-                // Asked by the close alone, which reads it itself.
-                crate::scene_file::Answer::Rescued(_) => {}
+                crate::scene_file::Answer::Rescued(rescued) => self.rescue_kept(rescued),
             }
         }
         let edited = self.session.editor.history.unsaved();
@@ -5577,6 +5610,8 @@ impl Running {
             // That of the scene it took the place of, its changes forgotten, has done its work.
             let before = editor.rescue.restored.take();
             editor.rescue.restored = editor.rescue.offered.take();
+            let point = editor.history.point();
+            editor.rescue.keeping.restored_at(point);
             if let Some(offer) = before {
                 self.remove_rescue(offer);
             }
@@ -14801,6 +14836,7 @@ impl App {
             running.live_turn(now).1,
             running.play_unseen(now),
             running.work_due_at(now),
+            running.keep_rescues(now),
         ]
         .into_iter()
         .flatten()
@@ -15958,6 +15994,7 @@ mod tests {
                 partial: partial.map(str::to_owned),
                 written,
                 restored: None,
+                held: None,
             });
             let told = said_of_rescue(&end, &mut said);
             (said, told)
@@ -15988,6 +16025,7 @@ mod tests {
             partial: None,
             written,
             restored: None,
+            held: None,
         });
         let mut said = String::new();
         assert!(
@@ -16034,6 +16072,7 @@ mod tests {
                     partial: None,
                     written: Ok(Locking::Held),
                     restored: Some(restored),
+                    held: None,
                 });
                 tell_rescue(&end, events);
             }

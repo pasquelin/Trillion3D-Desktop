@@ -1,5 +1,5 @@
 //! The rescue copy of a scene (`009-editeur`): what the editor writes of a scene with changes not
-//! saved when its display fails, offered at the next launch on the same project. One file a copy,
+//! saved while the person works ([`keeping`]) and when it must end, offered at the next launch on the same project. One file a copy,
 //! in a folder of the person ([`FOLDER`]), never in the project: a head (the project, the file of
 //! the scene, the state of that file), then the text of the scene. Written whole or not at all by
 //! the one writing of a file of one writer, a disk without locks comprised. A copy offered is held
@@ -15,6 +15,8 @@ use t3dd_collections::ContentHash;
 use t3dd_command::{NativeFiles, StorageBackend};
 
 use crate::kept_files::{Locking, with_end, write_alone_by};
+
+pub(crate) mod keeping;
 
 /// Fixed (format): the folder of the rescue copies, beside the preferences of the person.
 pub(crate) const FOLDER: &str = "rescue";
@@ -77,6 +79,17 @@ struct Head {
     project: PathBuf,
     file: Option<PathBuf>,
     stamp: Option<Stamp>,
+}
+
+impl Head {
+    /// That of a copy written now, of the scene of `file` in `project`.
+    fn of(project: &Path, file: Option<&Path>) -> Self {
+        Self {
+            project: project.to_path_buf(),
+            file: file.map(Path::to_path_buf),
+            stamp: file.and_then(Stamp::of),
+        }
+    }
 }
 
 /// The copy of head `head` and text `text`, as its file holds it: its first line, the hash of all
@@ -196,12 +209,48 @@ fn write_by<D: StorageBackend>(
     text: &str,
     disk: impl FnOnce(NativeFiles) -> D,
 ) -> Result<Locking, String> {
-    let head = Head {
+    let bytes = written(&Head::of(project, file), text);
+    write_alone_by(copy, bytes.as_bytes(), true, disk)
+}
+
+/// [`write`], the copy held from then on by this editor, its lock asked within `bounds`: no other
+/// editor offers it while this one lives, and an editor killed lets go of it. Held before it is
+/// written, but for the first of a folder that is not there yet. On a disk that keeps no lock, not
+/// held ([`Offer::unlocked`]).
+pub(crate) fn write_held(
+    copy: &Path,
+    (project, file): (&Path, Option<&Path>),
+    text: &str,
+    bounds: Bounds,
+) -> Result<(Locking, Offer), String> {
+    let hold = || {
+        let mut take = |lock: &Path| crate::child::take_lock_where_kept(lock, bounds.lock_tries);
+        let taken = Locks::new(bounds, &mut take, &mut std::thread::sleep).of(copy);
+        match taken.map_err(|error| error.to_string())? {
+            Taken::Held(held) => Ok((Some(held), None)),
+            Taken::Unkept(why) => Ok((None, Some(why))),
+            Taken::Others => Err("another editor holds it".to_owned()),
+        }
+    };
+    let before = copy
+        .parent()
+        .is_some_and(Path::is_dir)
+        .then(hold)
+        .transpose()?;
+    let bytes = written(&Head::of(project, file), text);
+    let locking = write_alone_by(copy, bytes.as_bytes(), true, |files| files)?;
+    let (held, unlocked) = before.map_or_else(hold, Ok)?;
+    let offer = Offer {
+        copy: copy.to_path_buf(),
         project: project.to_path_buf(),
         file: file.map(Path::to_path_buf),
-        stamp: file.and_then(Stamp::of),
+        changed: false,
+        asked: true,
+        unlocked,
+        mark: Mark::of(bytes.as_bytes()),
+        _held: held,
     };
-    write_alone_by(copy, written(&head, text).as_bytes(), true, disk)
+    Ok((locking, offer))
 }
 
 /// A copy offered to the person, held by this editor until it is let go.
@@ -346,7 +395,18 @@ struct Locks<'a> {
     kept: bool,
 }
 
-impl Locks<'_> {
+impl<'a> Locks<'a> {
+    /// Those asked within `bounds`, each taken by `take`, each wait made by `rest`.
+    fn new(bounds: Bounds, take: &'a mut TakeLock<'a>, rest: &'a mut dyn FnMut(Duration)) -> Self {
+        Self {
+            take,
+            rest,
+            pause: bounds.lock_pause,
+            waits_left: bounds.lock_tries.saturating_sub(1),
+            kept: false,
+        }
+    }
+
     /// The lock of the copy at `copy`. A want of locks that may pass
     /// (`t3dd_base::lock_want_may_pass`) is asked again, after a rest, within the waits left to the
     /// search; past them, the disk is taken for one that keeps no lock. But a disk that already
@@ -423,13 +483,7 @@ fn find_by<'a>(
     rest: &'a mut dyn FnMut(Duration),
 ) -> Found {
     let most_bytes = bounds.most_bytes;
-    let mut locks = Locks {
-        take,
-        rest,
-        pause: bounds.lock_pause,
-        waits_left: bounds.lock_tries.saturating_sub(1),
-        kept: false,
-    };
+    let mut locks = Locks::new(bounds, take, rest);
     let mut found = Found::default();
     let Ok(entries) = std::fs::read_dir(folder) else {
         return found;
@@ -562,23 +616,24 @@ pub(crate) struct Rescue {
     pub(crate) offered: Option<Offer>,
     /// What a command asked of it, until the window does it.
     pub(crate) asked: Option<Asked>,
-    /// The copy the scene shown was restored from, kept until that scene has nothing to lose.
+    /// The copy of the scene shown: the one it was restored from, or the one written while the
+    /// person works ([`keeping`]), kept until that scene has nothing to lose.
     pub(crate) restored: Option<Offer>,
+    /// Where the copy of the scene shown is, as the person works.
+    pub(crate) keeping: keeping::Keeping,
+}
+
+/// The file the copy of a scene is written at in `folder`: `held`, its copy already there, else a
+/// new one named by `id`. A copy held without its lock, on a disk that keeps none, is never written
+/// over: another editor may have restored it too, and the two writings would lose the work of one.
+pub(crate) fn target(folder: &Path, held: Option<&Offer>, id: t3dd_base::StableId) -> PathBuf {
+    match held {
+        Some(held) if held.unlocked.is_none() => held.copy.clone(),
+        _ => folder.join(format!("{id}{EXTENSION}")),
+    }
 }
 
 impl Rescue {
-    /// The file the copy of the scene shown is written at: that of the copy it was restored from,
-    /// else a new one named by `id`. None when the editor writes none. A copy restored without its
-    /// lock, on a disk that keeps none, is never written over: another editor may have restored it
-    /// too, and the two writings would lose the work of one.
-    pub(crate) fn target(&self, id: t3dd_base::StableId) -> Option<PathBuf> {
-        let folder = self.folder.as_ref()?;
-        Some(match &self.restored {
-            Some(restored) if restored.unlocked.is_none() => restored.copy.clone(),
-            _ => folder.join(format!("{id}{EXTENSION}")),
-        })
-    }
-
     /// The copy to ask the person about now: never twice, and not while the scene shown has
     /// changes not saved (`unsaved`), which it would take the place of.
     pub(crate) fn next_to_ask(&mut self, unsaved: bool) -> Option<&Offer> {
