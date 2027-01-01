@@ -555,11 +555,11 @@ fn pair_queue_input_full_and_slot() -> Outcome {
     let mut copied = Ok(());
     let allocations = allocations_of!(|| {
         for _ in 1..places {
-            copied = copied.and_then(|()| {
-                queue
-                    .reserve(input)?
-                    .commit_erased(at, &stamp, &MoveArgs { dx: 1 })
-            });
+            if copied.is_ok() {
+                copied = queue
+                    .reserve(input)
+                    .and_then(|slot| slot.commit_erased(at, &stamp, &MoveArgs { dx: 1 }));
+            }
         }
     });
     copied?;

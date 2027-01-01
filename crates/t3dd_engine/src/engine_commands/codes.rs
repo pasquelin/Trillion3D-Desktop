@@ -41,6 +41,8 @@ pub(crate) const FOUNDATION_LISTS: &[(CodeOwner, &CodeList)] = &[
     of_crate("t3dd_frame", &t3dd_frame::commands::control_codes::LIST),
     of_crate("t3dd_frame", &t3dd_frame::family::codes::LIST),
     of_crate("t3dd_frame", &t3dd_frame::interp::codes::LIST),
+    // Given by the pairs of tracks, in a build that has them.
+    of_crate("t3dd_frame", &t3dd_frame::pairing::codes::LIST),
     of_crate("t3dd_frame", &t3dd_frame::publish::codes::LIST),
     of_crate("t3dd_frame", &t3dd_frame::service::codes::LIST),
     of_crate("t3dd_frame", &t3dd_frame::step::codes::LIST),

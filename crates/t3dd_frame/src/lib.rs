@@ -26,7 +26,6 @@ pub mod idle;
 pub mod input;
 pub mod interp;
 pub mod pacing;
-#[cfg(feature = "paired-tracks")]
 pub mod pairing;
 pub mod publish;
 #[cfg(feature = "rollback")]

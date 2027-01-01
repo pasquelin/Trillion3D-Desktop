@@ -52,6 +52,8 @@ change ses bornes par `set_pair_max_ticks` et `resize_pair`. Aucune commande ne 
 12. **La branche abandonnée** (A24.1) vit dans `PlayLog` : `keeping_branch`, `abandon_after`, `swap_branch`,
     `forget_branch`. Ses places sont réservées avec le journal.
 
+13. **La constante `PAIRED_TRACKS_BUILT`** est dans `t3dd_frame`, et sa ligne dans `engine.info`.
+
 **Fichiers touchés hors de la ligne** : `t3dd_command` (`pair_queue.rs`, `play_log.rs`, `play.rs`, `boundary.rs`,
 `decl.rs`, `lib.rs`, essais) et `t3dd_frame/src/conductor/{hook,cycle}.rs`, par de petites lignes.
 
@@ -64,13 +66,17 @@ https://eecs.ceas.uc.edu/~paw/classes/ece975/sp2011/papers/west-88.pdf). Le regi
 
 **Reste à faire.**
 
+- **Bloqué par la question ouverte de la ligne** : un module ne s'installe que dans le monde de la piste
+  principale. Tant qu'un architecte n'a pas dit comment un miroir reçoit ses ressources,
+  `frame.pairing.create`, le rôle `local_pair` et l'exemple ne peuvent pas naître.
+- Essais de la paire qui manquent : `pair_queue_holds_a_catchup_lot` et `world_batch_same_cuts_solo_pair_burst`.
 - Commandes, sujets et réglages : `frame.pairing.*`, `frame.resim.*`, `frame.rollback.*`, `frame.effects.*`,
   `frame.rewind.from_start` ; rôle `local_pair` ; naissance du miroir au nœud S2.
 - Tenue du journal par une piste `predicting`, nœuds de photo dans son graphe, part de mémoire (A62.1).
 - Retour d'une piste : monde, horloge, journal, curseurs des familles. L'anneau des publications garde ses
   places dans l'ordre des pas (`FrameRing::place_of`) : il faut d'abord dire ce qu'il fait d'un pas qui recule.
 - Graphe de resimulation, rafales, étalement, effets branchés dans le pas.
-- Essais de l'exemple, page d'aide `docs/help/en/frame/rewind.md`, constante `PAIRED_TRACKS_BUILT`.
+- Essais de l'exemple et page d'aide `docs/help/en/frame/rewind.md`.
 - La marque `no_way_back` n'existe pas encore dans `t3dd_command`, alors que la ligne la demande.
   `activity_reset_carries_its_mark` et `resim_commands_carry_their_mark` l'attendent.
 

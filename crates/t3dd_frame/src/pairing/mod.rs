@@ -12,21 +12,30 @@
 //! - a group with a check (`check`): a pause stops both at one step, and they play again only when
 //!   the fingerprints of their two worlds are equal.
 //!
-//! Without the option, none of it is compiled; a track alone pays what an empty hook costs.
+//! Without the option, its codes alone are compiled, for the table of the codes of the host; a track alone pays what an empty hook costs.
 
+#[cfg(feature = "paired-tracks")]
 mod boundary;
+#[cfg(feature = "paired-tracks")]
 mod check;
+#[cfg(feature = "paired-tracks")]
 mod form;
+#[cfg(feature = "paired-tracks")]
 mod link;
+#[cfg(feature = "paired-tracks")]
 mod march;
 
+#[cfg(feature = "paired-tracks")]
 pub(crate) use form::FormedPair;
+#[cfg(feature = "paired-tracks")]
 pub use form::{PairParts, PairSpec, PairStatus, TrackPair};
 
 /// The marker of the option in the binary: read by the entry of its code.
+#[cfg(feature = "paired-tracks")]
 const MARKER: &str = "t3dd-option:t3dd_frame:paired-tracks";
 
-/// The codes of the domain `frame` that the pairs give.
+/// The codes of the domain `frame` that the pairs give: in every build, as the table of the host lists
+/// each code its foundation declares.
 pub mod codes {
     t3dd_base::error_codes! {
         /// The two worlds of a pair differ: it does not play again.
@@ -46,6 +55,7 @@ pub mod codes {
 }
 
 /// The errors of the pairs, built off the frame but the one a game action refused gives.
+#[cfg(feature = "paired-tracks")]
 mod errors {
     use t3dd_base::{EngineError, TrackId, message};
 
