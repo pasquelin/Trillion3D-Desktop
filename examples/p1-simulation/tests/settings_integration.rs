@@ -666,9 +666,11 @@ fn resume_second(caller: &mut Caller) {
     wait_for("the steps of the second track", || next_step(caller) > 2);
 }
 
-/// Two tracks take the same version each at its own step, and neither waits for the other: the
-/// main one, held in the very step that applied it, lets the second apply it and play on. Fault to
-/// see failing: a version applied to the second track only once the main one is home.
+/// Two tracks take the same version each at a boundary of its own, and neither waits for the other:
+/// the main one, held in the very step that applied it, lets the second apply it and play on. The
+/// numbers of the two steps are not compared: each track counts from its birth, and both numbers can
+/// be equal by chance. Fault to see failing: a version applied to the second track only once the
+/// main one is home.
 #[test]
 fn tracks_apply_version_concurrently() {
     let _alone = alone();
@@ -706,7 +708,6 @@ fn tracks_apply_version_concurrently() {
             main,
             "the main track applied it at the step its systems saw it"
         );
-        assert_ne!(main, Some(step), "each track at a step of its own");
     });
 }
 
