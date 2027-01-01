@@ -91,7 +91,7 @@ https://eecs.ceas.uc.edu/~paw/classes/ece975/sp2011/papers/west-88.pdf). Le regi
 `paired_forward_allocates_nothing` (le fil du conducteur ; la file se mesure dans
 `pair_queue_input_full_and_slot`), `effects_over_step_bound_dropped`.
 
-**Fautes vues rouges** (travail Linux du passage 53096955568, branche jetable supprimée) :
+**Fautes vues rouges** (travail Linux du passage 53096955568, branche jetable supprimée ; les deux dernières lignes disent leur passage) :
 
 | Faute | Essai rouge |
 |-------|-------------|
@@ -101,3 +101,5 @@ https://eecs.ceas.uc.edu/~paw/classes/ece975/sp2011/papers/west-88.pdf). Le regi
 | l'avance du miroir sans borne | `one_of_the_two_tracks_always_plays` |
 | une allocation dans la marche | `paired_forward_allocates_nothing` |
 | la branche du journal garde ses pas à l'envers | `play_log_swaps_its_one_branch` |
+| l'autorité suit sa propre horloge : vrai défaut du lot, trouvé par l'essai à double vitesse, puis corrigé (passage 53099416467) | `pair_follows_mirror_clock` |
+| un effet de plus que la borne d'un pas (passage 53099411197) | `effects_over_step_bound_dropped` |

@@ -2278,6 +2278,7 @@ impl FrameConductor {
             entry.hook = hook;
             wait_on(entry, &mut self.waiting, None);
             // What the hook says of its clock, taken at its next cycle at home.
+            entry.mode_moved = true;
             mark_clock_fresh(entry, &mut self.clock_fresh);
         }
         Ok(())
