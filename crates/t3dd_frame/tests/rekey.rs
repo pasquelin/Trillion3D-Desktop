@@ -42,14 +42,15 @@ use t3dd_ecs::commands::{SET, TYPES_RELOADED, TypesReloadResult, WorldTypesReloa
 use t3dd_ecs::settings::{EcsRelationSettings, RELATION_KEYS, RELATION_SETS, relation_keys};
 use t3dd_ecs::test_support::{reflected, type_key};
 use t3dd_ecs::{
-    Component, ComponentSet, EcsError, EntityHandle, FrozenTypes, OnTargetDestroyed, Query,
-    ReflectedValues, RekeyRefusal, RekeyReport, TypeRegistry, World, component_set, system,
+    AppliedFrom, Component, ComponentSet, EcsError, EntityHandle, FrozenTypes, KeyMap,
+    OnTargetDestroyed, Query, ReflectedValues, RekeyRefusal, RekeyReport, StorageShare,
+    StructureObserver, StructureRecord, TypeRegistry, World, component_set, system,
 };
 use t3dd_frame::clock::{SimStep, StepMode};
 use t3dd_frame::conductor::{
     FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs,
 };
-use t3dd_frame::service::{CompiledTrackGraphs, CompiledTypes, ServiceTemplate};
+use t3dd_frame::service::{CompiledTrackGraphs, CompiledTypes, ServiceTemplate, ServiceVariant};
 use t3dd_frame::step::{
     BoundarySettingsReader, CompiledStep, STEP_RESOURCES, StepSettings, StepSystem, StepTarget,
     StepTemplate, StepVariant,
@@ -118,6 +119,17 @@ const READER: BoundarySettingsReader = BoundarySettingsReader {
         )
     },
 };
+
+/// An observer that panics each time it is given new keys.
+struct PanicsOnKeys;
+
+impl StructureObserver for PanicsOnKeys {
+    fn applied(&mut self, _: &mut World, _: &[StructureRecord], _: &AppliedFrom) {}
+
+    fn rekeyed(&mut self, _: &KeyMap) {
+        panic!("an observer of the test panics at its new keys");
+    }
+}
 
 /// The steps within which a reload asked is over.
 const A_FEW_STEPS: u64 = 12;
@@ -303,6 +315,12 @@ impl Bench {
     /// The bench on `workers` workers, whose host publishes the types of `reloaded`; the second
     /// track with `others` other graphs, standing for those of a pair.
     fn new(workers: u32, reloaded: &[&'static ComponentSet], others: usize) -> Self {
+        Self::with(workers, reloaded, others, false)
+    }
+
+    /// The same; `fresh`, the second track waits in pause at its first step, its service able to
+    /// check a pair, and a third track like it is added last.
+    fn with(workers: u32, reloaded: &[&'static ComponentSet], others: usize, fresh: bool) -> Self {
         let mut rig = Rig::new(workers, &FrameSettings::default());
         let types = types_of(reloaded)
             .freeze()
@@ -312,7 +330,7 @@ impl Bench {
         let (settings, index) = settings_with_rule(reloaded);
         let mut service = Box::new(test_settings_service(settings));
         let mut worlds = Vec::new();
-        let mut add = |name: &str, template: ServiceTemplate, others: usize| {
+        let mut add = |name: &str, template: ServiceTemplate, others: usize, paused: bool| {
             let mut world = world_of(&types_of(&[&TRIAL, &HELD]), &test_rules());
             let (id, authority) = (world.id(), world.authority_check());
             let system = [StepSystem::core(&COUNT)];
@@ -329,7 +347,7 @@ impl Bench {
                 service: service_graph,
                 more,
             };
-            let spec = spec(name, Rate::whole(120), StepMode::Fixed, false);
+            let spec = spec(name, Rate::whole(120), StepMode::Fixed, paused);
             let track = rig
                 .conductor
                 .add_track(&rig.scheduler, spec, world, graphs)
@@ -341,8 +359,16 @@ impl Bench {
             worlds.push((track, id, authority, others));
             track
         };
-        let main = add("main", ServiceTemplate::main(Arc::clone(&registry)), 0);
-        let other = add("other", ServiceTemplate::track(), others);
+        let template = ServiceTemplate::main(Arc::clone(&registry));
+        let main = add("main", template, 0, false);
+        let other = if fresh {
+            let checked = || ServiceTemplate::track().with_variant(ServiceVariant::CheckedGroup);
+            let other = add("other", checked(), others, true);
+            add("third", checked(), others, true);
+            other
+        } else {
+            add("other", ServiceTemplate::track(), others, false)
+        };
         rig.conductor
             .set_settings_service(main_settings(&registry, service));
         let (topics, sorter) = listen(&registry, &[TYPES_RELOADED.name], SourceId::live(7))
@@ -387,6 +413,12 @@ impl Bench {
     /// Plays `steps` steps, every lot taken back before the next, the exchange of the types of a
     /// track ended.
     fn play(&mut self, steps: u64) {
+        self.advance(steps, true);
+    }
+
+    /// Plays `steps` steps, every lot taken back before the next; with `exchanged`, the exchange of
+    /// the types of a track ended too, else an exchange that waits is left to a later step.
+    fn advance(&mut self, steps: u64, exchanged: bool) {
         for _ in 0..steps {
             self.now = self.now.saturating_add(NanoDuration(STEP_120));
             let came = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
@@ -396,10 +428,28 @@ impl Bench {
                     &mut self.facade,
                     self.now,
                 );
-                self.rig.conductor.in_flight() == 0 && self.facade.lent == 0
+                self.rig.conductor.in_flight() == 0 && !(exchanged && self.facade.lent != 0)
             });
             assert!(came, "the lots never came back");
         }
+    }
+
+    /// Asks a reload of `track`, a share of its storage held as by a read under way, and plays until
+    /// its exchange waits for that share, given back here.
+    fn waiting_exchange(&mut self, track: TrackId) -> (InvocationId, StorageShare) {
+        let share = match self.world(track).storage_binding() {
+            Ok(mut binding) => binding.share(),
+            Err(error) => panic!("the storage is shared: {error}"),
+        };
+        let call = self.ask(track);
+        for _ in 0..A_FEW_STEPS {
+            self.advance(1, false);
+            // No lot is out, and the track is: its exchange waits.
+            if self.rig.conductor.in_flight_of(track) {
+                return (call, share);
+            }
+        }
+        panic!("the exchange of {track} never starts");
     }
 
     /// The world of `track`, at home.
@@ -652,7 +702,8 @@ fn a_refused_reload_keeps_the_graphs_and_the_world_and_is_said() {
             assert!(played > WATCHED, "{answer:?}: the track plays on");
             assert_eq!(bench.counted(track, mark), played, "{answer:?}");
             assert_eq!(bench.said(), 1, "{answer:?}: said once");
-            let told = usize::from(answer != Answer::BuildsNone);
+            // What the facade said itself does not come back to it.
+            let told = usize::from(!matches!(answer, Answer::BuildsNone | Answer::CouldNot));
             assert_eq!(bench.facade.refused.len(), told, "{answer:?}");
             assert_eq!(bench.rig.conductor.status().events.rekeys, 0, "{answer:?}");
             assert!(bench.facade.installed.is_empty(), "{answer:?}");
@@ -683,20 +734,29 @@ fn the_rekey_pause_is_one_lot_of_rekey() {
         let lots = service_lots(&bench.rig, track);
         let (from, main_from) = (bench.steps(track), bench.steps(main));
         bench.ask(track);
+        let service = |bench: &Bench| {
+            let served = bench.facade.taken.iter().filter(|of| **of == track).count();
+            let launched = usize::try_from(service_lots(&bench.rig, track) - lots);
+            (launched.unwrap_or(usize::MAX), served)
+        };
         for played in 1..=A_FEW_STEPS {
-            bench.play(1);
+            // An exchange that takes more than its lot goes on at the next step: counted below.
+            bench.advance(1, false);
+            let (launched, served) = service(&bench);
+            assert!(launched <= served + 1, "one lot of rekey at most");
             assert_eq!(
                 bench.steps(main),
                 main_from + played,
                 "the main track plays"
             );
         }
+        // The last step of the track, were its graphs held until then.
+        bench.play(1);
         let events = bench.rig.conductor.status().events;
         assert_eq!(events.rekeys, 1, "the keys are given");
-        assert_eq!(bench.steps(track), from + A_FEW_STEPS, "no step lost");
-        let served = bench.facade.taken.iter().filter(|of| **of == track).count();
-        let lots = usize::try_from(service_lots(&bench.rig, track) - lots);
-        assert_eq!(lots, Ok(served + 1), "one lot past those of service");
+        assert_eq!(bench.steps(track), from + A_FEW_STEPS + 1, "no step lost");
+        let (launched, served) = service(&bench);
+        assert_eq!(launched, served + 1, "one lot past those of service");
         assert!(
             events.rekey_pause_ns_max < A_FEW_STEPS * STEP_120,
             "{}",
@@ -705,32 +765,159 @@ fn the_rekey_pause_is_one_lot_of_rekey() {
     });
 }
 
-/// A world of a running pair refuses a reload at the call, and at its point of service when the pair
-/// began since the call: the types of its two worlds are numbered alike. Nothing waits after. The
-/// mark of the pair is set by hand here.
+/// An exchange that waits — a read under way holds a share of the storage — keeps its track out,
+/// without a step, and no other: it is done once the share is given back, and the track catches its
+/// steps up. Faults caught: the exchange given up, or a world left half rekeyed; a wait that holds
+/// the conductor.
 #[test]
-fn types_reload_is_refused_in_a_running_pair() {
+fn an_exchange_that_waits_holds_its_track_alone_and_ends() {
+    within(|| {
+        let mut bench = Bench::adding(2);
+        let (main, track) = (bench.main, bench.other);
+        let mark = bench.mark(track);
+        let from = bench.steps(track);
+        let stamp = bench.world(track).types().stamp();
+        let (call, share) = bench.waiting_exchange(track);
+        let (waits_at, main_from) = (bench.steps(track), bench.steps(main));
+        bench.advance(WATCHED, false);
+        assert_eq!(
+            bench.steps(main),
+            main_from + WATCHED,
+            "the main track plays"
+        );
+        assert_eq!(bench.steps(track), waits_at, "no step at the old keys");
+        assert_eq!(
+            bench.world(track).types().stamp(),
+            stamp,
+            "nothing given yet"
+        );
+        assert_eq!(bench.rig.conductor.status().events.rekeys, 0);
+        drop(share);
+        let done = bench.outcome(track, call);
+        assert!(done.is_ok(), "{done:?}");
+        bench.play(WATCHED);
+        let played = bench.steps(track) - from;
+        assert!(played > WATCHED, "the track plays on");
+        assert_eq!(
+            bench.counted(track, mark),
+            played,
+            "every step at the new key"
+        );
+        assert_eq!(bench.rig.conductor.status().events.rekeys, 1);
+    });
+}
+
+/// The loop that stops while the main track exchanges its types gives back what the facade lent
+/// it: the modules, which then stop in order. Fault caught: the modules dropped with the world,
+/// never stopped.
+#[test]
+fn a_stop_during_an_exchange_gives_the_modules_back() {
+    within(|| {
+        let mut bench = Bench::adding(2);
+        let main = bench.main;
+        let (_, share) = bench.waiting_exchange(main);
+        assert_eq!(bench.facade.lent, 1, "the exchange keeps the bundle");
+        bench.rig.conductor.stop_handle().request();
+        let stopped = bench
+            .rig
+            .conductor
+            .run(&bench.rig.scheduler, &mut bench.facade);
+        assert!(stopped.is_ok(), "{:?}", stopped.err());
+        assert_eq!(bench.facade.lent, 0, "the bundle is back");
+        drop(share);
+    });
+}
+
+/// An observer of the world that panics at its new keys fails the lot of rekey, counted, once the
+/// world has them: the exchange goes on at the next lot, its outcome said and the rules of its
+/// links read. Fault caught: a world that waits for ever for the types it has.
+#[test]
+fn a_panic_of_an_observer_at_its_new_keys_ends_the_reload_all_the_same() {
     within(|| {
         let mut bench = Bench::adding(2);
         let track = bench.other;
-        let stamp = bench.world(track).types().stamp();
-        bench.world(track).set_pair_running(true);
+        bench
+            .world(track)
+            .add_structure_observer(Box::new(PanicsOnKeys));
+        let failed = bench.rig.conductor.status().stage_failed;
         let call = bench.ask(track);
-        let answer = bench.answered(call);
-        let code = answer.error.as_ref().map(|error| error.code().as_str());
-        assert_eq!(code, Some("world.pair_running"));
-        assert!(!bench.world(track).types_waiting(), "nothing waits");
-        // Asked of a world alone, its graphs kept in the facade until the pair runs.
-        bench.world(track).set_pair_running(false);
+        bench.advance(A_FEW_STEPS, false);
+        let done = bench.outcome(track, call);
+        assert!(done.is_ok(), "{done:?}");
+        assert_eq!(bench.said(), 1, "said once");
+        let now_failed = bench.rig.conductor.status().stage_failed;
+        assert_eq!(
+            now_failed.iter().sum::<u64>(),
+            failed.iter().sum::<u64>() + 1,
+            "the lot failed is counted"
+        );
+        let world = bench.world(track);
+        assert!(type_key::<Ties>(world).is_ok(), "the types added");
+        bench.play(WATCHED);
+    });
+}
+
+/// A pair that plays refuses a reload of either world at the call, and at its point of service when
+/// the pair went on since the call: the types of its two worlds are numbered alike. Nothing waits
+/// after, and the pair plays on. Fault caught: the pair not read at the point of service.
+#[cfg(feature = "paired-tracks")]
+#[test]
+fn types_reload_is_refused_in_a_running_pair() {
+    use t3dd_frame::pairing::{PairParts, PairSpec, TrackPair};
+    within(|| {
+        let mut bench = Bench::with(2, &[&ADDED, &HELD, &TRIAL], 0, true);
+        let track = bench.other;
+        let Some(&(mirror, ..)) = bench.facade.worlds.last() else {
+            panic!("the mirror");
+        };
+        let spec = PairSpec {
+            max_ticks: 4,
+            queue_capacity: 16,
+        };
+        let parts = PairParts::new(&bench.facade.registry, spec);
+        let pair = TrackPair {
+            authority: track,
+            mirror,
+        };
+        if let Err(error) = bench.rig.conductor.pair_tracks(pair, parts) {
+            panic!("the pair forms: {error}");
+        }
+        let plays = |bench: &mut Bench, on: bool| {
+            let now = bench.now;
+            for side in [track, mirror] {
+                let sim = bench.rig.sim_mut(side);
+                if on {
+                    sim.resume(now);
+                } else {
+                    sim.pause(now);
+                }
+            }
+        };
+        let stamp = bench.world(track).types().stamp();
+        plays(&mut bench, true);
+        bench.play(WATCHED);
+        for side in [track, mirror] {
+            let call = bench.ask(side);
+            let answer = bench.answered(call);
+            let code = answer.error.as_ref().map(|error| error.code().as_str());
+            assert_eq!(code, Some("world.pair_running"));
+            assert!(!bench.world(side).types_waiting(), "nothing waits");
+        }
+        // Asked of a pair in pause, its graphs kept in the facade until the pair plays again.
+        plays(&mut bench, false);
+        bench.play(1);
         bench.facade.holds = true;
         let call = bench.scheduled(track);
-        bench.world(track).set_pair_running(true);
+        plays(&mut bench, true);
+        bench.play(1);
         bench.facade.holds = false;
         assert_eq!(bench.outcome(track, call), Err(EcsError::PairRunning));
         assert_eq!(bench.world(track).types().stamp(), stamp, "the keys kept");
-        let steps = bench.steps(track);
-        bench.play(WATCHED);
-        assert_eq!(bench.steps(track), steps + WATCHED, "the track plays on");
+        let steps = [track, mirror].map(|side| bench.steps(side));
+        bench.play(A_FEW_STEPS);
+        for (side, before) in [track, mirror].into_iter().zip(steps) {
+            assert!(bench.steps(side) > before, "{side} plays on");
+        }
     });
 }
 
