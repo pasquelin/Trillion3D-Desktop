@@ -32,7 +32,7 @@
 | 260 | [Socle : réglages intégration sur l'exemple](P1-coeur-du-moteur/107-socle-reglages-integration-sur-l-exemple) |
 | 261 | [Socle : réglages retours des commandes](P1-coeur-du-moteur/187-socle-reglages-retours-des-commandes) |
 | 262 | [Socle : réglages borne lue sur l'appareil](P1-coeur-du-moteur/215-socle-reglages-borne-lue-sur-l-appareil) |
-| 263 | [Scènes : projection incrémentale](P1-coeur-du-moteur/116-scenes-projection-incrementale) |
+| 263 | [Scènes : projection incrémentale](P1-coeur-du-moteur/116-scenes-projection-incrementale) : restent (a) les paquets vers les autres pistes et (e) les liens d'un type de lien |
 | 264 | [Scènes : fusion à trois voies](P1-coeur-du-moteur/122-scenes-fusion-a-trois-voies) |
 | 265 | [Ordonnanceur : destructeurs en panique](P1-coeur-du-moteur/166-ordonnanceur-destructeurs-en-panique) |
 | 266 | [Socle : étalonnage du chronomètre hors démarrage](P1-coeur-du-moteur/172-socle-etalonnage-du-chronometre-hors-demarrage) |
