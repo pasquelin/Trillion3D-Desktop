@@ -58,6 +58,7 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 | `a_reload_of_another_world_brings_its_graph_of_service` (façade) | le graphe de service oublié |
 | `a_reload_whose_graphs_cannot_be_built_is_said_to_its_world` (façade) | le refus de compiler non dit ; le refus perdu avec son lot |
 | `a_reload_whose_graphs_are_never_taken_is_said_to_its_world` (façade) | le refus des graphes non dit au monde |
+| `a_reload_given_up_with_an_installation_refused_is_said_to_its_world` (façade) | le refus des graphes, rendu avec celui d'une installation, non dit au monde |
 | `the_host_follows_the_types_of_a_world_whose_graph_of_steps_is_refused` (façade) | les types en place non dits à l'hôte |
 
 **Contrôles sur GitHub (`tools/check.sh --lot`, Linux).** Vert : 53113368554 (`1be7b23`), 53117610521 (`ce9a410`, Linux et macOS). Fautes vues rouges sur Linux : 53114931299, puis à la relecture 53124273785 et 53130428456 (branches jetables supprimées).
@@ -66,7 +67,7 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 - L'hôte d'aujourd'hui publie ses déclarations une seule fois, au démarrage. Un rechargement y répond donc `rekeyed: false`. Un type neuf viendra de l'échange du code du jeu (P7), qui publiera un autre gel.
 - L'hôte ne forme encore aucune paire. Sa recette ne compile pas le graphe de service qui vérifie une paire (`ServiceVariant::CheckedGroup`) : l'hôte qui formera une paire devra l'apporter à un rechargement.
-- Un graphe de pas que le monde refuse deux fois après l'échange laisse la piste sans pas. Le journal le dit ; un autre rechargement la répare.
+- Un graphe de pas que le monde refuse deux fois après l'échange laisse la piste sans pas. Le journal le dit. Le même rechargement ne la répare pas : le monde a déjà ces types. Le prochain graphe de pas la répare : un module ou un réglage le demande.
 - La façade ne compile pas d'autre graphe que celui de pas et celui de service. Une piste qui en a un autre (la resimulation) refuse le rechargement tant que sa façade ne l'apporte pas (`CompiledTypes::with_more`).
 - L'absence de verrou sans rechargement se lit dans le code : une comparaison par cycle. Aucun essai ne compte les verrous du conducteur.
 - Aucune durée n'est mesurée par un banc. En jeu, `t3dd frame status` donne la plus longue pause.

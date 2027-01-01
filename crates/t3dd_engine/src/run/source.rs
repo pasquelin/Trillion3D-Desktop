@@ -1318,9 +1318,6 @@ impl FacadeServices {
                 None
             }
             (None, Some(_)) if held.again => {
-                if unkeyed {
-                    self.unbuilt.push((track, BINDING_REFUSED));
-                }
                 Some(Fate::Refused(generation, recipe, BINDING_REFUSED))
             }
             (None, Some(left)) => {
@@ -1331,6 +1328,9 @@ impl FacadeServices {
         };
         if held.graphs.is_none() {
             self.graphs.swap_remove(at);
+        }
+        if unkeyed && let Some(Fate::Refused(.., code)) = &fate {
+            self.unbuilt.push((track, *code));
         }
         if keyed {
             self.tell(Fate::TypesInForce(recipe));
@@ -3692,6 +3692,31 @@ mod tests {
         let told = harness.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
         assert!(told.graphs.is_none());
         assert_eq!(told.types_refused, Some(BINDING_REFUSED));
+        harness.services.give_back(told);
+    }
+
+    /// A lot that failed brings the graphs of a reload back untouched, and with them the refusal of
+    /// a graph of steps the scheduler kept from before: the host drops those graphs, and the next
+    /// lot says the reload refused to the world. Fault caught: a world that waits for ever for
+    /// graphs the host gave up.
+    #[test]
+    fn a_reload_given_up_with_an_installation_refused_is_said_to_its_world() {
+        let mut harness = harness();
+        assert!(harness.services.types_wait(TrackId::MAIN));
+        let _report = harness.serve_main(false);
+        harness.lot_back();
+        assert!(harness.raised(ModuleDemand::COMPILED, MARGIN));
+        let mut untouched = harness.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
+        assert!(untouched.graphs.is_some());
+        let code = t3dd_frame::track::codes::UNKNOWN_TRACK;
+        untouched.step_graph_refused = Some(t3dd_base::EngineError::new(
+            code,
+            t3dd_base::message!("the installation of the test is refused"),
+        ));
+        harness.services.give_back(untouched);
+        let told = harness.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
+        assert!(told.graphs.is_none());
+        assert_eq!(told.types_refused, Some(code));
         harness.services.give_back(told);
     }
 
