@@ -63,10 +63,10 @@ pub(super) static RESOURCES: ResourceSet = ResourceSet {
 #[command_args]
 #[reflect(name = "rewind.mark_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct MarkArgs {
+pub struct MarkArgs {
     /// The digit.
     #[reflect(range(0..=9))]
-    digit: u32,
+    pub digit: u32,
 }
 
 /// The game action of the tests.

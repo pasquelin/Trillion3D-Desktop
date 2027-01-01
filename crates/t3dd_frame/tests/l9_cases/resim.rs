@@ -46,7 +46,7 @@ fn tell(
     marks: t3dd_ecs::ResourceRead<'_, Marks>,
     deferred: &mut DeferredWriter<'_>,
 ) -> Result<(), EcsError> {
-    if marks.steps % 3 == 0 {
+    if marks.steps.is_multiple_of(3) {
         deferred.send::<MarkCommand>(MarkArgs { digit: 4 });
     }
     Ok(())
