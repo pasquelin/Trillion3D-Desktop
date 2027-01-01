@@ -1072,12 +1072,16 @@ impl GraphRuntime {
                 Err(payload) => {
                     // Its stack is not the one of a later panic of this thread; its text says it.
                     drop(crate::diagnostics::take_panic_stack());
+                    let message = t3dd_base::panic_text(payload.as_ref());
                     t3dd_journal::journal!(
                         error,
                         crate::CHANNEL,
                         "a graph replaced panicked as the stop freed it; the stop goes on: {}",
-                        t3dd_base::panic_text(payload.as_ref())
+                        message
                     );
+                    if self.tunables.panic_stop.load(Ordering::Relaxed) {
+                        shared.signals.stop_caught_panic(message);
+                    }
                     crate::diagnostics::let_go_caught(payload);
                 }
             }

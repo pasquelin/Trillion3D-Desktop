@@ -293,7 +293,8 @@ impl TaskSignals {
                 .collect(),
             worker_panic_kept: (0..places).map(|_| KeptPanic::new()).collect(),
             stopping_panics: CacheAligned(SignalEntry::new()),
-            stopping_panic_kept: (0..places).map(|_| KeptPanic::new()).collect(),
+            // One more than the places: the last is the stop's own (`stop_caught_panic`).
+            stopping_panic_kept: (0..=places).map(|_| KeptPanic::new()).collect(),
         };
         signals.configure(config);
         signals
@@ -406,6 +407,19 @@ impl TaskSignals {
         }
     }
 
+    /// The stop itself caught a panic of the application, whose message is `message`, under
+    /// `task.panic.on_system = stop`: counted among the panics that stop the engine, so that the
+    /// exit fails for it as for one of a worker. Its place is the one past the participants, its
+    /// family `STOP_FAMILY_WORD`. The host is not woken: it stops already, and looks once the
+    /// stop returned. After a panic only; nothing allocated.
+    pub(crate) fn stop_caught_panic(&self, message: &str) {
+        let place = self.worker_panic_kept.len();
+        let kind = kind_word(STOP_FAMILY_WORD, PanicSource::Application);
+        let word = t3dd_base::word_of_pair([t3dd_base::saturated_u32(place), kind]);
+        self.keep_stopping_panic(place, word, name_head(message));
+        self.stopping_panics.raise_released(word);
+    }
+
     /// The word and the head of the message of a panic of `place` that stops the engine, kept
     /// before its count is raised: published by that raise, with its word.
     pub(crate) fn keep_stopping_panic(&self, place: usize, word: u64, head: u64) {
@@ -484,14 +498,21 @@ pub(crate) fn panic_values(counts: [u64; PanicSource::ALL.len()]) -> Vec<Counter
 /// The family is the rank of its family, or `PREPARATION_FAMILY_WORD` for a helper of preparation
 /// (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`), which has none.
 fn panic_kind(family: Option<Family>, source: PanicSource) -> u32 {
-    let family = t3dd_base::saturated_u32(family.map_or(PREPARATION_FAMILY_WORD, Family::rank));
-    let origin = t3dd_base::saturated_u32(source.rank());
-    (family << u16::BITS) | origin
+    kind_word(family.map_or(PREPARATION_FAMILY_WORD, Family::rank), source)
+}
+
+/// The word `family` of a family above the origin of the panic `source`, each in its half.
+fn kind_word(family: usize, source: PanicSource) -> u32 {
+    (t3dd_base::saturated_u32(family) << u16::BITS) | t3dd_base::saturated_u32(source.rank())
 }
 
 /// Fixed (format): the word of the family of a helper of preparation in `task.worker_panicked`,
 /// past the families.
 const PREPARATION_FAMILY_WORD: usize = Family::COUNT;
+
+/// Fixed (format): the word of the family of a panic the stop itself caught, past the one of the
+/// helpers of preparation: told only among the panics that stop the engine.
+const STOP_FAMILY_WORD: usize = PREPARATION_FAMILY_WORD + 1;
 
 /// The name of the family of a thread that panicked: its family's, or `preparation`.
 pub(crate) fn family_name(family: Option<Family>) -> &'static str {

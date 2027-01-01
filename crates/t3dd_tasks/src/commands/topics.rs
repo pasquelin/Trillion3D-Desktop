@@ -558,7 +558,7 @@ impl Scheduler {
 /// them.
 pub const WORKER_PANIC_PLACE: usize = 0;
 /// Fixed (format): see `WORKER_PANIC_PLACE`. The family is the rank of the family of the worker,
-/// or `PREPARATION_FAMILY_WORD` for a helper of preparation (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
+/// or `STOP_FAMILY_WORD` for a panic the stop itself caught, or `PREPARATION_FAMILY_WORD` for a helper of preparation (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
 pub const WORKER_PANIC_FAMILY: usize = 1;
 /// Fixed (format): see `WORKER_PANIC_PLACE`.
 pub const WORKER_PANIC_ORIGIN: usize = 2;

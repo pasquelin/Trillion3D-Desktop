@@ -2531,6 +2531,37 @@ fn the_stop_survives_the_payload_of_a_retired_graph_that_panics() {
     });
 }
 
+/// R6: under `task.panic.on_system = stop`, a graph that panics as the stop frees it is a panic that
+/// stops the engine, with its message, so that the exit fails for it; under `suspend` it is not.
+/// Fault posed: the stop tells only the journal — the host finds no panic, and the exit succeeds.
+#[test]
+fn a_retired_graph_that_panics_at_the_stop_fails_the_exit_under_stop() {
+    within(|| {
+        for (policy, told) in [(PanicPolicy::Stop, 1), (PanicPolicy::Suspend, 0)] {
+            let mut config = t3dd_tasks::SchedulerConfig::for_tests(0, 0);
+            config.graph.panic_on_system = policy;
+            let threads = Box::new(t3dd_tasks::NativeThreads);
+            let scheduler = t3dd_tasks::Scheduler::start_with(&config, &one_level(1), threads)
+                .unwrap_or_else(|error| panic!("{error}"));
+            let slot = reserved_slot(&scheduler);
+            installed(&scheduler, slot, falls(falls_badly));
+            installed(
+                &scheduler,
+                slot,
+                GraphSpec::new("test", vec![step_end("end")]),
+            );
+            let _report = scheduler.stop_here();
+            assert_eq!(scheduler.stopping_worker_panic_count(), told, "{policy:?}");
+            let words = scheduler.stopping_worker_panic_since(&mut 0);
+            assert_eq!(
+                words.map(|words| words[t3dd_tasks::WORKER_PANIC_HEAD] != 0),
+                (told == 1).then_some(true),
+                "the head of the message of the panic"
+            );
+        }
+    });
+}
+
 /// Whether the channel `task` of the journal holds `text`, once the records written so far are
 /// drained into its history, within `TEST_WAIT_LIMIT`.
 fn in_journal(text: &str) -> bool {
