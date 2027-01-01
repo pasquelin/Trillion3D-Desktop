@@ -15,10 +15,12 @@ use t3dd_platform::WindowId;
 
 use crate::asked::{AnswerOrigin, Asked, AskedShared, Kept, says_nothing};
 use crate::codes;
+use crate::settings::LinuxAlert;
 use crate::state::SystemUi;
 
-/// Fixed (structure): the most buttons of an alert: past three, a person no longer reads them.
-pub(crate) const BUTTONS_MOST: u32 = 3;
+/// Fixed (structure): the most buttons of an alert: three choices and the one that gives up; past them,
+/// a person no longer reads them.
+pub(crate) const BUTTONS_MOST: u32 = 4;
 
 /// How grave an alert is: the system shows it by its picture.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -104,8 +106,8 @@ pub struct AlertRequest {
     pub title: String,
     /// The rest; may be empty.
     pub message: String,
-    /// Its buttons, three at most; none for the one button of the system (OK, in its language).
-    /// From two on, one is `Cancel`.
+    /// Its buttons, four at most; none for the one button of the system (OK, in its language).
+    /// From two on, one is `Cancel`. Windows shows three at most: past them, the alert is absent there.
     pub buttons: Vec<AlertButton>,
     /// Whether a person alone may answer it: a choice made by a command is never taken.
     pub person_only: bool,
@@ -272,6 +274,12 @@ impl Asked for AlertRequest {
 /// What the threads share of the alerts.
 pub(crate) type AlertShared = AskedShared<AlertRequest>;
 
+/// Whether an alert of Linux, for a person alone or not, is given to the program the person chose: never
+/// one for a person alone, which a program that takes that name would answer for them.
+pub(crate) fn given_to_program(chosen: LinuxAlert, person_only: bool) -> bool {
+    chosen == LinuxAlert::Zenity && !person_only
+}
+
 /// The refusal of a request that is not kept, or answered.
 pub(crate) fn unknown_alert() -> EngineError {
     EngineError::new(
@@ -409,6 +417,18 @@ pub(crate) mod tests {
     use crate::settings::{OsDialogSettings, Values};
     use crate::state::Shared;
 
+    #[test]
+    fn person_only_alert_never_uses_zenity() {
+        for chosen in [LinuxAlert::Absent, LinuxAlert::Zenity] {
+            assert!(!given_to_program(chosen, true), "{chosen:?}");
+        }
+        assert!(given_to_program(LinuxAlert::Zenity, false));
+        assert!(
+            !given_to_program(LinuxAlert::default(), false),
+            "off by default"
+        );
+    }
+
     pub(crate) fn button(words: &str, role: AlertRole) -> AlertButton {
         AlertButton {
             words: words.to_owned(),
@@ -497,6 +517,7 @@ pub(crate) mod tests {
             ("the button of the system", vec![]),
             ("one button", vec![action()]),
             ("three", vec![action(), action(), cancel()]),
+            ("four", vec![action(), action(), action(), cancel()]),
         ] {
             assert!(with(right).checked().is_ok(), "{what}");
         }
@@ -512,7 +533,10 @@ pub(crate) mod tests {
                 vec![button("Delete", AlertRole::Destructive)],
             ),
             ("no words", vec![button("", AlertRole::Action)]),
-            ("four", vec![action(), action(), action(), cancel()]),
+            (
+                "five",
+                vec![action(), action(), action(), action(), cancel()],
+            ),
             (
                 "Enter on two",
                 vec![entered.clone(), entered.clone(), cancel()],

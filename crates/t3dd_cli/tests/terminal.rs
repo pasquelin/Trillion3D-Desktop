@@ -271,6 +271,31 @@ fn http_disable_through_the_server_itself_ends() -> Outcome {
     Ok(())
 }
 
+/// A project made by a call of the terminal, without an editor; a second one of its name is refused
+/// and nothing of the first is written over.
+#[test]
+fn a_project_is_made_without_an_editor() -> Outcome {
+    let folder = TestFolder::new("cli_project_create");
+    let parent = folder.path().display().to_string();
+    let words = [
+        "--json", "project", "create", "--name", "Castle", "--folder", &parent,
+    ];
+    let made = t3dd(folder.path(), &words, b"")?;
+    assert_eq!(status(&made), Some(exit_status::DONE), "{made:?}");
+    let answer: Value = serde_json::from_slice(&made.stdout)?;
+    let castle = folder.path().join("Castle");
+    assert!(answer.to_string().contains("Castle"), "{answer}");
+    let scene = castle.join(t3dd_project_settings::FIRST_SCENE);
+    let written = std::fs::read_to_string(&scene)?;
+    assert!(castle.join(".gitignore").is_file());
+    let again = t3dd(folder.path(), &words, b"")?;
+    assert_ne!(status(&again), Some(exit_status::DONE));
+    let said = String::from_utf8_lossy(&again.stdout).into_owned();
+    assert!(said.contains("project.already_exists"), "{said}");
+    assert_eq!(std::fs::read_to_string(&scene)?, written);
+    Ok(())
+}
+
 /// `t3dd mcp --help` gives its help and ends in success; `serve` refuses a word it does not
 /// know (A2).
 #[test]

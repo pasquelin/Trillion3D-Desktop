@@ -25,6 +25,8 @@ struct System {
     closed: Vec<u64>,
     /// The answer to an alert to show, when it is not that it shows.
     refuses: Option<Opening>,
+    /// Where the thread of an alert says at once that the system shows none.
+    left_at_once: Option<Arc<AlertShared>>,
     mouse_held: bool,
     /// The slots of the windows that closed.
     gone: Vec<u32>,
@@ -46,6 +48,9 @@ impl SheetsBridge<AlertRequest> for Double {
         let mut system = self.0.borrow_mut();
         if let Some(refuses) = system.refuses {
             return refuses;
+        }
+        if let Some(alerts) = &system.left_at_once {
+            alerts.say(request, AlertState::Absent);
         }
         system.shown.push((request, pressed));
         Opening::Open
@@ -164,6 +169,18 @@ fn modal_alert_keeps_the_simulation_running() {
     assert_eq!((turns, counted), (100, 0));
     assert_eq!(tried.line.due(), None, "no turn asked");
     assert_eq!(tried.state(request), Some(AlertState::Open));
+}
+
+/// The program that shows the alerts is not here, and its thread says so before the turn that started it
+/// ends: the alert is the interface's to answer, not one open that nobody sees.
+#[test]
+fn an_alert_its_thread_leaves_at_once_is_the_interface_s() {
+    let mut tried = Tried::new();
+    let alerts = Arc::clone(&tried.alerts);
+    tried.system(|system| system.left_at_once = Some(alerts));
+    let request = ask(&tried.alerts, 0, delete(false));
+    tried.serve_at(5);
+    assert_eq!(tried.state(request), Some(AlertState::Absent));
 }
 
 #[test]

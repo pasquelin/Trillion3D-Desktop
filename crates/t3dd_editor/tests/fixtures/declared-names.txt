@@ -686,6 +686,7 @@ setting editor.present.rest_updates
 setting editor.project.after_last_close
 setting editor.project.at_launch
 setting editor.project.confirm_quit
+setting editor.project.new_folder
 setting editor.project.one_at_a_time
 setting editor.project.open_second
 setting editor.project.outside_file
@@ -1282,7 +1283,9 @@ setting system_ui.header.desktop_answer_ms
 setting system_ui.header.double_click
 setting system_ui.header.double_click_distance_pt
 setting system_ui.header.double_click_ms
+setting system_ui.header.follow_system
 setting system_ui.header.map_slots
+setting system_ui.header.middle_click
 setting system_ui.header.resize_border_pt
 setting system_ui.header.resize_corner_pt
 setting system_ui.header.second_click
@@ -1299,6 +1302,7 @@ setting system_ui.notification.stop_wait_ms
 setting system_ui.notification.while_in_front
 setting system_ui.os_dialog.answers_kept
 setting system_ui.os_dialog.button_signs_most
+setting system_ui.os_dialog.linux_alert
 setting system_ui.os_dialog.linux_file_box
 setting system_ui.os_dialog.look_every_ms
 setting system_ui.os_dialog.portal_answer_ms
@@ -1449,6 +1453,10 @@ setting task.waited_workers
 setting task.wake_burst_ratio
 setting task.wake_policy
 setting task.wake_worth_ratio
+setting window.allow_close
+setting window.allow_maximize
+setting window.allow_minimize
+setting window.allow_resize
 setting window.close_policy
 setting window.decorations_default
 setting window.display.max

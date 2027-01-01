@@ -112,6 +112,8 @@ pub enum NativeOp {
     EdgeDragged(NativeWindowId, WindowEdge),
     /// Its menu opened there.
     MenuOpened(NativeWindowId, [f64; PAIR_PARTS]),
+    /// Put under every other window.
+    Lowered(NativeWindowId),
     /// The holders of the window as it was destroyed: the realisation's alone when every surface
     /// gave its hold back first.
     HeldAtDestruction(NativeWindowId, u32),
@@ -459,6 +461,11 @@ impl NativeWindows for ReferenceNatives {
         self.lender_closes
     }
 
+    fn lower(&mut self, id: NativeWindowId) -> Result<(), WindowError> {
+        self.log.write(NativeOp::Lowered(id));
+        Ok(())
+    }
+
     fn window_menu_on_release(&self) -> bool {
         self.menu_on_release
     }
@@ -762,7 +769,7 @@ mod tests {
     use t3dd_input::settings::Background;
     use t3dd_input::{
         AXIS_CODES, BUTTON_CODES, BoardShape, FocusRules, InputKind, InputRecord, InputRings,
-        InputShared, ProducerKind, RecordFlags, RingSizes, StampRules,
+        InputShared, ProducerKind, RecordFlags, RingSizes, StampRules, TouchPhase,
     };
     use t3dd_module::EngineEnd;
     use t3dd_tasks::DedicatedClass;
@@ -1067,6 +1074,8 @@ mod tests {
         release: Option<HeaderPress>,
         cursor: Option<CursorIcon>,
         refused: Vec<(HeaderPress, &'static str)>,
+        /// Whether a finger or the mouse presses, each time it is said.
+        fingers: Vec<bool>,
         draws: bool,
         served: u32,
         leaves: bool,
@@ -1111,6 +1120,12 @@ mod tests {
         }
         fn second_pressed(&mut self, _: WindowId, _: &dyn HeaderWindow) -> HeaderPress {
             self.0.locked().press.unwrap_or(HeaderPress::Passed)
+        }
+        fn middle_pressed(&mut self, _: WindowId, _: &dyn HeaderWindow) -> HeaderPress {
+            self.0.locked().press.unwrap_or(HeaderPress::Passed)
+        }
+        fn by_finger(&mut self, _: WindowId, on: bool) {
+            self.0.locked().fingers.push(on);
         }
         fn cursor(&self, _: WindowId) -> Option<CursorIcon> {
             self.0.locked().cursor
@@ -1409,6 +1424,78 @@ mod tests {
         assert!(second(&mut driven, false));
         let refused = (HeaderPress::WindowMenu, "window.menu_unavailable");
         assert_eq!(told.locked().refused, [refused]);
+    }
+
+    /// The middle button puts the window under the others where its header says so, and its release goes to
+    /// no one. Fault posed: the action not handed to the system → nothing is lowered.
+    #[test]
+    fn the_middle_button_asks_what_the_header_says() {
+        let (mut driven, _, told) = with_headers();
+        let window = Driven::native(1);
+        let middle = |driven: &mut Driven, down| {
+            RunningHost {
+                core: &mut driven.core,
+                end: &driven.end,
+            }
+            .header_middle(&mut driven.natives, window, down)
+        };
+        assert!(!middle(&mut driven, true), "left to the interface");
+        assert!(!middle(&mut driven, false));
+        told.locked().press = Some(HeaderPress::Lower);
+        assert!(middle(&mut driven, true));
+        assert!(middle(&mut driven, false));
+        let lowered = ops_of(&driven, |op| {
+            (*op == NativeOp::Lowered(window)).then_some(())
+        });
+        assert_eq!(lowered.len(), 1);
+    }
+
+    /// A finger the header takes presses, pulls the window after it and releases, out of the hands of the
+    /// game; a second one, or one the header leaves, is the game's. Faults posed: the place last said told
+    /// again as the window moved → the window runs away from the finger; a touch taken back by the system
+    /// released where it was → a button acts.
+    #[test]
+    fn a_finger_presses_and_pulls_the_header() {
+        let (mut driven, _, told) = with_headers();
+        let window = Driven::native(1);
+        let touch = |driven: &mut Driven, finger, phase, at| {
+            RunningHost {
+                core: &mut driven.core,
+                end: &driven.end,
+            }
+            .header_touch(&mut driven.natives, window, finger, phase, at)
+        };
+        const AT: [f64; 2] = [30.0, 12.0];
+        assert!(!touch(&mut driven, 1, TouchPhase::Start, AT), "content");
+        assert!(!touch(&mut driven, 1, TouchPhase::End, AT));
+        assert_eq!(core::mem::take(&mut told.locked().fingers), [true, false]);
+        told.locked().press = Some(HeaderPress::Taken);
+        assert!(touch(&mut driven, 1, TouchPhase::Start, AT));
+        assert_eq!(told.locked().pointer, Some(AT));
+        assert!(!touch(&mut driven, 2, TouchPhase::Start, AT), "the second");
+        told.locked().pulled = Some(HeaderPress::MoveTo([40, 30]));
+        assert!(touch(&mut driven, 1, TouchPhase::Move, [50.0, 12.0]));
+        driven.event(&PlatformEvent::Moved {
+            window,
+            position_px: [40, 30],
+        });
+        told.locked().pulled = Some(HeaderPress::MoveTo([60, 30]));
+        driven.turn();
+        assert!(told.locked().pulled.take().is_some(), "said by no one else");
+        told.locked().release = Some(HeaderPress::Close);
+        assert!(touch(&mut driven, 1, TouchPhase::End, AT));
+        assert_eq!(driven.end.asked.load(Ordering::Relaxed), 1);
+        assert_eq!(told.locked().fingers, [true, false]);
+        assert_eq!(told.locked().pointer, None, "nothing under it any more");
+        told.locked().release = None;
+        assert!(touch(&mut driven, 3, TouchPhase::Start, AT));
+        assert!(touch(&mut driven, 3, TouchPhase::Cancel, AT));
+        assert!(!touch(&mut driven, 3, TouchPhase::Move, AT), "it is gone");
+        let moved = ops_of(&driven, |op| match op {
+            NativeOp::Changed(id, WindowChange::Position(at)) if *id == window => Some(*at),
+            _ => None,
+        });
+        assert_eq!(moved, [[40, 30]], "once for one move");
     }
 
     /// Fault posed: the icon asked meanwhile sent to the system → the cursor of the edge is lost.
@@ -4323,6 +4410,40 @@ mod tests {
         driven.client.shared.ask_close_all();
         driven.turn();
         assert!(driven.client.window(driven.ids[0]).is_err());
+    }
+
+    /// The rights the project gives reach the system at once, by a loop at rest: a change wakes it, the
+    /// same ones do not. Fault posed: the loop not woken → red.
+    #[test]
+    fn rights_that_change_wake_the_loop() {
+        let mut driven = Driven::new(1);
+        let shared = Arc::clone(&driven.client.shared);
+        let mut rights = crate::settings::WindowBaseSettings::default().rights();
+        rights.close = false;
+        for wakes in [true, false] {
+            driven.turn();
+            shared.apply_rights(rights);
+            assert_eq!(shared.wake_posted.load(Ordering::SeqCst), wakes);
+        }
+    }
+
+    /// Where the system leaves the button that closes on a window the project refuses it to (Linux),
+    /// that button does nothing; elsewhere the system took it away, and what it still asks is heard.
+    /// Fault posed: the right not read → red.
+    #[test]
+    fn a_close_the_project_refuses_does_nothing_where_its_button_stays() {
+        let mut driven = Driven::new(1);
+        let window = Driven::native(0);
+        let mut rights = crate::settings::WindowBaseSettings::default().rights();
+        rights.close = false;
+        let shared = Arc::clone(&driven.client.shared);
+        shared.apply_rights(rights);
+        shared.link.close_stays.store(true, Ordering::Release);
+        driven.event(&PlatformEvent::CloseRequested { window });
+        assert_eq!(driven.end.asked.load(Ordering::Relaxed), 0);
+        shared.link.close_stays.store(false, Ordering::Release);
+        driven.event(&PlatformEvent::CloseRequested { window });
+        assert_eq!(driven.end.asked.load(Ordering::Relaxed), 1);
     }
 
     #[test]

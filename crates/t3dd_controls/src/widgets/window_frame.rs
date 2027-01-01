@@ -143,13 +143,13 @@ const fn paragraph_gap(look: &Look) -> i64 {
 }
 
 /// The height of the foot of a window.
-const fn foot_height(look: &Look) -> i64 {
+pub(super) const fn foot_height(look: &Look) -> i64 {
     look.control + TWICE * look.gap
 }
 
 /// The width of a button of the foot.
 fn foot_button_width((text, look): (&Text, &Look), button: &FootButton<'_>) -> i64 {
-    Button::width_with(text, look, (button.words, button.glyph))
+    Button::width_with(text, look, (button.words, button.kind, button.glyph))
 }
 
 impl WindowPlaces {

@@ -71,7 +71,7 @@ const ACT_ON_THE_CHOSEN: [&str; 3] = [
 const KNOWN_CLIENT: (&str, &str) = ("claude", "Claude");
 
 /// Fixed (structure): the commands said in plain words; any other is said by its name.
-const PLAIN_WORDS: [(&str, Label); 25] = [
+const PLAIN_WORDS: [(&str, Label); 26] = [
     (commands::EntityCreateCommand::REF.name, Label::AskCreate),
     (commands::EntityRemoveCommand::REF.name, Label::AskRemove),
     (commands::EntityMoveCommand::REF.name, Label::AskMove),
@@ -91,6 +91,7 @@ const PLAIN_WORDS: [(&str, Label); 25] = [
     ("system_ui.file_dialog.create", Label::AskShowFiles),
     ("system_ui.file_dialog.destroy", Label::AskTakeAway),
     ("system_ui.menu.simulate", Label::AskPickInMenu),
+    ("system_ui.notification.clear", Label::AskTakeAway),
     ("system_ui.notification.create", Label::AskNotify),
     ("system_ui.notification.destroy", Label::AskTakeAway),
     ("system_ui.popup.create", Label::AskShowOver),
@@ -102,7 +103,7 @@ const PLAIN_WORDS: [(&str, Label); 25] = [
 
 /// Fixed (structure): what a person loses for good by a command, in plain words; a command of the
 /// class that loses something, absent here, is said by [`Label::AskLosesOther`] and by its plan.
-const LOSSES: [(&str, Label); 39] = [
+const LOSSES: [(&str, Label); 40] = [
     (commands::SceneOpenCommand::REF.name, Label::AskMayEmptyUndo),
     (
         commands::RescueRestoreCommand::REF.name,
@@ -110,6 +111,10 @@ const LOSSES: [(&str, Label); 39] = [
     ),
     (
         commands::ProjectOpenCommand::REF.name,
+        Label::AskMayEmptyUndo,
+    ),
+    (
+        commands::ProjectCreateCommand::REF.name,
         Label::AskMayEmptyUndo,
     ),
     (

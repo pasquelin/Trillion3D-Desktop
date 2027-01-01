@@ -23,6 +23,9 @@ pub struct BundleResult {
     /// Empty when it was removed.
     #[reflect(untrusted)]
     pub open: String,
+    /// How long it took to write the bundle, sign it and check it, in milliseconds; 0 when it did not
+    /// change, or was removed.
+    pub took_ms: u64,
 }
 
 /// The commands of the bundle of the notifications.
@@ -71,7 +74,7 @@ pub mod commands {
     /// Close the editor opened from the bundle first, or macOS brings the old one back in front.
     /// Builds the editor, has it write its bundle in the folder `notification-bundle` of the target
     /// directory, signs it without an identity and checks the signature. Never opens it, installs
-    /// nothing. Answers `unchanged` when the editor did not change: a bundle signed again may have to be
+    /// nothing. Answers `unchanged` when the content of the editor did not change: a bundle signed again may have to be
     /// allowed again. macOS alone.
     #[command(name = "dev.notification_bundle.create", effect = persist, phase = immediate,
               scope = global, idempotent, errors(BUNDLE_FAILED),
@@ -89,6 +92,7 @@ pub mod commands {
             .map_err(|error| command_error(&error, BUNDLE_FAILED))?;
         result.bundle = text(&made.bundle);
         result.open = command_line(OsStr::new("open"), [made.bundle.as_os_str()]);
+        result.took_ms = u64::try_from(made.took.as_millis()).unwrap_or(u64::MAX);
         Ok(if made.changed {
             Applied::Done
         } else {

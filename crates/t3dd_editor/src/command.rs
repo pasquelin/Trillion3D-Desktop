@@ -16,6 +16,7 @@ use t3dd_command::{Envelope, Status};
 use t3dd_ecs::EntityHandle;
 use t3dd_math::Vec3;
 use t3dd_platform::{KeyModifiers, KeyPlace, LogicalKey, NamedKey};
+use t3dd_project_settings::codes as project;
 use t3dd_reflect::Reflect;
 
 use crate::labels::{Label, Language};
@@ -1071,6 +1072,28 @@ pub struct ProjectArgs {
     pub stop_work: bool,
 }
 
+/// A new project: its name, its place, what it starts from, and where it opens.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.project_create_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProjectCreateArgs {
+    /// The name of the project, that of its folder.
+    pub name: String,
+    /// The folder that is to hold it, which exists; empty, the one the editor proposes
+    /// (`editor.project.new_folder`).
+    pub folder: String,
+    /// What it starts from: `empty`, a scene without an object; no name: that one.
+    pub template: String,
+    /// Forgets the changes of the scene not saved, which another project closes.
+    pub discard: bool,
+    /// Opens it in a window of its own, a second editor: the project shown stays as it is.
+    pub window: bool,
+    /// Opens it in a tab of this window: the project shown stays open in its own.
+    pub tab: bool,
+    /// Stops the work under way in the engine of the project shown (an import, a preparation).
+    pub stop_work: bool,
+}
+
 /// Which project closes, and how.
 #[t3dd_command::command_args]
 #[reflect(name = "editor.project_close_args", default)]
@@ -1552,6 +1575,14 @@ pub(crate) mod codes {
     pub(crate) static SETTING: &[&t3dd_base::ErrorCode] = &[&SETTING_UNKNOWN, &SETTING_REFUSED];
 }
 
+/// What the person reads of a refusal with `code`, when the editor has words for it.
+pub(crate) fn refusal_label(code: t3dd_base::ErrorCode) -> Option<Label> {
+    let mut known = REFUSALS.iter();
+    known
+        .find(|(known, _)| **known == code)
+        .map(|(_, label)| *label)
+}
+
 /// Every code of the editor and the words the log writes for it.
 static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
     (&codes::BAD_KEYS, Label::RefusedKeys),
@@ -1589,6 +1620,12 @@ static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
     (&t3dd_command::codes::CONFLICT, Label::RefusedConflict),
     (&codes::MODULE_ABSENT, Label::RefusedModuleAbsent),
     (&codes::PART_ABSENT, Label::RefusedPartAbsent),
+    (&project::NAME_INVALID, Label::RefusedProjectName),
+    (&project::ALREADY_EXISTS, Label::RefusedProjectTaken),
+    (&project::NO_FOLDER, Label::RefusedProjectNoFolder),
+    (&project::PATH_TOO_LONG, Label::RefusedProjectPathLong),
+    (&project::DISK_FULL, Label::RefusedDiskFull),
+    (&project::NOT_WRITABLE, Label::RefusedNotWritable),
 ];
 
 /// The commands of the editor.
@@ -1602,6 +1639,7 @@ pub mod commands {
     };
     use t3dd_ecs::EntityHandle;
     use t3dd_math::Vec3;
+    use t3dd_project_settings::{NewProject, StartScene};
 
     use super::{
         BranchArgs, CameraArgs, CaptureArgs, CaptureWhat, ColourArgs, ColourShownArgs,
@@ -1619,12 +1657,12 @@ pub mod commands {
     };
     use super::{
         ChangeArgs, FieldArgs, FilesViewArgs, FolderArgs, NamedArgs, ProjectArgs,
-        ProjectChangeState, ProjectCloseArgs, ProjectListArgs, ProjectListed, ProjectNextArgs,
-        ProjectsListed, RankResult, SettingsOpenArgs, ViewToolArgs,
+        ProjectChangeState, ProjectCloseArgs, ProjectCreateArgs, ProjectListArgs, ProjectListed,
+        ProjectNextArgs, ProjectsListed, RankResult, SettingsOpenArgs, ViewToolArgs,
     };
     use super::{
         CloseArgs, RescueArgs, RescueOffer, SceneOpenArgs, ScenePathArgs, SceneSaving, SceneState,
-        TabCloseArgs,
+        TabCloseArgs, project,
     };
     use super::{DebugImage, DebugLine, DebugSetArgs, DebugState, DebugStep};
     use super::{
@@ -5265,13 +5303,21 @@ pub mod commands {
             ask_project(editor, folder);
             return Ok(Applied::Done);
         }
-        // One that never opened, with nothing to lose, leaves no tab behind it.
-        let failed = editor.change.step() == crate::project_change::ChangeStep::Failed
-            && !editor.tabs.returned()
-            && !editor.history.unsaved();
-        let parks = keeps_place(editor, &folder, args.tab) && !failed;
+        let parks = keeps_place(editor, &folder, args.tab) && !never_opened(editor);
         editor.tabs.asked(parks, false);
         Ok(start_change(editor, folder, invocation))
+    }
+
+    /// Whether the project shown never opened, with nothing to lose: it leaves no tab behind it.
+    /// One still served while another was not read, or not made, did open.
+    fn never_opened(editor: &crate::session::Editor) -> bool {
+        editor.change.step() == crate::project_change::ChangeStep::Failed
+            && same_folder(
+                &editor.scene.project,
+                std::path::Path::new(editor.change.project()),
+            )
+            && !editor.tabs.returned()
+            && !editor.history.unsaved()
     }
 
     /// The window is to read the folder `folder` of a project.
@@ -5363,6 +5409,118 @@ pub mod commands {
             format!("the folder {folder}, already open, is read again")
         });
         Ok(saying_the_loss(plan, (args.discard, changes), ctx))
+    }
+
+    /// Make a new project, then open it.
+    ///
+    /// It goes in a folder of its name, in `folder`, or in the one the editor proposes: the folders
+    /// of a project, an empty scene it opens with, its settings, and its files for git as
+    /// `project.vcs.*` says. Made whole or not at all, off the images; a folder that holds something is
+    /// refused (`project.already_exists`), never written. Then it opens as `editor.project.open`
+    /// does, `tab`, `window`, `discard` and `stop_work` the same: the answer is `pending`, and
+    /// `editor.project.get_change` says the end, or why it was not made, by its code: a disk full, a
+    /// folder nobody may write in. A name no system takes is refused at once
+    /// (`project.name_invalid`). `t3dd project create` makes one without an editor.
+    #[command(name = "editor.project.create", effect = control,
+              errors(project::NAME_INVALID, project::ALREADY_EXISTS, project::PATH_TOO_LONG,
+                     codes::UNKNOWN_NAME, codes::UNSAVED, codes::MAKING, codes::CHANGING_PROJECT,
+                     codes::WORK_UNDER_WAY),
+              example(args = r#"{"name": "Castle", "folder": "Games"}"#))]
+    pub(crate) fn project_create(
+        args: &ProjectCreateArgs,
+        _result: &mut NoResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let invocation = ctx.site().invocation().number();
+        let discard = Discard::called(args.discard, ctx);
+        let work = work_left(ctx.registry(), args.stop_work);
+        let session = session(ctx)?;
+        let (project, folder) = project_to_make(args, &session.new_project_folder())?;
+        let git = session.settings.followed().vcs.now();
+        let make = crate::project_change::ToMake {
+            project,
+            git: git.prepare.then(|| git.clone()),
+        };
+        let editor = &mut session.editor;
+        may_create_project(editor, (&folder, args), discard, work)?;
+        editor.make_asked = Some(make);
+        if args.window {
+            let point = editor.history.point();
+            editor.change.ask_apart(folder.clone(), point, invocation);
+            ask_project(editor, folder);
+            return Ok(Applied::ReadLater(ProjectGetChangeCommand::REF.name));
+        }
+        let parks = args.tab && !never_opened(editor);
+        editor.tabs.asked(parks, false);
+        Ok(start_change(editor, folder, invocation))
+    }
+    #[plan]
+    fn project_create_plan(
+        args: &ProjectCreateArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let Some(session) = observed(ctx) else {
+            let (_, folder) = project_to_make(args, std::path::Path::new(""))?;
+            let plan = plan_of(format!("the project {folder} is made, then opens"));
+            return Ok(saying_the_loss(plan, (args.discard, None), ctx));
+        };
+        let (_, folder) = project_to_make(args, &session.new_project_folder())?;
+        let discard = Discard::planned(args.discard);
+        let work = work_left(ctx.registry(), args.stop_work);
+        may_create_project(&session.editor, (&folder, args), discard, work)?;
+        let plan = plan_of(if args.window {
+            format!("the project {folder} is made, then another editor opens on it")
+        } else if args.tab {
+            format!(
+                "the project {folder} is made, then an engine starts on it; the project shown stays \
+                 in its tab, its changes kept"
+            )
+        } else {
+            format!(
+                "the project {folder} is made, then an engine starts on it in place of this one"
+            )
+        });
+        let closes = !args.window && !args.tab;
+        Ok(saying_the_loss(plan, (args.discard, Some(closes)), ctx))
+    }
+
+    /// The project `args` asks to make, and its folder in words: in `proposed` unless it names one.
+    /// The one check of the call and of its plan, on no disk.
+    fn project_to_make(
+        args: &ProjectCreateArgs,
+        proposed: &std::path::Path,
+    ) -> Result<(NewProject, String), CommandError> {
+        let start = StartScene::named(&args.template)
+            .ok_or_else(|| unknown_name("template of a project", &args.template))?;
+        let parent = if args.folder.trim().is_empty() {
+            proposed.to_path_buf()
+        } else {
+            std::path::PathBuf::from(project_folder(&args.folder)?)
+        };
+        let project = NewProject::new(&args.name, parent, start)
+            .map_err(|refused| CommandError(refused.error()))?;
+        let folder = project.folder().display().to_string();
+        Ok((project, folder))
+    }
+
+    /// The project of `folder`, which `args` asks to make, may open: refused as `editor.project.open`
+    /// refuses it, and when it is open already, in the window or in a tab.
+    fn may_create_project(
+        editor: &crate::session::Editor,
+        (folder, args): (&str, &ProjectCreateArgs),
+        discard: Discard,
+        work: usize,
+    ) -> Result<(), CommandError> {
+        let path = std::path::Path::new(folder);
+        let shown = !editor.change.closed() && same_folder(&editor.scene.project, path);
+        if shown || editor.tabs.place(path).is_some() {
+            let taken = t3dd_project_settings::NotCreated::Taken(path.to_path_buf());
+            return Err(CommandError(taken.error()));
+        }
+        if args.window {
+            return no_change_under_way(editor);
+        }
+        may_open_project(editor, (folder, args.tab), discard, work).map(|_| ())
     }
 
     /// Whether opening `folder` changes the project, checked for the call and its plan: refused while
@@ -9698,10 +9856,7 @@ impl Log {
                 }
             }
             Some(code) => {
-                let label = REFUSALS
-                    .iter()
-                    .find(|(known, _)| **known == code)
-                    .map(|(_, label)| *label);
+                let label = refusal_label(code);
                 match label {
                     Some(label) => text.push_str(label.text(language)),
                     None => text.push_str(code.as_str()),
@@ -11520,6 +11675,7 @@ mod tests {
     /// when it is read, off the images, with what the system says.
     #[test]
     fn a_project_is_opened_by_its_command_and_a_folder_that_is_no_project_is_refused() {
+        use crate::test_kit::WHOLE_WALK;
         let (mut host, mut session) = opened();
         let name = "editor.project.open";
         let test_folder = crate::test_kit::HostTestFolder::new(None);
@@ -11583,20 +11739,78 @@ mod tests {
         assert_eq!(session.editor.kept().project_asked, 1, "nothing asked");
         // Read off the images: a folder that can be read is a project; a file, or a folder
         // that is not there, is refused with what the system says.
-        const WHOLE: crate::panels::SceneWalk = crate::panels::SceneWalk {
-            most_listed: usize::MAX,
-            most_walked: usize::MAX,
-        };
-        assert!(crate::panels::project_found(&folder, WHOLE).is_ok());
+        assert!(crate::panels::project_found(&folder, WHOLE_WALK).is_ok());
         let file = folder.join("not-a-project.txt");
         assert!(std::fs::write(&file, "a file").is_ok());
-        let refused = crate::panels::project_found(&file, WHOLE);
+        let refused = crate::panels::project_found(&file, WHOLE_WALK);
         let Err(why) = refused else {
             panic!("a file is no project");
         };
         let why = t3dd_engine::error_text(&why);
         assert!(why.contains(&file.display().to_string()), "{why}");
-        assert!(crate::panels::project_found(&folder.join("no-such-folder"), WHOLE).is_err());
+        assert!(crate::panels::project_found(&folder.join("no-such-folder"), WHOLE_WALK).is_err());
+    }
+
+    /// A project is made by its command: nothing is written on the thread that plays it; what is to
+    /// be made is kept for the reader of the folder, which makes it whole, with its files for git, and
+    /// finds its first scene. Refused, planned or applied, before anything is written: a name no
+    /// system takes, a template there is not, the project shown. Made a second time, its folder is
+    /// refused as it stands. Faults posed: the folder written by the command → an image waits for the
+    /// disk; the project shown taken → its files written over.
+    #[test]
+    fn a_project_is_made_by_its_command_whole_and_never_over_another() {
+        use crate::test_kit::WHOLE_WALK;
+        use t3dd_project_settings::{FIRST_SCENE, codes as project};
+        const NAME: &str = "editor.project.create";
+        let (mut host, mut session) = opened();
+        let place = crate::test_kit::HostTestFolder::new(None);
+        let parent = place.project();
+        let shown = parent.join("Shown");
+        session.editor.scene.in_project(shown.clone());
+        let served = shown.display().to_string();
+        session.editor.change.serves(served, false);
+        let asks = |name: &str, more: &str| {
+            let folder = parent.display();
+            format!(r#"{{"name": "{name}", "folder": "{folder}"{more}}}"#)
+        };
+        for (json, code) in [
+            (asks("", ""), project::NAME_INVALID),
+            (asks("CON", ""), project::NAME_INVALID),
+            (asks("a/b", ""), project::NAME_INVALID),
+            (
+                asks("Castle", r#", "template": "race""#),
+                codes::UNKNOWN_NAME,
+            ),
+            (asks("Shown", ""), project::ALREADY_EXISTS),
+        ] {
+            assert_eq!(
+                codes_planned_and_applied((&mut host, &mut session), NAME, &json),
+                [Some(code); 2],
+                "{json}"
+            );
+            assert_eq!(session.editor.make_asked, None, "{json}");
+        }
+        let json = asks("Castle", r#", "tab": true"#);
+        assert_eq!(code_of((&mut host, &mut session), NAME, &json), None);
+        let folder = parent.join("Castle");
+        assert!(!folder.exists(), "no disk on the thread of the images");
+        let Some(make) = session.editor.make_asked.take() else {
+            panic!("kept to be made");
+        };
+        let named = folder.display().to_string();
+        assert!(make.is_at(&named) && session.editor.change.reads(&named));
+        assert_eq!(make.make().map_err(|refused| refused.code), Ok(()));
+        let found = crate::panels::project_found(&folder, WHOLE_WALK);
+        let scenes = found.map(|found| found.scenes).unwrap_or_default();
+        assert_eq!(scenes.len(), 1);
+        assert_eq!(scenes[0].path, FIRST_SCENE);
+        for file in [".gitignore", ".gitattributes", "settings/project.toml"] {
+            assert!(folder.join(file).is_file(), "{file}");
+        }
+        assert_eq!(
+            make.make().map_err(|refused| refused.code),
+            Err(project::ALREADY_EXISTS)
+        );
     }
 
     /// A program goes the whole way by commands: it finds a project opened before, closes the one

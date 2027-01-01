@@ -293,6 +293,18 @@ impl Table {
         (head, body, rows)
     }
 
+    /// The row under `point` of the table at `rect` of `count` rows, if one is there: that of a right
+    /// click, for its menu.
+    pub fn row_at(
+        &self,
+        look: &Look,
+        rect: Rect,
+        count: usize,
+        point: (f32, f32),
+    ) -> Option<usize> {
+        self.parts(look, rect, count).2.at(point)
+    }
+
     /// Whether its bar still shows a moment after a scroll.
     pub fn lingers(&self) -> bool {
         self.scroll.lingers()

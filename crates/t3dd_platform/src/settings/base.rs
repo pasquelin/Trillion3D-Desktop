@@ -203,6 +203,46 @@ pub struct WindowBaseSettings {
               origin = "reasoning: a system takes the focus from a window, or closes it, some time before it gives it to the next one (X11); far above that time, and short for an eye",
               sources = "project, platform, user, session", writer = player)]
     pub focus_settle_ms: u32,
+
+    /// Whether the person closes a window over no other by its button. Switched off, the program needs a
+    /// way out of its own: the button is not there, or does nothing. The system may still close it.
+    /// Under Linux the frame of the system keeps its button, which does nothing.
+    #[setting(default = true, machine = none,
+              origin = "reasoning: every window of the systems has it; a game that must keep its shape or its place switches it off",
+              sources = "project, platform, user, session", writer = author)]
+    pub allow_close: bool,
+
+    /// Whether the person maximises such a window, by its button or a double click on its header. The
+    /// frame of the system does not follow it under Linux: a header of yours does.
+    #[setting(default = true, machine = none,
+              origin = "reasoning: every window of the systems has it; a game that must keep its shape or its place switches it off",
+              sources = "project, platform, user, session", writer = author)]
+    pub allow_maximize: bool,
+
+    /// Whether the person minimises such a window, by its button. The frame of the system does not follow it
+    /// under Linux: a header of yours does.
+    #[setting(default = true, machine = none,
+              origin = "reasoning: every window of the systems has it; a game that must keep its shape or its place switches it off",
+              sources = "project, platform, user, session", writer = author)]
+    pub allow_minimize: bool,
+
+    /// Whether the person resizes such a window by its edges; one made with a fixed size keeps it.
+    #[setting(default = true, machine = none,
+              origin = "reasoning: every window of the systems has it; a game that must keep its shape or its place switches it off",
+              sources = "project, platform, user, session", writer = author)]
+    pub allow_resize: bool,
+}
+
+impl WindowBaseSettings {
+    /// What the person may do of a window.
+    pub(crate) const fn rights(&self) -> crate::client::WindowRights {
+        crate::client::WindowRights {
+            close: self.allow_close,
+            maximize: self.allow_maximize,
+            minimize: self.allow_minimize,
+            resize: self.allow_resize,
+        }
+    }
 }
 
 /// Setting bound (window.max): the most slots of the table of the windows, which bounds the

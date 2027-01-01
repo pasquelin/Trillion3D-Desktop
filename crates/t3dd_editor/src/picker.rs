@@ -299,6 +299,19 @@ fn beside(anchor: Rect, (width, height): (i64, i64), gap: i64, work: Rect) -> (i
     (x, y.min(work.bottom() - height).max(work.y))
 }
 
+/// The window of a picker as it opens, without a surface: its size, where its parts lie and its two
+/// buttons, the one that gives the colour up first.
+#[cfg(test)]
+pub(crate) fn laid(setup: (&Text, &Look)) -> ((i64, i64), WindowPlaces, [Rect; PICKER_BUTTONS]) {
+    let (frame, title) = (WindowFrame::DIALOG, "Colour");
+    let (width, height) = content_size(setup, &frame, (title, i64::MAX));
+    let size = (width, height + frame.head_height(setup.1));
+    let room = Rect::new(0, 0, size.0, size.1);
+    let places = frame.places(setup, room, &PickerWindow::spec(title));
+    let buttons = foot_parts(places.content, ("OK", "Cancel"), setup);
+    (size, places, buttons.map(|(stop, _)| stop.rect))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

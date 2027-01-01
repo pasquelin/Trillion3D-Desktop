@@ -98,6 +98,8 @@ pub(crate) struct PopupsLine {
     pointed: Option<WindowId>,
     due: Option<Nanos>,
     started: bool,
+    /// Whether the bars of scrolling hide, as the desktop of Linux last said it.
+    bars_hide: Option<bool>,
     ended: bool,
 }
 
@@ -128,6 +130,7 @@ impl PopupsLine {
             pointed: None,
             due: None,
             started: false,
+            bars_hide: None,
             ended: false,
         }
     }
@@ -433,6 +436,11 @@ impl SystemPart for PopupsLine {
                 self.windows.wake_loop();
             }
             return;
+        }
+        // Under Linux the desktop says a change while the program stays in use.
+        let bars_hide = self.shared.desktop.choices().bars_hide;
+        if core::mem::replace(&mut self.bars_hide, bars_hide) != bars_hide {
+            self.desk.publish_appearance();
         }
         if !core::mem::replace(&mut self.started, true) {
             self.desk.publish_appearance();

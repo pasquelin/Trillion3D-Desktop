@@ -13,6 +13,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use arc_swap::ArcSwap;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{BuiltDetail, NanoDuration, define_handle};
 use t3dd_collections::BoundedQueue;
@@ -490,7 +491,7 @@ pub(crate) struct LoopLink {
     /// The state of the next life of the module, waiting for the loop to take it at its next turn:
     /// one place, a newer life replacing an older one not taken yet.
     pub(crate) next: BoundedQueue<Box<LifeState>>,
-    /// The loop has left for good: a life handed is dropped (`leave_for_good`).
+    /// The loop has left for good: what is handed to it is dropped (`leave_for_good`).
     gone: AtomicBool,
     /// What the loop knows of the displays (`DisplaysSeen`).
     displays_seen: AtomicU8,
@@ -524,6 +525,9 @@ pub(crate) struct LoopLink {
     /// Whether the system of the loop hides no window (`WindowBackend::hides_windows`): written as
     /// the loop starts.
     pub(crate) no_hiding: AtomicBool,
+    /// Whether a button that closes stays on a window the project refuses it to
+    /// (`WindowBackend::takes_close_away`): written as the loop starts.
+    pub(crate) close_stays: AtomicBool,
 }
 
 /// Fixed (structure): the lines the loop takes at once: the one of a life of the module that
@@ -551,6 +555,7 @@ impl LoopLink {
             event_makers: BoundedQueue::new(NonZeroUsize::MIN),
             no_floating: AtomicBool::new(false),
             no_hiding: AtomicBool::new(false),
+            close_stays: AtomicBool::new(false),
         }
     }
 
@@ -688,29 +693,42 @@ impl LoopLink {
         self.wake();
     }
 
-    /// The loop leaves for good: the state of a next life not taken is dropped, and every life
-    /// handed from now on, so that none keeps the link, which would keep it, alive for ever. The
-    /// flag, a fence, then the queue emptied; `hand_next` pushes, fences, then reads the flag:
-    /// one of the two sides sees the other.
+    /// The loop leaves for good: all it was handed and did not take is dropped — a next life, a
+    /// line, what makes one —, and all it is handed from now on, so that none keeps the link,
+    /// which would keep it, alive for ever: each may hold a client of the loop, and the registry
+    /// of the commands with it. The flag, a fence, then the queues emptied; who hands pushes, then
+    /// `drop_if_gone` fences and reads the flag: one of the two sides sees the other.
     pub(crate) fn leave_for_good(&self) {
         self.gone.store(true, Ordering::SeqCst);
+        self.drop_if_gone(&self.next);
+        self.drop_if_gone(&self.lines);
+        self.drop_if_gone(&self.header_makers);
+        self.drop_if_gone(&self.event_makers);
+    }
+
+    /// Drops what waits in `handed` once the loop left for good: read after each push there.
+    fn drop_if_gone<T>(&self, handed: &BoundedQueue<T>) {
         fence(Ordering::SeqCst);
-        while self.next.pop().is_some() {}
+        if self.gone.load(Ordering::SeqCst) {
+            while handed.pop().is_some() {}
+        }
+    }
+
+    /// Hands the loop `given` in `handed`: an older one not taken yet is dropped for it, and
+    /// `given` itself once the loop left for good. The caller wakes the loop.
+    fn hand<T>(&self, handed: &BoundedQueue<T>, given: T) {
+        let mut given = given;
+        while let Err(back) = handed.push(given) {
+            drop(handed.pop());
+            given = back;
+        }
+        self.drop_if_gone(handed);
     }
 
     /// Hands the loop the state of a next life of the module, and wakes it: an older one not
     /// taken yet is dropped.
     pub(crate) fn hand_next(&self, life: Box<LifeState>) {
-        let mut life = life;
-        while let Err(back) = self.next.push(life) {
-            drop(self.next.pop());
-            life = back;
-        }
-        fence(Ordering::SeqCst);
-        if self.gone.load(Ordering::SeqCst) {
-            while self.next.pop().is_some() {}
-            return;
-        }
+        self.hand(&self.next, life);
         self.wake();
     }
 }
@@ -772,6 +790,8 @@ pub(crate) struct LineValues {
     pub(crate) poll_ms: AtomicU32,
     /// `window.sight_settle_ms`, which the loop alone reads.
     pub(crate) sight_settle_ms: AtomicU32,
+    /// What the person may do of a window (`window.allow_*`), which the loop alone reads.
+    rights: ArcSwap<WindowRights>,
     /// `window.menus_follow_desktop`, which the loop alone reads.
     pub(crate) menus_follow_desktop: AtomicBool,
     /// `window.focus_settle_ms`, which the loop alone reads.
@@ -819,6 +839,45 @@ impl LineValues {
         self.focus_settle_ms
             .store(focus_settle_ms, Ordering::Relaxed);
     }
+
+    /// Keeps `window.allow_*`: whether they changed.
+    fn set_rights(&self, rights: WindowRights) -> bool {
+        *self.rights.swap(Arc::new(rights)) != rights
+    }
+
+    /// `window.allow_*`, as last applied.
+    pub(crate) fn rights(&self) -> WindowRights {
+        **self.rights.load()
+    }
+}
+
+/// What the person may do of a window over no other (`window.allow_*`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct WindowRights {
+    /// Close it.
+    pub(crate) close: bool,
+    /// Maximise it.
+    pub(crate) maximize: bool,
+    /// Minimise it.
+    pub(crate) minimize: bool,
+    /// Resize it.
+    pub(crate) resize: bool,
+}
+
+impl Default for WindowRights {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+impl WindowRights {
+    /// Fixed (structure): what a window opens with, before the settings are written over it.
+    pub(crate) const ALL: Self = Self {
+        close: true,
+        maximize: true,
+        minimize: true,
+        resize: true,
+    };
 }
 
 /// The sizes of the state of one life.
@@ -850,6 +909,7 @@ impl PumpShared {
             size_permille: AtomicU32::new(0),
             pixels_per_line: AtomicU32::new(1.0_f32.to_bits()),
             line_values: LineValues {
+                rights: ArcSwap::from_pointee(base.rights()),
                 menus_follow_desktop: AtomicBool::new(base.menus_follow_desktop),
                 focus_settle_ms: AtomicU32::new(base.focus_settle_ms),
                 ..LineValues::default()
@@ -865,6 +925,14 @@ impl PumpShared {
     pub(crate) fn wake(&self) {
         if !self.wake_posted.swap(true, Ordering::SeqCst) {
             self.link.wake();
+        }
+    }
+
+    /// Applies `window.allow_*`, at the start or as they change. The loop, which may rest, is woken by a
+    /// change: it gives them to the system at its next turn.
+    pub(crate) fn apply_rights(&self, rights: WindowRights) {
+        if self.line_values.set_rights(rights) {
+            self.wake();
         }
     }
 
@@ -1122,6 +1190,11 @@ impl WindowClient {
         self.shared.line_values.focus_settle()
     }
 
+    /// What the project lets the person do of a window over no other (`window.allow_*`).
+    pub(crate) fn rights(&self) -> WindowRights {
+        self.shared.line_values.rights()
+    }
+
     /// Whether the menus and the tooltips over a window left on another virtual desktop are hidden with
     /// it (`window.menus_follow_desktop`).
     pub(crate) fn menus_follow_desktop(&self) -> bool {
@@ -1176,13 +1249,10 @@ impl WindowClient {
     /// # Errors
     ///
     /// `window.loop_failed`.
-    pub fn serve_events(&self, mut maker: EventLineMaker) -> Result<(), WindowError> {
+    pub fn serve_events(&self, maker: EventLineMaker) -> Result<(), WindowError> {
         self.shared.serving()?;
-        let makers = &self.shared.link.event_makers;
-        while let Err(back) = makers.push(maker) {
-            drop(makers.pop());
-            maker = back;
-        }
+        let link = &self.shared.link;
+        link.hand(&link.event_makers, maker);
         self.shared.wake();
         Ok(())
     }
@@ -1199,9 +1269,11 @@ impl WindowClient {
     /// `window.loop_failed`; `window.busy` (`retryable`) when two lines wait already.
     pub fn register_line(&self, line: Box<dyn SurfaceLine>) -> Result<(), WindowError> {
         self.shared.serving()?;
-        if self.shared.link.lines.push(line).is_err() {
+        let link = &self.shared.link;
+        if link.lines.push(line).is_err() {
             return Err(busy());
         }
+        link.drop_if_gone(&link.lines);
         self.shared.wake();
         Ok(())
     }
@@ -1214,13 +1286,10 @@ impl WindowClient {
     /// # Errors
     ///
     /// `window.loop_failed`.
-    pub fn serve_headers(&self, mut maker: HeaderLineMaker) -> Result<(), WindowError> {
+    pub fn serve_headers(&self, maker: HeaderLineMaker) -> Result<(), WindowError> {
         self.shared.serving()?;
         let link = &self.shared.link;
-        while let Err(back) = link.header_makers.push(maker) {
-            drop(link.header_makers.pop());
-            maker = back;
-        }
+        link.hand(&link.header_makers, maker);
         self.note_headers(HeaderService::Served);
         self.shared.wake();
         Ok(())

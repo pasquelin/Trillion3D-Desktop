@@ -119,7 +119,11 @@ impl ListField {
 
     /// Measures its words: once for a look and a text, before it is placed.
     pub fn measure(&mut self, (text, look): (&Text, &Look)) {
-        self.add_width = Button::width_with(text, look, (self.spec.add, Some(Icon::Plus)));
+        self.add_width = Button::width_with(
+            text,
+            look,
+            (self.spec.add, ButtonKind::Neutral, Some(Icon::Plus)),
+        );
     }
 
     /// Its height: its lines, and the button that adds one under them.

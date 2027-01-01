@@ -358,6 +358,8 @@ pub(crate) struct Editor {
     pub(crate) outside_asked: Option<std::path::PathBuf>,
     /// The folder of the project another editor is asked to open.
     pub(crate) apart_asked: Option<String>,
+    /// The project to make before its folder is read, asked with the change under way.
+    pub(crate) make_asked: Option<crate::project_change::ToMake>,
     /// The folders of projects the window read, each until `editor.project.open` with `opened`
     /// takes it: the only folders that call admits. Several when a read ends before the boundary
     /// applied the call of the one before ([`Self::note_project_read`]). Noted by the window alone,
@@ -884,6 +886,7 @@ impl Editor {
             files_asked: None,
             outside_asked: None,
             apart_asked: None,
+            make_asked: None,
             calibrator_states: Vec::new(),
             scene: SceneDocument::example(),
             change: crate::project_change::ProjectChange::default(),
@@ -1286,6 +1289,23 @@ impl Session {
     pub(crate) fn recent_projects_shown(&self) -> &[String] {
         let projects = &self.editor.kept().recent_projects;
         &projects[..projects.len().min(self.recent_projects_most())]
+    }
+
+    /// The folder a new project goes in unless another is named: the one set
+    /// (`editor.project.new_folder`); else the folder of the project opened last, the sample and
+    /// those no longer found left out; else the folder of the person, on no disk read.
+    pub(crate) fn new_project_folder(&self) -> std::path::PathBuf {
+        let set = &self.settings.followed().project.now().new_folder;
+        let home = || std::env::home_dir().unwrap_or_default();
+        if !set.is_empty() {
+            return home().join(set);
+        }
+        let known = |folder: &&String| {
+            **folder != crate::args::SAMPLE_PROJECT && !self.editor.projects_gone.contains(*folder)
+        };
+        let last = self.recent_projects_shown().iter().find(known);
+        last.and_then(|folder| std::path::Path::new(folder).parent())
+            .map_or_else(home, std::path::Path::to_path_buf)
     }
 
     /// The action of the key `logical` (its meaning under the layout of the keyboard),

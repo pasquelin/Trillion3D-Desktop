@@ -483,6 +483,8 @@ impl Desktop<'_> {
                 Turn::Call(Call::Ask(request)) => self.ask(request),
                 Turn::Call(Call::Post(posted)) => self.post(&posted),
                 Turn::Call(Call::Withdraw(request)) => self.withdraw(request),
+                // A desktop of Linux registers no program.
+                Turn::Call(Call::Clear) => {}
                 Turn::Heard(heard) => self.hear(heard),
                 Turn::Over => break,
             }

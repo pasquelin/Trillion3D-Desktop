@@ -355,7 +355,7 @@ dépend de `t3dd_cook`, `t3dd_asset`, `t3dd_audio_dsp`, `t3dd_audio_codecs`.
 | lecture des fichiers SOFA | `sofar` 0.4.1 | lecture à nous de HDF5 | `sofar` avec ses options éteintes (`realfft`, `ringbuf`, `rubato`) |
 | sonie BS.1770 | `ebur128` 0.1.11 hors du rappel | à nous | conformité à BS.1770-5 non lue : notre mètre écrit d'après la norme si le banc échoue |
 | SIMD portable | `wide` 1.8.0 (clé existante, 1.7.1 épinglée) | `pulp` 0.22.3 | `wide` retenu : déjà dans l'espace de travail |
-| classe temps réel sous Linux | `thread-priority` 3.1.1 (FIFO), puis `rtkit` par `zbus` 6.10.0 | appels du système | Rust sûr pour les deux ; aucun `unsafe` sous Linux |
+| classe temps réel sous Linux | `thread-priority` 3.1.1 (FIFO), puis `rtkit` par `zbus` 6.12.0 | appels du système | Rust sûr pour les deux ; aucun `unsafe` sous Linux |
 | classe temps réel sous Windows | `windows` 0.101.0 (MMCSS « Pro Audio ») dans `t3dd_audio_bridge` | `thread-priority` (pas de MMCSS lu) | crate-frontière (ci-dessous) |
 
 **Licences, sur toute la chaîne, avec les options retenues** (DEC-061). Lu sur crates.io le 2026-12-18 ;
@@ -375,7 +375,7 @@ la chaîne complète se vérifie par `cargo deny` au lot qui ajoute la clé.
 | `sofar` | 0.4.1 | sans options | MIT ou Apache-2.0 | `arrayvec`, `bitflags`, `log`, `miniz_oxide`, `thiserror`, `winnow` | admise |
 | `ebur128` | 0.1.11 | défaut | MIT | `bitflags`, `dasp_frame`, `dasp_sample`, `smallvec` | admise |
 | `thread-priority` | 3.1.1 | défaut | MIT | `bitflags`, `cfg-if`, `libc`, `log`, `rustversion`, `windows` | admise |
-| `zbus` | 6.10.0 | `default-features = false`, `features = ["default-rt", "proxy"]` (client par mandataire, exécuteur interne `zruntime` : aucun `tokio`, aucun service, aucun `tracing`) ; Linux seulement (`[target.'cfg(target_os = "linux")']`) | MIT | `zbus_macros` 6.10.0, `zbus_utils` 6.2.1, `zcheapstr` 1.4.0, `zruntime` 0.3.0, `zocket` 0.2.1, `endi` 1.1.1, `winnow` 1.0.5 (MIT) ; `serde`, `serde_repr`, `futures-core`, `ordered-stream`, `async-trait`, `uuid`, `hex`, `bitflags`, `libc` (MIT ou Apache-2.0) ; lu sur crates.io le 2026-12-18, `zbus` le 2026-12-30 | admise ; `cargo deny` le confirme au lot `audio-priorite-temps-reel` |
+| `zbus` | 6.12.0 | `default-features = false`, `features = ["default-rt", "proxy"]` (client par mandataire, exécuteur interne `zruntime` : aucun `tokio`, aucun service, aucun `tracing`) ; Linux seulement (`[target.'cfg(target_os = "linux")']`) | MIT | `zbus_macros` 6.12.0, `zbus_utils` 6.2.1, `zcheapstr` 1.4.0, `zruntime` 0.3.0, `zocket` 0.2.1, `endi` 1.1.1, `winnow` 1.0.5 (MIT) ; `serde`, `serde_repr`, `futures-core`, `ordered-stream`, `async-trait`, `uuid`, `hex`, `bitflags`, `libc` (MIT ou Apache-2.0) ; lu sur crates.io le 2026-12-18, `zbus` le 2026-12-30 | admise ; `cargo deny` le confirme au lot `audio-priorite-temps-reel` |
 | `objc2-core-audio` | 0.3.2 | `AudioHardware` (lecture de la source de données de l'appareil) | Zlib ou Apache-2.0 ou MIT | famille `objc2` (même licence), déjà tirée par `cpal` | admise, dans `t3dd_audio_bridge` seulement |
 | `windows` | 0.101.0 (famille déjà tirée) | `Win32_Media_Multimedia`, `Win32_System_Threading` | MIT ou Apache-2.0 | dans la liste blanche | admise, dans la crate-frontière seulement |
 | `rtsan-standalone` | 0.3.0 | option de test seulement | Apache-2.0 | à lire au lot | admise en essai, jamais dans le jeu livré |

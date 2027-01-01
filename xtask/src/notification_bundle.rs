@@ -11,12 +11,13 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant};
 
 use t3dd_command::grammar::TOOL_NAME;
 
 use crate::error::{Error, Result};
 use crate::process::{capture, cargo};
+use crate::provenance::fingerprint;
 use crate::words::action;
 
 /// Fixed (structure): the folder of the bundle, under the target directory.
@@ -48,6 +49,8 @@ pub struct Made {
     pub bundle: PathBuf,
     /// Whether it was made now; else the program did not change since.
     pub changed: bool,
+    /// How long it took to write it, sign it and check it; zero when it was there.
+    pub took: Duration,
 }
 
 /// The folder the bundle is in, under `target_directory`.
@@ -72,15 +75,11 @@ pub fn build(root: &Path, target_directory: &Path, release: bool) -> Result<Path
     Ok(target_directory.join(profile).join(PROGRAM))
 }
 
-/// What is read of `program` to know that it changed: its size and the date it was written.
+/// What tells that `program` changed: the fingerprint of its content. Built again to the same content, it
+/// did not.
 fn stamp_of(program: &Path) -> Result<String> {
-    let facts = fs::metadata(program).map_err(Error::io(action::INSPECT, program))?;
-    let written = facts
-        .modified()
-        .map_err(Error::io(action::INSPECT, program))?
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |written| written.as_nanos());
-    Ok(format!("{} {written}\n", facts.len()))
+    let content = fs::read(program).map_err(Error::io(action::READ, program))?;
+    Ok(fingerprint(&content) + "\n")
 }
 
 /// The bundle in `folder`; none when there is none.
@@ -115,8 +114,10 @@ pub fn create(program: &Path, folder: &Path) -> Result<Made> {
         return Ok(Made {
             bundle,
             changed: false,
+            took: Duration::ZERO,
         });
     }
+    let start = Instant::now();
     clear(folder)?;
     fs::create_dir_all(folder).map_err(Error::io(action::CREATE_DIRECTORY, folder))?;
     capture(Command::new(program).arg(BUNDLE_OPTION).arg(folder))?;
@@ -135,6 +136,7 @@ pub fn create(program: &Path, folder: &Path) -> Result<Made> {
     Ok(Made {
         bundle,
         changed: true,
+        took: start.elapsed(),
     })
 }
 
@@ -196,7 +198,12 @@ mod tests {
         assert!(made.changed);
         assert_eq!(made.bundle, folder.join("One.app"));
         assert!(made.bundle.join("Contents/_CodeSignature").is_dir());
-        assert!(!create(&program, &folder)?.changed);
+        assert!(made.took > Duration::ZERO);
+        // Built again to the same content.
+        let text = kept.read("program")?;
+        fs::write(&program, text).map_err(Error::io(action::WRITE, &program))?;
+        let again = create(&program, &folder)?;
+        assert_eq!((again.changed, again.took), (false, Duration::ZERO));
         assert_eq!(runs()?, 1);
 
         // A bundle whose signature no longer holds is made again.
@@ -217,7 +224,17 @@ mod tests {
         fs::write(&tool, "#!/bin/sh\nexit 1\n").map_err(Error::io(action::WRITE, &tool))?;
         assert!(create(&program, &folder)?.changed);
         assert_eq!(runs()?, 4);
+        Ok(())
+    }
 
+    /// The clear removes the bundle and its folder, and nothing beside it.
+    #[test]
+    fn dev_bundle_removed_by_clear() -> Result<()> {
+        let kept = TemporaryDirectory::create("notification-bundle-clear");
+        let program = program(&kept)?;
+        let target = kept.path().join("target");
+        let folder = folder(&target);
+        create(&program, &folder)?;
         assert!(clear(&folder)?);
         assert!(!folder.exists() && target.exists());
         assert!(!clear(&folder)?, "nothing left to remove");
