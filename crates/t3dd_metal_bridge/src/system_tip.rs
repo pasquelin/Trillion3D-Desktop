@@ -24,8 +24,16 @@ pub fn set_system_tip(
     text: Option<&str>,
     _main: MainThreadMarker,
 ) -> Result<(), BridgeError> {
+    let view = view_of_window(window)?;
     let text = text.map(NSString::from_str);
-    view_of_window(window)?.setToolTip(text.as_deref());
+    if text.is_some() && view.toolTip().is_none() {
+        // A text given a few milliseconds after the one before went is at times never shown, wherever the
+        // pointer goes in the view. Given, taken back and given again in one turn, it always is. Fault
+        // seen failing (`window_tip`): given once.
+        view.setToolTip(text.as_deref());
+        view.setToolTip(None);
+    }
+    view.setToolTip(text.as_deref());
     Ok(())
 }
 

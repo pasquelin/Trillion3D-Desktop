@@ -439,6 +439,8 @@ pub(crate) struct PopupShared {
     short: AtomicBool,
     /// A surface is raised: the presses and the keys count.
     any_open: AtomicBool,
+    /// One of them goes as the person presses elsewhere: a list.
+    any_light: AtomicBool,
     tell: Box<dyn Fn(PopupTold) + Send + Sync>,
 }
 
@@ -456,6 +458,7 @@ impl PopupShared {
             changed: AtomicBool::new(true),
             short: AtomicBool::new(false),
             any_open: AtomicBool::new(false),
+            any_light: AtomicBool::new(false),
             tell,
         }
     }
@@ -471,6 +474,13 @@ impl PopupShared {
     /// Whether a surface is raised: one load.
     pub(crate) fn any_open(&self) -> bool {
         self.any_open.load(Ordering::Acquire)
+    }
+
+    /// Whether a surface that goes at the next press elsewhere is raised: that press is for it alone, not
+    /// for the edge of the window under it. One load.
+    #[cfg(any(target_os = "linux", windows, test))]
+    pub(crate) fn any_light(&self) -> bool {
+        self.any_light.load(Ordering::Acquire)
     }
 
     /// The main thread looks at its next turn.
@@ -501,6 +511,9 @@ impl PopupShared {
     fn noted(&self, state: &Popups) {
         self.any_open
             .store(!state.open.is_empty(), Ordering::Release);
+        let light = |open: &Popup| !open.request.stays_open && !open.request.passes_pointer;
+        let any_light = state.open.iter().any(light);
+        self.any_light.store(any_light, Ordering::Release);
         self.note_changed();
     }
 
@@ -1134,6 +1147,27 @@ pub(crate) mod tests {
             });
         }
         shared
+    }
+
+    impl PopupShared {
+        /// One surface alone is raised over `owner`, which goes at the next press elsewhere or stays.
+        pub(crate) fn raise_alone(&self, owner: WindowId, stays_open: bool, passes_pointer: bool) {
+            let area = Rect::of([0.0, 0.0, 1.0, 1.0]);
+            let mut state = self.state();
+            state.open = vec![Popup {
+                id: 1,
+                request: RaisedWindowRequest {
+                    stays_open,
+                    passes_pointer,
+                    ..RaisedWindowRequest::new(owner, area, [1, 1])
+                },
+                placed: placed_on(owner, &area, RaisedSide::Below, &screens()[0]),
+                area,
+                unit_px: 1.0,
+                lost: false,
+            }];
+            self.noted(&state);
+        }
     }
 
     /// The same over a desktop counted in pixels: the inner area of `owner` is at 1800, 200.

@@ -50,6 +50,8 @@ struct System {
     no_window: bool,
     /// Whether the motions of the mouse are not heard.
     deaf: bool,
+    /// Whether a person has a menu of the bar open.
+    bar_open: bool,
     /// The window that is not there is asked, and not made yet.
     unmade: bool,
 }
@@ -58,6 +60,9 @@ struct System {
 struct Double(Rc<RefCell<System>>);
 
 impl MenusBridge for Double {
+    fn bar_open(&self) -> bool {
+        self.0.borrow().bar_open
+    }
     fn show_bar(&mut self, rows: Option<&MenuRows>) -> bool {
         self.0.borrow_mut().bars.push(rows.map(|rows| rows.len()));
         rows.is_some()
@@ -221,6 +226,19 @@ const ICON: Rect = Rect {
     width: 28.0,
     height: 28.0,
 };
+
+/// The time a menu of the bar stays open is counted once it closes, and that time alone.
+#[test]
+fn the_time_of_a_menu_of_the_bar_is_counted() {
+    let mut tried = Tried::new();
+    let ms = 1_000_000;
+    tried.serve_at(10 * ms);
+    for (open, at) in [(true, 20), (true, 45), (false, 60), (false, 90)] {
+        tried.system(|system| system.bar_open = open);
+        tried.serve_at(at * ms);
+    }
+    assert_eq!(tried.menus.held_ms(), 40);
+}
 
 /// The icon opens the menus of the application with those of the window, under it; a second click opens
 /// the same at the pointer. By the setting, the icon opens the first alone and the second click the

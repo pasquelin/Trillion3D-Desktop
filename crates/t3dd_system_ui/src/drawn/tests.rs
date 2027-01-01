@@ -14,10 +14,10 @@ use t3dd_platform::{
     WindowPartWriter, WindowPartZone,
 };
 
-use super::caption::SystemCaption;
+use super::caption::{SystemCaption, SystemHabits};
 use super::line::DrawnLine;
 use crate::desktop::{DesktopChoices, DesktopKey, DesktopSource, DesktopValue};
-use crate::settings::{ButtonsDrawnBy, HeaderDoubleClick, HeaderSecondClick, Values};
+use crate::settings::{ButtonsDrawnBy, HeaderClick, Values};
 use crate::state::{ButtonsPlace, DrawnButtons, InterfaceBecause, Shared, SystemButtonsState};
 
 /// The window of the tests: 640 by 480 points, at a scale of two.
@@ -51,7 +51,12 @@ struct Double {
     maximized: Rc<Cell<bool>>,
     unfocused: Rc<Cell<bool>>,
     fixed: Rc<Cell<bool>>,
+    /// The system does not say whether it has a menu.
+    silent: Rc<Cell<bool>>,
     larger_px: Rc<Cell<u32>>,
+    /// The button the project takes from the person.
+    refused: Rc<Cell<Option<WindowButton>>>,
+    dark: Rc<Cell<Option<bool>>>,
     /// How many times it was asked whether it is maximised.
     reads: Rc<Cell<u32>>,
     /// The pointer in it, then its corner, where the system reads them together.
@@ -83,6 +88,15 @@ impl HeaderWindow for Double {
     }
     fn resizable(&self) -> bool {
         !self.fixed.get()
+    }
+    fn allows(&self, button: WindowButton) -> bool {
+        self.refused.get() != Some(button)
+    }
+    fn dark(&self) -> Option<bool> {
+        self.dark.get()
+    }
+    fn has_menu(&self) -> Option<bool> {
+        (!self.silent.get()).then(|| !self.fixed.get())
     }
     fn pointer_and_corner_px(&self) -> Option<[[i32; PAIR_PARTS]; PAIR_PARTS]> {
         self.under_px.get()
@@ -122,6 +136,7 @@ struct System {
     /// How many windows were given back, and whether the whole was.
     forgotten: Rc<Cell<u32>>,
     dropped: Rc<Cell<bool>>,
+    habits: Rc<Cell<Option<SystemHabits>>>,
 }
 
 impl SystemCaption for System {
@@ -131,6 +146,9 @@ impl SystemCaption for System {
     }
     fn leave(&mut self, _: WindowId, _: &dyn HeaderWindow, maximize_px: Option<Rect>) {
         self.asked.set(Asked::Leaves { maximize_px });
+    }
+    fn habits(&self, _: &dyn HeaderWindow) -> Option<SystemHabits> {
+        self.habits.get()
     }
     fn forget(&mut self, _: WindowId) {
         self.forgotten.set(self.forgotten.get() + 1);
@@ -347,6 +365,13 @@ fn the_state_to_draw_is_said_when_it_changes() {
 #[test]
 fn the_buttons_follow_the_desktop_and_the_setting_wins() {
     let mut held = Held::new();
+    assert_eq!(
+        held.asked_desktop.get(),
+        0,
+        "a header of ours is not what asks"
+    );
+    held.turn();
+    held.turn();
     assert_eq!(held.asked_desktop.get(), 1);
     assert_eq!(layout(&held), ":minimize,maximize,close");
     held.desktop(|desktop| {
@@ -570,12 +595,12 @@ fn a_double_click_does_what_the_person_chose() {
     assert_eq!(twice(&mut held, 200, 0.0), HeaderPress::ToggleMaximized);
     assert_eq!(twice(&mut held, 600, 0.0), HeaderPress::Taken);
     assert_eq!(twice(&mut held, 200, 20.0), HeaderPress::Taken);
-    held.desktop(|desktop| desktop.double_click = Some(HeaderDoubleClick::Minimize));
+    held.desktop(|desktop| desktop.double_click = Some(HeaderClick::Minimize));
     assert_eq!(twice(&mut held, 200, 0.0), HeaderPress::Minimize);
-    held.values(|values| values.header.double_click = HeaderDoubleClick::None);
+    held.values(|values| values.header.double_click = HeaderClick::None);
     assert_eq!(twice(&mut held, 200, 0.0), HeaderPress::Taken);
     held.values(|values| values.header.double_click_ms = 1000);
-    held.values(|values| values.header.double_click = HeaderDoubleClick::Maximize);
+    held.values(|values| values.header.double_click = HeaderClick::Maximize);
     assert_eq!(twice(&mut held, 600, 0.0), HeaderPress::ToggleMaximized);
 }
 
@@ -591,9 +616,9 @@ fn the_second_button_and_the_menu_part_open_the_menu() {
     assert_eq!(second(&mut held, CONTENT), HeaderPress::Passed);
     assert_eq!(second(&mut held, CLOSE), HeaderPress::Taken);
     assert_eq!(held.press(MENU), HeaderPress::WindowMenu);
-    held.desktop(|desktop| desktop.second_click = Some(HeaderSecondClick::None));
+    held.desktop(|desktop| desktop.second_click = Some(HeaderClick::None));
     assert_eq!(second(&mut held, DRAG), HeaderPress::Taken);
-    held.values(|values| values.header.second_click = HeaderSecondClick::WindowMenu);
+    held.values(|values| values.header.second_click = HeaderClick::WindowMenu);
     assert_eq!(second(&mut held, DRAG), HeaderPress::WindowMenu);
     let refusal = WindowError::new(
         t3dd_platform::codes::MENU_UNAVAILABLE,
@@ -602,6 +627,169 @@ fn the_second_button_and_the_menu_part_open_the_menu() {
     held.line
         .refused(held.id, HeaderPress::WindowMenu, &refusal);
     assert_eq!(held.shared.press_refused(), Some(refusal.code()));
+}
+
+/// The middle button does what the desktop or the setting says on a part that drags, and is the
+/// interface's elsewhere. Fault posed: taken while it does nothing → a tab no more closes by it.
+#[test]
+fn the_middle_button_does_what_the_desktop_says() {
+    let mut held = Held::new();
+    let middle = |held: &mut Held, at| {
+        held.over(at);
+        held.line.middle_pressed(held.id, &held.window)
+    };
+    assert_eq!(middle(&mut held, DRAG), HeaderPress::Passed);
+    held.desktop(|desktop| desktop.middle_click = Some(HeaderClick::Lower));
+    assert_eq!(middle(&mut held, DRAG), HeaderPress::Lower);
+    for elsewhere in [CONTENT, CLOSE, MENU] {
+        assert_eq!(middle(&mut held, elsewhere), HeaderPress::Passed);
+    }
+    held.values(|values| values.header.middle_click = HeaderClick::Minimize);
+    assert_eq!(middle(&mut held, DRAG), HeaderPress::Minimize);
+}
+
+/// While a list is raised, a press on an edge closes it and resizes nothing; a bubble or a chooser that
+/// stays leaves the edges. Fault posed: the surfaces not read → the first look is red.
+#[test]
+fn an_edge_is_not_pulled_under_a_list() {
+    let mut held = Held::new();
+    let popups = Arc::new(crate::popup::tests::over(held.id));
+    let line = core::mem::replace(&mut held.line, Held::new().line);
+    held.line = line.under(Arc::clone(&popups));
+    let edge: [f64; PAIR_PARTS] = [2.0, 200.0];
+    let resized = HeaderPress::Resize(WindowEdge::West);
+    assert_eq!(held.press(edge), resized);
+    for (stays_open, passes_pointer, asked) in [
+        (false, false, HeaderPress::Passed),
+        (true, false, resized),
+        (false, true, resized),
+    ] {
+        popups.raise_alone(held.id, stays_open, passes_pointer);
+        assert_eq!(held.press(edge), asked, "{stays_open} {passes_pointer}");
+        let cursor = held.line.cursor(held.id);
+        assert_eq!(cursor.is_some(), asked == resized);
+    }
+}
+
+/// An interface written from right to left has its buttons at the other end, in the other order. Fault
+/// posed: the ends alone swapped → the order is red.
+#[test]
+fn the_buttons_change_ends_from_right_to_left() {
+    let mut held = Held::new();
+    held.values(|values| values.buttons.layout = "minimize:maximize,close".to_owned());
+    held.turn();
+    assert_eq!(layout(&held), "minimize:maximize,close");
+    held.shared.say_right_to_left(true);
+    held.turn();
+    assert_eq!(layout(&held), "close,maximize:minimize");
+}
+
+/// What the project takes from the person has no button, and no click asks it. Fault posed: the right not
+/// read by the double click → red.
+#[test]
+fn a_button_the_project_refuses_is_neither_drawn_nor_asked() {
+    let mut held = Held::new();
+    held.window.refused.set(Some(WindowButton::Maximize));
+    held.changed();
+    assert_eq!(layout(&held), ":minimize,close");
+    // The way out of a full screen stays.
+    held.window.full_screen.set(true);
+    held.changed();
+    assert_eq!(layout(&held), ":minimize,maximize,close");
+    held.window.full_screen.set(false);
+    held.changed();
+    assert_eq!(held.click(DRAG), HeaderPress::Taken);
+    assert_eq!(held.press(DRAG), HeaderPress::Taken, "the second press");
+    held.window.refused.set(Some(WindowButton::Close));
+    held.changed();
+    assert_eq!(layout(&held), ":minimize,maximize");
+}
+
+/// The time of a double click and the width of the edges are the system's where it says them, the
+/// settings' once the person asks it. Fault posed: the habits read whatever the setting → the last looks
+/// are red.
+#[test]
+fn the_hand_of_the_person_is_read_of_the_system() {
+    let system = System::default();
+    system.habits.set(Some(SystemHabits {
+        double_click_ms: 900,
+        border_pt: 12.0,
+    }));
+    let mut held = Held::on(Some(system));
+    let near = |held: &mut Held| held.press([9.0, 200.0]);
+    let twice = |held: &mut Held| {
+        let _first = held.click(DRAG);
+        held.now.set(held.now.get() + 700);
+        let second = held.press(DRAG);
+        let _up = held.release(DRAG);
+        held.now.set(held.now.get() + 5_000);
+        second
+    };
+    assert_eq!(near(&mut held), HeaderPress::Resize(WindowEdge::West));
+    assert_eq!(twice(&mut held), HeaderPress::ToggleMaximized);
+    held.values(|values| values.header.follow_system = false);
+    assert_eq!(near(&mut held), HeaderPress::Passed);
+    assert_eq!(twice(&mut held), HeaderPress::Taken);
+}
+
+/// A finger acts on a button as it leaves it, and pulls the window after it: put under the finger at each
+/// move, never dragged by the system, which follows the mouse alone. Fault posed: the drag of the system
+/// asked → red.
+#[test]
+fn a_finger_presses_a_button_and_pulls_the_window() {
+    let mut held = Held::new();
+    held.line.by_finger(held.id, true);
+    assert_eq!(held.click(CLOSE), HeaderPress::Close);
+    held.line.placed(held.id, [100, 50]);
+    let [pressed, pulled] = held.pulls(DRAG);
+    assert_eq!(pressed, HeaderPress::Taken);
+    let gone = (PULLED_PT * SCALE) as i32;
+    assert_eq!(pulled, HeaderPress::MoveTo([100 + gone, 50]));
+    // There now: the finger is over the point it holds, then goes on.
+    let at = |x: f64| Some([(DRAG[0] + x) * SCALE, DRAG[1] * SCALE]);
+    // The system did not tell that place yet.
+    let moved = held.line.pointer(held.id, at(1.0), &held.window);
+    assert_eq!(moved, HeaderPress::MoveTo([102 + gone, 50]));
+    let _up = held.line.released(held.id, &held.window);
+    let after = held.line.pointer(held.id, at(30.0), &held.window);
+    assert_eq!(after, HeaderPress::Passed);
+    assert_eq!(held.press([2.0, 200.0]), HeaderPress::Passed, "no edge");
+    held.line.by_finger(held.id, false);
+}
+
+/// Where the place of the finger and the one of the window are read together, they are the last word: a
+/// manager of windows moves one some time after it is asked, and says it later still. Fault posed: the
+/// place last told → red.
+#[test]
+fn a_finger_is_counted_from_where_the_window_is() {
+    let mut held = Held::new();
+    held.line.by_finger(held.id, true);
+    held.line.placed(held.id, [500, 500]);
+    let [x, y] = DRAG.map(|part| (part * SCALE) as i32);
+    held.window.under_px.set(Some([[x + 6, y], [90, 50]]));
+    let [_, pulled] = held.pulls(DRAG);
+    assert_eq!(pulled, HeaderPress::MoveTo([96, 50]));
+}
+
+/// Light or dark is what the desktop says, else what the system says of the window; the menu of a window
+/// is known before a press. Fault posed: the window asked first → the last look is red.
+#[test]
+fn the_look_and_the_menu_are_read_of_the_window() {
+    let mut held = Held::new();
+    assert_eq!(held.shared.window_menu(), Some(true));
+    assert_eq!(held.drawn().dark, None);
+    held.window.dark.set(Some(true));
+    held.changed();
+    assert_eq!(held.drawn().dark, Some(true));
+    held.desktop(|desktop| desktop.dark = Some(false));
+    held.changed();
+    assert_eq!(held.drawn().dark, Some(false));
+    // A system that does not say it (Wayland) leaves it unknown, never said there.
+    let mut held = Held::new();
+    held.window.silent.set(true);
+    held.line
+        .moment(held.id, HeaderMoment::Opened, &held.window, Nanos(0));
+    assert_eq!(held.shared.window_menu(), None);
 }
 
 /// Fault posed: the window kept after its close → its state answers for the next one.
@@ -664,25 +852,28 @@ fn what_the_desktop_says_is_read_or_left_out() {
     let take = |key, value: DesktopValue| said.borrow_mut().take(key, Some(&value));
     let text = |text: &str| DesktopValue::Text(text.to_owned());
     for (word, done) in [
-        ("toggle-maximize", HeaderDoubleClick::Maximize),
-        ("toggle-maximize-vertically", HeaderDoubleClick::Maximize),
-        ("minimize", HeaderDoubleClick::Minimize),
-        ("lower", HeaderDoubleClick::None),
-        ("none", HeaderDoubleClick::None),
+        ("toggle-maximize", HeaderClick::Maximize),
+        ("toggle-maximize-vertically", HeaderClick::Maximize),
+        ("minimize", HeaderClick::Minimize),
+        ("lower", HeaderClick::Lower),
+        ("menu", HeaderClick::WindowMenu),
+        ("toggle-shade", HeaderClick::None),
+        ("none", HeaderClick::None),
     ] {
         take(DesktopKey::DoubleClick, text(word));
         assert_eq!(said.borrow().double_click, Some(done), "{word}");
     }
     take(DesktopKey::SecondClick, text("menu"));
-    assert_eq!(
-        said.borrow().second_click,
-        Some(HeaderSecondClick::WindowMenu)
-    );
-    take(DesktopKey::SecondClick, text("lower"));
-    assert_eq!(said.borrow().second_click, Some(HeaderSecondClick::None));
+    assert_eq!(said.borrow().second_click, Some(HeaderClick::WindowMenu));
+    take(DesktopKey::MiddleClick, text("lower"));
+    assert_eq!(said.borrow().middle_click, Some(HeaderClick::Lower));
     for (scheme, dark) in [(0, None), (1, Some(true)), (2, Some(false)), (9, None)] {
         take(DesktopKey::Scheme, DesktopValue::Number(scheme));
         assert_eq!(said.borrow().dark, dark, "{scheme}");
+    }
+    for hide in [true, false] {
+        take(DesktopKey::OverlayBars, DesktopValue::Flag(hide));
+        assert_eq!(said.borrow().bars_hide, Some(hide));
     }
     take(DesktopKey::Placement, text("close:"));
     assert_eq!(said.borrow().placement, None, "not its form");

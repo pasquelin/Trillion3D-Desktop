@@ -244,6 +244,8 @@ pub(crate) struct NotificationShared {
     allowed_once: AtomicBool,
     /// What the person said is to be read again.
     read: AtomicBool,
+    /// What the system keeps of the program is to be taken off.
+    clear: AtomicBool,
     /// Why the desktop would show none, as it was last seen; none when it would.
     lack: ArcSwapOption<NotificationRefusal>,
     /// What the last notification was asked of, where the system has several ways.
@@ -275,6 +277,7 @@ impl NotificationShared {
             questions: AtomicU32::new(0),
             allowed_once: AtomicBool::new(false),
             read: AtomicBool::new(false),
+            clear: AtomicBool::new(false),
             lack: ArcSwapOption::empty(),
             way: ArcSwapOption::empty(),
             refused,
@@ -318,6 +321,12 @@ impl NotificationShared {
     /// where the system has one way alone.
     pub(crate) fn way(&self) -> Option<&'static str> {
         self.way.load().as_deref().copied()
+    }
+
+    /// Asks the main thread to take off what the system keeps of the program.
+    pub(crate) fn ask_clear(&self) {
+        self.clear.store(true, Ordering::Release);
+        (self.wake)();
     }
 
     /// Asks the main thread to read what the person said.
@@ -385,6 +394,11 @@ impl NotificationShared {
     /// Whether what the person said is to be read, once.
     pub(crate) fn take_read(&self) -> bool {
         self.read.load(Ordering::Acquire) && self.read.swap(false, Ordering::AcqRel)
+    }
+
+    /// Whether what the system keeps of the program is to be taken off, once.
+    pub(crate) fn take_clear(&self) -> bool {
+        self.clear.load(Ordering::Acquire) && self.clear.swap(false, Ordering::AcqRel)
     }
 
     /// Writes what the person said.
@@ -582,6 +596,42 @@ impl SystemUi {
             return Err(unknown_notification());
         }
         (self.notifications.wake)();
+        Ok(())
+    }
+
+    /// Whether the system keeps something of a program that notified: Windows registers it.
+    ///
+    /// # Errors
+    ///
+    /// `system_ui.unavailable`.
+    pub(crate) fn notifications_register(&self) -> Result<(), EngineError> {
+        self.serving_where(cfg!(windows), "the registration of a program that notifies")
+    }
+
+    /// The name the system registers with the program; none where it registers nothing.
+    pub(crate) fn registered_name(&self) -> Option<String> {
+        #[cfg(windows)]
+        let name = Some(crate::module::program_name(
+            &self.shared.values.load().system,
+        ));
+        #[cfg(not(windows))]
+        let name = None;
+        name
+    }
+
+    /// Takes the notifications away, those that wait and those the centre keeps, then what the system
+    /// registered of the program: the next notification registers it again.
+    ///
+    /// # Errors
+    ///
+    /// `system_ui.unavailable`: this system registers nothing.
+    pub fn clear_notifications(&self) -> Result<(), EngineError> {
+        self.notifications_register()?;
+        for kept in self.notifications_waiting() {
+            // One that ended meanwhile is away already.
+            let _closed = self.notifications.asked.close(kept.request);
+        }
+        self.notifications.ask_clear();
         Ok(())
     }
 }

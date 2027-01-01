@@ -123,8 +123,9 @@ impl<R: Shown> SheetsLine<R> {
                 Opening::Open => {
                     taken.push(id);
                     self.open.push((kept.request, id));
-                    // Closed by a command meanwhile: the answer asks another turn, which takes it away.
-                    self.asked.say(kept.request, R::OPEN);
+                    // Closed by a command meanwhile: the answer asks another turn, which takes it away. Left
+                    // to the interface by its thread meanwhile: it stays so.
+                    self.asked.passes(kept.request, &R::ASKED, R::OPEN);
                 }
                 Opening::Busy => {
                     taken.push(id);

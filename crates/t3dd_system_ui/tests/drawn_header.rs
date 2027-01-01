@@ -120,6 +120,7 @@ mod x11 {
                     return Err(zbus::fdo::Error::Failed("busy".to_owned()));
                 }
                 (SHARED, "color-scheme") => zbus::Variant::from(1_u32),
+                ("org.gnome.desktop.interface", "overlay-scrolling") => zbus::Variant::from(true),
                 (GNOME, DOUBLE_CLICK) => zbus::Variant::from("minimize"),
                 (GNOME, "action-right-click-titlebar") => zbus::Variant::from("menu"),
                 _ => zbus::Variant::from("appmenu:close"),
@@ -470,6 +471,7 @@ mod x11 {
             })
         })?;
         says_at_last(&mut hosted, DESKTOP, "\"source\":\"followed\"")?;
+        says_at_last(&mut hosted, DESKTOP, "\"bars_hide\":true")?;
 
         // Under the pointer, then maximised and given back.
         hand.goes_over(

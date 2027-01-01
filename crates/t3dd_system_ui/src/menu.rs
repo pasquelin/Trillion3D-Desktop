@@ -329,7 +329,7 @@ pub(crate) struct MenuShared {
     choices: BoundedQueue<MenuChoice>,
     /// The choices gone before anybody read them.
     choices_lost: AtomicU64,
-    /// How long the menus opened over a window held the main thread, in nanoseconds.
+    /// How long the menus opened over a window, and those of the bar, held the main thread, in nanoseconds.
     held_ns: AtomicU64,
     ended: AtomicBool,
     tell: MenuTell,
@@ -386,7 +386,7 @@ impl MenuShared {
         self.choices_lost.load(Ordering::Relaxed)
     }
 
-    /// How long the menus opened over a window held the main thread, in milliseconds.
+    /// How long the menus opened over a window, and those of the bar, held the main thread, in milliseconds.
     pub(crate) fn held_ms(&self) -> u64 {
         let held = Duration::from_nanos(self.held_ns.load(Ordering::Relaxed));
         u64::try_from(held.as_millis()).unwrap_or(u64::MAX)

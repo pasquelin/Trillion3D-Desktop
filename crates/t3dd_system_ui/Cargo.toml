@@ -81,6 +81,8 @@ ashpd = { workspace = true }
 raw-window-handle = { workspace = true }
 # The end of `zenity` with all it started.
 rustix = { workspace = true, features = ["process"] }
+# Where the words of an alert shown by `zenity` are cut.
+unicode-segmentation = { workspace = true }
 x11rb = { workspace = true }
 zbus = { workspace = true }
 

@@ -19,10 +19,6 @@ mod one_test_on_main;
 #[path = "common/hosted.rs"]
 mod hosted;
 
-#[cfg(all(debug_assertions, windows))]
-#[path = "common/powershell.rs"]
-mod powershell;
-
 /// The name of the one test of the binary.
 const NAME: &str = "context_menu_keeps_presenting";
 
@@ -40,11 +36,11 @@ mod real_window {
     use t3dd_platform::winit_backend::WinitBackend;
     use t3dd_platform::{WindowClient, WindowHeader, WindowId};
     use t3dd_system_ui::{ContextMenuState, MenuChoice, MenuFrom, MenuOrigin, SystemUi, system_ui};
+    #[cfg(windows)]
+    use t3dd_win32_bridge::test_support::{Hand, Key, processor_time};
 
     use crate::NAME;
     use crate::hosted::{Hosted, args, ask_window, client, run_loop};
-    #[cfg(windows)]
-    use crate::powershell::powershell;
 
     static SYSTEM_UI: PresentModule = PresentModule::new(
         t3dd_system_ui::MODULE_NAME,
@@ -186,28 +182,10 @@ mod real_window {
         until("the window closes", || client.window(window).is_err())
     }
 
-    /// Fixed (format): the message of a key pressed, and the keys, by the numbers of Windows.
+    /// The hand over the window of the test.
     #[cfg(windows)]
-    const KEY: u32 = 0x0100;
-    #[cfg(windows)]
-    const DOWN: u32 = 0x28;
-    #[cfg(windows)]
-    const ENTER: u32 = 0x0D;
-
-    /// What `script` writes, `$window` the window of the test.
-    #[cfg(windows)]
-    fn on_the_window(script: &str) -> Result<String, String> {
-        powershell(&format!(
-            "Add-Type -Namespace Test -Name User32 -MemberDefinition '\
-             [DllImport(\"user32.dll\", CharSet = CharSet.Unicode)] \
-             public static extern IntPtr FindWindow(string kind, string title); \
-             [DllImport(\"user32.dll\")] public static extern \
-             bool PostMessage(IntPtr window, uint message, IntPtr key, IntPtr from); \
-             [DllImport(\"user32.dll\")] \
-             public static extern bool InvalidateRect(IntPtr window, IntPtr part, bool erase);'; \
-             $window = [Test.User32]::FindWindow([NullString]::Value, 'header'); \
-             if ($window -eq 0) {{ exit 1 }}; {script}"
-        ))
+    fn hand() -> Result<Hand, String> {
+        Hand::over_title("header").ok_or_else(|| "no window has the title of the test".to_owned())
     }
 
     /// The keys of a person choose the first row, by the system alone: what `muda` names comes back as
@@ -221,12 +199,11 @@ mod real_window {
         request: u64,
     ) -> Result<(), String> {
         open(hosted, ui, window, request)?;
-        let pressed = on_the_window(&format!(
-            "[Test.User32]::PostMessage($window, {KEY}, {DOWN}, 0) -and \
-             [Test.User32]::PostMessage($window, {KEY}, {ENTER}, 0)"
-        ))?;
-        if pressed != "True" {
-            return Err(format!("the window takes no key: {pressed}"));
+        let hand = hand()?;
+        for key in [Key::Down, Key::Enter] {
+            if !hand.key(key, true, false) {
+                return Err(format!("the window takes no key: {key:?}"));
+            }
         }
         until("the keys choose the first row", || {
             ui.context_menu(request) == Some(ContextMenuState::Chosen(1))
@@ -243,10 +220,10 @@ mod real_window {
         Ok(())
     }
 
-    /// Fixed (test): the most a second of an open menu may take of the processor, in milliseconds: a
-    /// loop that never rests takes the whole second.
+    /// Fixed (test): the most an open menu may take of the processor in [`OPEN_FOR`]: a loop that never
+    /// rests takes the whole of it.
     #[cfg(windows)]
-    const MENU_CPU_MAX_MS: u32 = 500;
+    const MENU_CPU_MAX: Duration = Duration::from_millis(500);
 
     /// Windows asks the window to paint while the menu is open: `winit` asks the paint again each time it
     /// cannot hand it over, and the main thread rests all the same.
@@ -258,24 +235,23 @@ mod real_window {
         request: u64,
     ) -> Result<(), String> {
         open(hosted, ui, window, request)?;
-        let said = on_the_window(&format!(
-            "if (-not [Test.User32]::InvalidateRect($window, 0, $false)) {{ exit 1 }}; \
-             $test = Get-Process -Id {}; $before = $test.TotalProcessorTime; \
-             Start-Sleep -Seconds 1; $test.Refresh(); \
-             [int]($test.TotalProcessorTime - $before).TotalMilliseconds",
-            std::process::id()
-        ))?;
+        if !hand()?.repaints() {
+            return Err("no paint is asked".to_owned());
+        }
+        let took = || processor_time().ok_or("the time of the processor");
+        let before = took()?;
+        std::thread::sleep(OPEN_FOR);
+        let spent = took()?.saturating_sub(before);
         let still = ui.context_menu(request);
         ui.close_context_menu(request)
             .map_err(|error| format!("{error:?}"))?;
-        eprintln!("the processor in a second, a paint asked under the menu: {said} ms");
+        eprintln!("the processor in a second, a paint asked under the menu: {spent:?}");
         if still != Some(ContextMenuState::Open) {
             return Err(format!("the menu did not stay open: {still:?}"));
         }
-        let spent: u32 = said.parse().map_err(|_| format!("the processor: {said}"))?;
-        (spent <= MENU_CPU_MAX_MS)
+        (spent <= MENU_CPU_MAX)
             .then_some(())
-            .ok_or_else(|| format!("the menu took {spent} ms of the processor in a second"))
+            .ok_or_else(|| format!("the menu took {spent:?} of the processor in a second"))
     }
 
     pub(crate) fn run() -> Ran {

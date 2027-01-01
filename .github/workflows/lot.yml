@@ -102,15 +102,16 @@ jobs:
               sh -c "$manager & cargo test --locked --no-fail-fast -p t3dd_system_ui --test drawn_header --test window_popup -- --nocapture"
           done
       # The header of a real window with the buttons of macOS, in and out of the full screen, then two
-      # windows that ask for it at once: only for a lot that touches what it proves.
-      - name: Real header under macOS
+      # windows that ask for it at once; then the bubble of help over another: only for a lot that touches
+      # what it proves.
+      - name: Real header and bubble of help under macOS
         if: runner.os == 'macOS' && !cancelled()
         run: |
           if git diff --quiet "$(git merge-base origin/develop HEAD)" HEAD -- Cargo.toml Cargo.lock crates/t3dd_platform crates/t3dd_system_ui crates/t3dd_metal_bridge .github/workflows/lot.yml; then
             echo "This lot touches no window: nothing to prove here."
             exit 0
           fi
-          cargo test --locked -p t3dd_system_ui --test window_header -- --nocapture
+          cargo test --locked --no-fail-fast -p t3dd_system_ui --test window_header --test window_tip -- --nocapture
         env:
           T3DD_WINDOW_LOOP_TESTS: "1"
       # The header of a window whose buttons the interface draws, then Windows, over a real window
@@ -130,7 +131,7 @@ jobs:
       # The menu of the right click, the alerts, the boxes of files, the notifications and the surfaces of
       # Windows, over real windows nobody watches: only for a lot that touches what opens them, the libraries in
       # Cargo.lock included.
-      - name: Real menus, alerts, boxes of files, notifications and surfaces under Windows
+      - name: Real menus, alerts, boxes of files, notifications, surfaces and bubbles under Windows
         if: matrix.part == 'default features' && !cancelled()
         run: |
           if git diff --quiet "$(git merge-base origin/develop HEAD)" HEAD -- Cargo.lock crates/t3dd_system_ui crates/t3dd_win32_bridge crates/t3dd_platform examples/p2-fenetre; then
@@ -138,7 +139,7 @@ jobs:
             exit 0
           fi
           # One command: the crates they share are compiled once.
-          cargo test --locked --no-fail-fast -p t3dd_system_ui -p p2-fenetre --test context_menu --test window_alert --test window_file_dialog --test window_notification --test window_popup --test menu_keeps_presenting -- --nocapture
+          cargo test --locked --no-fail-fast -p t3dd_system_ui -p p2-fenetre --test context_menu --test window_alert --test window_file_dialog --test window_notification --test window_popup --test window_tip --test menu_keeps_presenting -- --nocapture
         env:
           T3DD_WINDOW_LOOP_TESTS: "1"
           TRACY_NO_INVARIANT_CHECK: "1"
