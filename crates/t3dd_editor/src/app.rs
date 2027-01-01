@@ -11061,6 +11061,8 @@ struct App {
     cadence: Cadence,
     /// The steps `--sweep` made.
     sweep_steps: u64,
+    /// The tabs of the command line, opened then shown again.
+    tab_rounds: tab_rounds::TabRounds,
     deadline: Option<Instant>,
     failure: Option<String>,
     finished: bool,
@@ -11105,6 +11107,7 @@ impl App {
             stats: Stats::default(),
             cadence: Cadence::default(),
             sweep_steps: 0,
+            tab_rounds: tab_rounds::TabRounds::default(),
             deadline: None,
             failure: None,
             finished: false,
@@ -14715,6 +14718,14 @@ impl App {
             .flatten()
             .min();
         self.open_named();
+        // `--tab` and `--returns`: a folder that does not open fails a run nobody follows; a person
+        // is told of it by the editor.
+        if let Some(running) = self.running.as_mut()
+            && let Err(message) = running.turn_tabs(&mut self.tab_rounds, &self.options)
+            && self.options.unattended()
+        {
+            self.fail(turn, message);
+        }
         // `--spin`: the camera turns at every image, as a drag would turn it: once the image
         // before is taken by the screen.
         if let (Some(spin), Some(running)) = (self.options.spin, self.running.as_mut())
@@ -15605,7 +15616,10 @@ impl App {
     /// (`~/Library/Application Support/<program>/`); none while the self-test runs or a snapshot
     /// is asked, which want those of the opening.
     fn preferences_file(&self, name: &str) -> Option<std::path::PathBuf> {
-        if self.options.self_testing() || self.options.snapshot.is_some() {
+        let own = self.options.self_testing()
+            || self.options.snapshot.is_some()
+            || self.options.returns.is_some();
+        if own {
             return None;
         }
         let home = std::env::var_os("HOME")?;
@@ -15949,6 +15963,7 @@ mod pane_receiver;
 mod project_tabs;
 mod system_stop;
 mod system_tip;
+mod tab_rounds;
 mod turns;
 mod view_notice;
 mod ways_out;
