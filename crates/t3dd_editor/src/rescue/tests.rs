@@ -588,7 +588,8 @@ fn a_copy_of_another_project_is_read_no_further_than_its_head() {
     assert_eq!(found_in(&rescue, &other).damaged.len(), 1);
 }
 
-/// A copy larger than the scenes read says so. The fault: it was said damaged.
+/// A copy larger than the scenes read says so, and is offered once the setting lets it be read. The
+/// faults: it was said damaged; it was put aside, and the work in it never offered again.
 #[test]
 fn a_copy_too_large_says_why_it_is_not_offered() {
     let folder = HostTestFolder::new(None);
@@ -611,6 +612,7 @@ fn a_copy_too_large_says_why_it_is_not_offered() {
     );
     assert!(found.offer.is_none() && found.damaged.len() == 1);
     assert!(found.damaged[0].1.contains("most_bytes"), "{found:?}");
+    assert!(found_in(&rescue, &project).offer.is_some(), "it stayed");
 }
 
 /// A copy is looked for only when the person wants it offered; not wanted, it stays in its folder

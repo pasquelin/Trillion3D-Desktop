@@ -221,6 +221,7 @@ Un éditeur tué (`kill -9`), une panne ou une coupure de courant ne perdent qu'
 | Fin de la copie | La scène enregistrée, ou ses changements oubliés par accord, l'effacent | Rien n'est proposé sans raison |
 | Fermeture pendant une écriture | L'éditeur attend la copie commencée, dans la limite de `editor.scene_file.close_wait_most_ms` | Une écriture en retard ramènerait une copie effacée |
 | Fichier de la scène illisible pendant la copie | La copie garde ce que l'éditeur montre. L'enregistrement suivant relit le fichier d'abord. | Le fichier de la personne ne perd rien de ce que l'éditeur ne montre pas |
+| Copie plus grande que `editor.scene_file.most_bytes` | Elle reste à sa place. Le journal nomme le réglage. Elle est proposée dès qu'il le permet. | Le travail n'est pas mis de côté pour une limite de lecture |
 | Scène ouverte seule, hors du projet | Reprise, elle s'enregistre encore à sa place | La personne a donné son accord avant l'arrêt |
 | Copie refusée (disque plein, droits) | Le journal le dit une fois. L'éditeur essaie encore. | La personne sait qu'elle doit enregistrer |
 | Lecture par un programme | `editor.rescue.get_kept` : la copie, si elle tient tous les changements, pourquoi la dernière a été refusée | Une IA sait ce qui serait perdu |

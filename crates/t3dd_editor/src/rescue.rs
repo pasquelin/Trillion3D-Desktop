@@ -116,7 +116,7 @@ fn written(head: &Head, text: &str) -> String {
 /// The head and the text of the copy `bytes`, of `most_bytes` of scene at most, or why it does not
 /// read.
 fn read(bytes: Vec<u8>, most_bytes: u64) -> Result<(Head, String), String> {
-    if u64::try_from(bytes.len()).is_ok_and(|bytes| bytes > room(most_bytes)) {
+    if too_large(&bytes, most_bytes) {
         return Err("it is larger than editor.scene_file.most_bytes".to_owned());
     }
     let cut = || "it is cut".to_owned();
@@ -153,6 +153,11 @@ fn read(bytes: Vec<u8>, most_bytes: u64) -> Result<(Head, String), String> {
 /// The most bytes a copy of `most_bytes` of scene takes, its head comprised.
 fn room(most_bytes: u64) -> u64 {
     most_bytes.saturating_add(HEAD_MOST_BYTES)
+}
+
+/// Whether the copy `bytes` is larger than `most_bytes` of scene lets it be.
+fn too_large(bytes: &[u8], most_bytes: u64) -> bool {
+    u64::try_from(bytes.len()).is_ok_and(|bytes| bytes > room(most_bytes))
 }
 
 /// The project the copy at `path` names in its head, nothing past the head read; none when the head
@@ -461,7 +466,7 @@ pub(crate) struct Found {
 
 /// The newest copy of a scene of `project` in `folder` that no other editor holds, within `bounds`,
 /// a want of locks that may pass waited for ([`Locks::of`]), off the images. A copy damaged is put
-/// aside, never offered; one whose lock the system did not let be taken is told, never offered; one
+/// aside, never offered; one too large for `bounds` is told and stays; one whose lock the system did not let be taken is told, never offered; one
 /// that holds what the file of its scene holds is removed, nothing being lost. On a disk that keeps
 /// no lock, a copy is read without its lock, removed as well when nothing is lost, else offered
 /// without it ([`Offer::unlocked`]): losing the work is worse than a question asked twice (point 6
@@ -525,8 +530,14 @@ fn find_by<'a>(
             }
         };
         let mark = Mark::of(&bytes);
+        let large = too_large(&bytes, most_bytes);
         let (head, text) = match read(bytes, most_bytes) {
             Ok(read) => read,
+            // Whole, it is offered once the setting lets it be read.
+            Err(why) if large => {
+                found.damaged.push((copy, why));
+                continue;
+            }
             Err(why) => {
                 let aside = crate::app::put_aside(&copy);
                 let renamed = std::fs::rename(&copy, &aside);
