@@ -2363,6 +2363,70 @@ mod tests {
         })
     }
 
+    /// A node of the program whose work waits when told so.
+    struct WaitingNode(AtomicBool);
+
+    /// Its task: never played here, the question alone is tried.
+    struct NoTask;
+
+    impl t3dd_tasks::ExclusiveTask for NoTask {
+        fn run(
+            &self,
+            _context: &t3dd_tasks::TaskContext<'_>,
+            _input: &mut dyn t3dd_tasks::RunInput,
+        ) -> Result<t3dd_tasks::ExclusiveOutcome, t3dd_tasks::TaskFault> {
+            Ok(t3dd_tasks::ExclusiveOutcome::Continue)
+        }
+    }
+
+    impl t3dd_frame::service::ServiceNode for WaitingNode {
+        fn place(&self) -> t3dd_frame::service::ServicePlace {
+            t3dd_frame::service::ServicePlace::BeforeTrim(0)
+        }
+
+        fn name(&self) -> &'static str {
+            "test.waiting"
+        }
+
+        fn owner(&self) -> t3dd_base::ModuleName {
+            t3dd_base::ModuleName("test")
+        }
+
+        fn task(&self) -> Box<dyn t3dd_tasks::ExclusiveTask> {
+            Box::new(NoTask)
+        }
+
+        fn demand(&self) -> ServiceDemand {
+            ServiceDemand::SCENE
+        }
+
+        fn pending(&self, track: TrackId) -> bool {
+            track == TrackId::MAIN && self.0.load(Ordering::Acquire)
+        }
+    }
+
+    /// The work that waits for a node of the program asks a lot for its track by itself, without
+    /// the demand of a module; nothing waiting, and for another track, it asks none.
+    #[test]
+    fn the_work_of_a_node_of_the_program_asks_its_lot() {
+        let mut facade = harness();
+        let node = Arc::new(WaitingNode(AtomicBool::new(false)));
+        Arc::get_mut(&mut facade.services.recipes)
+            .unwrap_or_else(|| panic!("no compilation holds the recipes yet"))
+            .service_nodes
+            .push(Arc::clone(&node) as Arc<dyn t3dd_frame::service::ServiceNode>);
+        let asked = |facade: &Harness, track| {
+            facade
+                .services
+                .pending(track)
+                .contains(ServiceDemand::SCENE)
+        };
+        assert!(!asked(&facade, TrackId::MAIN));
+        node.0.store(true, Ordering::Release);
+        assert!(asked(&facade, TrackId::MAIN));
+        assert!(!asked(&facade, TrackId::from_raw(7)));
+    }
+
     /// A host with a conductor and no module applies a setting of the foundation written in
     /// play, by the one path of the foundation, node S3 of the main track handing it to the sink
     /// (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`): the page of `command.list` follows
