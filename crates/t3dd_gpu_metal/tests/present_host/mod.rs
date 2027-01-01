@@ -50,6 +50,9 @@ pub fn prepared_present_host(
         clock,
     )
     .map_err(|error| format!("the host: {error}"))?;
+    builder
+        .add_set(&t3dd_command::CORE_SET)
+        .map_err(|error| format!("the commands of the foundation: {error}"))?;
     for (_, declared) in host.declarations() {
         for set in declared.command_sets() {
             builder
