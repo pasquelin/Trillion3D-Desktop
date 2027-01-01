@@ -110,6 +110,15 @@ impl HeaderLine for SystemLine {
         self.left_to_loop(id, press, self.pointer_px)
     }
 
+    fn middle_pressed(&mut self, id: WindowId, window: &dyn HeaderWindow) -> HeaderPress {
+        let press = self.header.middle_pressed(id, window);
+        self.left_to_loop(id, press, self.pointer_px)
+    }
+
+    fn by_finger(&mut self, id: WindowId, on: bool) {
+        self.header.by_finger(id, on);
+    }
+
     fn cursor(&self, id: WindowId) -> Option<CursorIcon> {
         self.header.cursor(id)
     }

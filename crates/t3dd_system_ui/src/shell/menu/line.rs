@@ -6,7 +6,7 @@
 //! `muda`: no call to the system, no allocation, no wake asked.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use t3dd_base::Nanos;
 use t3dd_math::PAIR_PARTS;
@@ -40,6 +40,10 @@ pub(crate) trait MenusBridge {
     /// Shows `rows` in the bar of the application, or gives back the bar before; whether the system
     /// shows them.
     fn show_bar(&mut self, rows: Option<&MenuRows>) -> bool;
+    /// Whether a menu of the bar shown is open now, by a person; the loop goes on turning under it.
+    fn bar_open(&self) -> bool {
+        false
+    }
     /// Opens `rows` over `window`, its top left corner at `at_px`, and returns once it is closed:
     /// whether a row was chosen, which [`Self::clicked`] then names, now or at a later turn.
     fn open(
@@ -71,6 +75,8 @@ pub(crate) struct MenusLine {
     held: Box<dyn Fn(WindowId) -> bool>,
     /// The rows given to the bar.
     shown: Option<MenuRows>,
+    /// Since when a menu of the bar is open.
+    bar_open: Option<Nanos>,
     /// The menu closed by a choice the system has not named yet.
     unnamed: Option<u64>,
     /// The menu left to the turn after the one that saw it, which hides the surfaces it closes.
@@ -85,6 +91,19 @@ pub(crate) struct MenusLine {
 }
 
 impl MenusLine {
+    /// Counts the time a menu of the bar stays open: the loop turns as it opens, and as it closes.
+    fn count_bar(&mut self, now: Nanos) {
+        match (self.bridge.bar_open(), self.bar_open) {
+            (true, None) => self.bar_open = Some(now),
+            (false, Some(since)) => {
+                self.menus
+                    .add_held(Duration::from_nanos(now.saturating_since(since).0));
+                self.bar_open = None;
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn new(
         menus: Arc<MenuShared>,
         shared: Arc<Shared>,
@@ -97,6 +116,7 @@ impl MenusLine {
             bridge,
             held,
             shown: None,
+            bar_open: None,
             unnamed: None,
             left: None,
             again: None,
@@ -250,6 +270,7 @@ impl SystemPart for MenusLine {
             self.ended = true;
             return;
         }
+        self.count_bar(now);
         self.say_choices(now);
         if !self.menus.bar_is(self.shown.as_ref()) {
             self.shown = self.menus.bar();

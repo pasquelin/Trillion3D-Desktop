@@ -23,7 +23,7 @@ use crate::backend::{PlatformEvent, WindowError};
 use crate::client::WindowId;
 use crate::cursor::CursorIcon;
 use crate::display::DisplayKey;
-use crate::drawn_buttons::WindowEdge;
+use crate::drawn_buttons::{WindowButton, WindowEdge};
 use crate::event_line::WindowFrame;
 use crate::keepalive::WindowKeepAlive;
 
@@ -235,6 +235,20 @@ pub trait HeaderWindow {
     fn resizable(&self) -> bool {
         true
     }
+    /// Whether the project lets the person use its button `button` (`window.allow_close`,
+    /// `window.allow_minimize`, `window.allow_maximize`).
+    fn allows(&self, _button: WindowButton) -> bool {
+        true
+    }
+    /// Whether the system shows its windows dark; `None` where it does not say.
+    fn dark(&self) -> Option<bool> {
+        None
+    }
+    /// Whether the system has a menu for it, asked of the system at this call: a press that would open
+    /// one is refused elsewhere. `None` where the system does not say (Wayland).
+    fn has_menu(&self) -> Option<bool> {
+        Some(false)
+    }
     /// Where the pointer is in it now, in pixels from its top-left corner, asked of the system at this
     /// call; `None` where the system does not say, whose moves of the pointer are then the last word.
     fn pointer_px(&self) -> Option<[f64; PAIR_PARTS]> {
@@ -311,6 +325,8 @@ pub enum HeaderPress {
     ToggleMaximized,
     /// The window is minimised.
     Minimize,
+    /// The window goes under every other window.
+    Lower,
     /// The system resizes the window by this edge with the pointer.
     Resize(WindowEdge),
     /// The window is asked to close, as by the button of the system: the program may refuse.
@@ -361,6 +377,14 @@ pub trait HeaderLine {
     fn second_pressed(&mut self, _id: WindowId, _window: &dyn HeaderWindow) -> HeaderPress {
         HeaderPress::Passed
     }
+    /// The middle button went down where the pointer was last said.
+    fn middle_pressed(&mut self, _id: WindowId, _window: &dyn HeaderWindow) -> HeaderPress {
+        HeaderPress::Passed
+    }
+    /// What presses the header of the window `id` from now on is a finger or a pen (`on`), or the mouse
+    /// again. The system drags a window with the pointer of the mouse alone: one a finger holds is put
+    /// under it by [`HeaderPress::MoveTo`] at each move.
+    fn by_finger(&mut self, _id: WindowId, _on: bool) {}
     /// The cursor the header wants where the pointer was last said; none, and it is the one the
     /// interface asked.
     fn cursor(&self, _id: WindowId) -> Option<CursorIcon> {

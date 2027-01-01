@@ -257,6 +257,10 @@ pub(crate) struct Shared {
     pub(crate) boxes_held: AtomicBool,
     /// What the desktop chose, where the interface draws the buttons.
     pub(crate) desktop: DesktopShared,
+    /// Whether the interface is written from right to left, as it says.
+    right_to_left: AtomicBool,
+    /// Whether the system has a menu for a window, as read when the last one opened.
+    window_menu: ArcSwapOption<bool>,
     /// Why the system refused the last press a header gave it.
     press_refused: ArcSwapOption<ErrorCode>,
     /// What the last box of files was asked of, where the system has several ways.
@@ -275,6 +279,8 @@ impl Shared {
             stopping: AtomicBool::new(false),
             boxes_held: AtomicBool::new(false),
             desktop: DesktopShared::default(),
+            right_to_left: AtomicBool::new(false),
+            window_menu: ArcSwapOption::empty(),
             press_refused: ArcSwapOption::empty(),
             file_box_way: ArcSwapOption::empty(),
             #[cfg(target_os = "linux")]
@@ -358,6 +364,16 @@ impl Shared {
         self.file_box_way.load().as_deref().copied()
     }
 
+    /// Writes whether the interface is written from right to left: whether that changed.
+    pub(crate) fn say_right_to_left(&self, on: bool) -> bool {
+        self.right_to_left.swap(on, Ordering::Relaxed) != on
+    }
+
+    /// Whether the system has a menu for a window; none before one opened.
+    pub(crate) fn window_menu(&self) -> Option<bool> {
+        self.window_menu.load().as_deref().copied()
+    }
+
     /// Whether close and zoom of `window` show their signs, in full screen.
     pub(crate) fn signs(&self, window: WindowId) -> bool {
         self.slot(window)
@@ -397,6 +413,16 @@ impl Shared {
         self.slot(window)
             .and_then(|slot| said_of(&slot.lets_through, window))
             .unwrap_or(false)
+    }
+
+    /// Whether the interface is written from right to left.
+    pub(crate) fn runs_right_to_left(&self) -> bool {
+        self.right_to_left.load(Ordering::Relaxed)
+    }
+
+    /// Writes whether the system has a menu for a window.
+    pub(crate) fn say_window_menu(&self, has: Option<bool>) {
+        self.window_menu.store(has.map(Arc::new));
     }
 
     /// Counts a press of a header the system refused, by `code`.
@@ -505,9 +531,13 @@ impl SystemUi {
     }
 
     /// Whether the system shows an alert, for a person alone or not. Under Windows the buttons have the
-    /// words of the system, too little for what a person alone may choose.
+    /// words of the system, too little for what a person alone may choose. Under Linux, a program shows
+    /// the others when the person chose it (`system_ui.os_dialog.linux_alert`).
     pub fn alert_available(&self, person_only: bool) -> bool {
-        self.available || (cfg!(windows) && !person_only)
+        let chosen = || self.shared.values.load().os_dialog.linux_alert;
+        self.available
+            || (cfg!(windows) && !person_only)
+            || (cfg!(target_os = "linux") && crate::alert::given_to_program(chosen(), person_only))
     }
 
     /// Whether the system is asked to show the notifications.
@@ -646,6 +676,25 @@ impl SystemUi {
             self.windows.wake_loop();
         }
         Ok(())
+    }
+
+    /// Says whether the interface is written from right to left: the buttons it draws then change ends and
+    /// order, as those of the other windows of the desktop do. A system that draws its own follows its own
+    /// language.
+    pub fn say_runs_right_to_left(&self, on: bool) {
+        if self.shared.say_right_to_left(on) {
+            self.windows.wake_loop();
+        }
+    }
+
+    /// Whether the system has a menu for a window whose header is ours, which a press may open; `None` under
+    /// Linux before such a window opened: its desktop is asked then.
+    pub fn window_menu_available(&self) -> Option<bool> {
+        if self.draws_buttons() {
+            self.shared.window_menu()
+        } else {
+            Some(false)
+        }
     }
 
     /// The buttons of `window`, as the main thread last left them; the system's before its first

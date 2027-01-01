@@ -132,11 +132,6 @@ const TEXT_MEMORY: &str = "text_memory";
 /// `editor.unbuilt.list`: the setting, the choice, the words that say it.
 pub(crate) const BLOCKED_CHOICES: &[(&str, &str, Label)] = match TipPath::HERE {
     TipPath::System => &[],
-    TipPath::Blocked => &[(
-        TooltipSettings::HOST_NAME,
-        "system",
-        Label::SystemBubblesNotYet,
-    )],
     TipPath::Interface => &[(
         TooltipSettings::HOST_NAME,
         "system",
@@ -8716,14 +8711,12 @@ mod tests {
         );
     }
 
-    /// Where the engine does not ask the bubbles of the system, it is said on the choice of
-    /// `editor.tooltip.host`, and listed with the reduced motion by `editor.unbuilt.list` (M5).
-    /// « Not yet » is said under Windows alone: Linux has none. Fault seen failing: said on macOS, which
-    /// has them.
+    /// Where the system has no bubble of help, Linux, it is said on the choice of `editor.tooltip.host`,
+    /// and listed with the reduced motion by `editor.unbuilt.list` (M5). Fault seen failing: said on macOS,
+    /// which has them.
     #[test]
     fn the_bubbles_of_the_system_are_said_missing_only_where_they_are() {
-        let missing = !cfg!(target_os = "macos");
-        let not_yet = cfg!(target_os = "windows");
+        let missing = !cfg!(any(target_os = "macos", windows));
         let (mut host, mut session, _on) = opened();
         let text = crate::test_kit::loaded();
         let look = crate::test_kit::look(1.0);
@@ -8732,13 +8725,8 @@ mod tests {
         let Control::Choice(_, options, _) = &row.control else {
             panic!("a choice");
         };
-        for (label, said) in [
-            (Label::SystemBubblesNotYet, not_yet),
-            (Label::SystemBubblesNone, missing && !not_yet),
-        ] {
-            let text = label.text(Language::French);
-            assert_eq!(options.contains(&text), said, "{options:?}");
-        }
+        let none = Label::SystemBubblesNone.text(Language::French);
+        assert_eq!(options.contains(&none), missing, "{options:?}");
         let list = unbuilt_list(&mut host, &mut session);
         for (setting, listed) in [
             (TooltipSettings::HOST_NAME, missing),

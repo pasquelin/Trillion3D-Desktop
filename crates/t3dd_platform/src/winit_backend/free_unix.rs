@@ -30,6 +30,10 @@ pub(super) const FLOATS_CHILDREN: bool = true;
 /// Whether a full screen has a level of its own, which the engine leaves: X11 does not.
 pub(super) const FULL_SCREEN_HAS_ITS_LEVEL: bool = false;
 
+/// Whether winit takes the button that closes away from a window: `set_enabled_buttons` does nothing for
+/// X11 nor Wayland.
+pub(super) const TAKES_CLOSE_AWAY: bool = false;
+
 /// Whether a place on the desktop is in points: X11 places them in pixels, the same for every display.
 pub(super) const DESKTOP_IN_POINTS: bool = false;
 
@@ -95,6 +99,30 @@ pub(super) fn window_menu(window: &Window, at_px: [f64; PAIR_PARTS]) -> Result<(
     }
 }
 
+/// Whether the manager of the windows has a menu for `window`; `None` under Wayland, whose compositor
+/// says it to no one, and where the server did not answer.
+pub(super) fn has_window_menu(window: &Window) -> Option<bool> {
+    let id = x11_window(window)?;
+    with_server(|x11| {
+        let place = x11.query_pointer(id)?.reply()?;
+        Ok(menu_atom(x11, place.root)?.is_some())
+    })
+    .ok()
+}
+
+/// Puts `window` under every other window: asked of the server, which hands it to the manager.
+///
+/// # Errors
+///
+/// `window.system_refused`: Wayland lets no program do it, or the server refused.
+pub(super) fn lower(window: &Window) -> Result<(), WindowError> {
+    let id = x11_window(window)
+        .ok_or_else(|| system_refused(&"Wayland puts no window under the others"))?;
+    let under = ConfigureWindowAux::new().stack_mode(StackMode::BELOW);
+    with_server(|x11| Ok(x11.configure_window(id, &under)?.check()?))
+        .map_err(|error| system_refused(&error))
+}
+
 /// Fixed (format): the words of a message of X11 are of 32 bits.
 pub(super) const WORD_BITS: u8 = 32;
 
@@ -150,24 +178,29 @@ fn x11_pointer(window: u32) -> Asked<[[i32; PAIR_PARTS]; PAIR_PARTS]> {
     Ok([[x, y], corner])
 }
 
-/// Asks the menu of the window `window` where the pointer is: whether the manager of the windows has one.
-fn x11_menu(x11: &RustConnection, window: u32) -> Asked<bool> {
+/// The message that asks the menu of a window, where the manager of the windows of `root` lists it.
+fn menu_atom(x11: &RustConnection, root: u32) -> Asked<Option<u32>> {
     /// Fixed (format): what the manager supports, and the message that asks the menu.
     const SUPPORTED: &[u8] = b"_NET_SUPPORTED";
     const MENU: &[u8] = b"_GTK_SHOW_WINDOW_MENU";
     let [supported, menu] = [SUPPORTED, MENU].map(|name| x11.intern_atom(false, name));
     let (supported, menu) = (supported?.reply()?.atom, menu?.reply()?.atom);
-    let place = x11.query_pointer(window)?.reply()?;
     let words = u32::try_from(x11.maximum_request_bytes())?;
     let listed = x11
-        .get_property(false, place.root, supported, AtomEnum::ATOM, 0, words)?
+        .get_property(false, root, supported, AtomEnum::ATOM, 0, words)?
         .reply()?;
-    if !listed
+    let has = listed
         .value32()
-        .is_some_and(|mut listed| listed.any(|atom| atom == menu))
-    {
+        .is_some_and(|mut listed| listed.any(|atom| atom == menu));
+    Ok(has.then_some(menu))
+}
+
+/// Asks the menu of the window `window` where the pointer is: whether the manager of the windows has one.
+fn x11_menu(x11: &RustConnection, window: u32) -> Asked<bool> {
+    let place = x11.query_pointer(window)?.reply()?;
+    let Some(menu) = menu_atom(x11, place.root)? else {
         return Ok(false);
-    }
+    };
     // The first word is the pointer that asks: 0, the manager takes the main one.
     let [x, y] = [place.root_x, place.root_y].map(|part| u32::try_from(part.max(0)));
     let event = ClientMessageEvent::new(WORD_BITS, window, menu, [0, x?, y?, 0, 0]);
