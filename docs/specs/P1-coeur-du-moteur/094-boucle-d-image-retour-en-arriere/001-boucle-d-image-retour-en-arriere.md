@@ -303,3 +303,16 @@ trouvé cinq défauts, corrigés dans ce lot :
 | le monde du jeu seul né d'une autre graine | `solo_matches_paired` |
 | l'horloge des pas quittés non gardée | `rollback_restore_then_replay_gives_the_same_world`, `rollback_replay_twice_swaps_branches` |
 | la règle du graphe non vérifiée à sa recompilation | `resim_check_reruns_on_recompile`, `the_scope_all_refuses_a_graph_that_breaks_its_rule` |
+| l'horloge d'une piste non remise au pas du retour (passage 53210928181, comme les lignes suivantes) | `rollback_restore_rewinds_clock_and_log`, `an_action_of_the_boundary_of_the_going_back_goes_with_it` |
+| la branche gardée hors de la fenêtre | `rollback_branch_expires_beyond_the_window` |
+| la branche copiée dans un tampon neuf | `a_branch_takes_the_places_reserved` |
+| un pas à venir accepté | `a_step_not_kept_is_refused`, `a_burst_from_a_step_not_kept_is_refused` |
+| la place des listes gardée à la fermeture | `resim_enable_changes_nothing` |
+| la rafale jouée en un seul lot | `resim_spreads_over_lots` |
+| une allocation dans un pas rejoué | `a_track_that_predicts_allocates_nothing` |
+| les actions d'un pas rejoué appliquées deux fois | `resim_without_change_is_identity`, `rollback_restore_then_replay_gives_the_same_world` |
+| un pas de moins rejoué sur un seul cœur | `a_burst_gives_the_same_world_on_any_count_of_workers` |
+| un effet connu envoyé de nouveau au rejeu | `an_effect_goes_out_once_however_often_its_step_is_played` |
+| `frame.rewind.from_start` ignoré | `rewind_from_start_needs_one_command` |
+| un retour sans branche nomme une commande de retour | `rollback_without_keep_says_no_way_back` |
+| deux marques de retour retirées | `resim_commands_carry_their_mark`, `activity_reset_carries_its_mark` |

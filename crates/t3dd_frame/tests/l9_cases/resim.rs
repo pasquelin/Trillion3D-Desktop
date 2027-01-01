@@ -651,8 +651,8 @@ fn a_track_that_predicts_allocates_nothing() {
         enable(&mut bench, track);
         play(&mut bench, track, 40);
         let (next, _) = at(&bench, track);
-        // The first burst takes its places.
-        run(&mut bench, track, next - 6);
+        // The first burst, as long as the longest below, takes its places.
+        run(&mut bench, track, next - 10);
         let world = &mut bench.rig.home_lot(track).world;
         let mut gone = Ok(());
         let count = allocations_of!(|| {

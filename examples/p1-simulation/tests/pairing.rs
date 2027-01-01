@@ -35,9 +35,10 @@ use t3dd_command::{
 };
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::QueryState;
+use t3dd_ecs::spatial::Placement;
 use t3dd_ecs::{
-    ComponentFilter, EcsError, EntityHandle, IdentityKeys, ResourceRead, SystemDecl, World,
-    WorldSeed, system,
+    Component, ComponentFilter, EcsError, EntityHandle, IdentityKeys, ResourceRead, SystemDecl,
+    World, WorldSeed, system,
 };
 use t3dd_engine::Engine;
 use t3dd_frame::clock::SimClock;
@@ -1040,7 +1041,11 @@ fn watch_opening(world: &mut World) -> Result<(), EcsError> {
     let tick = world.resource::<SimClock>()?.tick.0;
     REWIND_STEP.store(tick, Ordering::Relaxed);
     if tick == REWOUND_TO + 1 {
-        OPENED.locked().push(print_of(world)?);
+        let mut print = print_of(world)?;
+        // A going back marks each placement as a jump until the next publication: the print of the
+        // placements says it. Their places are in that of the placements in the world.
+        print.retain(|(name, _)| *name != Placement::DECL.desc.stable_name);
+        OPENED.locked().push(print);
     }
     Ok(())
 }
