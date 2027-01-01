@@ -417,6 +417,11 @@ pub(crate) struct TrackInbound {
     /// Written by the boundary of the track alone, when it changes (`boundary_ended`); lowered
     /// at the closing and at the opening of the track.
     pub(crate) table_full: AtomicBool,
+    /// The number of the last pass of node S2 in which a call left waiting needs the world of
+    /// the track: in that pass, a later call that needs it waits behind. Kept on the track
+    /// rather than in a list of node S2, so that a look costs one read and nothing is cleared
+    /// from a pass to the next. Read and written by node S2 alone; 0: none ever.
+    pub(crate) lend_awaited_at: AtomicU64,
     /// Reads node 2 finished wait for room in the table of reads of the track: raised by node 2
     /// as it leaves one there, before it asks for room (`reads_ended`); lowered by the boundary
     /// that takes them, and at the closing and at the opening of the track. Read by an end put
@@ -1003,6 +1008,15 @@ pub struct Registry {
     /// for want of a place for its answer: taken first at the next pass, after the retry. One
     /// place.
     pub(crate) global_front: BoundedQueue<Box<Envelope>>,
+    /// The calls that need the worlds of tracks the lot did not lend yet, in their order of
+    /// arrival, apart from the global queue: they hold back neither the calls that need none of
+    /// their worlds nor the stop of the host (`ServicePass::serve_lends`). As many places as the
+    /// global queue; filled and emptied by node S2 alone. They make no lot run: whoever lends
+    /// the worlds asks for the lot (`Registry::lends_waiting`).
+    pub(crate) lend_waits: BoundedQueue<Box<Envelope>>,
+    /// A call of `lend_waits` whose worlds were lent was cut by the budget or for want of a
+    /// place for its answer: the next pass serves it. Written by node S2 at the end of its pass.
+    pub(crate) lends_carried: AtomicBool,
     /// The place reserved to the stop of the host (`RegistryBuilder::stop_command`): the call
     /// of the stop goes here from the gate, never through the queue of the main track nor
     /// the global queue, which a caller that never reads its answers may fill; node S2 runs it,
@@ -1725,6 +1739,8 @@ impl RegistryBuilder {
             retry_carried: AtomicBool::new(false),
             retry_left: AtomicUsize::new(0),
             global_front: BoundedQueue::new(NonZeroUsize::MIN),
+            lend_waits: BoundedQueue::new(inbound_places),
+            lends_carried: AtomicBool::new(false),
             stop_lane: BoundedQueue::new(STOP_PLACES),
             stop_state: AtomicU8::new(STOP_NONE),
             stop_ahead: AtomicUsize::new(0),
@@ -2232,8 +2248,8 @@ fn lent_ranks(decl: &'static CommandDecl) -> [Option<usize>; LENT_TRACKS_MOST] {
     ranks
 }
 
-/// The rules of `lends_tracks`: a global control command, at most `LENT_TRACKS_MOST` distinct
-/// arguments, each the number of a track (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.15).
+/// The rules of `lends_tracks`: a global control command without a preparation, at most
+/// `LENT_TRACKS_MOST` distinct arguments, each the number of a track (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.15).
 fn check_lends_tracks(decl: &'static CommandDecl) -> Result<(), &'static str> {
     if decl.lends_tracks.is_empty() {
         return Ok(());
@@ -2242,6 +2258,12 @@ fn check_lends_tracks(decl: &'static CommandDecl) -> Result<(), &'static str> {
         return Err(
             "only a global control command needs the worlds of tracks (`lends_tracks`): it is \
              served at node S2, where the service lot lends them",
+        );
+    }
+    if decl.prepare.is_some() {
+        return Err(
+            "a command prepared at node S2 before its job takes no world of a track \
+             (`lends_tracks`): a call that waits for worlds runs its handler, never its preparation",
         );
     }
     if decl.lends_tracks.len() > LENT_TRACKS_MOST {
@@ -2961,6 +2983,7 @@ impl Registry {
                 wake_asked: AtomicBool::new(false),
                 room_bit: bit_place(usize::from(track.to_raw())),
                 table_full: AtomicBool::new(false),
+                lend_awaited_at: AtomicU64::new(0),
                 reads_wait_room: AtomicBool::new(false),
                 ends_waiting_room: BoundedQueue::new(self.jobs.places()),
                 sleepers_due: AtomicU64::new(NO_SLEEPER_DUE),
@@ -3513,6 +3536,15 @@ impl Registry {
         }
     }
 
+    /// A track closes: a call that waits for its world ends at the next pass of node S2, asked
+    /// for now. None waiting: two atomic reads.
+    pub(crate) fn closed_track_wakes_the_lends(&self) {
+        if self.lends_waiting() {
+            self.lends_carried.store(true, Ordering::Release);
+            self.wake_service();
+        }
+    }
+
     /// Whether the stop of the host waits in its place for this boundary of the main track,
     /// read just after the boundary lowered its mark and before it reads its queue: a stop
     /// held then was deposited after the calls this read finds, its source's calls before it
@@ -3683,7 +3715,7 @@ impl Registry {
     /// in its lane and its due come (`stop_can_run`). With the table full, a pass could begin
     /// none of them: a take of the outbound queue makes room, and room made is work. A few
     /// atomic reads, no lock. A command that waits for what a job holds (`Prepared::Later`) is
-    /// no work.
+    /// no work, nor a call that waits for the worlds of tracks (`lends_waiting`).
     pub fn global_work(&self) -> bool {
         self.endings_owed.owes()
             || self.room_made.load(Ordering::Acquire)
@@ -3693,12 +3725,41 @@ impl Registry {
                 || !self.global_front.is_empty()
                 || !self.poses.is_empty()
                 || !self.ends_from_workers.is_empty()
-                || self.retry_carried.load(Ordering::Acquire))
+                || self.retry_carried.load(Ordering::Acquire)
+                || self.lends_carried.load(Ordering::Acquire))
                 && self.global_waiting.load(Ordering::Relaxed) < self.global_queue.capacity())
             || (self.stop_state.load(Ordering::Acquire) == STOP_RELEASED
                 && self.stop_can_run()
                 && self.stop_due_reached())
             || self.providers_answered()
+    }
+
+    /// Whether calls accepted wait for the worlds of tracks no lot lent yet. One look at a list.
+    pub fn lends_waiting(&self) -> bool {
+        !self.lend_waits.is_empty()
+    }
+
+    /// Whether a call the last pass of node S2 left waiting needs the world of `track`. What a host
+    /// reads between two passes before it lets go of a track, at the demand of a call that came
+    /// after that one (`world.track.close`): the two keep their order. None waiting: one look at a
+    /// list.
+    pub fn world_awaited(&self, track: TrackId) -> bool {
+        self.lends_waiting()
+            && self
+                .tracks
+                .get(usize::from(track.to_raw()))
+                .is_some_and(|inbound| {
+                    inbound.lend_awaited_at.load(Ordering::Relaxed)
+                        == self.service_passes.load(Ordering::Relaxed)
+                })
+    }
+
+    /// Whether a pass of node S2 that lends no world any more could end calls that wait for worlds
+    /// (`lends_waiting`), its waiting table holding a place for their answers: what a host that
+    /// closes reads to pass again. Two atomic reads.
+    pub fn lends_to_end(&self) -> bool {
+        self.lends_waiting()
+            && self.global_waiting.load(Ordering::Relaxed) < self.global_queue.capacity()
     }
 
     /// Whether answers or progress of a provider outside the host wait for the pass of node S2

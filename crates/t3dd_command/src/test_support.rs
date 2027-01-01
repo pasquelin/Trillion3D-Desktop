@@ -58,6 +58,9 @@ const AIDS_END: u32 = 1 << (u32::BITS - 1);
 /// ([`interface_person`]), below [`TERMINAL_PERSON`] for the same reason.
 const INTERFACE_PERSON: u32 = AIDS_END - 2;
 
+/// Fixed (test): the source of the call [`wait_for_world`] poses, below the others.
+const WAITING_CALL: u32 = AIDS_END - 4;
+
 /// Fixed (test): the source a test subscribes to the topics it hears ([`Heard::of`], and the
 /// [`listen`] of a test on the registry of a host), below `INTERFACE_PERSON` for the same
 /// reason.
@@ -441,6 +444,34 @@ pub fn hold_for_replay(
     if registry.swap_replay_hold(track, hold) {
         registry.wake_service_now();
     }
+}
+
+/// A call waits for the world of `track`, as a pass of node S2 leaves one that needs it
+/// (`Registry::world_awaited`), until [`world_wait_over`]: what a test of a host poses to see what
+/// it does of the track meanwhile, without a lot that lends. The track was opened.
+#[track_caller]
+pub fn wait_for_world(registry: &Registry, track: t3dd_base::TrackId) {
+    let Some(inbound) = registry.tracks.get(usize::from(track.to_raw())) else {
+        panic!("the track {track} was never opened");
+    };
+    let pass = registry.service_passes.fetch_add(1, Ordering::Relaxed) + 1;
+    inbound.lend_awaited_at.store(pass, Ordering::Relaxed);
+    let waits = Box::new(Envelope::new(
+        crate::InvocationId {
+            source: SourceId::live(WAITING_CALL),
+            seq: 0,
+        },
+        track,
+        crate::CallOrigin::Local,
+        crate::ids::Author::FIRST_PERSON,
+    ));
+    assert!(registry.lend_waits.push(waits).is_ok(), "a place to wait");
+}
+
+/// The call [`wait_for_world`] posed ended.
+#[track_caller]
+pub fn world_wait_over(registry: &Registry) {
+    assert!(registry.lend_waits.pop().is_some(), "a call waited");
 }
 
 /// The invocation of a call that waits: an answer at once fails the test, with its envelope.

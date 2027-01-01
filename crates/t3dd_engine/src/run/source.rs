@@ -5348,6 +5348,36 @@ mod tests {
         harness.services.give_back(main);
     }
 
+    /// A removal asked behind a call that waits for the world of its track goes after that call: a
+    /// client that moves entities out of a track, then closes it, loses none. Fault caught: the
+    /// removal handed at once, the track gone with what the call was to move.
+    #[test]
+    fn a_close_goes_behind_a_call_that_waits_for_its_world() {
+        let mut harness = harness();
+        harness.births_on();
+        let commands = Arc::clone(&harness.services.recipes.commands);
+        let limits = t3dd_command::PlayLimits::from_values(
+            t3dd_command::PlayValues::default(),
+            main_rate(harness.settings.registry()),
+        );
+        assert!(commands.open_track(OTHER, &limits).is_ok());
+        t3dd_command::test_support::wait_for_world(&commands, OTHER);
+        assert!(harness.board().ask_track_close(OTHER));
+        for demand in [ServiceDemand::TRACKS, ServiceDemand::NONE] {
+            let main = harness.services.take(TrackId::MAIN, demand);
+            assert!(main.removals.is_empty(), "the call goes first");
+            harness.services.give_back(main);
+            let asked = harness.board().demand();
+            assert!(!asked.contains(ModuleDemand::TRACKS), "no lot for the wait");
+        }
+        t3dd_command::test_support::world_wait_over(&commands);
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::NONE);
+        harness.services.give_back(main);
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::TRACKS);
+        assert_eq!(main.removals.len(), 1, "then the removal");
+        harness.services.give_back(main);
+    }
+
     /// The removals of tracks the conductor said while the host was lent are said in the order
     /// it said them (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md`).
     #[test]

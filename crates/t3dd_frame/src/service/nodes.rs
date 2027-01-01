@@ -8,7 +8,9 @@ use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::HasErrorCode;
 use t3dd_base::{MonotonicClock, NanoDuration, Nanos, TickIndex, TrackId};
 use t3dd_collections::InlineVec;
-use t3dd_command::{Registry, WorldAccess, WorldRead};
+use t3dd_command::{
+    LENT_TRACKS_MOST, LendRefusal, LentReads, LentWorlds, Registry, WorldAccess, WorldRead,
+};
 use t3dd_ecs::{RoomToFree, World};
 use t3dd_settings::PublishTarget;
 use t3dd_settings::commands::{PendingCommonReload, PendingReload, SettingsService};
@@ -198,6 +200,13 @@ impl ExclusiveTask for SettingsPublication {
             history_waits,
             limit_wait,
             removed,
+            wanted,
+            lent: lots,
+            never_lent,
+            lent_written,
+            lends_served,
+            lends_looked,
+            lent_room,
             ..
         } = load;
         let Some(service) = settings.as_deref_mut() else {
@@ -213,7 +222,17 @@ impl ExclusiveTask for SettingsPublication {
             // The last step the main track played before this lot: the boundary of that step
             // accepted the newest of these commands.
             let tick = TickIndex(planned(track).0.saturating_sub(1));
-            let mut lent = ServiceLent { service, world };
+            let mut lent = ServiceLent {
+                service,
+                world,
+                main: track,
+                lots: worlds_of(lots, core::mem::take(lent_room)),
+                asks: LendAsks::Next {
+                    wanted: &mut *wanted,
+                    never: never_lent.as_slice(),
+                },
+                written: &mut *lent_written,
+            };
             // The pass receives the end of the budget of the lot, an instant on the clock of the
             // registry, on which node S1 dated the lot: what it does not begin by then waits for
             // the next pass. No read of the clock here.
@@ -227,10 +246,15 @@ impl ExclusiveTask for SettingsPublication {
                     Some(budget.end()),
                 ),
             );
+            *lent_room = emptied(lent.lots);
             *progress = progress
                 .saturating_add(report.applied)
                 .saturating_add(report.slices)
-                .saturating_add(report.passed_on);
+                .saturating_add(report.passed_on)
+                // A call that begins to wait for worlds moved on too.
+                .saturating_add(u32::from(!wanted.is_empty()));
+            *lends_served = lends_served.saturating_add(report.lends);
+            *lends_looked = true;
             // The pass in the history of the main track, after the step its boundary accepted
             // the commands at
             // (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md`
@@ -341,9 +365,14 @@ pub(crate) fn global_pass_at_the_stop(
         );
     }
     let tick = TickIndex(lot.plan.first.0.saturating_sub(1));
+    let main = lot.track();
     let mut lent = ServiceLent {
         service,
         world: &mut lot.world,
+        main,
+        lots: worlds_of(&mut load.lent, core::mem::take(&mut load.lent_room)),
+        asks: LendAsks::Over,
+        written: &mut load.lent_written,
     };
     let _applied = t3dd_command::apply_global_writes(
         commands,
@@ -355,6 +384,7 @@ pub(crate) fn global_pass_at_the_stop(
             Some(until),
         ),
     );
+    load.lent_room = emptied(lent.lots);
     let version = service.close_pass(commands);
     say_notes(service);
     if let Some(version) = version {
@@ -445,10 +475,134 @@ fn lot_budget(world: &World, step_ns: u64) -> NanoDuration {
 }
 
 /// What node S2 lends the global commands, as resources: the settings service, then the world
-/// of the main track for every other type. Borrowed from the lot for the pass only.
+/// of the main track for every other type. Borrowed from the lot for the pass only. The worlds of
+/// the tracks held besides, by their number (`LentWorlds`, `LentReads`).
 struct ServiceLent<'a> {
     service: &'a mut SettingsService,
     world: &'a mut World,
+    /// The main track, whose world is always lent.
+    main: TrackId,
+    /// The worlds of the tracks lent to this pass.
+    lots: Vec<(TrackId, &'a mut World)>,
+    /// What becomes of a world asked for that is not lent.
+    asks: LendAsks<'a>,
+    /// Raised as a lent world is given to write.
+    written: &'a mut bool,
+}
+
+/// What becomes of the world of a track a call asks for.
+enum LendAsks<'a> {
+    /// The conductor holds the track and lends it to a next lot, unless it is one of `never`,
+    /// which it found it cannot lend.
+    Next {
+        wanted: &'a mut Vec<TrackId>,
+        never: &'a [TrackId],
+    },
+    /// The host stops: no lot lends any more.
+    Over,
+}
+
+/// The worlds of `lots`, in the list `room`, given empty.
+fn worlds_of<'a>(
+    lots: &'a mut [(TrackId, Box<dyn RunInput>)],
+    mut room: Vec<(TrackId, &'a mut World)>,
+) -> Vec<(TrackId, &'a mut World)> {
+    room.extend(lots.iter_mut().filter_map(|(track, lot)| {
+        let lot = lot.as_any_mut().downcast_mut::<TrackLot>()?;
+        Some((*track, &mut lot.world))
+    }));
+    room
+}
+
+/// The list `worlds` given back empty, its room kept for the next pass: collected in place, which
+/// the test `the_room_of_the_worlds_lent_is_kept` watches.
+pub(super) fn emptied(worlds: Vec<(TrackId, &mut World)>) -> Vec<(TrackId, &'static mut World)> {
+    worlds.into_iter().map_while(|_| None).collect()
+}
+
+/// The rank of `track` among the worlds lent.
+fn lent_rank(lots: &[(TrackId, &mut World)], track: TrackId) -> Result<usize, LendRefusal> {
+    lots.iter()
+        .position(|(lent, _)| *lent == track)
+        .ok_or(LendRefusal::NotLent)
+}
+
+impl LentWorlds for ServiceLent<'_> {
+    fn has(&self, track: TrackId) -> bool {
+        track == self.main || lent_rank(&self.lots, track).is_ok()
+    }
+
+    fn may_lend(&self, track: TrackId) -> Result<(), LendRefusal> {
+        match &self.asks {
+            LendAsks::Next { never, .. } if !never.contains(&track) => Ok(()),
+            LendAsks::Next { .. } | LendAsks::Over => Err(LendRefusal::NotLent),
+        }
+    }
+
+    fn want(&mut self, track: TrackId) {
+        if let LendAsks::Next { wanted, .. } = &mut self.asks
+            && track != self.main
+            && !wanted.contains(&track)
+        {
+            wanted.push(track);
+        }
+    }
+
+    fn world(&mut self, track: TrackId) -> Result<&mut dyn WorldAccess, LendRefusal> {
+        let world = if track == self.main {
+            &mut *self.world
+        } else {
+            let at = lent_rank(&self.lots, track)?;
+            let (_, world) = self.lots.get_mut(at).ok_or(LendRefusal::NotLent)?;
+            &mut **world
+        };
+        if world.pair_running() {
+            return Err(LendRefusal::PairRunning);
+        }
+        *self.written = true;
+        Ok(world)
+    }
+
+    fn two(
+        &mut self,
+        a: TrackId,
+        b: TrackId,
+    ) -> Result<[&mut dyn WorldAccess; LENT_TRACKS_MOST], LendRefusal> {
+        let (first, second) = if a == self.main || b == self.main {
+            let at = lent_rank(&self.lots, if a == self.main { b } else { a })?;
+            let (_, other) = self.lots.get_mut(at).ok_or(LendRefusal::NotLent)?;
+            let other = &mut **other;
+            if a == self.main {
+                (&mut *self.world, other)
+            } else {
+                (other, &mut *self.world)
+            }
+        } else {
+            let ranks = [lent_rank(&self.lots, a)?, lent_rank(&self.lots, b)?];
+            // The same track twice is refused here: two distinct worlds, never two borrows of one.
+            let [(_, first), (_, second)] = self
+                .lots
+                .get_disjoint_mut(ranks)
+                .map_err(|_| LendRefusal::NotLent)?;
+            (&mut **first, &mut **second)
+        };
+        if first.pair_running() || second.pair_running() {
+            return Err(LendRefusal::PairRunning);
+        }
+        *self.written = true;
+        Ok([first, second])
+    }
+}
+
+impl LentReads for ServiceLent<'_> {
+    fn read(&self, track: TrackId) -> Result<&dyn WorldRead, LendRefusal> {
+        if track == self.main {
+            return Ok(&*self.world);
+        }
+        let at = lent_rank(&self.lots, track)?;
+        let (_, world) = self.lots.get(at).ok_or(LendRefusal::NotLent)?;
+        Ok(&**world)
+    }
 }
 
 impl WorldRead for ServiceLent<'_> {
@@ -463,6 +617,10 @@ impl WorldRead for ServiceLent<'_> {
     fn as_any(&self) -> &dyn Any {
         WorldRead::as_any(&*self.world)
     }
+
+    fn lent_reads(&self) -> Option<&dyn LentReads> {
+        Some(self)
+    }
 }
 
 impl WorldAccess for ServiceLent<'_> {
@@ -476,6 +634,10 @@ impl WorldAccess for ServiceLent<'_> {
 
     fn as_any_mut(&mut self) -> &mut dyn Any {
         WorldAccess::as_any_mut(&mut *self.world)
+    }
+
+    fn lent_worlds(&mut self) -> Option<&mut dyn LentWorlds> {
+        Some(self)
     }
 }
 
@@ -857,6 +1019,14 @@ impl ExclusiveTask for ServiceEnd {
         // After the graphs: a call that asks to play is judged on the one this lot brings.
         if !served.answers_first {
             answer_calls(lot)?;
+        }
+        // A track that plays no step says here what its structure changed since it last said, its
+        // calls and the global ones included: nothing when nothing moved.
+        if lot.service.tells_structure
+            && let Some(registry) = lot.boundary.registry()
+        {
+            let told = lot.world.tell_structure(&registry, track, lot.plan.first);
+            lot.service.progress = lot.service.progress.saturating_add(told);
         }
         let TrackLot {
             world,
