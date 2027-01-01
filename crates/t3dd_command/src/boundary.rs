@@ -4544,9 +4544,8 @@ impl<'w> ServicePass<'w> {
         // The step of the main track the stop is applied after, as a call that went through its
         // boundary carries it.
         envelope.applied_at_tick = Some(self.tick);
-        if !envelope.dry_run {
-            self.end_the_lends();
-        }
+        // Never a dry run, which takes no place in the lane (`stop_in_its_place`).
+        self.end_the_lends();
         match envelope.command.and_then(|id| registry.decl(id)) {
             Some(decl) => self.run(envelope, decl),
             None => self.lost(envelope),

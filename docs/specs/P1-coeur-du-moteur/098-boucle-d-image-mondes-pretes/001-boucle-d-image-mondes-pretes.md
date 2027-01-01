@@ -1,7 +1,7 @@
 # 098 — `frame-mondes-pretes`
 
 - **Famille** : P1
-- **État** : PAS FAIT
+- **État** : FAIT
 - **Ce que c'est** : points 2 et 3 de `002-boucle-d-image/001-frame-sommaire-et-validation.md` A40 : les mondes prêtés d'un passage (ServiceLent impl
 
 ## La ligne du plan, telle qu'écrite
@@ -23,4 +23,22 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+**Fait.**
+
+- `ServiceLent` implémente `LentWorlds` : `entity.move` s'exécute au nœud S2 sur les deux mondes, puis les mondes rentrent.
+- Le conducteur tient une piste demandée, prête son lot au lot de service suivant, puis la rend (`conductor/cycle/lend.rs`).
+- Le nœud 1 dit les événements de structure à la frontière. Le lot de service les dit en pause.
+- `frame.status` dit `lend_wanted`, `lend_holds` et `lend_held_ns_max`.
+- L'arrêt du moteur termine l'appel qui attend, avec une erreur. Il n'attend jamais un prêt.
+
+**Choix.**
+
+- L'ordre du nœud S2 reste entre les appels qui partagent un monde. Les autres appels passent devant celui qui attend.
+- Un appel qui attend redemande tous ses mondes à chaque passe. Sinon deux appels qui partagent un monde peuvent s'attendre sans fin.
+- Une piste en cours de retrait n'est jamais prêtée.
+
+**Hors des fichiers possédés.** `t3dd_command` (`boundary.rs`, `registry.rs`, `context.rs`) pour l'attente et l'arrêt ; `conductor/cycle/lend.rs` (neuf) ; `service/mod.rs` ; un essai de `t3dd_ecs`.
+
+**Essais.** `crates/t3dd_frame/tests/lent_worlds.rs`, `crates/t3dd_command/src/tests/lent.rs` et `the_room_of_the_worlds_lent_is_kept`. Aucun banc.
+
+La relecture complète et la conformité se font avant la fusion.
