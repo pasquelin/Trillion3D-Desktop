@@ -18,9 +18,11 @@ use p1_simulation::world_demo::{self, DemoSettings};
 use serde_json::{Value, json};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, until_within};
-use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, NS_PER_SECOND, NameKey, Nanos, Rate};
+use t3dd_base::{
+    EngineError, HostKind, HostSet, ModuleName, NS_PER_SECOND, NameKey, Nanos, Rate, TrackId,
+};
 use t3dd_command::test_support::{Heard, KeptAnswers, envelope_json};
-use t3dd_command::{CallRequest, CallTicket, Registry};
+use t3dd_command::{CallRequest, CallTicket, Registry, Status};
 use t3dd_ecs::{EcsError, World, system};
 use t3dd_engine::Engine;
 use t3dd_frame::clock::SimClock;
@@ -92,6 +94,10 @@ struct Shot {
 struct Notes {
     /// Each step where the copies of the world changed, with what they hold from it.
     sights: Vec<(u64, Sight)>,
+    /// Each step where the world held copies a version had written since the step before.
+    moved: Vec<u64>,
+    /// The version of the world its copies were last written at.
+    written_at: Option<u64>,
     /// The images of the stage of the tests.
     shots: Vec<Shot>,
     /// The births whose arrival in the copies holds the main track within its step.
@@ -105,6 +111,8 @@ struct Notes {
 /// The notes of the run going on.
 static NOTES: Mutex<Notes> = Mutex::new(Notes {
     sights: Vec::new(),
+    moved: Vec::new(),
+    written_at: None,
     shots: Vec::new(),
     hold_step_at: None,
     hold_image_until: None,
@@ -160,8 +168,13 @@ fn note_step(world: &mut World) -> Result<(), EcsError> {
         mode,
         sim_rate,
     };
+    let written_at = Some(world.settings_changed_at().0);
     let hold = {
         let mut notes = NOTES.locked();
+        if notes.written_at != written_at {
+            notes.written_at = written_at;
+            notes.moved.push(tick);
+        }
         if notes.sights.last().is_none_or(|(_, last)| *last != sight) {
             notes.sights.push((tick, sight));
         }
@@ -383,15 +396,26 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// The result of `name` called with `args` by a person on `registry`, its final answer waited for;
-/// any other status than `done` fails the test.
+/// a call refused or failed fails the test.
 fn done(registry: &Registry, name: &str, args: &Value) -> Value {
     let args = args.to_string();
-    let envelope = match registry.call(&mut person(), CallRequest::json(name, &args)) {
-        CallTicket::Ready(envelope) => envelope,
-        CallTicket::Queued(invocation) => {
+    done_by(registry, CallRequest::json(name, &args))
+}
+
+/// The result of `request`, as [`done`] gives it: an answer that says the work begun (`pending`)
+/// is followed by its final one.
+fn done_by(registry: &Registry, request: CallRequest<'_>) -> Value {
+    let name = request.name.to_owned();
+    let envelope = match registry.call(&mut person(), request) {
+        CallTicket::Ready(envelope) if envelope.status != Status::Pending => envelope,
+        ticket => {
+            let invocation = match ticket {
+                CallTicket::Ready(envelope) => envelope.invocation,
+                CallTicket::Queued(invocation) => invocation,
+            };
             let mut answers = KeptAnswers::default();
             let mut came = None;
-            wait_for(name, || {
+            wait_for(&name, || {
                 came = answers.take_final(registry, invocation);
                 came.is_some()
             });
@@ -399,7 +423,10 @@ fn done(registry: &Registry, name: &str, args: &Value) -> Value {
         }
     };
     let mut said = envelope_json(registry, &envelope);
-    assert_eq!(said["status"], "done", "{name} {args}: {said}");
+    assert!(
+        matches!(envelope.status, Status::Done | Status::Unchanged),
+        "{name}: {said}"
+    );
     said["result"].take()
 }
 
@@ -435,12 +462,22 @@ fn listed(registry: &Registry, mut args: Value) -> Vec<String> {
     }
 }
 
+/// The value `text` writes in JSON, as the commands of the settings give it.
+fn plain(text: &Value) -> Value {
+    let text = text.as_str().unwrap_or_default();
+    serde_json::from_str(text).unwrap_or_else(|error| panic!("a value in JSON: {text}: {error}"))
+}
+
 /// The value of `name` and what gives it, as `setting.source.list` says of the common value.
-fn provenance(registry: &Registry, name: &str) -> (String, String) {
+fn provenance(registry: &Registry, name: &str) -> (Value, Value) {
     let said = done(registry, "setting.source.list", &json!({"name": name}));
+    origin_in(&said)
+}
+
+/// The value and what gives it in `said`, an answer of `setting.source.list`.
+fn origin_in(said: &Value) -> (Value, Value) {
     let state = &said["rows"][0]["state"];
-    let text = |field: &str| state[field].as_str().unwrap_or_default().to_owned();
-    (text("value"), text("position"))
+    (plain(&state["value"]), state["position"].clone())
 }
 
 /// The steps of `track` at whose boundary a version of the settings was applied.
@@ -562,7 +599,7 @@ fn declared_default_is_running_value() {
             lowered.push(name);
         }
         let steps = if on_battery { 60 } else { 120 };
-        assert_eq!(rate, steps.to_string(), "{name}");
+        assert_eq!(rate, json!(steps.to_string()), "{name}");
         let first = NOTES.locked().sights.clone();
         let sight = Sight {
             spawn: DemoSettings::default().spawn_per_step,
@@ -601,10 +638,8 @@ fn tracks_apply_version_concurrently() {
         let second = second.unwrap_or_default();
         let number = u16::try_from(count(&second["track"]))
             .unwrap_or_else(|error| panic!("the number of a track: {error}"));
-        let _resumed = registry.call(
-            &mut person(),
-            CallRequest::json("frame.resume", "{}").on(t3dd_base::TrackId::from_raw(number)),
-        );
+        let second = TrackId::from_raw(number);
+        done_by(registry, CallRequest::json("frame.resume", "{}").on(second));
         let next = || track(registry, "second").map_or(0, |track| count(&track["next_tick"]));
         wait_for("the steps of the second track", || next() > 2);
         let before = applied_steps(registry, "second").len();
@@ -640,22 +675,20 @@ fn tracks_apply_version_concurrently() {
     });
 }
 
-/// How far after the step `paused` of a pause the copies of the main world took the seven births,
-/// and the steps where a version was applied from it, counted from that pause.
-fn applied_after(registry: &Registry, paused: u64) -> (u64, Vec<u64>) {
-    let seen = seen_from(7).unwrap_or_else(|| panic!("the version reached the world"));
-    let steps = applied_steps(registry, "main")
-        .into_iter()
-        .filter(|step| *step >= paused)
-        .map(|step| step - paused)
-        .collect();
-    (seen - paused, steps)
+/// How far after the step `paused` of the first pause the copies of the main world took the seven
+/// births, then the eight.
+fn taken_after(paused: u64) -> [u64; 2] {
+    [7, 8].map(|spawn| {
+        let step = seen_from(spawn);
+        step.unwrap_or_else(|| panic!("{spawn} births reach the world")) - paused
+    })
 }
 
 /// A session recorded in real time, then replayed as fast as possible from the script it exported:
-/// the version of its write is applied at the same step, counted from the pause that precedes it.
-/// The write is made while the main track stands paused, so that its version is dated at the step
-/// the track plays next. Fault to see failing: a version dated a step later at one of the two runs.
+/// the version of each of its two writes is applied at the same step, counted from the first pause.
+/// Each write is made while the main track stands paused, so that its version is dated at the step
+/// the track plays next; the steps between the two come from the record alone. Fault to see
+/// failing: a version dated a step later, or the lines of the script given ahead of their step.
 #[test]
 fn version_applied_at_recorded_tick_on_replay() {
     let _alone = alone();
@@ -667,13 +700,17 @@ fn version_applied_at_recorded_tick_on_replay() {
         write(registry, SPAWN, "7");
         done(registry, "frame.resume", &json!({}));
         play(30);
+        done(registry, "frame.pause", &json!({}));
+        write(registry, SPAWN, "8");
+        done(registry, "frame.resume", &json!({}));
+        play(30);
         let export = done(registry, "session.export_script", &json!({}));
         let script = export["script"].as_str().unwrap_or_default().to_owned();
-        (applied_after(registry, count(&paused["paused_at"])), script)
+        (taken_after(count(&paused["paused_at"])), script)
     });
-    assert_eq!(recorded.1, [recorded.0], "one version, at the step seen");
+    assert!(recorded[1] >= 30, "the steps between: {recorded:?}");
 
-    NOTES.locked().sights.clear();
+    *NOTES.locked() = Notes::default();
     STEPS_BEGUN.store(0, Ordering::Release);
     let folder = Folder::new();
     let engine = started(&folder, &PRESENT, &[SESSION_SEED, FASTEST]);
@@ -685,7 +722,7 @@ fn version_applied_at_recorded_tick_on_replay() {
             .find(|tick| !tick.is_null())
             .map_or_else(|| panic!("the pause is replayed: {lines:?}"), count);
         play(30);
-        applied_after(registry, paused)
+        taken_after(paused)
     });
     assert_eq!(recorded, replayed);
 }
@@ -779,7 +816,7 @@ fn no_work_when_nothing_changes() {
         };
         let mut heard = Heard::sorted_by_the_host(registry, &topics)
             .unwrap_or_else(|refused| panic!("the topics are heard: {refused}"));
-        let applied = applied_steps(registry, "main");
+        let moved = NOTES.locked().moved.clone();
         let reads = budget_reads(registry);
 
         play(QUIET_STEPS);
@@ -792,7 +829,7 @@ fn no_work_when_nothing_changes() {
         assert!(same["version"].is_null(), "an identical write: {same}");
         done(registry, "frame.pause", &json!({}));
         assert_eq!(heard.since(registry, 1), [], "no event");
-        assert_eq!(applied_steps(registry, "main"), applied, "none applied");
+        assert_eq!(NOTES.locked().moved, moved, "none applied");
         assert_eq!(budget_reads(registry), reads, "no copy read again");
         assert_eq!(
             write(registry, SPAWN, "8"),
@@ -817,27 +854,24 @@ fn a_setting_saved_by_the_demonstration_comes_back_at_the_next_launch() {
         (before, run_script(registry, DEMO_SCRIPT))
     });
     assert_eq!(before.0, "auto", "the default, before the demonstration");
-    let positions: Vec<&Value> = lines
+    let said: Vec<(Value, Value)> = lines
         .iter()
-        .filter(|line| line["result"]["rows"].is_array())
-        .map(|line| &line["result"]["rows"][0]["state"])
-        .collect();
-    let said: Vec<(&Value, &Value)> = positions
-        .iter()
-        .map(|state| (&state["value"], &state["position"]))
+        .map(|line| &line["result"])
+        .filter(|result| result["rows"].is_array())
+        .map(origin_in)
         .collect();
     assert_eq!(
         said,
         [
-            (&json!("latest"), &json!("session")),
-            (&json!("latest"), &json!("user"))
+            (json!("latest"), json!("session")),
+            (json!("latest"), json!("user"))
         ],
-        "the session, then the file of the player once saved"
+        "the session, then the file of the player once saved: {lines:?}"
     );
 
     let engine = started(&folder, &PRESENT, &[]);
     let again = during_run(engine, |registry| provenance(registry, MODE));
-    assert_eq!(again, (String::from("latest"), String::from("user")));
+    assert_eq!(again, (json!("latest"), json!("user")));
 }
 
 /// The files of the example read whole, and every setting of the running game is complete (C-9):
