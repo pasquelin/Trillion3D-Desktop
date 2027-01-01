@@ -1229,7 +1229,8 @@ pub struct ExportResult {
 }
 
 /// The check of the scopes of `session.export_script`: `observe`, `control` for the actions of
-/// the other players, as to play for one of them (`play.binding.set`), and `persist` with a path.
+/// the other players, as to play for one of them (`play.binding.set`), and `persist` with a path,
+/// which waits for a person on a file of settings ([`crate::FilesGuard`]).
 pub(crate) fn check_export(
     registry: &Registry,
     args: &ExportArgs,
@@ -1239,8 +1240,8 @@ pub(crate) fn check_export(
     if args.other_players {
         confirm |= registry.admit_class(crate::decl::Effect::Control, grants)?;
     }
-    if args.path.is_some() {
-        return Ok(confirm | registry.admit_class(crate::decl::Effect::Persist, grants)?);
+    if let Some(path) = args.path.as_deref() {
+        confirm |= crate::write_waits_at(registry, crate::decl::Effect::Persist, path, grants)?;
     }
     Ok(confirm)
 }

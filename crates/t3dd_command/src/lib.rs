@@ -92,6 +92,7 @@ mod error;
 mod events;
 #[cfg(feature = "federation")]
 mod federation;
+mod files_guard;
 mod gate;
 pub mod grammar;
 mod history;
@@ -177,6 +178,7 @@ pub use federation::{
     FEDERATION_SET, ProviderCall, ProviderCallId, ProviderDecl, ProviderOutcome, ProviderRead,
     ProviderReply, ProviderTransport, WakeThroughRegistry,
 };
+pub use files_guard::{FilesGuard, write_waits, write_waits_at};
 pub use gate::{
     CallArgs, CallRequest, CallTicket, PERSON_COMMANDS, REQUEST_KEY_MAX_BYTES, RecordedStamp,
 };

@@ -1155,11 +1155,20 @@ mod set {
             })
     }
 
+    /// The scopes of a write at the path given: its class, and a person for a file of settings.
+    fn inventory_export_check(
+        registry: &t3dd_command::Registry,
+        args: &InventoryExportArgs,
+        grants: t3dd_command::Grants,
+    ) -> Result<bool, CommandError> {
+        t3dd_command::write_waits_at(registry, t3dd_command::Effect::Persist, &args.path, grants)
+    }
+
     /// Writes the unforeseen cases captured this session in a file, in the background.
     ///
     /// One line per case, `<recipe> <values> <uses>`, after a first line that names the form;
     /// `shader_build.inventory.import` pours it into the inventory of the project.
-    #[command(name = "shader.inventory.export", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE, phase = background, scope = global, priority = background, prepared_at_boundary = shader_inventory_export_prepare, errors(FILE_EXISTS), example(args = "{\"path\":\"project:capture.shaders.txt\"}"))]
+    #[command(name = "shader.inventory.export", effect = persist, checked_by = inventory_export_check, undone_by = t3dd_command::BACKUP_RESTORE, phase = background, scope = global, priority = background, prepared_at_boundary = shader_inventory_export_prepare, errors(FILE_EXISTS), example(args = "{\"path\":\"project:capture.shaders.txt\"}"))]
     fn shader_inventory_export(
         args: &InventoryExportArgs,
         result: &mut InventoryExported,

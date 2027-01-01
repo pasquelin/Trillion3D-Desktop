@@ -519,6 +519,13 @@ impl<'a> CallSite<'a> {
         }
     }
 
+    /// Says that this call took nothing away: of a command whose answer names what undoes it
+    /// (`undone_by = result`), which would otherwise tell to look for it in the result. Copies kept
+    /// by the call, or a way back it names, win over it.
+    pub fn took_nothing(&mut self) {
+        self.warnings.took_nothing();
+    }
+
     /// Says that nothing puts back what this call took away, `reason` in words: of a command whose
     /// way back holds under a condition (`undone_by(…, while = …)`) that did not hold.
     pub fn not_undone(&mut self, reason: String, loses_work: bool) {
