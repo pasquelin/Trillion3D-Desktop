@@ -47,10 +47,14 @@ fn values(host: &mut Host) -> Outcome<String> {
         r#"{"include":"explicit","with_provenance":true}"#,
     );
     let facts = done(host, FactListCommand::NAME, "{}");
+    let mut facts = facts.json_value(&host.commands)["result"]["facts"].take();
+    // A fact given once stays listed, without a value.
+    if let Some(facts) = facts.as_array_mut() {
+        facts.retain(|fact| fact["value"] != "null");
+    }
     Ok(format!(
-        "{} {}",
-        export.json_value(&host.commands)["result"],
-        facts.json_value(&host.commands)["result"]
+        "{} {facts}",
+        export.json_value(&host.commands)["result"]
     ))
 }
 
@@ -287,7 +291,7 @@ mod files {
     /// A value of all the projects.
     const EVERYWHERE: (&str, &str) = (
         AllProjectsSetCommand::NAME,
-        r#"{"name":"setting.list_page_size","value":"40"}"#,
+        r#"{"name":"calls.count","value":"5"}"#,
     );
     /// A second profile of the player.
     const GUEST: (&str, &str) = (UserCreateCommand::NAME, r#"{"profile":"guest"}"#);
@@ -312,12 +316,12 @@ mod files {
         (
             &[EVERYWHERE],
             AllProjectsSetCommand::NAME,
-            r#"{"name":"setting.list_page_size","value":"41"}"#,
+            r#"{"name":"calls.count","value":"3"}"#,
         ),
         (
             &[EVERYWHERE],
             AllProjectsClearCommand::NAME,
-            r#"{"names":["setting.list_page_size"]}"#,
+            r#"{"names":["calls.count"]}"#,
         ),
         (
             &[],
