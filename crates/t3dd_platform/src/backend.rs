@@ -221,6 +221,15 @@ pub enum PlatformEvent<'a> {
         /// The window.
         window: NativeWindowId,
     },
+    /// The person dropped a file or a folder on a window, one event for each: for an interface, which
+    /// reads what it is; no record of the input says it. Told under macOS, Windows and X11; Wayland
+    /// does not say it yet.
+    FileDropped {
+        /// The window under the pointer.
+        window: NativeWindowId,
+        /// Its path, borrowed for the call.
+        path: &'a std::path::Path,
+    },
     /// The system takes the native surfaces back (Android in the background).
     Suspended,
     /// The system gives the native surfaces back.
@@ -249,7 +258,8 @@ impl PlatformEvent<'_> {
             | Self::ScaleChanged { window, .. }
             | Self::Moved { window, .. }
             | Self::Occluded { window, .. }
-            | Self::CloseRequested { window } => Some(window),
+            | Self::CloseRequested { window }
+            | Self::FileDropped { window, .. } => Some(window),
             Self::Motion { .. } | Self::KeySigns { .. } | Self::Suspended | Self::Resumed => None,
         }
     }

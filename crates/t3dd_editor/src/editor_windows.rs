@@ -1071,8 +1071,8 @@ impl EditorWindow {
     }
 
     /// Shows the page of a new project, its name typed; given the one that was not made (its name,
-    /// its folder, and why), as it was asked, to be corrected.
-    pub(crate) fn show_new_project(&mut self, again: Option<(String, String, Label)>) {
+    /// its folder, and why, if it was refused), as it was asked.
+    pub(crate) fn show_new_project(&mut self, again: Option<crate::app::Filled>) {
         self.view.show_new_project(again);
         self.pane.stale = true;
     }
@@ -1342,7 +1342,7 @@ impl View {
     }
 
     /// See [`EditorWindow::show_new_project`].
-    fn show_new_project(&mut self, again: Option<(String, String, Label)>) {
+    fn show_new_project(&mut self, again: Option<crate::app::Filled>) {
         if !matches!(self.content, Content::NewDocument { .. }) {
             return;
         }
@@ -1352,7 +1352,7 @@ impl View {
         {
             name.field.set(&asked);
             page.folder = folder;
-            page.refused = Some(why);
+            page.refused = why;
         }
         self.frame.begin_on(FIELD);
         if let Some(field) = self.field() {
@@ -2585,7 +2585,7 @@ mod tests {
     use super::{
         FolderTree, Language, Places, ProjectAsk, WindowKind, captions, named, snapshot_name,
     };
-    use super::{FootRole, FrameSpec, StopId, WindowFrame, WindowPlaces};
+    use super::{FootRole, StopId, WindowPlaces};
     use super::{Label, NEW_KINDS, NEW_SEQUENCE, linked_words, scene_rounds};
     use crate::test_kit::until;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -2705,6 +2705,26 @@ mod tests {
         }
     }
 
+    /// The window of a panel taken out is no smaller than its frame needs, its title whole in every
+    /// language, and no smaller than its chart says. Fault posed: the size of the chart alone → a long
+    /// title cut.
+    #[test]
+    fn the_window_of_a_panel_taken_out_shows_its_title_whole() {
+        let (text, look) = (crate::test_kit::text(1.0), crate::test_kit::look(1.0));
+        let chart = crate::theme::chart().panel_window_least;
+        for panel in crate::session::PanelId::ALL {
+            for language in Language::ALL {
+                let shown = (panel, language);
+                let least = crate::app::panel_window::least((&text, &look), 1.0, shown);
+                let title = crate::command::panel_title(panel).text(language);
+                let needed = text.width(t3dd_controls::text::Style::Title, title);
+                let needed = (needed + look.window_title_room) as f64;
+                assert!(least.0 * look.scale >= needed, "{panel:?}: {title}");
+                assert!(least.0 >= chart.0 && least.1 >= chart.1, "{panel:?}");
+            }
+        }
+    }
+
     /// The room of the windows of the tests, in pixels, at `scale`.
     fn room_at(scale: f64) -> Rect {
         let side = |points: f64| (points * scale).round() as i64;
@@ -2780,12 +2800,18 @@ mod tests {
                     assert_eq!(places.foot, Rect::default(), "no foot in {at}");
                 }
             }
-            let panel = FrameSpec {
-                title: "Outliner",
-                ..FrameSpec::default()
-            };
-            let panel = WindowFrame::WINDOW.places(setup, room, &panel);
-            assert_eq!(panel.head, settings.head, "a panel taken out, at {scale}");
+            for panel in crate::session::PanelId::ALL {
+                let shown = (panel, Language::French);
+                let places = crate::app::panel_window::places(setup, room, shown);
+                let at = format!("{panel:?} taken out, at {scale}");
+                assert_eq!(places.head, settings.head, "the head of {at}");
+                // Its panel fills the rest, as in the main window.
+                let under = room.bottom() - settings.head.bottom();
+                let rest = Rect::new(room.x, settings.head.bottom(), room.w, under);
+                assert_eq!(places.content, rest, "the room of {at}");
+                let (column, foot) = (places.column, places.foot);
+                assert_eq!((column, foot), <(Rect, Rect)>::default(), "{at}");
+            }
             let (size, picker, [cancel, act]) = crate::picker::laid(setup);
             assert_eq!(picker.head.h, settings.head.h, "the picker at {scale}");
             assert_eq!(size.0 - act.right(), margin, "the picker at {scale}");
@@ -3008,7 +3034,10 @@ mod tests {
             "it places nothing yet"
         );
         let why = Label::RefusedProjectTaken;
-        view.show_new_project(Some(("Castle".to_owned(), "/other".to_owned(), why)));
+        let filled = |why| Some(("Castle".to_owned(), "/other".to_owned(), why));
+        view.show_new_project(filled(None));
+        assert_eq!(view.take(enter, room, &on), asked("Castle", "/other"));
+        view.show_new_project(filled(Some(why)));
         let refused = |view: &View| match &view.content {
             Content::NewDocument { page, .. } => page.refused,
             _ => None,

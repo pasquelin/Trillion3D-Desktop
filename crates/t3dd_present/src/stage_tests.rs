@@ -400,6 +400,9 @@ impl Bench {
                 ..HostFacts::for_tests()
             },
         );
+        builder
+            .add_set(&t3dd_command::CORE_SET)
+            .unwrap_or_else(|error| panic!("the commands of the foundation: {error}"));
         for (_, declared) in host.declarations() {
             for set in declared.command_sets() {
                 builder

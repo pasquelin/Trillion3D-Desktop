@@ -726,6 +726,25 @@ pub(crate) struct SceneFileSettings {
               scope = user, sources = "user, session", writer = player)]
     pub(crate) rescue_wait_most_ms: u32,
 
+    /// How long after a change not saved the editor writes a rescue copy of the scene, then how long
+    /// between two copies while the scene still changes: the most work lost when the editor is killed
+    /// or the power cut. The file of the scene is never touched. 0 writes none while you work: a
+    /// copy is then written only when the editor ends in order.
+    #[reflect(range(0..=86_400), unit = "s", editor(title = "Time between two rescue copies", category = "general"))]
+    #[setting(default = 30, machine = none,
+              origin = "reasoning: half a minute of work is made again from memory; one writing of a small text each half minute, off the images, is not felt",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) rescue_every_s: u32,
+
+    /// The most objects of the scene, then the most names given, read at each turn of the editor for
+    /// a rescue copy written while you work: a large scene is read over several turns, so that no
+    /// image waits for it. A change made meanwhile begins the reading again.
+    #[reflect(range(1..=100_000_000), unit = "count(objects)", editor(title = "Objects read at a turn for a rescue copy", category = "general"))]
+    #[setting(default = 4096, machine = none,
+              origin = "reasoning: a few hundred kilobytes copied in memory, far under the time of an image; not measured",
+              scope = user, sources = "user, session", writer = player)]
+    pub(crate) rescue_objects_a_turn: u32,
+
     /// Whether the editor offers the rescue copy a session cut short left, as the project opens; off,
     /// the copy stays in its folder, offered at the next opening of the project with this on.
     #[reflect(editor(title = "Offer the rescue copy", category = "general"))]

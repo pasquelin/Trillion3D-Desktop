@@ -30,6 +30,7 @@ préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a v
 | `gpu-encodage-copies` (banc du moteur, pas préparatoire : l'encodage des copies sous Metal et le tour d'une surface sur une fenêtre, `t3dd_gpu`, `t3dd_gpu_metal` et `t3dd_metal_bridge` remises ensemble, `bench/gpu-encodage-copies/README.md`, lignes 1 et 2 (c), l'ancien texte `043-ce-que-le-lot-p2-audit-metal-a-code-de-15-34` (archive) point (5) ; sur la carte, la forme `surface` sur un écran) | `docs/specs/P2-fenetre-carte-graphique-et-affichage/010-carte-graphique/001-gpu-sommaire-et-validation.md` | écrit, pas encore mesuré (`resultats/P2/gpu-encodage-copies-ligne-2.json`, la ligne 2 (c) et le « avant » de la ligne 1, puis `resultats/P2/gpu-encodage-copies.json`, à venir) |
 | `editeur-au-repos` (banc de l'éditeur : C-5, l'éditeur au repos en plein écran, lot `editeur-vitesse`) | `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` | écrit, pas encore mesuré (`resultats/P3b/editeur-au-repos.json` à venir) |
 | `editeur-interface-locale` (banc de l'éditeur : le coût d'un changement local, C-6 et T-LAT-2 en plein écran, lot `editeur-vitesse`) | `docs/specs/P3-rendu-3d-editeur-et-personnages/009-editeur/009-editeur-sommaire-et-validation.md` | écrit, pas encore mesuré (`resultats/P3b/editeur-interface-locale.json` à venir) |
+| `editeur-projets-en-onglets` (banc de l'éditeur : images avec un puis plusieurs projets ouverts, retour à un onglet, mémoire par projet) | `docs/specs/P3-rendu-3d-editeur-et-personnages/356-editeur-fenetre-principale/001-editeur-fenetre-principale.md` | écrit, pas encore mesuré (`resultats/P3b/editeur-projets-en-onglets.json` à venir) |
 | `prep-shaders-metal` (banc préparatoire B-GPU-8 : les chaînes de Slang vers Metal dont l'outil est admis, lot `bench-prep-shaders-metal`) | spec des shaders et des pipelines (P3) | écrit, pas encore mesuré (`resultats/P3/prep-shaders-metal.json` à venir) |
 | `prep-boutons-windows` (banc préparatoire : le retard des vrais boutons de Windows dans notre en-tête, sous Windows seulement) | spec 403 | comparé sur GitHub, chiffres dans sa fiche ; pas encore mesuré sur une vraie machine (`resultats/P2/prep-boutons-windows.json` à venir) |
 | `shaders-chaines-metal` (banc du moteur, pas préparatoire : la vitesse sur la carte des chaînes de Slang vers Metal, puis le choix, lot `shader-build-L1`) | spec 332 | écrit, pas encore mesuré (`resultats/P3/shaders-chaines-metal.json` à venir) |
@@ -104,6 +105,7 @@ Les noms sont ceux des briefs de chantier. Chaque design confirme ou ajuste.
 | `interface-charge` | P3b, P6b | coût d'un changement local |
 | `editeur-au-repos` | P3b, P8 | C-5 |
 | `editeur-interface-locale` | P3b | coût d'un changement local, C-6, T-LAT-2 |
+| `editeur-projets-en-onglets` | P3b | coût des projets ouverts dans des onglets |
 | `editeur-vue-3d` | P3b, P8 | coût de l'éditeur sur la vue 3D |
 | `image-complete` | P3c | coût GPU par passe |
 | `chargement-niveau` | P4 | C-S2 |

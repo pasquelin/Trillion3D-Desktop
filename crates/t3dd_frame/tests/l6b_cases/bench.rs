@@ -636,7 +636,7 @@ impl Bench {
     }
 
     /// The registry whose commands the boundaries of the tracks play.
-    pub(super) fn registry(&self) -> &Registry {
+    pub(super) fn registry(&self) -> &Arc<Registry> {
         &self.registry
     }
 

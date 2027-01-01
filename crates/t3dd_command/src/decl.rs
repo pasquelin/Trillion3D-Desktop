@@ -993,4 +993,6 @@ pub trait PlayArgs: Send {
     fn command(&self) -> CommandId;
     /// The arguments, to recover their type.
     fn as_any(&self) -> &dyn core::any::Any;
+    /// The arguments by their reflection, to copy them without their type.
+    fn as_reflect(&self) -> &dyn Reflect;
 }
