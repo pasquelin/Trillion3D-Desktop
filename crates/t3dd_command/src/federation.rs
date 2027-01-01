@@ -554,6 +554,8 @@ pub(crate) struct Federated {
     provider: usize,
     effect: Effect,
     admin: bool,
+    /// Whether it loses the work of a person, as its entry says: she agrees to each call.
+    loses_work: bool,
     generation: u64,
     fingerprint: ContentHash,
     /// The fingerprint of its whole entry, texts included: an entry whose texts alone changed
@@ -617,6 +619,7 @@ struct Kept {
     name: String,
     effect: Effect,
     admin: bool,
+    loses_work: bool,
     fingerprint: ContentHash,
     whole: ContentHash,
     /// The entry as read, its module written `null`, and its form without texts: encoded only
@@ -684,6 +687,7 @@ pub(crate) struct FederatedCall {
     pub(crate) name: &'static str,
     pub(crate) effect: Effect,
     pub(crate) admin: bool,
+    pub(crate) loses_work: bool,
     pub(crate) generation: u64,
     /// Its provider, by its rank.
     pub(crate) provider: u32,
@@ -1160,6 +1164,7 @@ impl Registry {
             name: command.name,
             effect: command.effect,
             admin: command.admin,
+            loses_work: command.loses_work,
             generation: command.generation,
             provider: u32::try_from(command.provider).ok()?,
             epoch,
@@ -1524,6 +1529,7 @@ impl Registry {
                     provider: known.provider,
                     effect: known.effect,
                     admin: known.admin,
+                    loses_work: known.loses_work,
                     generation: known.generation,
                     fingerprint: known.fingerprint,
                     whole: command.whole,
@@ -1630,6 +1636,7 @@ impl Registry {
                 provider,
                 effect: command.effect,
                 admin: command.admin,
+                loses_work: command.loses_work,
                 generation: held_generation,
                 fingerprint: command.fingerprint,
                 whole: command.whole,
@@ -1858,6 +1865,7 @@ fn kept_entries(domains: &[&str], read: Vec<Value>) -> (Vec<Kept>, Vec<String>) 
         };
         let name = name.to_owned();
         let admin = command.admin;
+        let loses_work = command.loses_work;
         seen.insert(name.clone());
         catalog::of_no_module(&mut entry);
         let textless = catalog::textless_entry(&entry);
@@ -1867,6 +1875,7 @@ fn kept_entries(domains: &[&str], read: Vec<Value>) -> (Vec<Kept>, Vec<String>) 
             name,
             effect,
             admin,
+            loses_work,
             fingerprint,
             whole,
             entry,

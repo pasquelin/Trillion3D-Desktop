@@ -43,10 +43,9 @@ use t3dd_base::{ErrorCode, NameKey};
 use t3dd_collections::ContentHash;
 #[cfg(feature = "author-files")]
 use t3dd_command::PersistCtx;
-use t3dd_command::persist::{kept_in, put_copy_back};
 use t3dd_command::{
     Applied, CommandError, ControlCtx, EditCtx, FileWrite, InvocationId, JobCtx, JobState, JobStep,
-    ObserveCtx, PersistSync, Plan, Prepared, RemovedFiles, StorageCalls, StorageError, StoragePath,
+    ObserveCtx, Plan, Prepared, RemovedFiles, StorageError, StoragePath, StorageReads,
     WrittenFiles,
 };
 
@@ -1129,20 +1128,30 @@ fn run_work(
 /// What writes files the one way a command does, and reads them: a job, or the handler of a tool.
 pub(crate) trait FileWriter {
     /// The files, to read.
-    fn storage(&mut self) -> Result<StorageCalls<'_>, CommandError>;
-    /// The way of syncing what is written (`persist.sync`).
-    fn sync(&mut self) -> PersistSync;
+    fn storage(&mut self) -> Result<StorageReads<'_>, CommandError>;
+    /// The file put back as the call found it ([`JobCtx::take_back`]).
+    fn take_back(
+        &mut self,
+        path: &StoragePath,
+        left: Option<ContentHash>,
+        copy: Option<&StoragePath>,
+    ) -> Result<(), StorageError>;
     /// The files written in one batch, their former versions kept.
     fn replace(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError>;
 }
 
 impl FileWriter for JobCtx<'_> {
-    fn storage(&mut self) -> Result<StorageCalls<'_>, CommandError> {
+    fn storage(&mut self) -> Result<StorageReads<'_>, CommandError> {
         Ok(self.files())
     }
 
-    fn sync(&mut self) -> PersistSync {
-        self.registry().persist_sync()
+    fn take_back(
+        &mut self,
+        path: &StoragePath,
+        left: Option<ContentHash>,
+        copy: Option<&StoragePath>,
+    ) -> Result<(), StorageError> {
+        self.take_back(path, left, copy)
     }
 
     fn replace(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
@@ -1152,12 +1161,17 @@ impl FileWriter for JobCtx<'_> {
 
 #[cfg(feature = "author-files")]
 impl FileWriter for PersistCtx<'_> {
-    fn storage(&mut self) -> Result<StorageCalls<'_>, CommandError> {
+    fn storage(&mut self) -> Result<StorageReads<'_>, CommandError> {
         self.files()
     }
 
-    fn sync(&mut self) -> PersistSync {
-        self.site().registry().persist_sync()
+    fn take_back(
+        &mut self,
+        path: &StoragePath,
+        left: Option<ContentHash>,
+        copy: Option<&StoragePath>,
+    ) -> Result<(), StorageError> {
+        self.take_back(path, left, copy)
     }
 
     fn replace(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
@@ -1175,7 +1189,7 @@ impl FileWriter for PersistCtx<'_> {
 /// condition of its content, so two moments, each very short, stay out of sight: a program that
 /// puts another file under the name between the keeping of the copy and the rename of the same
 /// batch, and one that does so between the reading of the file and its putting back
-/// ([`put_copy_back`]).
+/// ([`JobCtx::take_back`]).
 ///
 /// A kept copy that cannot be read leaves the write unjudged: the call is refused, and every file
 /// put back too. A file that cannot be put back leaves the others put back all the same: the answer
@@ -1302,45 +1316,6 @@ impl Touched {
             })
         })
     }
-
-    /// Puts the file back as the call found it: its kept copy renamed onto it, the very file the
-    /// other program wrote; or removed when there was none. Only what the call left gives way: a
-    /// text the other program wrote after it, or its removal of the file, is the last word and
-    /// stays. A text that comes between this reading and the rename, a very short moment, is not
-    /// seen and gives way: no system renames on the condition of a content.
-    fn put_back(
-        &self,
-        storage: &mut StorageCalls<'_>,
-        sync: PersistSync,
-    ) -> Result<(), StorageError> {
-        let sync = sync == PersistSync::Full;
-        let now = match storage.read(&self.path) {
-            Ok(now) => Some(ContentHash::of(&now)),
-            Err(error) if error.not_found => None,
-            Err(error) => return Err(self.named_copy(error)),
-        };
-        if now != self.left {
-            return Ok(());
-        }
-        let Some(Former { copy, .. }) = &self.former else {
-            storage.remove(&self.path)?;
-            if sync {
-                // Removed, it stays so after a cut of the power.
-                storage.sync_folder(&self.path.folder())?;
-            }
-            return Ok(());
-        };
-        put_copy_back(storage, &self.path, copy, sync)
-    }
-
-    /// `error`, which left the file as the call made it, naming the copy that keeps the text it
-    /// had.
-    fn named_copy(&self, error: StorageError) -> StorageError {
-        match &self.former {
-            Some(former) => kept_in(error, &former.copy),
-            None => error,
-        }
-    }
 }
 
 /// The files of the write `written`, the version each replaced read in its kept copy.
@@ -1363,13 +1338,10 @@ fn touched_by_write(
 /// Puts back every file of `touched`, the call refused by `refusal`: that refusal, or, when some
 /// could not be put back, the one of the storage, which names each of them and its kept copy.
 fn undo(ctx: &mut dyn FileWriter, refusal: CommandError, touched: &[Touched]) -> CommandError {
-    let sync = ctx.sync();
     let mut left: Option<StorageError> = None;
     for file in touched {
-        let put = match ctx.storage() {
-            Ok(mut storage) => file.put_back(&mut storage, sync),
-            Err(error) => return error,
-        };
+        let copy = file.former.as_ref().map(|former| &former.copy);
+        let put = ctx.take_back(&file.path, file.left, copy);
         match put {
             Ok(()) => {}
             Err(error) if error.waiting => return stored(error),
@@ -1998,12 +1970,13 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use t3dd_collections::ContentHash;
-    use t3dd_command::persist::{PersistOptions, StorageLock, copies_of, replace_files};
+    use t3dd_command::copies::copies_of;
+    use t3dd_command::persist::{PersistOptions, StorageLock, replace_files, take_back};
     use t3dd_command::settings::PersistSync;
     use t3dd_command::{
         CommandError, FileWrite, MemoryStorage, StorageBackend, StorageCalls, StorageError,
-        StorageOp, StoragePath, StorageResult, StorageRoot, StorageStart, StorageTicket,
-        StorageWake, WrittenFiles,
+        StorageOp, StoragePath, StorageReads, StorageResult, StorageRoot, StorageStart,
+        StorageTicket, StorageWake, WrittenFiles,
     };
 
     use super::{FileWriter, replace_unchanged};
@@ -2127,12 +2100,19 @@ mod tests {
     }
 
     impl FileWriter for Overtaken<'_> {
-        fn storage(&mut self) -> Result<StorageCalls<'_>, CommandError> {
-            Ok(StorageCalls::immediate(self.storage))
+        fn storage(&mut self) -> Result<StorageReads<'_>, CommandError> {
+            Ok(StorageReads::immediate(self.storage))
         }
 
-        fn sync(&mut self) -> PersistSync {
-            self.sync
+        fn take_back(
+            &mut self,
+            path: &StoragePath,
+            left: Option<ContentHash>,
+            copy: Option<&StoragePath>,
+        ) -> Result<(), StorageError> {
+            let full = self.sync == PersistSync::Full;
+            let mut storage = StorageCalls::immediate(self.storage);
+            take_back(&mut storage, path, left, copy, full)
         }
 
         fn replace(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
@@ -2269,12 +2249,13 @@ mod tests {
             let disks = TwoDisks::default();
             let path = project("settings/new.toml");
             put(&disks.files, &path, b"ours");
-            let made = super::Touched {
-                path: path.clone(),
-                left: Some(ContentHash::of(b"ours")),
-                former: None,
-            };
-            let back = made.put_back(&mut StorageCalls::immediate(&disks), sync);
+            let back = take_back(
+                &mut StorageCalls::immediate(&disks),
+                &path,
+                Some(ContentHash::of(b"ours")),
+                None,
+                sync == PersistSync::Full,
+            );
             assert_eq!(back, Ok(()));
             assert!(disks.files.read(&path).is_err(), "the file is gone");
             assert_eq!(disks.synced.load(Ordering::Relaxed), synced, "{sync:?}");
@@ -2385,12 +2366,18 @@ mod tests {
 
     #[cfg(feature = "author-files")]
     impl FileWriter for WrittenMeanwhile<'_> {
-        fn storage(&mut self) -> Result<StorageCalls<'_>, CommandError> {
-            Ok(StorageCalls::immediate(self.storage))
+        fn storage(&mut self) -> Result<StorageReads<'_>, CommandError> {
+            Ok(StorageReads::immediate(self.storage))
         }
 
-        fn sync(&mut self) -> PersistSync {
-            PersistSync::None
+        fn take_back(
+            &mut self,
+            path: &StoragePath,
+            left: Option<ContentHash>,
+            copy: Option<&StoragePath>,
+        ) -> Result<(), StorageError> {
+            let mut storage = StorageCalls::immediate(self.storage);
+            take_back(&mut storage, path, left, copy, false)
         }
 
         fn replace(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {

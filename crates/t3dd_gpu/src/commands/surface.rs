@@ -375,6 +375,7 @@ mod set {
     #[command(
         name = "gpu.surface.export",
         effect = persist,
+        undone_by = t3dd_command::BACKUP_RESTORE,
         phase = background,
         scope = global,
         priority = background,

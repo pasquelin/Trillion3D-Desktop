@@ -295,8 +295,9 @@ of the host (see « From a terminal » below).
 | `editor.scene.save_as` | File › Save the scene as…, Shift+Cmd+S: the system's box, open on the folder of the project, names the file; refused for a file out of the folder of the project (`editor.outside_project`, `..` and links resolved): nothing is written |
 | `editor.scene.get` | nothing of the window: its file, its name, whether it has changes not saved, its entities, the savings not yet written |
 | `editor.rescue.get` | nothing of the window: the rescue copy offered, the file of its scene, whether that file changed since, whether it is offered without its lock (`unlocked`, a disk that keeps none); refused when there is none (`editor.no_rescue`) |
-| `editor.rescue.restore` | Restore, in the question of a rescue copy: its scene is shown with changes not saved, its file written only when you save. Refused without a copy (`editor.no_rescue`), and while the scene shown has changes not saved (`editor.unsaved`) unless `discard` forgets them |
+| `editor.rescue.restore` | Restore, in the question of a rescue copy: its scene is shown with changes not saved, its file written only when you save. Refused without a copy (`editor.no_rescue`), and while the scene shown has changes not saved (`editor.unsaved`) unless `discard` forgets them. Called by a program or a terminal, a scene out of the project is not saved in its place until you agree to it: its first saving is refused, and asks you |
 | `editor.rescue.remove` | Delete the Copy, in the same question: this cannot be undone; refused without a copy (`editor.no_rescue`) |
+| `editor.rescue.get_kept` | nothing of the window: the rescue copy written while you work, whether it holds every change, and why the last one was refused |
 
 The keys of a command are written once, in `src/command.rs`: the menus of the system, the tooltips
 and the page of the shortcuts read them there; each row, key and button names its command by the
@@ -363,7 +364,8 @@ measure and are never saved.
   (`.gitignore`, `.gitattributes`; `project.vcs.prepare` turns them off). The project then opens. The
   folder proposed is the one of your last project, or `editor.project.new_folder`. A name no system
   takes is refused as you type, with the reason. A folder that holds something is never written: the
-  page comes back, your words kept, and says why. A project is made whole or not at all. Only the
+  page comes back, your words kept, and says why. It comes back too when you cancel a question that
+  follows Create. A project is made whole or not at all. Only the
   template « Empty » makes something today; the others stay in grey. A program uses
   `editor.project.create` with `name`, `folder`, and `tab` or `window`; without an editor,
   `t3dd project create`.
@@ -405,11 +407,17 @@ measure and are never saved.
   `editor.project.close` with `folder`, and reads `editor.project.list`.
 - **Open a file**: File › Open File… (⇧⌘O). For a scene outside the project, the editor asks: the file
   alone, or its folder as a project. `editor.project.outside_file` keeps the answer. A program passes
-  `outside` to `editor.scene.open`: you are then asked each time, whatever answer is kept.
+  `outside` to `editor.scene.open`: you are then asked each time, whatever answer is kept. On a system
+  that cannot show the question, the file you choose opens alone; the file a program names stays
+  closed. The log says so, and what to do.
+- **Drop it on the window**: drop the folder of a project, or a scene, on any window of the editor. It
+  opens as by File › Open Project… or File › Open File…, with the same questions. Drop one item at a
+  time. The log says what does not open. A program uses `editor.project.open` or `editor.scene.open`.
 - **One project runs at a time**: the last window chosen. The other keeps its last image and says it
   is paused; click in it to resume. A hidden window pauses too (`editor.project.pause_out_of_sight`),
   and its title says so. A window that crashed pauses no other. A window seen without the focus draws `editor.project.unfocused_rate_hz`
-  images a second, its world keeping its step. `runs`, in the answer of `editor.project.get_change`,
+  images a second, its world keeping its step; a run that measures, or writes `--events-log`, keeps them
+  all. `runs`, in the answer of `editor.project.get_change`,
   says which.
 - **Open a project from a program**: `editor.project.open` answers `pending` at once, and
   `editor.project.get_change` says where the change is: `reading`, `stopping`, `starting`, then
@@ -478,7 +486,15 @@ measure and are never saved.
   changed since the copy. A scene restored is marked as changed, and the copy stays until you save
   it. With `editor.scene_file.rescue_offered` off, no copy is offered: it stays in its folder, and is
   offered the next time you open the project with the setting on. A damaged copy is never offered: it is put aside, its name ending in `.unread`, and the log
-  says why. An editor killed by force (`kill -9`), or a cut of the power, writes no copy.
+  says why. A copy larger than `editor.scene_file.most_bytes` stays in its folder: the log names that
+  setting, and the copy is offered once the setting lets it be read.
+- **Rescue copy while you work**: an editor killed by force (`kill -9`), a crash or a cut of the power
+  loses little. While a scene has changes not saved, the editor writes its rescue copy every
+  `editor.scene_file.rescue_every_s` (30 seconds by default, 0 for never). Each project open in a tab
+  has its own. The file of your scene is not touched. Open the project again: the same question asks
+  Restore, Delete the Copy or Later. The copy goes once you save, or agree to lose the changes. If the
+  disk refuses the copy, the log says it once: save your scene. A large scene is read a part at a time
+  (`editor.scene_file.rescue_objects_a_turn`), so that no image waits.
 - **A secondary window that fails** (the settings, a panel taken out, a menu): it closes alone, and
   the log says which and why. Open it again to get a new one.
 
@@ -491,7 +507,8 @@ When another program, or another window of the editor, wrote the file since you 
 scene, the saving always keeps a copy of that version, even with 0 copies asked, and the log says
 where. If that copy cannot be kept, nothing is written: save the scene under another name.
 
-The settings: `editor.scene_file.durable`, `.ask_on_close`, `.close_notice_ms`, `.close_wait_most_ms`, `.rescue_wait_most_ms`, `.most_listed`, `.most_walked` (the
+The settings: `editor.scene_file.durable`, `.ask_on_close`, `.close_notice_ms`, `.close_wait_most_ms`, `.rescue_wait_most_ms`, `.rescue_every_s`,
+`.rescue_objects_a_turn`, `.most_listed`, `.most_walked` (the
 entries the walk of a project visits at most; each folder it reaches is read whole and sorted
 first, so that the cut is the same on every machine, and no folder is read past it), `.most_bytes` (a larger
 file is refused, never read) and `.open_at_start`, on the page « General » of the window of
@@ -752,6 +769,11 @@ and the test fails for that reason, which it says.
 view: at every image the screen allows, the pointer goes from the first row of the tree of the scene
 to the second and back (`hover`), or a letter is typed in the search of the tree and taken away
 (`type`). `--spin` and `--sweep` measure one thing each: the editor refuses them together.
+`--tab <folder>` opens a project in a tab beside the one of `--project`, once it is served; give it
+again for one more tab. The last one stays shown. `--returns <n>` shows each project open again in
+turn, n times in all, and `--events-log` says what each took and the memory counted (`tab: back in …`).
+Such a run reads and writes nothing of what you keep: recent projects, windows, rescue copies
+(`bench/editeur-projets-en-onglets`).
 `--images-in-flight <n>` sets `editor.present.images_in_flight` for the session (1 to 4).
 `editor.present.link_latency_images` (2, or 1) is what the link to the screen keeps in flight, and
 `editor.present.rest_updates` (2, 1 to 240) how many updates without an image come before it rests.

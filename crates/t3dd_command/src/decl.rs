@@ -427,6 +427,47 @@ pub type PlanFn = fn(&dyn Reflect, &mut ObserveCtx<'_>) -> Result<Plan, CommandE
 /// A dynamic condition: `Err(unavailable)` with its reason and the command that unblocks.
 pub type AvailableFn = fn(&ObserveCtx<'_>) -> Result<(), CommandError>;
 
+/// How a destructive command is undone, or its mark « cannot be undone » (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md
+/// §3.3, DEC-270): what the catalogue, `command.describe`, a dry run and the answer say.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WayBack {
+    /// A step of the history of each document it changes: `history.undo` undoes it.
+    Step,
+    /// A command of the catalogue puts back what was taken away; the answer gives its arguments
+    /// (`CallSite::undone_by`, or the group of the copies kept, for `backup.restore`).
+    Command {
+        /// That command.
+        command: &'static str,
+        /// The condition under which the way back holds, in words; otherwise the answer says what
+        /// is lost (`CallSite::not_undone`).
+        when: Option<&'static str>,
+    },
+    /// The answer names the command and its arguments (`CallSite::undone_by`).
+    InResult,
+    /// Nothing undoes it.
+    Never {
+        /// What is lost, in words.
+        reason: &'static str,
+        /// It loses the work of a person: she agrees to each call, whatever the scopes of the
+        /// caller, never in advance (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2, DEC-274).
+        loses_work: bool,
+    },
+}
+
+/// The mark a person and an agent read of a command that nothing undoes: in the description of its
+/// tool, in its request for a confirmation.
+pub const CANNOT_BE_UNDONE: &str = "Cannot be undone.";
+
+/// Writes [`CANNOT_BE_UNDONE`] and what is lost, `lost`, when it is said.
+pub(crate) fn write_cannot_be_undone(lost: &str, out: &mut String) {
+    out.push_str(CANNOT_BE_UNDONE);
+    if !lost.is_empty() {
+        out.push_str(" Lost for good: ");
+        out.push_str(lost);
+        out.push('.');
+    }
+}
+
 /// What one step of a background job answers.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum JobStep {
@@ -488,8 +529,11 @@ pub struct Plan {
     pub changes: Vec<String>,
     /// The bytes that would be written.
     pub bytes_written: u64,
-    /// The bytes that would be lost.
+    /// The bytes that would be lost: 0 for a command that is not destructive.
     pub bytes_removed: u64,
+    /// The bytes that would be given back, of the memory or of a cache, made again when they are
+    /// needed: nothing of anyone's is lost with them.
+    pub bytes_given_back: u64,
     /// Whether a background job would start.
     pub starts_job: bool,
 }
@@ -530,10 +574,13 @@ pub struct CommandDecl {
     pub when_module_off: WhenModuleOff,
     /// Whether it touches the piloting itself: the scope `admin` is required too.
     pub admin: bool,
-    /// An `external` command that may lose data outside the engine (a delete on a service):
-    /// said to MCP (`destructiveHint`). A `destroy` command always is; an `observe` command
-    /// never is.
+    /// A command that may take away or replace something that exists, of any class but
+    /// `observe`: said to MCP (`destructiveHint`). A `destroy` command always is
+    /// ([`CommandDecl::is_destructive`]).
     pub destructive: bool,
+    /// How a destructive command is undone, or its mark that nothing undoes it: required of every
+    /// destructive command, refused to any other.
+    pub way_back: Option<WayBack>,
     /// An `observe` command that opens or ends a state of its own connection (a subscription):
     /// it changes nothing of the game nor of the project, so the class stays `observe`, but it
     /// is said to MCP as no read only (`readOnlyHint: false`), and idempotent only when
@@ -621,6 +668,7 @@ impl CommandDecl {
             when_module_off: WhenModuleOff::Refuse,
             admin: false,
             destructive: false,
+            way_back: None,
             connection_state: false,
             idempotent: false,
             alloc_free: false,
@@ -649,16 +697,33 @@ impl CommandDecl {
         self.entry.effect()
     }
 
-    /// Whether it loses something for good, as its class (`destroy`) or its declaration says: the
-    /// one reading of it, by the hints of MCP and by a host that says it to a person.
-    pub const fn loses_for_good(&self) -> bool {
+    /// Whether it may take away or replace something that exists, as its class (`destroy`) or its
+    /// declaration says: the one reading of it, by the hints of MCP.
+    pub const fn is_destructive(&self) -> bool {
         matches!(self.effect(), Effect::Destroy) || self.destructive
     }
 
-    /// Said destructive to MCP: see [`CommandDecl::destructive`].
-    pub const fn destructive(self) -> Self {
+    /// Whether nothing undoes what it takes away: what a host says to a person.
+    pub const fn loses_for_good(&self) -> bool {
+        matches!(self.way_back, Some(WayBack::Never { .. }))
+    }
+
+    /// Whether every call of it loses the work of a person ([`WayBack::Never`]).
+    pub const fn loses_work(&self) -> bool {
+        matches!(
+            self.way_back,
+            Some(WayBack::Never {
+                loses_work: true,
+                ..
+            })
+        )
+    }
+
+    /// Destructive, undone as `way_back` says: see [`CommandDecl::way_back`].
+    pub const fn destructive(self, way_back: WayBack) -> Self {
         Self {
             destructive: true,
+            way_back: Some(way_back),
             ..self
         }
     }

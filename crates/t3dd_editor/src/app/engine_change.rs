@@ -704,9 +704,6 @@ pub(super) mod tests {
         Tab(std::path::PathBuf, Vec<String>, bool),
         /// Close the project open, the loop going on.
         CloseProject,
-        /// Draw this many images of the view of the project shown, a step of its world each, and say the
-        /// microseconds the middle one took.
-        Draw(usize, Sender<u128>),
         Close,
     }
 
@@ -840,9 +837,6 @@ pub(super) mod tests {
                         drop(session.editor.tabs.take_left());
                         self.asked = (folder, facts);
                         self.leave(false).unwrap_or_else(|why| panic!("{why}"));
-                    }
-                    Told::Draw(images, took) => {
-                        let _sent = took.send(middle_image(&mut self.session, images));
                     }
                     Told::CloseProject => {
                         self.leave(true).unwrap_or_else(|why| panic!("{why}"));
@@ -1080,117 +1074,6 @@ pub(super) mod tests {
             assert_memory_falls_back(&held, WARM);
         });
         assert!(kept, "the first project as it was left");
-    }
-
-    /// The time, in microseconds, the middle one of `images` images of the world of `session` takes: its
-    /// step, and the whole view of a full screen the processor draws, off the screen.
-    fn middle_image(session: &mut Session, images: usize) -> u128 {
-        /// Fixed (test): the size of the view, that of a full screen, two pixels to the point.
-        const VIEW: (u32, u32) = (3840, 2160);
-        let pixels = t3dd_controls::canvas::pixel_count(VIEW.0, VIEW.1);
-        let mut canvas = t3dd_controls::canvas::Canvas::with_capacity(pixels);
-        canvas.resize(VIEW.0, VIEW.1);
-        let view = Rect::new(0, 0, i64::from(VIEW.0), i64::from(VIEW.1));
-        let mut space = Space::new(pixels, &crate::settings::ViewSettings::default());
-        let camera = space::Camera::start();
-        let shot = Shot {
-            camera: &camera,
-            grid_step: crate::theme::chart().grid_step,
-            chosen: None,
-            others: &[],
-            rectangle: None,
-            towards_light: None,
-            handles: None,
-            lit: None,
-        };
-        let mut times: Vec<u128> = (0..images)
-            .map(|_| {
-                let from = Instant::now();
-                let stepped = session.swarm.step_and_draw(|_| Ok(()));
-                assert_eq!(stepped, Ok(()));
-                let drawn = space.draw(&mut canvas, view, 2.0, &mut session.swarm, &shot);
-                assert_eq!(drawn, Ok(()));
-                from.elapsed().as_micros()
-            })
-            .collect();
-        times.sort_unstable();
-        times[times.len() / 2]
-    }
-
-    /// The images a second the processor can make of the project shown, alone, then with two others
-    /// kept in their tabs: the same but for the noise, one engine running in both. The view is the one
-    /// the processor draws, off the screen: neither the card nor the pace of a screen is in it. A
-    /// measure, run by its name in calm, built for release.
-    #[test]
-    #[ignore = "a measure, built for release: cargo test --release -p t3dd_editor --lib --config profile.release.package.t3dd_base.debug-assertions=true _costs_the_ -- --ignored --nocapture"]
-    fn an_image_costs_the_same_with_three_projects_open() {
-        /// Fixed (test): the projects open at the end.
-        const PROJECTS: usize = 3;
-        /// Fixed (test): the images of each figure.
-        const IMAGES: usize = 301;
-        let mut turn = host_turn();
-        let folders: Vec<HostTestFolder> = (0..PROJECTS).map(|_| turn.alone()).collect();
-        in_a_loop(|tell, said| {
-            let shows = |folder: &HostTestFolder| {
-                let (project, facts) = (folder.project(), folder.facts_with_runtime());
-                let _told = tell.send(Told::Tab(project, facts, true));
-                let _engine = serves(said);
-            };
-            let image = |projects: usize| {
-                let (says, drawn) = channel();
-                let _told = tell.send(Told::Draw(IMAGES, says));
-                let Ok(took) = drawn.recv_timeout(TEST_WAIT_LIMIT) else {
-                    panic!("the images are drawn");
-                };
-                let rate = 1_000_000 / took.max(1);
-                println!("{projects} open: {took} µs an image, {rate} images a second");
-            };
-            shows(&folders[0]);
-            image(1);
-            for folder in &folders[1..] {
-                shows(folder);
-            }
-            // The same project as before, the others kept.
-            shows(&folders[0]);
-            image(PROJECTS);
-        });
-    }
-
-    /// The time a tab whose engine was stopped takes to be served again, and the memory each project
-    /// kept in its tab holds, which the tags count: the median, the least and the most of
-    /// [`RETURNS`] returns. The window, its panels and its first image are not in it. A measure, run
-    /// by its name in calm, built for release.
-    #[test]
-    #[ignore = "a measure, built for release: cargo test --release -p t3dd_editor --lib --config profile.release.package.t3dd_base.debug-assertions=true _costs_the_ -- --ignored --nocapture"]
-    fn a_return_to_a_tab_costs_the_start_of_an_engine() {
-        /// Fixed (test): the projects open.
-        const PROJECTS: usize = 4;
-        /// Fixed (test): the returns measured.
-        const RETURNS: usize = 20;
-        let mut turn = host_turn();
-        let folders: Vec<HostTestFolder> = (0..PROJECTS).map(|_| turn.alone()).collect();
-        in_a_loop(|tell, said| {
-            let shows = |folder: &HostTestFolder| {
-                let (project, facts) = (folder.project(), folder.facts_with_runtime());
-                let from = Instant::now();
-                let _told = tell.send(Told::Tab(project, facts, true));
-                let _engine = serves(said);
-                from.elapsed().as_micros()
-            };
-            let mut held = Vec::new();
-            for folder in &folders {
-                shows(folder);
-                held.push(t3dd_alloc::tagged_bytes());
-            }
-            let mut times: Vec<u128> = folders.iter().cycle().take(RETURNS).map(shows).collect();
-            times.sort_unstable();
-            let (least, middle, most) = (times[0], times[RETURNS / 2], times[RETURNS - 1]);
-            println!("return: {middle} µs, from {least} to {most}");
-            println!("bytes counted, one project more each time: {held:?}");
-            println!("entities a project keeps: {BASE_ENTITIES}");
-            // The loop closes on the project its entity was made in.
-            shows(&folders[0]);
-        });
     }
 
     /// The memory the tags count comes back to no more than the most of the first `warm` readings of

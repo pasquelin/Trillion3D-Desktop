@@ -36,6 +36,14 @@ impl Leaving {
         matches!(self, Self::Quit | Self::QuitUnwaited)
     }
 
+    /// The folder of the project it opens, if it opens one.
+    pub(crate) fn opens(&self) -> Option<&str> {
+        match self {
+            Self::Project(folder) | Self::Tab(folder) => Some(folder),
+            _ => None,
+        }
+    }
+
     /// What closes once the saving `held` waited for is written, this asked since: the last asked,
     /// but an editor that quits quits still, it closes the scene too.
     pub(crate) fn over(self, held: Option<Self>) -> Self {
@@ -435,6 +443,11 @@ impl Leaves {
             return CloseNext::Show(waits);
         }
         CloseNext::Nothing
+    }
+
+    /// The folder of the project that opens once the question shown is answered, if one does.
+    pub(crate) fn opening(&self) -> Option<&str> {
+        self.shown.as_ref()?.leaving.as_ref()?.opens()
     }
 
     /// The question shown is answered.

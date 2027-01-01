@@ -42,6 +42,11 @@ impl closing::CloseWindow for ClosingTurn<'_, '_> {
     fn answer(&mut self) -> Option<asks::Keep> {
         let answer = self.running.scene_ask.as_mut()?.answer()?;
         self.running.scene_ask = None;
+        if answer == asks::Keep::Stay
+            && let Some(folder) = self.running.leaves.opening().map(str::to_owned)
+        {
+            self.running.new_project_stays(&folder);
+        }
         Some(answer)
     }
 

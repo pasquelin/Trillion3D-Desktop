@@ -1229,6 +1229,12 @@ impl ApplicationHandler for App<'_> {
                 });
             }
             WindowEvent::CloseRequested => self.hand(&PlatformEvent::CloseRequested { window }),
+            WindowEvent::DroppedFile(path) => {
+                self.hand(&PlatformEvent::FileDropped {
+                    window,
+                    path: &path,
+                });
+            }
             _ => {}
         }
     }

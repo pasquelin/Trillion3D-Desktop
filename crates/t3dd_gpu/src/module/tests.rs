@@ -170,6 +170,7 @@ pub(crate) fn commands() -> Outcome<Arc<Registry>> {
             ..HostFacts::for_tests()
         },
     );
+    builder.add_set(&t3dd_command::CORE_SET)?;
     builder.add_set(&commands::memory::SET)?;
     builder.add_set(&commands::pipeline::SET)?;
     builder.add_set(&commands::validate::SET)?;
@@ -1296,6 +1297,7 @@ fn host_with_commands(
             ..HostFacts::for_tests()
         },
     );
+    builder.add_set(&t3dd_command::CORE_SET)?;
     builder.add_set(&commands::SET)?;
     builder.add_set(&commands::memory::SET)?;
     builder.add_set(&commands::pipeline::SET)?;
@@ -3965,6 +3967,7 @@ mod objects_served {
                 ..HostFacts::for_tests()
             },
         );
+        builder.add_set(&t3dd_command::CORE_SET)?;
         builder.add_set(&commands::SET)?;
         let registry = Arc::new(builder.freeze()?);
         let Err(error) = host_of(&P_UNPREPARED, &Start::on(Vec::new()), &scheduler, &registry)
@@ -3998,6 +4001,7 @@ mod objects_served {
                 ..HostFacts::for_tests()
             },
         );
+        builder.add_set(&t3dd_command::CORE_SET)?;
         for (_, declared) in host.declarations() {
             for set in declared.command_sets() {
                 builder.add_set(set)?;

@@ -1033,23 +1033,56 @@ impl Swarm {
         self.each_still(|_, values| out.push(values))
     }
 
+    /// Adds to `out` the next `most` entities that do not move, those it holds passed over: what
+    /// [`Self::still_values`] gives, a part at a time. The world is the same from one part to the
+    /// next, which the caller sees to.
+    pub(crate) fn still_values_after(
+        &mut self,
+        out: &mut Vec<EntityValues>,
+        most: usize,
+    ) -> Result<(), String> {
+        let from = out.len();
+        self.each_still_in(from..from.saturating_add(most), |_, values| {
+            out.push(values);
+        })
+    }
+
+    /// How many entities do not move: what [`Self::still_values`] gives.
+    pub(crate) fn still_count(&self) -> usize {
+        usize::try_from(self.entities().saturating_sub(self.swarm())).unwrap_or(usize::MAX)
+    }
+
     /// Gives `each` every entity that does not move, with its components: the chunks of the swarm
     /// passed over whole (their mark, [`Moving`], alone tells what moves: a still entity never
     /// gets a speed), the columns of the others read in place.
-    fn each_still(
+    fn each_still(&mut self, each: impl FnMut(EntityHandle, EntityValues)) -> Result<(), String> {
+        self.each_still_in(0..usize::MAX, each)
+    }
+
+    /// [`Self::each_still`], of those whose rank, in the order of the world, is in `ranks`: the
+    /// chunks out of it are passed over by their length alone.
+    fn each_still_in(
         &mut self,
+        ranks: std::ops::Range<usize>,
         mut each: impl FnMut(EntityHandle, EntityValues),
     ) -> Result<(), String> {
+        let mut passed = 0_usize;
         let failed = |error: EcsError| format!("a reading of the world: {error:?}");
         self.world
             .query(&mut self.still_reading, WorldVersion(0))
             .and_then(|mut query| {
                 query.for_each_chunk(|chunk| {
                     let entities = chunk.entities();
+                    let first = ranks.start.saturating_sub(passed);
+                    let end = ranks.end.saturating_sub(passed).min(entities.len());
+                    passed += entities.len();
+                    if first >= end {
+                        return;
+                    }
                     let (stand, velocities, tints, kinds, extents, namings, visibilities, ids) =
                         chunk.split();
                     let (positions, rotations, scales) = stand;
-                    for (at, velocity) in velocities.iter().enumerate() {
+                    for (at, velocity) in velocities.iter().enumerate().take(end).skip(first) {
                         each(
                             entities[at],
                             EntityValues {

@@ -5244,10 +5244,15 @@ fn memory_trim_allocator_answers_after_the_nudge() {
     });
 }
 
-/// A dry run of `memory.trim` frees nothing and says so.
+/// A dry run of `memory.trim` frees nothing and says so: the bytes its plan expects back are those of
+/// its arenas, which a worker at rest barely uses, and none is counted as removed. Faults this test is
+/// made to see: a plan that frees, the bytes given back counted as removed, and those bytes left out.
 #[test]
 fn memory_trim_dry_run_frees_nothing() {
-    with_hoarders(&[], |lent| {
+    /// Fixed (test): the first chunk of each arena, far above what a stage of this host uses.
+    const ARENA_BYTES: u64 = 1 << 20;
+    let arenas = format!("--set=memory.arena.initial_bytes={ARENA_BYTES}");
+    with_hoarders(&[&arenas], |lent| {
         let said = final_answer(lent, MemoryTrimCommand::NAME, "{}", true, &mut || ())?;
         assert!(
             said.get("error").is_none_or(serde_json::Value::is_null),
@@ -5258,6 +5263,13 @@ fn memory_trim_dry_run_frees_nothing() {
             assert_eq!(scopes_seen(place), [], "{said}");
             assert_eq!(tag_bytes(lent, tag), hoard_bytes(), "{said}");
         }
+        let plan = |field: &str| said["result"][field].as_str().unwrap_or_default();
+        assert_eq!(plan("bytes_removed"), "0", "{said}");
+        let given_back: u64 = plan("bytes_given_back").parse().unwrap_or(0);
+        assert!(given_back > ARENA_BYTES / 2, "{said}");
+        let expected = format!("arenas: about {} bytes", plan("bytes_given_back"));
+        let arenas = said["result"]["changes"][0].as_str().unwrap_or_default();
+        assert!(arenas.starts_with(&expected), "{said}");
         Ok(())
     });
 }

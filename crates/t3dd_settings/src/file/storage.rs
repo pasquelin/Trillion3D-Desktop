@@ -11,7 +11,7 @@
 
 use t3dd_base::JSON_EXTENSION;
 use t3dd_collections::{ContentHash, FastSet};
-use t3dd_command::{StorageCalls, StoragePath, StorageRoot};
+use t3dd_command::{StorageCalls, StorageError, StoragePath, StorageReads, StorageRoot};
 
 use crate::address::UserProfileId;
 use crate::codes;
@@ -78,7 +78,7 @@ pub struct SettingsText {
 /// bytes, never read whole, before its hash and its UTF-8; a file of a newer engine stays known as such
 /// (`SettingsFileError::VersionTooNew`), so that it is never set aside nor written over.
 pub fn read_settings_text(
-    storage: &mut StorageCalls<'_>,
+    storage: &mut StorageReads<'_>,
     path: &StoragePath,
     limits: &FileLimits,
 ) -> Result<Option<SettingsText>, SettingsFileError> {
@@ -163,7 +163,7 @@ pub fn unread_file(
 /// names (`renameat2` on Linux) or `ReplaceFileW` (Windows) compares nothing, and a lock
 /// (`flock`) is advisory: a text editor does not take it.
 pub fn check_unchanged(
-    storage: &mut StorageCalls<'_>,
+    storage: &mut StorageReads<'_>,
     path: &StoragePath,
     read: Option<ContentHash>,
 ) -> Result<(), SettingsFileError> {
@@ -202,6 +202,18 @@ pub fn set_aside_unreadable(
     suffix: &str,
     stamp: &str,
 ) -> Result<StoragePath, SettingsFileError> {
+    let aside = aside_name(storage, path, suffix, stamp)?;
+    let taken = storage.set_aside(path, &aside);
+    aside_or_conflict(aside, taken)
+}
+
+/// The free name the unreadable file `path` is set aside under ([`set_aside_unreadable`]).
+pub(crate) fn aside_name(
+    storage: &mut StorageReads<'_>,
+    path: &StoragePath,
+    suffix: &str,
+    stamp: &str,
+) -> Result<StoragePath, SettingsFileError> {
     if let Some(part) = [suffix, stamp]
         .into_iter()
         .find(|part| part.contains([':', '/']))
@@ -225,22 +237,26 @@ pub fn set_aside_unreadable(
         counter += 1;
         name = format!("{base}.{counter}");
     }
-    let aside = path.sibling(&name).ok_or_else(|| {
+    path.sibling(&name).ok_or_else(|| {
         SettingsFileError::Invalid(FileError::unplaced(
             codes::FILE_INVALID,
             format!("{name}: not the name of a file"),
         ))
-    })?;
-    // A copy set aside before under this name is never written over: another process that set
-    // the same file aside since the listing took it, and this one stops, as a write over a
-    // changed file does.
-    if storage.exists(&aside).map_err(SettingsFileError::Storage)? {
-        return Err(SettingsFileError::Conflict {
+    })
+}
+
+/// `aside`, the name a file took, once `set` says it did. A copy set aside before under this name is
+/// never written over: another process that set the same file aside since the listing took it, and
+/// this one stops, as a write over a changed file does.
+pub(crate) fn aside_or_conflict(
+    aside: StoragePath,
+    set: Result<bool, StorageError>,
+) -> Result<StoragePath, SettingsFileError> {
+    if set.map_err(SettingsFileError::Storage)? {
+        Ok(aside)
+    } else {
+        Err(SettingsFileError::Conflict {
             path: aside.to_text().into_boxed_str(),
-        });
+        })
     }
-    storage
-        .rename(path, &aside, false)
-        .map_err(SettingsFileError::Storage)?;
-    Ok(aside)
 }

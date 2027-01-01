@@ -10,7 +10,7 @@ use core::borrow::Borrow;
 use serde_json::{Map, Value, json};
 use t3dd_collections::{ContentHash, ContentHasher};
 
-use crate::decl::{CommandDecl, Effect};
+use crate::decl::{CommandDecl, Effect, WayBack};
 use crate::schema::{SchemaStyle, envelope_schema, nested_schema, schema_of};
 
 /// The identifier of the format of the catalogue.
@@ -52,6 +52,10 @@ pub struct CatalogCommand<'a> {
     pub effect: Option<&'a str>,
     /// Its way of undoing.
     pub undo: Option<&'a str>,
+    /// What is lost by a command that nothing undoes: `None` for any other.
+    pub cannot_be_undone: Option<&'a str>,
+    /// Whether it loses the work of a person: she agrees to each call, never in advance.
+    pub loses_work: bool,
     /// Its module: `None` for a command of the foundation or of the tool.
     pub module: Option<&'a str>,
     /// Whether it needs the scope `admin`.
@@ -87,6 +91,12 @@ impl<'a> CatalogCommand<'a> {
             details: text(DETAILS_KEY),
             effect: text(EFFECT_KEY),
             undo: text(UNDO_KEY),
+            cannot_be_undone: (command[WAY_BACK_KEY][KIND_KEY] == NO_WAY_BACK).then(|| {
+                command[WAY_BACK_KEY][REASON_KEY]
+                    .as_str()
+                    .unwrap_or_default()
+            }),
+            loses_work: command[WAY_BACK_KEY][LOSES_WORK_KEY] == true,
             module: text(MODULE_KEY),
             admin: command[ADMIN_KEY] == true,
             deprecated: deprecated[REPLACED_BY_KEY].as_str().map(|replaced_by| {
@@ -111,10 +121,15 @@ impl<'a> CatalogCommand<'a> {
 
     /// Writes the head of the description without its summary, for a surface that gives the
     /// summary in a field of its own (OpenAPI): its details, not empty, followed by a blank
-    /// line, then, for a former name, what replaces it and when the name goes.
+    /// line, then, for a command that nothing undoes, that mark and what is lost, and, for a
+    /// former name, what replaces it and when the name goes.
     pub fn write_description_details(&self, out: &mut String) {
         if let Some(details) = self.details.filter(|details| !details.is_empty()) {
             out.push_str(details);
+            out.push_str("\n\n");
+        }
+        if let Some(lost) = self.cannot_be_undone {
+            crate::decl::write_cannot_be_undone(lost, out);
             out.push_str("\n\n");
         }
         if let Some(deprecated) = self.deprecated {
@@ -162,6 +177,16 @@ const DETAILS_KEY: &str = "details";
 const EFFECT_KEY: &str = "effect";
 const UNDO_KEY: &str = "undo";
 const MODULE_KEY: &str = "module";
+/// The key of the way back of a destructive command, in its entry as in the envelope of a call.
+pub(crate) const WAY_BACK_KEY: &str = "way_back";
+/// The keys and the words of a way back.
+pub(crate) const KIND_KEY: &str = "kind";
+pub(crate) const REASON_KEY: &str = "reason";
+pub(crate) const LOSES_WORK_KEY: &str = "loses_work";
+pub(crate) const COMMAND_KEY: &str = "command";
+pub(crate) const WHILE_KEY: &str = "while";
+/// The word of a command that nothing undoes.
+pub(crate) const NO_WAY_BACK: &str = "none";
 const ADMIN_KEY: &str = "admin";
 const DEPRECATED_KEY: &str = "deprecated";
 const REPLACED_BY_KEY: &str = "replaced_by";
@@ -344,6 +369,85 @@ pub fn texts_present() -> bool {
         .is_some()
 }
 
+/// The way back of `decl` as its declaration says it: `null` when it takes nothing away.
+fn way_back_of(decl: Option<&CommandDecl>) -> Value {
+    match decl.and_then(|decl| decl.way_back) {
+        None => Value::Null,
+        Some(WayBack::Step) => json!({(KIND_KEY): "step"}),
+        Some(WayBack::InResult) => json!({(KIND_KEY): "result"}),
+        Some(WayBack::Command { command, when }) => {
+            let mut way_back = json!({(KIND_KEY): "command", (COMMAND_KEY): command});
+            if let Some(when) = when {
+                way_back[WHILE_KEY] = Value::from(when);
+            }
+            way_back
+        }
+        Some(WayBack::Never { reason, loses_work }) => no_way_back(reason, loses_work),
+    }
+}
+
+/// The mark « cannot be undone »: what is lost, and whether it is the work of a person.
+fn no_way_back(reason: &str, loses_work: bool) -> Value {
+    json!({(KIND_KEY): NO_WAY_BACK, (REASON_KEY): reason, (LOSES_WORK_KEY): loses_work})
+}
+
+/// How what a call took away comes back, as its handler said it: read after it applied.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) enum GivenWayBack {
+    /// This command, with these arguments.
+    Command { command: &'static str, args: Value },
+    /// `backup.restore`, with the group of the copies the call kept, and one of its files.
+    Copies { group: String, file: Option<String> },
+    /// Nothing does: the condition of the way back did not hold.
+    Never { reason: String, loses_work: bool },
+}
+
+/// Where a call is when its way back is written.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum WayBackAt {
+    /// Before anything is applied: a dry run, a job under way. What the declaration says.
+    Before,
+    /// Applied; `stepped`, a step of undo was recorded.
+    Applied { stepped: bool },
+    /// Refused, failed or `unchanged`: nothing was taken away.
+    Nothing,
+}
+
+/// The member `way_back` of the answer of a call of `decl` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md
+/// §3.5.2): what its handler said, then what its declaration says. `null` for a command that is not
+/// destructive, for a call that failed, and for one that took nothing away: no step recorded, no
+/// command named.
+pub(crate) fn way_back_answered(
+    decl: Option<&CommandDecl>,
+    given: Option<&GivenWayBack>,
+    at: WayBackAt,
+) -> Value {
+    let said = decl.and_then(|decl| decl.way_back);
+    match (said, given) {
+        // What the declaration says for every call, whatever files it wrote on the way.
+        (Some(WayBack::Never { reason, loses_work }), _) if at != WayBackAt::Nothing => {
+            no_way_back(reason, loses_work)
+        }
+        (Some(WayBack::Step), _) if at == (WayBackAt::Applied { stepped: true }) => {
+            json!({(KIND_KEY): "step"})
+        }
+        (_, Some(GivenWayBack::Command { command, args })) if at != WayBackAt::Nothing => {
+            json!({(KIND_KEY): "command", (COMMAND_KEY): command, (EXAMPLE_ARGS_KEY): args})
+        }
+        (_, Some(GivenWayBack::Copies { group, file })) => json!({
+            (KIND_KEY): "command",
+            (COMMAND_KEY): crate::commands::BACKUP_RESTORE,
+            (EXAMPLE_ARGS_KEY): {"path": file, "group": group},
+        }),
+        (_, Some(GivenWayBack::Never { reason, loses_work })) if at != WayBackAt::Nothing => {
+            no_way_back(reason, *loses_work)
+        }
+        (Some(WayBack::InResult), None) if at != WayBackAt::Nothing => way_back_of(decl),
+        (_, None) if at == WayBackAt::Before => way_back_of(decl),
+        _ => Value::Null,
+    }
+}
+
 /// The description of one command, as JSON.
 pub(crate) fn describe(entry: &CatalogEntry<'_>, texts: bool) -> Value {
     let decl = entry.decl;
@@ -364,6 +468,7 @@ pub(crate) fn describe(entry: &CatalogEntry<'_>, texts: bool) -> Value {
         entry.module.map_or(Value::Null, Value::from),
     );
     map.insert(UNDO_KEY.to_owned(), Value::from(decl.undo.as_str()));
+    map.insert(WAY_BACK_KEY.to_owned(), way_back_of(Some(decl)));
     map.insert("idempotent".to_owned(), Value::from(decl.idempotent));
     map.insert(
         "connection_state".to_owned(),
@@ -437,7 +542,7 @@ fn mcp_hints(decl: &CommandDecl) -> Value {
     json!({
         "readOnlyHint": read_only,
         "idempotentHint": read_only || decl.idempotent,
-        "destructiveHint": decl.loses_for_good(),
+        "destructiveHint": decl.is_destructive(),
         "openWorldHint": effect == Effect::External,
     })
 }

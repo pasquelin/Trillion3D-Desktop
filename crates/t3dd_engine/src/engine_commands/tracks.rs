@@ -381,6 +381,7 @@ mod set {
     #[command(
         name = "world.track.close",
         effect = control,
+        no_way_back(reason = "the track and its world"),
         scope = global,
         errors(t3dd_command::codes::UNAVAILABLE, t3dd_frame::track::codes::UNKNOWN_TRACK),
         example(args = "{\"track\":1}"),

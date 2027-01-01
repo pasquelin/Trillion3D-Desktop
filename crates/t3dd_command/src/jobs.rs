@@ -21,8 +21,8 @@ use crate::error::{CommandError, built};
 use crate::events::CoreTopic;
 use crate::ids::{InvocationId, JobId};
 use crate::persist::{
-    self, FileWrite, PersistOptions, StorageCalls, StorageLog, StoragePath, StorageRoot,
-    StorageWake,
+    self, FileWrite, PersistOptions, StorageCalls, StorageLog, StoragePath, StorageReads,
+    StorageRoot, StorageWake,
 };
 use crate::registry::{NO_SLEEPER_DUE, Registry};
 use crate::settings::{LiveSettings, PERMILLE_WHOLE, PersistSync};
@@ -2152,9 +2152,7 @@ impl Registry {
         let outcome = match caught {
             Ok(outcome) => outcome,
             Err(payload) => {
-                for code in warnings.codes() {
-                    task.envelope.warnings.push(*code);
-                }
+                task.envelope.warnings.absorb(warnings);
                 let what = format!("the handler of the command {}", task.decl.name);
                 return self.close_after_panic(slot, task, &what, payload.as_ref());
             }
@@ -2173,9 +2171,7 @@ impl Registry {
             }
         }
         task.control.storage.clear();
-        for code in warnings.codes() {
-            task.envelope.warnings.push(*code);
-        }
+        task.envelope.warnings.absorb(warnings);
         if outcome.is_ok()
             && let Some(resumed) = task
                 .envelope
@@ -3801,7 +3797,7 @@ impl Registry {
     /// The checkpoints of the folder `token`, by command, with their paths.
     fn checkpoints_of(
         &self,
-        files: &mut StorageCalls<'_>,
+        files: &mut StorageReads<'_>,
         token: &str,
     ) -> Result<Vec<StoragePath>, CommandError> {
         let mut found = Vec::new();
@@ -3830,7 +3826,7 @@ impl Registry {
     /// nothing erased; none held by this registry nor of one of its jobs that lives.
     pub fn checkpoints(
         &self,
-        files: &mut StorageCalls<'_>,
+        files: &mut StorageReads<'_>,
     ) -> Result<Vec<Checkpoint>, CommandError> {
         let root = folder_lock_path(&self.checkpoint_token)?.folder();
         let mut tokens = vec![self.checkpoint_token.clone()];
