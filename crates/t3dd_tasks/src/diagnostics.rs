@@ -156,7 +156,8 @@ impl SignalEntry {
 /// copies, the last complete at the parity of `written`, so that a reader never takes the word
 /// of one panic with the head of another, and never waits for a writer. Written by the frontier
 /// of the worker that holds the place, after a panic only: one thread holds a place at a time,
-/// so a place has one writer.
+/// so a place has one writer. The place of the stop has no holder: its writers take turns under
+/// `TaskSignals::stop_panic_writer`.
 ///
 /// Why a read is whole. A write numbered `n` stores its copy, at the parity of `n`, then
 /// `written = n` (`Release`); a reader that loads `written = n` (`Acquire`) sees that copy. The
@@ -2536,5 +2537,36 @@ mod tests {
             PLACES,
             "the list that keeps the stacks lost its room"
         );
+    }
+
+    /// The thread that stops and one that detaches after may both catch a panic: every write of
+    /// the place of the stop is kept whole and counted, none lost under another. Fault posed: no
+    /// lock between the writers — two of them number their write alike, and writes are lost.
+    #[test]
+    fn two_threads_that_catch_a_panic_at_the_stop_write_its_place_in_turn() {
+        const PLACES: usize = 2;
+        const WRITERS: usize = 2;
+        const WRITES: usize = 100_000;
+        let signals = TaskSignals::new(&SchedulerConfig::default(), PLACES);
+        let together = std::sync::Barrier::new(WRITERS);
+        std::thread::scope(|threads| {
+            for _ in 0..WRITERS {
+                threads.spawn(|| {
+                    together.wait();
+                    for _ in 0..WRITES {
+                        signals.stop_caught_panic("a destructor fails");
+                    }
+                });
+            }
+        });
+        let (count, word) = signals.read_stopping_panics();
+        assert_eq!(count, (WRITERS * WRITES) as u64);
+        let kept = &signals.stopping_panic_kept[PLACES];
+        assert_eq!(
+            kept.written.load(Ordering::Relaxed),
+            count,
+            "a write of the place of the stop was lost"
+        );
+        assert_eq!(kept.read(), (word, name_head("a destructor fails")));
     }
 }

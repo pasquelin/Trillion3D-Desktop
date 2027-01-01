@@ -509,7 +509,7 @@ fn node_words(scheduler: &Scheduler, word: u64) -> Option<(u64, [u64; NODE_WORDS
 
 impl Scheduler {
     /// The panics of the workers that stop the engine so far — `task.panic.on_system = stop`
-    /// as their frontier caught them —: one atomic load.
+    /// as their frontier caught them — and those the stop itself caught: one atomic load.
     pub fn stopping_worker_panic_count(&self) -> u64 {
         self.shared.signals.stopping_panics()
     }

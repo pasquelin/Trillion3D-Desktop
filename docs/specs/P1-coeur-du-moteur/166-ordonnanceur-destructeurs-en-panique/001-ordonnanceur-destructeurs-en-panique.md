@@ -35,6 +35,7 @@ Le destructeur d'un corps de graphe retiré peut paniquer : rien ne reste tenu. 
 | R4 `the_stop_frees_the_graphs_past_those_that_panic` | l'arrêt n'attrape rien |
 | R5 `the_stop_survives_the_payload_of_a_retired_graph_that_panics` | la charge tombe hors d'une attrape |
 | R6 `a_retired_graph_that_panics_at_the_stop_fails_the_exit_under_stop` | l'arrêt écrit seulement au journal |
+| `two_threads_that_catch_a_panic_at_the_stop_write_its_place_in_turn` (`src/diagnostics.rs`) | aucun verrou entre les deux fils qui écrivent la place de l'arrêt |
 
 - **Limite.** Deux destructeurs d'un même corps qui paniquent ensemble arrêtent le processus : Rust n'admet pas une seconde panique pendant le déroulement de la première. La page du manuel le dit.
 - **Code machine de `retire_now`**, lu avant et après, en version optimisée, sous Linux x86-64 et aarch64. Le compilateur la met en ligne dans `run_found` et garde `free_clean` à part. `free_clean` a les mêmes instructions, aux décalages des champs près (178 et 184). `run_found` a le même nombre de chaque instruction (3112 et 3017). Rien de plus sans panique : les deux gardes ajoutent seulement du code froid.
