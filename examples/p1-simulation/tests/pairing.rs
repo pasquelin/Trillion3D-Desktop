@@ -9,6 +9,12 @@
 //! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/011-plan-de-tests-et-mesures.md`): two local
 //! players, their actions dated, births, deaths and draws, over 1 000 steps. Every 100 steps, the
 //! world alone, the authority and its mirror have the same fingerprints.
+//!
+//! A module whose systems of simulation read a resource of the session refuses the pair, and a pair
+//! whose worlds differ by a resource of the simulation does not play again.
+//!
+//! The settings of simulation changed while a pair plays reach both worlds at one step, and only
+//! the authority decides them.
 
 #![cfg(feature = "multiplayer-test")]
 
@@ -18,14 +24,16 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use p1_simulation::world_demo::{self, Lifespan, OutputLook};
+use p1_simulation::world_demo::{self, DemoRules, Lifespan, OutputLook};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, TickIndex};
-use t3dd_collections::ContentHash;
+use t3dd_collections::{ContentHash, name_head};
 use t3dd_command::{CallRequest, CallSource, CallTicket, DateTarget, Grants, Registry, Status};
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::QueryState;
-use t3dd_ecs::{ComponentFilter, EcsError, EntityHandle, IdentityKeys, World, system};
+use t3dd_ecs::{
+    ComponentFilter, EcsError, EntityHandle, IdentityKeys, ResourceRead, SystemDecl, World, system,
+};
 use t3dd_frame::clock::SimClock;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
@@ -139,6 +147,7 @@ static PRESENT: [&PresentModule; 2] = [&GAME, &ENTRY];
 #[test]
 fn local_pair_role_starts_a_pair() {
     let _alone = ENGINES.locked();
+    SERVICES.store(0, Ordering::Relaxed);
     let folder = Folder::new();
     let (engine, commands) = started(
         &folder,
@@ -179,6 +188,20 @@ const DATED_AHEAD: u64 = 30;
 /// Fixed (test): the first number of the sources of the two players, one each.
 const FIRST_SOURCE: u32 = 70;
 
+/// Fixed (test): the source of the writes of the settings, neither of the players.
+const AUTHOR_SOURCE: u32 = FIRST_SOURCE + 2;
+
+/// Fixed (test): what is written while the pair plays, and at which step of the main world: twice a
+/// value of every world, then one of the authority alone, the first track born; the last two aim at a
+/// value the other world decides.
+const WRITES: [(u64, &str); 5] = [
+    (203, r#"{"name": "demo.spawn_per_step", "value": "24"}"#),
+    (311, r#"{"name": "demo.speed_m_per_s", "value": "5"}"#),
+    (417, r#"{"name": "demo.lifespan_steps@1", "value": "90"}"#),
+    (523, r#"{"name": "demo.spawn_per_step@0", "value": "3"}"#),
+    (601, r#"{"name": "frame.time_scale@1", "value": "2"}"#),
+];
+
 /// The fingerprint of each type and of each resource of the simulation of a world, by name.
 type WorldPrint = Vec<(&'static str, ContentHash)>;
 
@@ -194,6 +217,11 @@ struct Game {
     prints: [BTreeMap<u64, WorldPrint>; 2],
     /// What went wrong first.
     refused: Option<String>,
+    /// Whose writes change the settings while the game plays, if they do, and the error of each
+    /// answered, if any.
+    author: Option<(CallSource, Vec<Option<String>>)>,
+    /// The rules of each world at the last step compared.
+    rules: [Option<DemoRules>; 2],
 }
 
 /// The game going on, if one is.
@@ -247,6 +275,18 @@ impl Game {
             played: 0,
             prints: [BTreeMap::new(), BTreeMap::new()],
             refused: None,
+            author: None,
+            rules: [None; 2],
+        }
+    }
+
+    /// The same, whose settings are written while it plays (`WRITES`).
+    fn written(registry: Arc<Registry>) -> Self {
+        let mut source = CallSource::interface(AUTHOR_SOURCE);
+        source.set_grants(Grants::interface().grant_all());
+        Self {
+            author: Some((source, Vec::new())),
+            ..Self::new(registry)
         }
     }
 
@@ -260,8 +300,12 @@ impl Game {
         if tick > 0 && tick.is_multiple_of(PRINT_EVERY) && tick <= STEPS {
             self.prints[usize::from(!main)].insert(tick, print_of(world)?);
         }
+        if tick == STEPS {
+            self.rules[usize::from(!main)] = Some(*world.resource::<DemoRules>()?);
+        }
         if main {
             self.answers();
+            self.write(tick);
             self.give(world, tick)?;
         }
         Ok(())
@@ -270,6 +314,12 @@ impl Game {
     /// Takes the answers of the actions given: each done, at the step it aimed at.
     fn answers(&mut self) {
         while let Some(said) = self.registry.take_outbound() {
+            if let Some((source, answered)) = &mut self.author
+                && source.id() == said.invocation.source
+            {
+                answered.push(said.error.map(|error| error.0.code.to_string()));
+                continue;
+            }
             let of_a_player = self
                 .players
                 .iter()
@@ -281,6 +331,21 @@ impl Game {
                 self.played += 1;
             } else {
                 self.refuse(format!("{said:?}"));
+            }
+        }
+    }
+
+    /// Writes what the settings take at the step `tick`, if they are written.
+    fn write(&mut self, tick: u64) {
+        let Some((source, _)) = &mut self.author else {
+            return;
+        };
+        for (_, args) in WRITES.iter().filter(|(at, _)| *at == tick) {
+            let asked = self
+                .registry
+                .call(source, CallRequest::json("setting.set", args));
+            if let CallTicket::Ready(said) = asked {
+                self.refused.get_or_insert(format!("{args}: {said:?}"));
             }
         }
     }
@@ -354,13 +419,13 @@ fn watch_world(world: &mut World) -> Result<(), EcsError> {
     }
 }
 
-/// The module of the witness: its system.
-struct Witness;
+/// A module of the tests: its one system.
+struct OneSystem(&'static SystemDecl);
 
-impl ModuleDefinition for Witness {
+impl ModuleDefinition for OneSystem {
     fn declare(&self) -> Result<ModuleDeclarations, EngineError> {
         let mut declared = ModuleDeclarations::new();
-        declared.system(&WATCH_WORLD);
+        declared.system(self.0);
         Ok(declared)
     }
 
@@ -368,23 +433,24 @@ impl ModuleDefinition for Witness {
         &self,
         _context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        Ok(Box::new(WitnessInstalled))
+        Ok(Box::new(OneSystemInstalled))
     }
 }
 
-/// The module of the witness, installed: what it saw is in `GAME_RUN`.
-struct WitnessInstalled;
+/// The module of one system, installed: it holds nothing.
+struct OneSystemInstalled;
 
-impl PreparedModule for WitnessInstalled {
+impl PreparedModule for OneSystemInstalled {
     t3dd_module::installs_as_is!();
 }
 
-impl RunningModule for WitnessInstalled {
+impl RunningModule for OneSystemInstalled {
     t3dd_module::trims_nothing!();
     t3dd_module::stops_nothing!();
 }
 
-static WITNESS: Witness = Witness;
+/// The witness: what it saw is in `GAME_RUN`.
+static WITNESS: OneSystem = OneSystem(&WATCH_WORLD);
 
 static WITNESS_ENTRY: PresentModule = PresentModule::new(
     ModuleName("witness"),
@@ -423,8 +489,8 @@ static GAME_SERVED_ENTRY: PresentModule = present(&GAME_SERVED);
 
 static GAME_PRESENT: [&PresentModule; 3] = [&GAME, &WITNESS_ENTRY, &GAME_SERVED_ENTRY];
 
-/// Plays the game in `worlds` worlds, under `role`: what it saw.
-fn play_game(worlds: u32, role: &str) -> Game {
+/// Plays the game `make` makes in `worlds` worlds, under `role`: what it saw.
+fn play_game(worlds: u32, role: &str, make: fn(Arc<Registry>) -> Game) -> Game {
     WORLDS.store(worlds, Ordering::Relaxed);
     let folder = Folder::new();
     let role = format!("--set=engine.role={role}");
@@ -437,7 +503,7 @@ fn play_game(worlds: u32, role: &str) -> Game {
             "--set=frame.idle.sleep=false",
         ],
     );
-    *GAME_RUN.locked() = Some(Game::new(commands));
+    *GAME_RUN.locked() = Some(make(commands));
     run_to_its_stop(engine);
     GAME_RUN
         .locked()
@@ -451,8 +517,8 @@ fn play_game(worlds: u32, role: &str) -> Game {
 #[test]
 fn solo_matches_paired() {
     let _alone = ENGINES.locked();
-    let solo = play_game(1, "solo");
-    let pair = play_game(2, "local_pair");
+    let solo = play_game(1, "solo", Game::new);
+    let pair = play_game(2, "local_pair", Game::new);
     for (name, game) in [("solo", &solo), ("paired", &pair)] {
         assert_eq!(game.refused, None, "{name}");
         assert!(game.given > 0, "{name}: the players played");
@@ -470,4 +536,170 @@ fn solo_matches_paired() {
         assert_eq!(Some(print), mirror.get(tick), "the mirror at {tick}");
         assert_eq!(Some(print), authority.get(tick), "the authority at {tick}");
     }
+}
+
+/// The settings of simulation written while the pair plays change both worlds at the same step: their
+/// prints stay equal, and both end with the rules written. A world takes no write of a value the other
+/// decides. Faults caught: a version each track applies at the first step it has not begun, apart by
+/// the lead of the mirror; a setting aimed at the authority alone that parts the worlds; a write to
+/// the mirror taken.
+#[test]
+fn settings_change_at_one_step_in_a_pair() {
+    let _alone = ENGINES.locked();
+    let game = play_game(2, "local_pair", Game::written);
+    assert_eq!(game.refused, None);
+    let imposed = Some("setting.imposed_by_authority".to_owned());
+    let answered = game.author.map(|(_, answered)| answered);
+    assert_eq!(
+        answered,
+        Some(vec![None, None, None, imposed.clone(), imposed])
+    );
+    let [mirror, authority] = game.prints;
+    for (tick, print) in &mirror {
+        assert_eq!(Some(print), authority.get(tick), "at {tick}");
+    }
+    let written = Some(DemoRules {
+        spawn_per_step: 24,
+        lifespan_steps: 90,
+        speed_m_per_s: 5.0,
+    });
+    assert_eq!(game.rules, [written; 2]);
+}
+
+/// A system of the simulation that reads what the module of the game placed in the session.
+#[system(module = "reader", predicted)]
+fn read_look(_look: ResourceRead<'_, OutputLook>) {}
+
+static READER: OneSystem = OneSystem(&READ_LOOK);
+
+static READER_ENTRY: PresentModule = PresentModule::new(
+    ModuleName("reader"),
+    &[world_demo::MODULE_NAME],
+    HostSet::of(&[HostKind::Game]),
+    &READER,
+);
+
+/// The payload of the birth of the pair, once told.
+static TOLD: Mutex<Option<[u64; 6]>> = Mutex::new(None);
+
+/// At each service of a pair to be refused: its stop, once the end of the birth is told.
+fn hear_birth(commands: &Registry) {
+    let Some(topic) = commands.topic("frame.pairing.created") else {
+        panic!("the topic of the pairs is declared");
+    };
+    if let Some(told) = commands.read_events(&[topic], 0, 1).events.first() {
+        *TOLD.locked() = Some(told.payload);
+        assert!(pairs(commands).is_empty(), "no pair is formed");
+        ask_stop(commands);
+    } else if SERVICES.fetch_add(1, Ordering::Relaxed) >= GIVE_UP_AFTER {
+        ask_stop(commands);
+    }
+}
+
+static HEARD: Served = Served(hear_birth, nothing_at_stop);
+
+static HEARD_ENTRY: PresentModule = present(&HEARD);
+
+static READER_PRESENT: [&PresentModule; 3] = [&GAME, &READER_ENTRY, &HEARD_ENTRY];
+
+/// A system of the simulation that reads a resource of the session refuses the pair, whose event
+/// says it: the world of the authority holds no such resource. Fault caught: the system left out of
+/// the authority without a word, or run there to fail at its first step.
+#[test]
+fn a_pair_is_refused_for_a_resource_of_the_session() {
+    let _alone = ENGINES.locked();
+    SERVICES.store(0, Ordering::Relaxed);
+    let folder = Folder::new();
+    let (engine, commands) = started(&folder, &READER_PRESENT, &["--set=engine.role=local_pair"]);
+    drop(commands);
+    run_to_its_stop(engine);
+    let told = TOLD.locked().take();
+    let refused = name_head("ecs.session_resource_in_simulation");
+    assert_eq!(told.map(|words| words[3]), Some(refused), "{told:?}");
+}
+
+/// The world of the authority alone ends each step with other rules, a resource of the simulation.
+#[system(module = "parting", exclusive, after = "demo.expire")]
+fn part_rules(world: &mut World) -> Result<(), EcsError> {
+    if world.resource::<OutputLook>().is_err() {
+        world.resource_mut::<DemoRules>()?.spawn_per_step += 1;
+    }
+    Ok(())
+}
+
+static PARTING: OneSystem = OneSystem(&PART_RULES);
+
+static PARTING_ENTRY: PresentModule = PresentModule::new(
+    ModuleName("parting"),
+    &[world_demo::MODULE_NAME],
+    HostSet::of(&[HostKind::Game]),
+    &PARTING,
+);
+
+/// Where the test of the worlds that differ is: its pause asked, then the step it asked to resume
+/// from, then what was answered with the step of each world after.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Parted {
+    Plays,
+    Pauses,
+    Resumes(u64),
+    Answered(String, [u64; 2], u64),
+}
+
+static PARTED: Mutex<Parted> = Mutex::new(Parted::Plays);
+
+/// One phase at a time, at each service.
+fn part(commands: &Registry) {
+    if SERVICES.fetch_add(1, Ordering::Relaxed) >= GIVE_UP_AFTER {
+        return ask_stop(commands);
+    }
+    let pairs = pairs(commands);
+    let Some(pair) = pairs.first() else {
+        return;
+    };
+    let [authority, mirror] =
+        ["authority_tick", "mirror_tick"].map(|side| pair[side].as_u64().unwrap_or(u64::MAX));
+    let mut phase = PARTED.locked();
+    match *phase {
+        Parted::Plays if authority >= PLAYED => {
+            asked(commands, "frame.pause", "{}");
+            *phase = Parted::Pauses;
+        }
+        Parted::Pauses if authority == mirror => {
+            while commands.take_outbound().is_some() {}
+            asked(commands, "frame.resume", "{}");
+            *phase = Parted::Resumes(authority);
+        }
+        Parted::Resumes(from) => {
+            if let Some(said) = commands.take_outbound() {
+                *phase = Parted::Answered(format!("{:?}", said.error), [authority, mirror], from);
+                ask_stop(commands);
+            }
+        }
+        _ => {}
+    }
+}
+
+static PARTS: Served = Served(part, nothing_at_stop);
+
+static PARTS_ENTRY: PresentModule = present(&PARTS);
+
+static PARTED_PRESENT: [&PresentModule; 3] = [&GAME, &PARTING_ENTRY, &PARTS_ENTRY];
+
+/// A resource of the simulation that differs between the two worlds keeps the pair paused: the
+/// resume is refused, and names the resource. Fault caught: a comparison of the components alone.
+#[test]
+fn a_pair_whose_resources_differ_does_not_resume() {
+    let _alone = ENGINES.locked();
+    SERVICES.store(0, Ordering::Relaxed);
+    let folder = Folder::new();
+    let (engine, commands) = started(&folder, &PARTED_PRESENT, &["--set=engine.role=local_pair"]);
+    drop(commands);
+    run_to_its_stop(engine);
+    let Parted::Answered(said, steps, from) = PARTED.locked().clone() else {
+        panic!("the resume was answered: {:?}", PARTED.locked());
+    };
+    assert!(said.contains("frame.pairing_out_of_step"), "{said}");
+    assert!(said.contains("demo.rules"), "{said}");
+    assert_eq!(steps, [from; 2], "no step played");
 }
