@@ -144,6 +144,12 @@ impl ScriptInboxes {
             .unwrap_or(NO_REPLAY_HOLD)
     }
 
+    /// Whether a thread holds the lock of the inboxes now.
+    #[cfg(test)]
+    pub(crate) fn inboxes_locked(&self) -> bool {
+        self.inboxes.try_lock().is_err()
+    }
+
     /// The inboxes open.
     #[cfg(test)]
     pub(crate) fn open_count(&self) -> u32 {
@@ -318,7 +324,10 @@ impl Registry {
     /// never written over by the one read before it.
     pub(crate) fn hold_at_birth(&self, track: TrackId) {
         if let Ok(inboxes) = self.scripts.inboxes.lock() {
-            self.swap_replay_hold(track, ScriptInboxes::smallest_hold(&inboxes, track));
+            let hold = ScriptInboxes::smallest_hold(&inboxes, track);
+            #[cfg(test)]
+            crate::boundary::test_pause(&crate::boundary::AT_BIRTH_HOLD);
+            self.swap_replay_hold(track, hold);
         }
     }
 

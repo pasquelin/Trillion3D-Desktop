@@ -5620,6 +5620,9 @@ thread_local! {
     /// A pause of the tests, on the thread that opens a track, once the exchange opened its
     /// place, before the opening goes on (`open_inbound`).
     pub(crate) static AFTER_OPENING: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread that opens a track, between its read of the step the
+    /// replays hold the track at and its write (`Registry::hold_at_birth`).
+    pub(crate) static AT_BIRTH_HOLD: TestPause = const { core::cell::RefCell::new(None) };
     /// A pause of the tests, on the thread of the boundary of a track, while it is counted in the
     /// place to take the changes of players dated for a group (`take_dated_changes`).
     #[cfg(feature = "paired-tracks")]

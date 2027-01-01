@@ -113,6 +113,41 @@ fn a_track_born_during_a_replay_is_held_at_the_step_of_its_version() -> Outcome 
     Ok(())
 }
 
+/// A replay that ends while a track is born, between the read of the step it holds the track at and its
+/// write: the lock makes that end wait for the write. Fault posed: the step read under the lock, then
+/// written out of it → the end falls between, and the track is held for a replay gone.
+#[test]
+fn a_replay_that_ends_while_a_track_is_born_holds_it_no_more() -> Outcome {
+    let registry = Arc::new(registry()?);
+    let runner = held_jobs(&registry);
+    let _main = Track::open(&registry, TrackId::MAIN)?;
+    let line = r#"{"call":"demo.set","args":{"value":3},"track":0,"tick":2,"applied":{"1":6}}"#;
+    let args = serde_json::json!({ "script": script_text(&[line]) }).to_string();
+    let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
+    let job = pending.job.ok_or("the job of the replay")?;
+    runner.run_once(&registry);
+    let met = Arc::new(AtomicBool::new(false));
+    let (shared, jobs, seen) = (Arc::clone(&registry), Arc::clone(&runner), Arc::clone(&met));
+    crate::boundary::AT_BIRTH_HOLD.with(|pause| {
+        *pause.borrow_mut() = Some(Box::new(move || {
+            seen.store(true, Ordering::Release);
+            // Under the lock, the end waits: it comes once the track is born.
+            if !shared.scripts.inboxes_locked() {
+                let _asked = shared.cancel_job(job);
+                jobs.run_once(&shared);
+            }
+        }));
+    });
+    let other = Track::open(&registry, OTHER);
+    crate::boundary::AT_BIRTH_HOLD.with(|pause| *pause.borrow_mut() = None);
+    let _other = other?;
+    assert!(met.load(Ordering::Acquire), "the pause met");
+    let _asked = registry.cancel_job(job);
+    runner.run_once(&registry);
+    assert_eq!(registry.replay_hold(OTHER), None, "let go");
+    Ok(())
+}
+
 /// The file of a script may be damaged: `applied` that is no step for a number of a track, or that
 /// names the main track, refuses the script. Fault posed: what does not read left out → the replay
 /// runs without the step it lost. A track nobody opens, a step nobody reaches, hold nothing back.
