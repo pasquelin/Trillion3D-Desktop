@@ -266,7 +266,7 @@ fn stage_request(board: &OutputBoard) -> Option<StageRequest> {
         .compile_graph(GraphSpec::new("watch.image", vec![node]))
         .unwrap_or_else(|error| panic!("the image of the tests compiles: {error}"))
         .bind(&mut ())
-        .unwrap_or_else(|error| panic!("the image of the tests binds: {}", error.error));
+        .unwrap_or_else(|error| panic!("the image of the tests binds: {}", error.error.code));
     Some(StageRequest {
         name: NameKey::new("watched").unwrap_or_else(|error| panic!("a name key: {error:?}")),
         stage: Box::new(WatchedStage::default()),
@@ -493,7 +493,7 @@ fn fact_argument((name, value): (&str, &FactValue)) -> String {
                 .iter()
                 .map(|level| {
                     json!({
-                        "name": level.name,
+                        "name": level.name.as_str(),
                         "available": level.available,
                         "max": level.max,
                         "l1d_bytes": level.l1d_bytes,
