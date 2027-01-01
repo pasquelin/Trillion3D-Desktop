@@ -34,8 +34,12 @@ static TYPES: ComponentSet = component_set!(resimulation: Place, Speed);
 /// whatever the rate of the track.
 const STEP_SECONDS: f32 = 0.01;
 
-/// Fixed (unit): the pull of the ground, in metres per second squared.
+/// Fixed (standard): the pull of the ground, in metres per second squared.
 const GRAVITY: f32 = -9.81;
+
+/// Fixed (structure): the heights the bodies start from, one metre apart, so that they do not
+/// bounce at the same step.
+const HEIGHTS: u32 = 8;
 
 /// Fixed (structure): what a bounce keeps of the speed: all of it, so that the bodies never rest.
 const KEPT: f32 = -1.0;
@@ -86,7 +90,7 @@ pub fn world(entities: u32, predicted: u32, step_ns: u64) -> Result<World, Strin
         let (column, row) = (rank % ROW, rank / ROW);
         let place = Place {
             x: f64::from(column),
-            y: f64::from(1 + column % 8),
+            y: f64::from(1 + column % HEIGHTS),
             z: f64::from(row),
         };
         let speed = Speed {

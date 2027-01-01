@@ -6,8 +6,8 @@ use core::num::NonZeroUsize;
 use std::sync::Arc;
 
 use t3dd_base::{
-    HostKind, HostProfile, HostSet, KnownModule, ModuleName, NanoDuration, Rate, SessionSeed,
-    ShippedOutput, TrackId, intern,
+    HostKind, HostProfile, HostSet, KnownModule, MS_PER_SECOND, ModuleName, NanoDuration, Rate,
+    SessionSeed, ShippedOutput, TrackId, intern,
 };
 use t3dd_command::{
     BoundaryBudget, CallRequest, CallSource, CallTicket, Capabilities, CommandSettingsValues,
@@ -39,9 +39,6 @@ const OTHER_THREADS: u32 = 1 + SERVICE_WORKERS;
 
 /// Fixed (format): the number of the source of the calls, the only one of the program.
 const SOURCE: u32 = 1;
-
-/// Fixed (unit): the milliseconds of a second.
-const MS_PER_SECOND: u64 = 1000;
 
 /// The modules the registry knows.
 static DIRECTORY: [KnownModule; 1] = [KnownModule {

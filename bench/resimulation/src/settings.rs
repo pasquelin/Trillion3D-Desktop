@@ -51,13 +51,16 @@ pub const BURST_MOST_US_DEFAULT: u64 = 4_200;
 /// and the window of two tenths.
 const STEPS: [u64; 3] = [1, 12, 24];
 
+/// Fixed (structure): the sets of predicted entities measured: the small one and the large one.
+const PREDICTED_SETS: usize = 2;
+
 /// The settings of a run.
 #[derive(Debug, Clone, Copy)]
 pub struct Settings {
     rounds: u64,
     warmup_rounds: u64,
     entities: u64,
-    predicted: [u64; 2],
+    predicted: [u64; PREDICTED_SETS],
     rate_hz: u64,
     workers: u64,
     seed: u64,
