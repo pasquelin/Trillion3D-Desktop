@@ -1262,7 +1262,7 @@ mod tests {
     const TAKES_AWAY: [&str; 6] = ["clear", "close", "destroy", "remove", "restore", "trim"];
 
     /// Read one by one: they lose nothing for good.
-    const LOSE_NOTHING: [&str; 21] = [
+    const LOSE_NOTHING: [&str; 20] = [
         "confirmation.session.remove",
         "editor.calibrator.close",
         "editor.camera.restore",
@@ -1278,7 +1278,6 @@ mod tests {
         "history.clear",
         "history.restore",
         "memory.trim",
-        "play.player.remove",
         // The value taken away is in the plan the alert shows: given again, it is back.
         "setting.all_projects.clear",
         "setting.clear",

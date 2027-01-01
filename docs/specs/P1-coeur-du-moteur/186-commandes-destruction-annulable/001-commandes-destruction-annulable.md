@@ -28,7 +28,8 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 8. Une restauration qui crée un fichier absent ne sait pas le retirer de nouveau : son `way_back` est `null`.
 9. La reprise d'une écriture coupée garde d'abord une copie de ce qu'elle efface. Chaque ligne de `persist.pending.resume` nomme son groupe.
 10. `editor.rescue.remove` porte `loses_work` : la copie de secours est le travail d'une personne. `editor.history.clear` ne le porte pas : la scène reste.
-11. Un maillage nommé vient de ses arguments, pas d'une personne : `render.mesh.destroy` rend l'appel exact de `render.mesh.create`.
+11. L'alerte de l'éditeur annonce une perte pour toute commande marquée « ne peut pas être annulée », `play.player.remove` comprise.
+12. Un maillage nommé vient de ses arguments, pas d'une personne : `render.mesh.destroy` rend l'appel exact de `render.mesh.create`.
 
 ## Commandes destructrices
 
