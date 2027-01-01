@@ -298,6 +298,14 @@ of the host (see « From a terminal » below).
 | `editor.rescue.restore` | Restore, in the question of a rescue copy: its scene is shown with changes not saved, its file written only when you save. Refused without a copy (`editor.no_rescue`), and while the scene shown has changes not saved (`editor.unsaved`) unless `discard` forgets them |
 | `editor.rescue.remove` | Delete the Copy, in the same question: this cannot be undone; refused without a copy (`editor.no_rescue`) |
 
+A command that changes or closes something says in its answer how to undo it (`way_back`, see
+[Undo what a command took away](../commands-and-automation/commands.md#undo-what-a-command-took-away)):
+an edit of an object by `editor.edit.undo`, a scene or a project left by the command that opens it
+again, a shortcut by `editor.shortcut.set` with the keys of before. When changes not saved were
+forgotten (`discard`), the answer says so: nothing brings them back. `editor.scene.save` keeps the
+version it replaces in `.t3dd/backup`, beside the scene (`editor.scene_file.copies_kept` says how
+many); copy that file back by hand.
+
 The keys of a command are written once, in `src/command.rs`: the menus of the system, the tooltips
 and the page of the shortcuts read them there; each row, key and button names its command by the
 constant the registry's macro makes, never by a text, and a test resolves every one of them by the

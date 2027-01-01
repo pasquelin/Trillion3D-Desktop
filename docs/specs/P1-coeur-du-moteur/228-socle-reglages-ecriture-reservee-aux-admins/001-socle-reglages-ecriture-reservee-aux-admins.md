@@ -17,4 +17,27 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 ## Rapport
 
-(lot fusionné avant ce rangement : son rapport est dans l'historique de `develop` et dans l'ancien suivi des lots (archive))
+**Premier temps** (la marque et la porte par nom) : fait, son rapport est dans l'historique de `develop`.
+
+**Second temps** (les voies de fichiers) : fait par le lot de la spec 187. Cette spec le disait fait avant, à tort : la garde n'existait nulle part. Sans `admin`, `backup.restore {path}` remettait un ancien `settings/project.toml` sans demander.
+
+- **La garde** : `crates/t3dd_command/src/files_guard.rs`. L'hôte la fait une fois, au départ, sur les dossiers réels (`crates/t3dd_engine/src/boot/mod.rs`). La porte compare des textes seulement : aucune lecture du disque.
+- **Les commandes gardées** : `backup.restore`, `persist.pending.resume`, `session.export_script`, `utcp.export_manual`, `gpu.surface.export`, `gpu.texture.export`, `shader.inventory.export`, `shader_build.artifact.export`, `setting.export`, `setting.file.merge`, `setting.file.migrate`, `setting.schema.generate`.
+
+| Voie | Ce qui la ferme |
+|---|---|
+| chemin relatif, chemin sans racine | lu comme un chemin du projet, puis comparé |
+| `..`, chemin absolu | un chemin de commande ne sort jamais de sa racine : refusé à la lecture |
+| casse, points et espaces de fin, nom court de Windows, lettre hors ASCII | la règle des noms |
+| autre racine qui atteint le même dossier (`local:`) | la garde rapporte chaque chemin gardé sur les dossiers réels |
+| lien symbolique | le stockage suit les liens avant d'écrire, et refuse (`command.link_outside_project`) |
+| groupe de copies | tout groupe attend une personne |
+| lot, script, MCP, UTCP | la même porte : la vérification vaut pour chaque ligne et chaque surface |
+| fichier de réglages changé à la main, puis relu | l'entrée marquée est refusée sans `admin` ; la valeur d'avant reste |
+
+- **Choix** : un lien est refusé, pas mis en attente. La porte ne lit pas le disque, donc elle ne peut pas demander à une personne. Le refus vaut aussi pour `admin`.
+- **Choix** : `crates/t3dd_command/src/persist.rs` change, contre la liste des fichiers ci-dessus. Le refus d'un lien se fait là, au moment de l'écriture.
+- **Limites** : la garde ne voit pas un lien physique (deux noms d'un même fichier) ; aucune commande n'en crée. Elle ne voit pas un lien posé ailleurs vers un fichier de `--settings-file`.
+- **Écart** : une entrée refusée dit `setting` et `scope = admin` ; son message dit quoi faire, mais elle n'a pas de champ `hint_command`.
+- **Non fait** : `persist.pending.resume {elsewhere}` n'existe pas dans le code. Son lot lui donne la règle.
+- **Essais** : les quatorze essais nommés plus haut, et `a_platform_file_with_a_marked_value_is_removed_by_admin_only`.
