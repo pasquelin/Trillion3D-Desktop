@@ -37,8 +37,8 @@ use t3dd_base::test_support::{Outcome, allocations_of};
 use t3dd_ecs::query::{Enabled, QueryState, RowsChanged};
 use t3dd_ecs::{
     Component, ComponentSet, DeferredWriter, EcsError, EcsRules, GroupKey, NeedBuild, NeedPlan,
-    Query, ReflectedValues, RunCtx, SystemDecl, SystemNeed, TestWorld, TypeRegistry, World,
-    component_set, system,
+    Query, ReflectedValues, RunCtx, SystemDecl, SystemNeed, SystemNeeds, TestWorld, TypeRegistry,
+    World, component_set, system,
 };
 use t3dd_reflect::Reflect;
 use t3dd_tasks::NodeRank;
@@ -245,6 +245,18 @@ fn laps_last(
     _laps: Laps<'_>,
 ) -> Result<(), EcsError> {
     served.for_each(|_| {})
+}
+
+/// A grouping that holds a parameter of laps.
+#[derive(SystemNeeds)]
+struct Grouped<'w> {
+    _laps: Laps<'w>,
+}
+
+/// Its parameter of laps in a grouping: planned as one given alone.
+#[system(module = "window", always)]
+fn laps_grouped(_group: Grouped<'_>, mut served: Query<'_, &mut Served>) -> Result<(), EcsError> {
+    served.for_each(|mut served| served.0 += 1)
 }
 
 /// Laps without a query: nothing to narrow, not refused.
@@ -786,19 +798,29 @@ fn laps_are_planned_once_every_parameter_is() -> Outcome {
     let mut world = TestWorld::new(&[&WINDOW_TYPES], &[], &machine::rules())?;
     fill(&mut world)?;
     let rows = 2 * PLAIN_ROWS + 3 * BAND_ROWS;
-    for (rank, decl) in (0..).zip([&LAPS_FIRST, &LAPS_LAST, &LAPS_ALONE, &LAPS_PREDICTED]) {
+    let systems = [
+        &LAPS_FIRST,
+        &LAPS_LAST,
+        &LAPS_GROUPED,
+        &LAPS_ALONE,
+        &LAPS_PREDICTED,
+    ];
+    for (rank, decl) in (0..).zip(systems) {
         world.run_alone_at(decl, NodeRank(rank))?;
     }
-    // Whatever the order of the parameters; nothing for a system never narrowed.
+    // Whatever the order of the parameters, and in a grouping; nothing for a system never
+    // narrowed.
     let told = core::mem::take(&mut *TOLD.locked());
-    assert_eq!(told, [Some((rows, false)), Some((rows, true)), None, None]);
+    let plain = Some((rows, false));
+    assert_eq!(told, [plain, Some((rows, true)), plain, None, None]);
     let served: u32 = counts(&mut world)?
         .values()
         .map(|&(served, _)| served)
         .sum();
-    assert_eq!(served, 3);
+    // Three rows by each of the two systems that write.
+    assert_eq!(served, 6);
     let refused = world
-        .run_alone_at(&LAPS_PREDICTED_WRITER, NodeRank(4))
+        .run_alone_at(&LAPS_PREDICTED_WRITER, NodeRank(5))
         .err()
         .ok_or("built")?;
     assert_eq!(refused.code(), t3dd_ecs::codes::DECLARATION_REFUSED);
