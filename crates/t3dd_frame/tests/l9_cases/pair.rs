@@ -464,6 +464,44 @@ fn a_mirror_that_waits_empties_its_mailbox() {
     });
 }
 
+/// A paused track whose dated queue is full of values of later steps starts no lot for the buffer
+/// that waits in its mailbox: that lot could not take it. Fault caught: a lot of no step at each
+/// cycle, as long as the pause.
+#[test]
+fn a_paused_track_full_of_later_values_starts_no_lot() {
+    within(|| {
+        let mut bench = bench_of(WORKERS);
+        let track = bench.track("l9.full", true);
+        let mut settings = TrialSettings::new();
+        let _ = settings.track_born(track, "full");
+        // Another value each time: the same again gives no buffer.
+        let mut weight = 1;
+        let mut written = || {
+            weight = 3 - weight;
+            settings
+                .written("trial.track.weight@full", weight)
+                .take_delta(PublishTarget::Track(track))
+                .unwrap_or_else(|| panic!("a buffer for the track"))
+        };
+        bench.steps_of_time(2);
+        while bench.rig.sim(track).queue.free() > 0 {
+            let later = TickIndex(1000);
+            bench
+                .rig
+                .sim_mut(track)
+                .queue
+                .push_settings(written(), later);
+        }
+        let waiting = written();
+        let mailbox = &mut bench.rig.home_lot(track).mailbox;
+        assert!(mailbox.push(waiting, TickIndex(0)).is_ok());
+        let before = bench.rig.conductor.track_lots(track);
+        bench.steps_of_time(TO_LEVEL);
+        assert_eq!(bench.rig.conductor.track_lots(track), before);
+        assert!(!bench.rig.home_lot(track).mailbox.is_empty(), "it waits");
+    });
+}
+
 /// One track of a pair removed while it plays: the pair ends, and the track left plays on alone, a
 /// mirror as a view. Fault caught: the track left that waits for the one gone, or a mirror that
 /// names an authority gone.

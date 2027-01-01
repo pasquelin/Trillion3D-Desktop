@@ -179,6 +179,12 @@ impl ClockWaits {
         self.lockstep_substeps.value().is_some() || self.rate_hz.value().is_some()
     }
 
+    /// Whether a new rate waits.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) fn rate(&self) -> bool {
+        self.rate_hz.value().is_some()
+    }
+
     /// Whether `told`, what a lot of service told, gives a setting of `target`, the ring
     /// (`FRAME_SLOTS`) or the clock (`TRACK_CLOCK`), a value other than the one kept here: a
     /// value told again unchanged, or a wait that only ended, gives none.

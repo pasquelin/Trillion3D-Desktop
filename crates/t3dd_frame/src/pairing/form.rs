@@ -175,9 +175,11 @@ impl SharedPair {
 
 /// A pair, as the conductor keeps it.
 pub(crate) struct FormedPair {
-    pair: TrackPair,
+    pub(super) pair: TrackPair,
     group: GroupId,
-    link: Arc<PairLink>,
+    pub(super) link: Arc<PairLink>,
+    /// `frame.sim.max_ticks_per_job` of the authority, as its clock last had it.
+    max_ticks: Option<u32>,
 }
 
 impl FrameConductor {
@@ -187,8 +189,8 @@ impl FrameConductor {
     /// node of the check of a group (`ServiceVariant::CheckedGroup`). Between two cycles; nothing
     /// allocated but the boxes of the hooks.
     ///
-    /// The settings of simulation are compared here, once. A change of one of them on a pair that
-    /// plays reaches each track at a step of its own: change it paused, on both tracks.
+    /// The settings of simulation are compared here, once. From then on the main service imposes
+    /// those of the authority on the mirror, at one step (`settings`).
     ///
     /// # Errors
     ///
@@ -259,7 +261,13 @@ impl FrameConductor {
                 link: Arc::clone(&link),
             });
         }
-        self.pairs.push(FormedPair { pair, group, link });
+        let max_ticks = self.max_ticks_of(authority);
+        self.pairs.push(FormedPair {
+            pair,
+            group,
+            link,
+            max_ticks,
+        });
         Ok(group)
     }
 
@@ -408,6 +416,12 @@ impl FrameConductor {
         Ok(())
     }
 
+    /// The most steps of a lot of `track`, as its clock has it.
+    fn max_ticks_of(&self, track: TrackId) -> Option<u32> {
+        let clock = &self.tracks().get(track)?.clock;
+        Some(clock.limits().max_ticks_per_job)
+    }
+
     /// The pair of `track`, and what its sides share.
     fn formed(&mut self, track: TrackId) -> Result<(TrackPair, Arc<PairLink>), FrameError> {
         self.pairs
@@ -468,9 +482,21 @@ impl FrameConductor {
     /// Marks the worlds at home of each pair: in motion while one of its tracks is not paused
     /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md`
     /// A40.2 (c)). Marked, a world refuses a move of entities, other keys of its types and the
-    /// switch of a system, which one world alone would take. Called at each cycle before its
-    /// launches, so that no lot leaves with a mark out of date; nothing without a pair.
+    /// switch of a system, which one world alone would take. A pair whose authority takes another
+    /// `frame.sim.max_ticks_per_job` marches by it from now on, its lead as it was reserved. Called
+    /// at each cycle before its launches, so that no lot leaves with a mark out of date; nothing
+    /// without a pair.
     pub(crate) fn mark_pairs(&mut self) {
+        for at in 0..self.pairs.len() {
+            let max_ticks = self.max_ticks_of(self.pairs[at].pair.authority);
+            let formed = &mut self.pairs[at];
+            if max_ticks != formed.max_ticks {
+                formed.max_ticks = max_ticks;
+                if let Some(max_ticks) = max_ticks {
+                    formed.link.set_max_ticks(max_ticks.max(1));
+                }
+            }
+        }
         let mut at = 0;
         while let Some(formed) = self.pairs.get(at) {
             let sides = [formed.pair.authority, formed.pair.mirror];

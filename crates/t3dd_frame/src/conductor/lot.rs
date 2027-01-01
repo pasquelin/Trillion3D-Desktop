@@ -607,6 +607,12 @@ pub struct MainServiceLoad {
     pub fanout: Option<Box<dyn SettingsFanout>>,
     /// The route of the buffers of the version the lot publishes.
     pub route: SettingsRoute,
+    /// The pairs when the lot left, and those node S2 imposed their settings on.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) pairs: (
+        Vec<crate::pairing::TrackPair>,
+        Vec<crate::pairing::TrackPair>,
+    ),
     /// The lists of returns of the tracks and stages at home, exchanged for empty ones at
     /// launch: node S1 gives their buffers back to the service.
     pub returned: Vec<SettingsReturns>,
@@ -722,6 +728,8 @@ impl MainServiceLoad {
             saves: None,
             fanout: None,
             route: SettingsRoute::new(owners),
+            #[cfg(feature = "paired-tracks")]
+            pairs: (Vec::new(), Vec::new()),
             returned: Vec::with_capacity(owners),
             first_unplanned: Vec::with_capacity(owners),
             due: ServiceDue(None),

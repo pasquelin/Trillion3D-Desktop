@@ -9,6 +9,8 @@
 
 use std::collections::VecDeque;
 
+#[cfg(feature = "paired-tracks")]
+use t3dd_base::TrackId;
 use t3dd_base::{Nanos, TickIndex};
 use t3dd_settings::{PublishTarget, TrackDelta};
 
@@ -245,6 +247,23 @@ impl SettingsRoute {
     /// The targets of the buffers waiting.
     pub(crate) fn targets(&self) -> impl Iterator<Item = PublishTarget> + '_ {
         self.entries.iter().map(|entry| entry.target)
+    }
+
+    /// Whether a buffer waits for one of `tracks`.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) fn waits_for(&self, tracks: &[TrackId]) -> bool {
+        self.targets()
+            .any(|target| matches!(target, PublishTarget::Track(track) if tracks.contains(&track)))
+    }
+
+    /// Dates at `at` each buffer of `tracks`.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) fn date(&mut self, tracks: &[TrackId], at: TickIndex) {
+        for entry in &mut self.entries {
+            if matches!(entry.target, PublishTarget::Track(track) if tracks.contains(&track)) {
+                entry.at = at;
+            }
+        }
     }
 
     /// Room for `capacity` buffers in all: when a track or a stage is added, off the steady

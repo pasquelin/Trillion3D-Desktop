@@ -193,6 +193,8 @@ impl ExclusiveTask for SettingsPublication {
             global,
             fanout,
             route,
+            #[cfg(feature = "paired-tracks")]
+            pairs,
             first_unplanned,
             budget,
             counts,
@@ -279,6 +281,14 @@ impl ExclusiveTask for SettingsPublication {
             {
                 match give_birth(birth, service, *costs) {
                     Ok(made) => {
+                        // The pair it forms once added: one value of its settings from the start.
+                        #[cfg(feature = "paired-tracks")]
+                        pairs.0.extend(made.pair.as_ref().map(|(pair, _)| {
+                            crate::pairing::TrackPair {
+                                authority: made.place,
+                                mirror: pair.mirror,
+                            }
+                        }));
                         born.push(made);
                         *progress = progress.saturating_add(1);
                     }
@@ -286,6 +296,8 @@ impl ExclusiveTask for SettingsPublication {
                 }
             }
         }
+        #[cfg(feature = "paired-tracks")]
+        crate::pairing::impose_settings(service, &pairs.0, &mut pairs.1);
         let version = service.close_pass(&self.commands);
         // A version closed is something done, a fact that matured alone included.
         if version.is_some() {

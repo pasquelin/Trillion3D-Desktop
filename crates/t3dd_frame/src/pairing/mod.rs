@@ -9,6 +9,8 @@
 //!   whole stamp, in a queue reserved when the pair forms; the authority plays them at the same
 //!   step, with the same checks. A change of players is dated, in both worlds, at the first step
 //!   neither may have begun;
+//! - node S2 of the main service (`settings`): the settings of simulation are those of the
+//!   authority, those of the clock those of the mirror, each change at one step in both worlds;
 //! - a group with a check (`check`): a pause stops both at one step, and they play again only when
 //!   the fingerprints of the components of their two worlds are equal.
 //!
@@ -27,11 +29,15 @@ mod link;
 mod march;
 #[cfg(feature = "paired-tracks")]
 mod prints;
+#[cfg(feature = "paired-tracks")]
+mod settings;
 
 #[cfg(feature = "paired-tracks")]
 pub(crate) use form::{FormedPair, SharedPair, parts_at_birth};
 #[cfg(feature = "paired-tracks")]
 pub use form::{PairParts, PairSpec, PairStatus, TrackPair};
+#[cfg(feature = "paired-tracks")]
+pub(crate) use settings::impose_settings;
 
 /// The marker of the option in the binary: read by the entry of its code.
 #[cfg(feature = "paired-tracks")]

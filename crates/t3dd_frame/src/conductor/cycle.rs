@@ -1352,6 +1352,14 @@ fn steps_rule(main_held: bool, home: HomeRead) -> StepsRule {
     }
 }
 
+/// The first step not planned of a track: the one after its lot of steps in flight, or its next one.
+fn first_unplanned(entry: &TrackEntry, sim: &SimTrack) -> TickIndex {
+    match entry.flight {
+        Some(flight) if flight.kind == LotKind::Step => flight.plan.end(),
+        _ => sim.clock.next_tick(),
+    }
+}
+
 /// Whether calls wait in the table of `track`, its lot at home.
 fn calls_at_home(entry: &mut TrackEntry, track: TrackId) -> bool {
     track_lot(&mut entry.carrier).is_some_and(|lot| lot.boundary.calls_waiting(track))
@@ -2389,6 +2397,21 @@ impl FrameConductor {
     #[cfg(feature = "paired-tracks")]
     pub(crate) fn status_board(&self) -> Option<&StatusBoard> {
         self.status_board.as_deref()
+    }
+
+    /// The first step not planned of `track`; step 0 for a track it does not have.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) fn first_unplanned(&self, track: TrackId) -> TickIndex {
+        self.entry(track)
+            .zip(self.tracks.get(track))
+            .map_or(TickIndex(0), |(entry, sim)| first_unplanned(entry, sim))
+    }
+
+    /// Whether the clock of `track` is to be read again with a new rate that waits for it.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) fn new_rate_waits(&self, track: TrackId) -> bool {
+        self.entry(track)
+            .is_some_and(|entry| entry.clock_fresh && entry.clock_waits.rate())
     }
 
     /// Gives `track` the role `role`, when a pair forms or ends; nothing for a track it does not
@@ -6319,6 +6342,8 @@ impl FrameConductor {
             // Before the reload of the lot is taken: a wait it ended or changed leaves nothing
             // said reloaded with a value no longer waiting.
             self.follow_told_waits(&mut load.clock_waits);
+            #[cfg(feature = "paired-tracks")]
+            self.date_settings_of_pairs(&mut load.route);
             self.follow_history_waits(&mut load.history_waits);
             self.take_image_rings(&mut load.image_rings);
             self.follow_limit_wait(&mut load.limit_wait, services);
@@ -7134,6 +7159,11 @@ impl FrameConductor {
         let (mut switched, mut entered) = (false, false);
         let mut place = 0;
         while let Some(track) = next_track(&mut place, self.entries.len()) {
+            #[cfg(feature = "paired-tracks")]
+            if self.rate_waits_for_pause(track) {
+                fresh += 1;
+                continue;
+            }
             let (Some(sim), Some(entry)) = (
                 self.tracks.get_mut(track),
                 entry_in(&mut self.entries, track),
@@ -8299,6 +8329,8 @@ impl FrameConductor {
         let mut load = self.main_load.take()?;
         // One case per place of the table, step 0 for a place without a track; within the
         // room reserved, never grown.
+        #[cfg(feature = "paired-tracks")]
+        self.pairs_into(&mut load.pairs.0);
         load.first_unplanned.clear();
         let places = load.first_unplanned.capacity();
         load.first_unplanned.resize(places, TickIndex(0));
@@ -8306,10 +8338,7 @@ impl FrameConductor {
             let Some(entry) = entry_in(&mut self.entries, id) else {
                 continue;
             };
-            let first = match entry.flight {
-                Some(flight) if flight.kind == LotKind::Step => flight.plan.end(),
-                _ => sim.clock.next_tick(),
-            };
+            let first = first_unplanned(entry, sim);
             if let Some(case) = load.first_unplanned.get_mut(usize::from(id.to_raw())) {
                 *case = first;
             }
@@ -8398,7 +8427,13 @@ impl FrameConductor {
         let finishing = self.finishes_due > 0 && entry.finish_due;
         // Whether its mailbox holds buffers, as `launch_tracks` read it: nothing here moves the
         // buffers of the mailbox. A track without its input never reaches here (`steps_rule`).
-        let mail = home.lot.is_some_and(|lot| lot.mail);
+        // Full of values dated later, its dated queue takes none: they wait for its next step.
+        let mail = home.lot.is_some_and(|lot| lot.mail)
+            && (sim.queue.free() > 0
+                || sim
+                    .queue
+                    .next_at()
+                    .is_some_and(|at| at <= sim.clock.next_tick()));
         // Its steps wait for the lot of another track, never the calls in its table: that other may
         // be paused by a fault, and the call the one that resumes both. Its mailbox waits with its
         // steps while that other plays; paused, a mailbox left full would hold back the service of
