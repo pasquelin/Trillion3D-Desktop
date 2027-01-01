@@ -136,6 +136,17 @@ fn count(said: &serde_json::Value, name: &str) -> u64 {
         .unwrap_or_else(|| panic!("the count {name}: {said}"))
 }
 
+/// Whether both tracks of the pair say `value` of `field` (`frame.track.list`).
+fn both_say(commands: &Registry, field: &str, value: &str) -> bool {
+    let said = answer(commands, "frame.track.list", "{}")
+        .unwrap_or_else(|| panic!("the tracks are read at once"));
+    let tracks = said["result"]["tracks"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the tracks: {said}"));
+    assert_eq!(tracks.len(), 2, "{said}");
+    tracks.iter().all(|track| track[field] == value)
+}
+
 /// Calls `name`, which must not be refused.
 fn asked(commands: &Registry, name: &str, args: &str) {
     if let Some(said) = answer(commands, name, args) {
@@ -164,7 +175,7 @@ fn play(commands: &Registry) -> bool {
             asked(commands, "frame.pause", "{}");
             *phase = Phase::Pauses;
         }
-        Phase::Pauses if authority == mirror => {
+        Phase::Pauses if authority == mirror && both_say(commands, "state", "paused") => {
             asked(commands, "frame.resume", "{}");
             *phase = Phase::Resumes(authority);
         }
@@ -794,9 +805,10 @@ fn part(commands: &Registry) -> bool {
             asked(commands, "frame.pause", "{}");
             *phase = Parted::Pauses;
         }
-        Parted::Pauses if authority == mirror => {
+        Parted::Pauses if both_say(commands, "state", "paused") => {
             asked(commands, "frame.resume", "{}");
-            *phase = Parted::Resumes(authority);
+            // Read anew: the steps read above may be those of before the pause.
+            *phase = Parted::Resumes(count(&self::pairs(commands)[0], "authority_tick"));
         }
         Parted::Resumes(from) => {
             // The answers of the calls before come first.
@@ -895,17 +907,6 @@ enum NewRate {
 
 static NEW_RATE: Mutex<NewRate> = Mutex::new(NewRate::Plays);
 
-/// Whether the clock of each world steps at `rate`.
-fn both_step_at(commands: &Registry, rate: &str) -> bool {
-    let said = answer(commands, "frame.track.list", "{}")
-        .unwrap_or_else(|| panic!("the tracks are read at once"));
-    let tracks = said["result"]["tracks"]
-        .as_array()
-        .unwrap_or_else(|| panic!("the tracks: {said}"));
-    assert_eq!(tracks.len(), 2, "{said}");
-    tracks.iter().all(|track| track["rate"] == rate)
-}
-
 /// One phase at a time, at each look; whether the pair played on with its new rate.
 fn change_rate(commands: &Registry) -> bool {
     let pairs = pairs(commands);
@@ -921,11 +922,11 @@ fn change_rate(commands: &Registry) -> bool {
             *phase = NewRate::Waits(authority);
         }
         NewRate::Waits(from) if authority >= from + PLAYED => {
-            assert!(both_step_at(commands, "120"), "no pause came");
+            assert!(both_say(commands, "rate", "120"), "no pause came");
             asked(commands, "frame.pause", "{}");
             *phase = NewRate::Pauses;
         }
-        NewRate::Pauses if authority == mirror && both_step_at(commands, "60") => {
+        NewRate::Pauses if authority == mirror && both_say(commands, "rate", "60") => {
             asked(commands, "frame.resume", "{}");
             *phase = NewRate::Resumes(authority);
         }
