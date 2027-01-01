@@ -187,3 +187,4 @@ retient un lot de l'autorité, et rougit.
 | une allocation dans le crochet du miroir | `the_hooks_of_a_pair_allocate_nothing` |
 | le rôle du miroir gardé au retrait de l'autorité | `a_pair_ends_with_one_of_its_tracks` |
 | les mondes d'une paire sans marque | `the_pair_mark_follows_resume_and_pause`, `a_pair_that_plays_lends_neither_world` |
+| la boîte d'un miroir qui attend une autorité en pause non vidée (passage 53117349755, seul échec de 2804 essais ; vert sans la faute, passage 53117321013) | `a_mirror_that_waits_empties_its_mailbox` |

@@ -703,3 +703,49 @@ fn a_pair_whose_resources_differ_does_not_resume() {
     assert!(said.contains("demo.rules"), "{said}");
     assert_eq!(steps, [from; 2], "no step played");
 }
+
+/// What the commands of the pairs answered in a program without a pair: each with its code.
+static REACHED: Mutex<Vec<(&str, String)>> = Mutex::new(Vec::new());
+
+/// At the first service: each command called once.
+fn reach(commands: &Registry) {
+    let mut reached = REACHED.locked();
+    if reached.is_empty() {
+        for (name, args) in [
+            ("frame.pairing.status", "{}"),
+            ("frame.pairing.create", "{}"),
+            ("frame.pairing.destroy", r#"{"pair": 0}"#),
+        ] {
+            let said = answer(commands, name, args)
+                .unwrap_or_else(|| panic!("{name} answers without a boundary"));
+            let code = said["error"]["code"].as_str().unwrap_or("done");
+            reached.push((name, code.to_owned()));
+        }
+    }
+    ask_stop(commands);
+}
+
+static REACHES: Served = Served(reach, nothing_at_stop);
+
+static REACHES_ENTRY: PresentModule = present(&REACHES);
+
+static REACHED_PRESENT: [&PresentModule; 2] = [&GAME, &REACHES_ENTRY];
+
+/// The commands of the pairs are in the registry of a program of the option, and say why they do
+/// nothing where no pair is.
+#[test]
+fn pairing_commands_reachable() {
+    let _alone = ENGINES.locked();
+    let folder = Folder::new();
+    let (engine, commands) = started(&folder, &REACHED_PRESENT, &[]);
+    drop(commands);
+    run_to_its_stop(engine);
+    let reached = REACHED.locked().clone();
+    let expected = [
+        ("frame.pairing.status", "done"),
+        ("frame.pairing.create", "frame.pairing_needs_fresh_track"),
+        ("frame.pairing.destroy", "frame.pairing_unknown"),
+    ]
+    .map(|(name, code)| (name, code.to_owned()));
+    assert_eq!(reached, expected);
+}
