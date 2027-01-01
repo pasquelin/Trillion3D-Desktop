@@ -130,8 +130,9 @@ impl ExclusiveTask for BoundaryNode {
         // The part of the memory of the windows a track that predicts holds to: one test of an
         // `Option` for any other.
         #[cfg(feature = "rollback")]
+        let predicting = lot.control.view().predicting;
+        #[cfg(feature = "rollback")]
         if let Some(rewind) = lot.control.rewind.as_deref_mut() {
-            let predicting = lot.control.view().predicting;
             rewind
                 .follow_share(&mut lot.world, predicting)
                 .map_err(fault)?;

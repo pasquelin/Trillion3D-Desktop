@@ -112,7 +112,7 @@ impl PlayLog {
         let capacity = usize::try_from(capacity).unwrap_or(0);
         // The order and the branch hold `capacity` actions each.
         let places = if branch {
-            capacity.saturating_mul(2)
+            capacity.saturating_add(capacity)
         } else {
             capacity
         };

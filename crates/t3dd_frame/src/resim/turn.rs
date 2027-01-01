@@ -144,7 +144,7 @@ pub(crate) struct ActionJournal {
 impl ActionJournal {
     /// At the boundary of `tick`: what hears the actions played there.
     #[inline]
-    pub(crate) fn at(&mut self, tick: TickIndex) -> &mut (dyn BoundaryHook + 'static) {
+    pub(crate) fn at(&mut self, tick: TickIndex) -> &mut dyn BoundaryHook {
         self.tick = tick;
         self
     }

@@ -679,7 +679,7 @@ impl TrackBoundary {
             open, steps, hook, ..
         } = self;
         let open = open.as_mut()?;
-        let hook = match hook {
+        let hook: Option<&mut dyn BoundaryHook> = match hook {
             Some(hook) => Some(&mut **hook),
             #[cfg(feature = "rollback")]
             None => journal.as_deref_mut().map(|journal| journal.at(tick)),
