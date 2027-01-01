@@ -694,62 +694,59 @@ fn taken_after(paused: u64) -> [u64; 2] {
     })
 }
 
-/// A session recorded in real time, then replayed as fast as possible from the script it exported:
-/// the version of each of its two writes is applied at the same step, counted from the first pause.
-/// Each write is made while the main track stands paused, so that its version is dated at the step
-/// the track plays next; the steps between the two come from the record alone. Fault to see
-/// failing: a version dated a step later, or the lines of the script given ahead of their step.
-#[test]
-fn version_applied_at_recorded_tick_on_replay() {
-    let _alone = alone();
-    let folder = Folder::new();
-    let engine = started(&folder, &PRESENT, &[SESSION_SEED]);
-    let (recorded, script) = during_run(engine, |caller| {
-        play(30);
-        let paused = caller.done("frame.pause", &json!({}));
-        caller.write(SPAWN, "7");
-        caller.done("frame.resume", &json!({}));
-        play(30);
-        caller.done("frame.pause", &json!({}));
-        caller.write(SPAWN, "8");
-        caller.done("frame.resume", &json!({}));
-        play(30);
-        let export = caller.done("session.export_script", &json!({}));
-        let script = export["script"].as_str().unwrap_or_default().to_owned();
-        (taken_after(count(&paused["paused_at"])), script)
-    });
-    assert!(recorded[1] >= 30, "the steps between: {recorded:?}");
+/// The record of a session whose two writes of the class `simulation` were made while its main
+/// track stood paused, at its steps 30 then 60: the lines that follow a pause carry the step after
+/// it, as those of `frame-replay.jsonl`.
+const RECORD: &str = r#"{"format":"t3dd.script.v1","api_level":0,"catalog":"","modules":["demo"],"seed":"000000000000002a","next":0}
+{"call":"frame.pause","args":{},"track":0,"tick":30}
+{"call":"setting.set","args":{"name":"demo.spawn_per_step","value":"7"},"track":0,"tick":31}
+{"call":"frame.resume","args":{},"track":0,"tick":31}
+{"call":"frame.pause","args":{},"track":0,"tick":60}
+{"call":"setting.set","args":{"name":"demo.spawn_per_step","value":"8"},"track":0,"tick":61}
+{"call":"frame.resume","args":{},"track":0,"tick":61}
+"#;
 
+/// The steps of `RECORD` its two versions are written at, counted from the first pause.
+const RECORDED: [u64; 2] = [0, 30];
+
+/// Replays `RECORD` in an engine started with `more`, once it played `before` steps: how far after
+/// the first pause the copies of the main world took the seven births, then the eight.
+fn replay(before: u64, more: &[&str]) -> [u64; 2] {
     *NOTES.locked() = Notes::default();
     STEPS_BEGUN.store(0, Ordering::Release);
     let folder = Folder::new();
-    let engine = started(&folder, &PRESENT, &[SESSION_SEED, FASTEST]);
-    let replayed = during_run(engine, move |caller| {
-        play(300);
-        let lines = run_script(caller, &script);
-        let mut paused = lines.iter().map(|line| &line["result"]["paused_at"]);
-        let paused = paused
+    let engine = started(&folder, &PRESENT, more);
+    during_run(engine, move |caller| {
+        play(before);
+        let report = caller.done(
+            "script.run",
+            &json!({"script": RECORD, "stop_on_error": true}),
+        );
+        assert_eq!(report["status"], "done", "{report}");
+        let lines = report["lines"].as_array().into_iter().flatten();
+        let paused = lines
+            .filter_map(|line| serde_json::from_str::<Value>(line.as_str()?).ok())
+            .map(|line| line["result"]["paused_at"].clone())
             .find(|tick| !tick.is_null())
-            .map_or_else(|| panic!("the pause is replayed: {lines:?}"), count);
-        play(30);
+            .map_or_else(
+                || panic!("the pause is replayed: {report}"),
+                |tick| count(&tick),
+            );
+        play(2);
         taken_after(paused)
-    });
-    assert_eq!(recorded, replayed);
+    })
 }
 
-/// Replays `script` by `script.run`; a line refused fails the test.
-fn run_script(caller: &mut Caller, script: &str) -> Vec<Value> {
-    let report = caller.done(
-        "script.run",
-        &json!({"script": script, "stop_on_error": true}),
-    );
-    assert_eq!(report["status"], "done", "{report}");
-    report["lines"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|line| serde_json::from_str(line.as_str()?).ok())
-        .collect()
+/// Each version of a session replayed is applied at the step its record says, in real time on one
+/// worker as well as fast as possible on four. Fault to see failing: a version dated a step later
+/// than the first step not planned.
+#[test]
+fn version_applied_at_recorded_tick_on_replay() {
+    let _alone = alone();
+    let in_real_time = replay(2, &[SESSION_SEED, "--set=task.frame_workers=1"]);
+    assert_eq!(in_real_time, RECORDED, "in real time");
+    let fastest = replay(300, &[SESSION_SEED, FASTEST, FOUR_WORKERS]);
+    assert_eq!(fastest, RECORDED, "as fast as possible");
 }
 
 /// An image keeps the settings it extracted: a version that reaches the world while the image N is
@@ -852,33 +849,39 @@ fn no_work_when_nothing_changes() {
     });
 }
 
-/// The demonstration, from end to end: its script changes a setting for the session, reads where
-/// its value comes from, saves the session in the file of the player; the game started again finds
-/// the value there. Faults to see failing: a save that writes no file, a file of the player not
-/// read at the start.
+/// The demonstration, from end to end: a person gives the calls of its script, as the terminal
+/// does (a replay by `script.run` writes no file of the player). It changes a setting for the
+/// session, reads where its value comes from, saves the session in the file of the player; the
+/// game started again finds the value there. Faults to see failing: a save that writes no file, a
+/// file of the player not read at the start.
 #[test]
 fn a_setting_saved_by_the_demonstration_comes_back_at_the_next_launch() {
     let _alone = alone();
     let folder = Folder::new();
     let engine = started(&folder, &PRESENT, &[]);
-    let (before, lines) = during_run(engine, |caller| {
+    let (before, said) = during_run(engine, |caller| {
         let before = provenance(caller, MODE);
-        (before, run_script(caller, DEMO_SCRIPT))
+        let mut said = Vec::new();
+        // The header first, then a call per line.
+        for line in DEMO_SCRIPT.lines().skip(1) {
+            let line: Value = serde_json::from_str(line)
+                .unwrap_or_else(|error| panic!("a line of the script: {line}: {error}"));
+            let name = line["call"].as_str().unwrap_or_default();
+            let result = caller.done(name, &line["args"]);
+            if name == "setting.source.list" {
+                said.push(origin_in(&result));
+            }
+        }
+        (before, said)
     });
     assert_eq!(before.0, "auto", "the default, before the demonstration");
-    let said: Vec<(Value, Value)> = lines
-        .iter()
-        .map(|line| &line["result"])
-        .filter(|result| result["rows"].is_array())
-        .map(origin_in)
-        .collect();
     assert_eq!(
         said,
         [
             (json!("latest"), json!("session")),
             (json!("latest"), json!("user"))
         ],
-        "the session, then the file of the player once saved: {lines:?}"
+        "the session, then the file of the player once saved"
     );
 
     let engine = started(&folder, &PRESENT, &[]);
