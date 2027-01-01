@@ -54,7 +54,7 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 | `world.track.close`, `task.counter.clear`, `frame.output.activity.clear` | ne peut pas être annulée |
 | `system_ui.notification.destroy`, `system_ui.notification.clear` | ne peut pas être annulée |
 | `editor.log.clear`, `editor.recent_project.remove`, `editor.shortcut.restore` | ne peut pas être annulée |
-| `dev.setting.set`, `dev.setting.clear`, `dev.setting.save`, `dev.setting.schema.generate` (l'outil du dépôt) | `backup.restore`, le groupe du fichier remplacé |
+| `dev.setting.set`, `dev.setting.clear`, `dev.setting.save`, `dev.setting.schema.generate` (l'outil du dépôt) | ne peut pas être annulée par une commande : l'outil n'a pas `backup.restore` ; sa réserve garde la version d'avant |
 | `shader.inventory.clear` | ne peut pas être annulée |
 | `shader_build.job_cache.clear` | ne peut pas être annulée |
 | `editor.history.clear` | ne peut pas être annulée |
