@@ -22,7 +22,7 @@ use t3dd_base::{
     EngineError, HostKind, HostSet, ModuleName, NS_PER_SECOND, NameKey, Nanos, Rate, TrackId,
 };
 use t3dd_command::test_support::{Heard, KeptAnswers, envelope_json};
-use t3dd_command::{CallRequest, CallTicket, Registry, Status};
+use t3dd_command::{CallRequest, CallSource, CallTicket, Registry, Status};
 use t3dd_ecs::{EcsError, World, system};
 use t3dd_engine::Engine;
 use t3dd_frame::clock::SimClock;
@@ -35,7 +35,7 @@ use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
     RunningModule, ServiceContext,
 };
-use t3dd_settings::commands::TOPICS;
+use t3dd_settings::commands::{FILE_CHANGED, ORIGIN_CHANGED, PENDING_CHANGED, SETTING_CHANGED};
 use t3dd_settings::{FactValue, PublishedCopies, synthetic_machines};
 use t3dd_tasks::{
     ExclusiveOutcome, ExclusiveTask, GraphSpec, NodeKind, NodeSpec, RunInput, TaskContext,
@@ -52,6 +52,9 @@ const LOOK: Duration = Duration::from_millis(1);
 /// Fixed (test): two workers of frame at least: one stays in the step or the image a test holds,
 /// the other plays the rest.
 const FOUR_WORKERS: &str = "--set=task.frame_workers=4";
+
+/// Fixed (test): a track whose world runs no system plays its steps all the same.
+const SLEEP_OFF: &str = "--set=frame.idle.sleep=false";
 
 /// Fixed (test): the clock as fast as possible.
 const FASTEST: &str = "--set=frame.clock_mode=as_fast_as_possible";
@@ -359,14 +362,19 @@ static GAME: PresentModule = PresentModule::new(
 /// The modules of the engine of the tests.
 static PRESENT: [&PresentModule; 3] = [&GAME, &WATCH_ENTRY, &LENDER_ENTRY];
 
-/// Asks the stop of the engine when dropped, and lets a held step go: the run ends whatever ends
-/// the thread that calls.
-struct StopOnDrop(Arc<Registry>);
+/// A person who calls the commands while the engine runs: one source for the whole run, since an
+/// export reads the arguments of a call in the source that made it. Dropped, it lets a held step go
+/// and asks the stop of the engine: the run ends whatever ends the thread that calls.
+struct Caller {
+    registry: Arc<Registry>,
+    source: CallSource,
+    answers: KeptAnswers,
+}
 
-impl Drop for StopOnDrop {
+impl Drop for Caller {
     fn drop(&mut self) {
         STEP_RELEASED.store(true, Ordering::Release);
-        ask_stop(&self.0);
+        ask_stop(&self.registry);
     }
 }
 
@@ -374,17 +382,19 @@ impl Drop for StopOnDrop {
 /// `calls` gave. A failure of `calls` is the failure of the test.
 fn during_run<T: Send + 'static>(
     (engine, registry): (Engine, Arc<Registry>),
-    calls: impl FnOnce(&Registry) -> T + Send + 'static,
+    calls: impl FnOnce(&mut Caller) -> T + Send + 'static,
 ) -> T {
     let caller = std::thread::spawn(move || {
-        let stopper = StopOnDrop(registry);
-        calls(&stopper.0)
+        calls(&mut Caller {
+            registry,
+            source: person(),
+            answers: KeptAnswers::default(),
+        })
     });
     run_to_its_stop(engine);
-    match caller.join() {
-        Ok(called) => called,
-        Err(failure) => std::panic::resume_unwind(failure),
-    }
+    caller
+        .join()
+        .unwrap_or_else(|failure| std::panic::resume_unwind(failure))
 }
 
 /// Waits for `what`, which `done` says; fails past the bound of a wait of the tests.
@@ -395,49 +405,46 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     );
 }
 
-/// The result of `name` called with `args` by a person on `registry`, its final answer waited for;
-/// a call refused or failed fails the test.
-fn done(registry: &Registry, name: &str, args: &Value) -> Value {
-    let args = args.to_string();
-    done_by(registry, CallRequest::json(name, &args))
-}
+impl Caller {
+    /// The result of `name` called with `args`, its final answer waited for; a call refused or
+    /// failed fails the test.
+    fn done(&mut self, name: &str, args: &Value) -> Value {
+        let args = args.to_string();
+        self.done_by(CallRequest::json(name, &args))
+    }
 
-/// The result of `request`, as [`done`] gives it: an answer that says the work begun (`pending`)
-/// is followed by its final one.
-fn done_by(registry: &Registry, request: CallRequest<'_>) -> Value {
-    let name = request.name.to_owned();
-    let envelope = match registry.call(&mut person(), request) {
-        CallTicket::Ready(envelope) if envelope.status != Status::Pending => envelope,
-        ticket => {
-            let invocation = match ticket {
-                CallTicket::Ready(envelope) => envelope.invocation,
-                CallTicket::Queued(invocation) => invocation,
-            };
-            let mut answers = KeptAnswers::default();
-            let mut came = None;
-            wait_for(&name, || {
-                came = answers.take_final(registry, invocation);
-                came.is_some()
-            });
-            came.unwrap_or_else(|| panic!("{name} answers"))
-        }
-    };
-    let mut said = envelope_json(registry, &envelope);
-    assert!(
-        matches!(envelope.status, Status::Done | Status::Unchanged),
-        "{name}: {said}"
-    );
-    said["result"].take()
-}
+    /// The result of `request`, as [`Caller::done`] gives it: an answer that says the work begun
+    /// (`pending`) is followed by its final one.
+    fn done_by(&mut self, request: CallRequest<'_>) -> Value {
+        let name = request.name.to_owned();
+        let envelope = match self.registry.call(&mut self.source, request) {
+            CallTicket::Ready(envelope) if envelope.status != Status::Pending => envelope,
+            ticket => {
+                let invocation = match ticket {
+                    CallTicket::Ready(envelope) => envelope.invocation,
+                    CallTicket::Queued(invocation) => invocation,
+                };
+                let mut came = None;
+                wait_for(&name, || {
+                    came = self.answers.take_final(&self.registry, invocation);
+                    came.is_some()
+                });
+                came.unwrap_or_else(|| panic!("{name} answers"))
+            }
+        };
+        let mut said = envelope_json(&self.registry, &envelope);
+        assert!(
+            matches!(envelope.status, Status::Done | Status::Unchanged),
+            "{name}: {said}"
+        );
+        said["result"].take()
+    }
 
-/// Writes `value` in the session for the setting `name`: the version it goes out in.
-fn write(registry: &Registry, name: &str, value: &str) -> u64 {
-    let written = done(
-        registry,
-        "setting.set",
-        &json!({"name": name, "value": value}),
-    );
-    count(&written["version"])
+    /// Writes `value` in the session for the setting `name`: the version it goes out in.
+    fn write(&mut self, name: &str, value: &str) -> u64 {
+        let written = self.done("setting.set", &json!({"name": name, "value": value}));
+        count(&written["version"])
+    }
 }
 
 /// The number `value` holds, written as a number or as a text.
@@ -449,10 +456,10 @@ fn count(value: &Value) -> u64 {
 }
 
 /// The names of the settings `setting.list` gives for `args`, every page read.
-fn listed(registry: &Registry, mut args: Value) -> Vec<String> {
+fn listed(caller: &mut Caller, mut args: Value) -> Vec<String> {
     let mut names = Vec::new();
     loop {
-        let page = done(registry, "setting.list", &args);
+        let page = caller.done("setting.list", &args);
         let rows = page["rows"].as_array().into_iter().flatten();
         names.extend(rows.filter_map(|row| row["name"].as_str().map(str::to_owned)));
         if page["next"].is_null() {
@@ -469,8 +476,8 @@ fn plain(text: &Value) -> Value {
 }
 
 /// The value of `name` and what gives it, as `setting.source.list` says of the common value.
-fn provenance(registry: &Registry, name: &str) -> (Value, Value) {
-    let said = done(registry, "setting.source.list", &json!({"name": name}));
+fn provenance(caller: &mut Caller, name: &str) -> (Value, Value) {
+    let said = caller.done("setting.source.list", &json!({"name": name}));
     origin_in(&said)
 }
 
@@ -481,9 +488,8 @@ fn origin_in(said: &Value) -> (Value, Value) {
 }
 
 /// The steps of `track` at whose boundary a version of the settings was applied.
-fn applied_steps(registry: &Registry, track: &str) -> Vec<u64> {
-    let page = done(
-        registry,
+fn applied_steps(caller: &mut Caller, track: &str) -> Vec<u64> {
+    let page = caller.done(
         "frame.history.read",
         &json!({"track": track, "limit": 16_000}),
     );
@@ -495,12 +501,17 @@ fn applied_steps(registry: &Registry, track: &str) -> Vec<u64> {
 }
 
 /// The entry of the track `name` in `frame.status`, once it lives.
-fn track(registry: &Registry, name: &str) -> Option<Value> {
-    done(registry, "frame.status", &json!({}))["tracks"]
+fn track(caller: &mut Caller, name: &str) -> Option<Value> {
+    caller.done("frame.status", &json!({}))["tracks"]
         .as_array()?
         .iter()
         .find(|track| track["name"] == name)
         .cloned()
+}
+
+/// The step the track `second` plays next.
+fn next_step(caller: &mut Caller) -> u64 {
+    track(caller, "second").map_or(0, |track| count(&track["next_tick"]))
 }
 
 /// Waits until the main track began `steps` steps more.
@@ -575,19 +586,19 @@ fn declared_default_is_running_value() {
         let folder = Folder::new();
         let engine = started(&folder, &PRESENT, &arguments);
         let name = machine.name;
-        let (project, platform, waiting, rate) = during_run(engine, |registry| {
+        let (project, platform, waiting, rate) = during_run(engine, |caller| {
             play(2);
             let of = |source: &str| {
                 listed(
-                    registry,
+                    caller,
                     json!({"changed_only": true, "winning_source": source}),
                 )
             };
             (
                 of("project"),
                 of("platform"),
-                listed(registry, json!({"pending_only": true})),
-                provenance(registry, "frame.sim.rate_hz").0,
+                listed(caller, json!({"pending_only": true})),
+                provenance(caller, "frame.sim.rate_hz").0,
             )
         });
         let on_battery = !platform.is_empty();
@@ -626,38 +637,37 @@ fn declared_default_is_running_value() {
 fn tracks_apply_version_concurrently() {
     let _alone = alone();
     let folder = Folder::new();
-    let engine = started(&folder, &PRESENT, &[FOUR_WORKERS]);
-    during_run(engine, |registry| {
+    let engine = started(&folder, &PRESENT, &[FOUR_WORKERS, SLEEP_OFF]);
+    during_run(engine, |caller| {
         play(2);
-        done(registry, "world.track.open", &json!({"name": "second"}));
+        caller.done("world.track.open", &json!({"name": "second"}));
         let mut second = None;
         wait_for("the birth of the second track", || {
-            second = track(registry, "second");
+            second = track(caller, "second");
             second.is_some()
         });
         let second = second.unwrap_or_default();
         let number = u16::try_from(count(&second["track"]))
             .unwrap_or_else(|error| panic!("the number of a track: {error}"));
         let second = TrackId::from_raw(number);
-        done_by(registry, CallRequest::json("frame.resume", "{}").on(second));
-        let next = || track(registry, "second").map_or(0, |track| count(&track["next_tick"]));
-        wait_for("the steps of the second track", || next() > 2);
-        let before = applied_steps(registry, "second").len();
+        caller.done_by(CallRequest::json("frame.resume", "{}").on(second));
+        wait_for("the steps of the second track", || next_step(caller) > 2);
+        let before = applied_steps(caller, "second").len();
 
         NOTES.locked().hold_step_at = Some(7);
-        write(registry, SPAWN, "7");
+        caller.write(SPAWN, "7");
         wait_for("the version in the main world", || {
             STEP_HELD.load(Ordering::Acquire)
         });
         let mut applied = Vec::new();
         wait_for("the version on the second track, the main one held", || {
-            applied = applied_steps(registry, "second");
+            applied = applied_steps(caller, "second");
             applied.len() > before
         });
         assert_eq!(applied.len(), before + 1, "the version applied once");
         let step = applied.last().copied().unwrap_or_default();
         wait_for("the second track past its step, the main one held", || {
-            next() > step + 2
+            next_step(caller) > step + 2
         });
         assert!(
             STEP_HELD.load(Ordering::Acquire),
@@ -667,7 +677,7 @@ fn tracks_apply_version_concurrently() {
         play(2);
         let main = seen_from(7);
         assert_eq!(
-            applied_steps(registry, "main").last().copied(),
+            applied_steps(caller, "main").last().copied(),
             main,
             "the main track applied it at the step its systems saw it"
         );
@@ -694,17 +704,17 @@ fn version_applied_at_recorded_tick_on_replay() {
     let _alone = alone();
     let folder = Folder::new();
     let engine = started(&folder, &PRESENT, &[SESSION_SEED]);
-    let (recorded, script) = during_run(engine, |registry| {
+    let (recorded, script) = during_run(engine, |caller| {
         play(30);
-        let paused = done(registry, "frame.pause", &json!({}));
-        write(registry, SPAWN, "7");
-        done(registry, "frame.resume", &json!({}));
+        let paused = caller.done("frame.pause", &json!({}));
+        caller.write(SPAWN, "7");
+        caller.done("frame.resume", &json!({}));
         play(30);
-        done(registry, "frame.pause", &json!({}));
-        write(registry, SPAWN, "8");
-        done(registry, "frame.resume", &json!({}));
+        caller.done("frame.pause", &json!({}));
+        caller.write(SPAWN, "8");
+        caller.done("frame.resume", &json!({}));
         play(30);
-        let export = done(registry, "session.export_script", &json!({}));
+        let export = caller.done("session.export_script", &json!({}));
         let script = export["script"].as_str().unwrap_or_default().to_owned();
         (taken_after(count(&paused["paused_at"])), script)
     });
@@ -714,9 +724,9 @@ fn version_applied_at_recorded_tick_on_replay() {
     STEPS_BEGUN.store(0, Ordering::Release);
     let folder = Folder::new();
     let engine = started(&folder, &PRESENT, &[SESSION_SEED, FASTEST]);
-    let replayed = during_run(engine, move |registry| {
+    let replayed = during_run(engine, move |caller| {
         play(300);
-        let lines = run_script(registry, &script);
+        let lines = run_script(caller, &script);
         let mut paused = lines.iter().map(|line| &line["result"]["paused_at"]);
         let paused = paused
             .find(|tick| !tick.is_null())
@@ -728,9 +738,8 @@ fn version_applied_at_recorded_tick_on_replay() {
 }
 
 /// Replays `script` by `script.run`; a line refused fails the test.
-fn run_script(registry: &Registry, script: &str) -> Vec<Value> {
-    let report = done(
-        registry,
+fn run_script(caller: &mut Caller, script: &str) -> Vec<Value> {
+    let report = caller.done(
         "script.run",
         &json!({"script": script, "stop_on_error": true}),
     );
@@ -753,14 +762,14 @@ fn render_slot_keeps_its_settings() {
     let folder = Folder::new();
     let engine = started(&folder, &PRESENT, &[FOUR_WORKERS]);
     let (before, after) = (InterpolationMode::Auto, InterpolationMode::Latest);
-    during_run(engine, move |registry| {
+    during_run(engine, move |caller| {
         wait_for("the first image of the stage", || {
             !NOTES.locked().shots.is_empty()
         });
         NOTES.locked().hold_image_until = Some(after);
         wait_for("the image held", || IMAGE_HELD.load(Ordering::Acquire));
         let held_at = NOTES.locked().shots.len();
-        write(registry, MODE, "latest");
+        caller.write(MODE, "latest");
         wait_for("the image after the one held", || {
             NOTES.locked().shots.len() > held_at + 1
         });
@@ -804,39 +813,42 @@ fn no_work_when_nothing_changes() {
     arguments.push(String::from(FASTEST));
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
     let engine = started(&folder, &PRESENT, &arguments);
-    during_run(engine, |registry| {
-        let topics: Vec<&str> = TOPICS.iter().map(|topic| topic.name).collect();
-        let version = write(registry, SPAWN, "7");
+    during_run(engine, |caller| {
+        // The topic of the facts is left out: the machine may say one again, no write does.
+        let topics = [
+            &SETTING_CHANGED,
+            &ORIGIN_CHANGED,
+            &PENDING_CHANGED,
+            &FILE_CHANGED,
+        ]
+        .map(|topic| topic.name);
+        let version = caller.write(SPAWN, "7");
         wait_for("the version in the world", || seen_from(7).is_some());
         // The events of the write come out with its lot of service, before those that follow.
         play(10);
-        let budget_reads = |registry: &Registry| {
-            let status = done(registry, "frame.status", &json!({}));
+        let budget_reads = |caller: &mut Caller| {
+            let status = caller.done("frame.status", &json!({}));
             count(&status["conductor"]["budget_reads"])
         };
-        let mut heard = Heard::sorted_by_the_host(registry, &topics)
+        let mut heard = Heard::sorted_by_the_host(&caller.registry, &topics)
             .unwrap_or_else(|refused| panic!("the topics are heard: {refused}"));
         let moved = NOTES.locked().moved.clone();
-        let reads = budget_reads(registry);
+        let reads = budget_reads(caller);
 
         play(QUIET_STEPS);
         // The same value again: nobody is told.
-        let same = done(
-            registry,
-            "setting.set",
-            &json!({"name": SPAWN, "value": "7"}),
-        );
+        let same = caller.done("setting.set", &json!({"name": SPAWN, "value": "7"}));
         assert!(same["version"].is_null(), "an identical write: {same}");
-        done(registry, "frame.pause", &json!({}));
-        assert_eq!(heard.since(registry, 1), [], "no event");
+        caller.done("frame.pause", &json!({}));
+        assert_eq!(heard.since(&caller.registry, 1), [], "no event");
         assert_eq!(NOTES.locked().moved, moved, "none applied");
-        assert_eq!(budget_reads(registry), reads, "no copy read again");
+        assert_eq!(budget_reads(caller), reads, "no copy read again");
         assert_eq!(
-            write(registry, SPAWN, "8"),
+            caller.write(SPAWN, "8"),
             version + 1,
             "no version closed between the two writes"
         );
-        done(registry, "frame.resume", &json!({}));
+        caller.done("frame.resume", &json!({}));
     });
 }
 
@@ -849,9 +861,9 @@ fn a_setting_saved_by_the_demonstration_comes_back_at_the_next_launch() {
     let _alone = alone();
     let folder = Folder::new();
     let engine = started(&folder, &PRESENT, &[]);
-    let (before, lines) = during_run(engine, |registry| {
-        let before = provenance(registry, MODE);
-        (before, run_script(registry, DEMO_SCRIPT))
+    let (before, lines) = during_run(engine, |caller| {
+        let before = provenance(caller, MODE);
+        (before, run_script(caller, DEMO_SCRIPT))
     });
     assert_eq!(before.0, "auto", "the default, before the demonstration");
     let said: Vec<(Value, Value)> = lines
@@ -870,8 +882,11 @@ fn a_setting_saved_by_the_demonstration_comes_back_at_the_next_launch() {
     );
 
     let engine = started(&folder, &PRESENT, &[]);
-    let again = during_run(engine, |registry| provenance(registry, MODE));
-    assert_eq!(again, (json!("latest"), json!("user")));
+    let (again, files) = during_run(engine, |caller| {
+        let again = provenance(caller, MODE);
+        (again, caller.done("setting.file.list", &json!({})))
+    });
+    assert_eq!(again, (json!("latest"), json!("user")), "{files}");
 }
 
 /// The files of the example read whole, and every setting of the running game is complete (C-9):
@@ -882,10 +897,10 @@ fn the_files_of_the_example_read_and_its_settings_are_complete() {
     let _alone = alone();
     let folder = Folder::new();
     let engine = started(&folder, &PRESENT, &[]);
-    let (checked, coverage) = during_run(engine, |registry| {
+    let (checked, coverage) = during_run(engine, |caller| {
         (
-            done(registry, "setting.file.check", &json!({})),
-            done(registry, "setting.coverage.check", &json!({})),
+            caller.done("setting.file.check", &json!({})),
+            caller.done("setting.coverage.check", &json!({})),
         )
     });
     assert_eq!(checked["findings"], json!([]), "{checked}");
