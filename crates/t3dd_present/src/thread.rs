@@ -796,12 +796,21 @@ fn make_here(
         }
         CaseTake::Busy => return Ok(false),
     };
-    let window = parts.client.window(shared.window()).ok();
+    let window = match parts.client.window(shared.window()) {
+        // Written by the loop now: read again once its next batch, asked here, wakes this thread,
+        // never at the end of its sleep.
+        Err(error) if error.code() == t3dd_platform::codes::BUSY => {
+            parts.entry.give_case_back(hold);
+            parts.client.wake_loop();
+            return Ok(false);
+        }
+        read => read.ok(),
+    };
     let sized = window
         .as_ref()
         .filter(|view| view.size_px.iter().all(|side| *side > 0));
     let (Some(view), Some(device)) = (sized, parts.access.enter()) else {
-        // No size yet, or the window busy for a moment: both back for the next turn.
+        // No size yet (its notice wakes this thread), or no device: both back for the next turn.
         parts.entry.give_case_and_hold_back(hold);
         return Ok(false);
     };

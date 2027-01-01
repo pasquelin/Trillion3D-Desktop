@@ -2084,6 +2084,42 @@ fn off_apple_a_surface_waits_for_its_busy_window() {
     let _ = presenting.stopped();
 }
 
+/// A thread that found its window written by the loop, off Apple, is woken by the next batch: its
+/// surface is made at once, never at the end of its sleep. Fault this test is made to see: the hold
+/// of the window given back with the case, the batch left with nothing to do and the thread asleep.
+#[test]
+fn off_apple_a_busy_window_is_read_again_without_the_end_of_the_sleep() {
+    let rig = Rig::on(crate::handoff::SurfaceThread::Presenter);
+    let window = rig.window();
+    let entry = rig.entry(window);
+    rig.client.hold_window_write_for_tests(window);
+    let presenting = rig.present_under(
+        &entry,
+        &PresentBaseSettings {
+            rest_wake_ms: LONG_REST_MS,
+            ..PresentBaseSettings::default()
+        },
+    );
+    let shared = &presenting.shared;
+    // The turn without a hold, then the one woken with it, which finds the window busy.
+    assert!(
+        rig.until(|| shared.turns.load(Ordering::Relaxed) >= 2),
+        "the thread woken with its hold"
+    );
+    for _ in 0..LOOKS_WAITING {
+        thread::sleep(TEST_PAUSE);
+    }
+    assert_eq!(
+        entry.made.load(Ordering::Relaxed),
+        0,
+        "nothing made while busy"
+    );
+    rig.client.hold_window_write_for_tests(window);
+    rig.running(shared);
+    assert_eq!(entry.made.load(Ordering::Relaxed), 1, "one surface");
+    let _ = presenting.stopped();
+}
+
 /// A read of the capabilities asked while the device is not reachable is asked again without a
 /// wake: the thread sleeps on, the read kept for its next natural turn. The device is made
 /// unreachable for good as the test lets it go: its watcher ends with it and closes its gate. Fault seen failing: the
