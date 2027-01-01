@@ -21,7 +21,8 @@ pub enum LotChoice {
         max_ticks: u32,
     },
     /// Launch no step; ask again when a lot of `wake_on` ends. The calls in the table of the track
-    /// are still played meanwhile, and its mailbox emptied, in a lot of no step.
+    /// are still played meanwhile, in a lot of no step; so is its mailbox emptied while `wake_on` is
+    /// paused.
     NotYet {
         /// The track whose lots of steps wake the question again.
         wake_on: TrackId,

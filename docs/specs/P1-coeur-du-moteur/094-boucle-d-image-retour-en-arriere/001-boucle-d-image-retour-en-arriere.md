@@ -55,7 +55,7 @@ change ses bornes par `set_pair_max_ticks` et `resize_pair`. Aucune commande ne 
     pistes, une faute et la fin d'une paire comprises. Un monde marqué n'est pas prêté.
 13. **Les appels d'une piste qui attend l'autre** se jouent dans un lot sans pas (`LotChoice::NotYet`). Sans cela, un
     `frame.resume` envoyé au miroir ne recevait aucune réponse quand une faute avait mis l'autorité en pause.
-    Ce lot sans pas vide aussi sa boîte de réglages : pleine, elle retenait le lot de service de la piste principale.
+    Tant que l'autre piste est en pause, ce lot sans pas vide aussi la boîte de réglages : pleine, elle retenait le lot de service de la piste principale. L'autre piste joue : la boîte attend avec les pas, comme avant.
 
 **Fichiers touchés hors de la ligne** : `t3dd_command` (`pair_queue.rs`, `play.rs`, `boundary.rs`,
 `decl.rs`, `lib.rs`, essais) et `t3dd_frame/src/conductor/{hook,cycle}.rs`, par de petites lignes.
