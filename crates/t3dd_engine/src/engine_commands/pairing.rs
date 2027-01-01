@@ -107,6 +107,7 @@ mod set {
     #[command(
         name = "frame.pairing.create",
         effect = control,
+        phase = immediate,
         scope = global,
         errors(
             t3dd_command::codes::UNAVAILABLE,
@@ -156,6 +157,7 @@ mod set {
     #[command(
         name = "frame.pairing.destroy",
         effect = destroy,
+        phase = immediate,
         scope = global,
         errors(t3dd_command::codes::UNAVAILABLE, PAIRING_UNKNOWN),
         example(args = "{\"pair\":0}"),
@@ -204,6 +206,7 @@ mod set {
     #[command(
         name = "frame.pairing.status",
         effect = observe,
+        phase = immediate,
         scope = global,
         errors(PAIRING_UNKNOWN),
         example(args = "{}"),

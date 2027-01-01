@@ -1274,11 +1274,6 @@ mod tests {
                 system: "a.b",
                 ty: "a.c",
             },
-            EcsError::SessionResourceInSimulation {
-                system: "a.b",
-                ty: "a.c",
-                module: "a",
-            },
             EcsError::CosmeticWrite {
                 system: "a.b",
                 ty: "a.c",
@@ -1286,6 +1281,11 @@ mod tests {
             EcsError::DerivedWrite {
                 system: "a.b",
                 ty: "a.c",
+            },
+            EcsError::SessionResourceInSimulation {
+                system: "a.b",
+                ty: "a.c",
+                module: "a",
             },
             EcsError::UiTypePredicted { ty: "ui.b" },
             EcsError::RulesOutOfRange {

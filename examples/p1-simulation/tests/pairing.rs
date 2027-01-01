@@ -29,6 +29,7 @@ use p1_simulation::world_demo::{self, DemoRules, Lifespan, OutputLook};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, TickIndex};
 use t3dd_collections::{ContentHash, name_head};
+use t3dd_command::test_support::Heard;
 use t3dd_command::{
     CallRequest, CallSource, CallTicket, DateTarget, Grants, Registry, Script, ScriptRun, Status,
 };
@@ -697,19 +698,23 @@ static READER_ENTRY: PresentModule = PresentModule::new(
     &READER,
 );
 
+/// The ends of the births of pairs, heard by the hand of the host.
+static BIRTHS: Mutex<Option<Heard>> = Mutex::new(None);
+
 /// The payload of the birth of the pair, once told.
 static TOLD: Mutex<Option<[u64; 6]>> = Mutex::new(None);
 
 /// The end of the birth of a pair to be refused, once told; whether it was.
 fn hear_birth(commands: &Registry) -> bool {
-    let Some(topic) = commands.topic("frame.pairing.created") else {
-        panic!("the topic of the pairs is declared");
+    let mut heard = BIRTHS.locked();
+    let Some(heard) = heard.as_mut() else {
+        panic!("the births are heard from the start");
     };
-    let read = commands.read_events(&[topic], 0, 1);
-    let Some(told) = read.events.first() else {
+    let told = heard.all(commands, 1);
+    let Some((_, payload)) = told.first() else {
         return false;
     };
-    *TOLD.locked() = Some(told.payload);
+    *TOLD.locked() = Some(*payload);
     assert!(pairs(commands).is_empty(), "no pair is formed");
     true
 }
@@ -724,6 +729,10 @@ fn a_pair_is_refused_for_a_resource_of_the_session() {
     let _alone = ENGINES.locked();
     let folder = Folder::new();
     let (engine, commands) = started(&folder, &READER_PRESENT, &["--set=engine.role=local_pair"]);
+    // No event is told where nobody listens; the birth is asked, and prepared once the engine runs.
+    let heard = Heard::sorted_by_the_host(&commands, &["frame.pairing.created"])
+        .unwrap_or_else(|said| panic!("{said}"));
+    *BIRTHS.locked() = Some(heard);
     run_under_a_hand(engine, commands, hear_birth);
     let told = TOLD.locked().take();
     let refused = name_head("ecs.session_resource_in_simulation");

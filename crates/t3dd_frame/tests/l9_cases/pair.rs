@@ -443,22 +443,38 @@ fn pair_queue_holds_a_catchup_lot() {
             bench.cycle();
             bench.rig.conductor.track_lot(pair.authority).is_none()
         });
-        let given = u64::from((spec.lead() + 1) * quota);
-        for _ in 0..given {
-            press(&mut bench, pair.mirror, 1);
-            let queued = by_second("tally.action.run", "{\"digit\":2}");
-            assert!(matches!(queued, CallTicket::Queued(_)));
-        }
-        wait_for("the mirror at its lead", || {
-            bench.leap(1);
+        let at_home =
+            |bench: &Bench, track: TrackId| bench.rig.conductor.track_lot(track).is_some();
+        wait_for("the mirror home", || {
             bench.cycle();
-            status(&bench, pair.mirror).advance >= u64::from(spec.lead())
+            at_home(&bench, pair.mirror)
         });
+        let mut steps_given = 0;
+        while status(&bench, pair.mirror).advance < u64::from(spec.lead()) {
+            for _ in 0..quota {
+                press(&mut bench, pair.mirror, 1);
+                let queued = by_second("tally.action.run", "{\"digit\":2}");
+                assert!(matches!(queued, CallTicket::Queued(_)));
+            }
+            steps_given += 1;
+            let before = bench.steps(pair.mirror);
+            bench.leap(1);
+            wait_for("the next step of the mirror", || {
+                bench.cycle();
+                at_home(&bench, pair.mirror) && bench.steps(pair.mirror) > before
+            });
+        }
+        // The authority read none of them: more than half of the room.
+        assert!(
+            steps_given * 2 > spec.lead() + 1,
+            "{steps_given} steps given"
+        );
         drop(gate);
         assert_eq!(bench.final_answer(held).status, Status::Done);
         bench.steps_of_time(2 * TO_LEVEL);
         pause(&mut bench, pair.mirror);
-        assert_eq!(status(&bench, pair.mirror).copied, 2 * given);
+        let copied = u64::from(steps_given * 2 * quota);
+        assert_eq!(status(&bench, pair.mirror).copied, copied);
         assert_equal(&mut bench, pair);
     });
 }

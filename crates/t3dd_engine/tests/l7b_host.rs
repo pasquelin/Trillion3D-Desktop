@@ -582,10 +582,9 @@ fn engine_info_says_the_role_the_composition_and_the_options() {
     assert_eq!(measured["copy_saturation_threads"], "5", "{measured}");
 }
 
-/// A program of the host `Game`, built without the options of the multiplayer and without the
-/// module of the network, plays `solo`, and refuses at its start every other role, saying what
-/// it needs: the option of the pair, the module of the network and the command that adds it, the
-/// host of a server.
+/// A program of the host `Game`, built without the module of the network, plays `solo`, and refuses
+/// at its start every other role, saying what it needs: the option of the pair, should the build not
+/// have it, the module of the network and the command that adds it, the host of a server.
 #[test]
 fn engine_role_needs_what_it_needs() {
     let _alone = alone();
@@ -603,13 +602,15 @@ fn engine_role_needs_what_it_needs() {
             .err()
             .unwrap_or_else(|| panic!("the role {role} is refused at the start"))
     };
-    let pair = refused("local_pair");
-    assert_eq!(pair.code.as_str(), "engine.role_needs_option");
-    assert!(
-        t3dd_engine::error_text(&pair).contains("paired-tracks"),
-        "{}",
-        t3dd_engine::error_text(&pair)
-    );
+    if !t3dd_frame::PAIRED_TRACKS_BUILT {
+        let pair = refused("local_pair");
+        assert_eq!(pair.code.as_str(), "engine.role_needs_option");
+        assert!(
+            t3dd_engine::error_text(&pair).contains("paired-tracks"),
+            "{}",
+            t3dd_engine::error_text(&pair)
+        );
+    }
     for role in ["host", "join", "scripted_player"] {
         let network = refused(role);
         assert_eq!(network.code.as_str(), "engine.role_needs_module", "{role}");
