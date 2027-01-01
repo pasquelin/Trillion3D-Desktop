@@ -115,6 +115,9 @@ struct Carried {
     recipe: RecipeId,
     again: bool,
     lots: u32,
+    /// Whether the world still waits for the types they were compiled for
+    /// (`GraphRecipe::reloads_types`).
+    reloads: bool,
     graphs: Option<Box<CompiledTrackGraphs>>,
 }
 
@@ -158,6 +161,9 @@ enum Fate {
     /// The types of the reload they were compiled for were refused
     /// (`ModuleHost::recipe_types_refused`).
     TypesRefused(u64, RecipeId),
+    /// The world has those types, whatever comes of the graphs
+    /// (`ModuleHost::recipe_types_in_force`).
+    TypesInForce(RecipeId),
 }
 
 impl Fate {
@@ -172,6 +178,7 @@ impl Fate {
             Self::TypesRefused(generation, recipe) => {
                 host.recipe_types_refused(generation, recipe);
             }
+            Self::TypesInForce(recipe) => host.recipe_types_in_force(recipe),
         }
     }
 }
@@ -956,6 +963,7 @@ impl FacadeServices {
                     recipe,
                     again: false,
                     lots: 0,
+                    reloads: compiled.reloads,
                     graphs: Some(graphs),
                 };
                 // Graphs kept or waiting are let go: the newer replace them.
@@ -1267,7 +1275,9 @@ impl FacadeServices {
     /// counted as a refusal, the board told of each carry; otherwise a part still there was refused
     /// at its binding, carried again once, then said failed; an installation refused is a failure.
     /// Graphs left behind newer graphs of the track are dropped. Those of the types of a reload
-    /// the world refused are gone: the host is told that the reload is over.
+    /// the world refused are gone: the host is told that the reload is over. Those of types no lot
+    /// gave the world, refused for good, end the reload: its world is told at its next lot, as it
+    /// is of a refusal a lot brought back unsaid.
     fn graphs_back(&mut self, bundle: &mut ServiceBundle) {
         let track = bundle.track;
         let mut at = None;
@@ -1279,6 +1289,9 @@ impl FacadeServices {
             newer |= held.waits_on(track);
         }
         let Some(at) = at else {
+            if let Some(unsaid) = bundle.types_refused.take() {
+                self.unbuilt.push((track, unsaid));
+            }
             return;
         };
         if bundle.types_refused.take().is_some() {
@@ -1290,8 +1303,10 @@ impl FacadeServices {
         }
         let refused_install = bundle.step_graph_refused.take().map(|refused| refused.code);
         let left = bundle.graphs.take().filter(|graphs| !graphs.is_empty());
+        let unkeyed = left.as_deref().is_some_and(|graphs| graphs.types.is_some());
         let held = &mut self.graphs[at];
         let (generation, recipe) = (held.generation, held.recipe);
+        let keyed = !unkeyed && core::mem::take(&mut held.reloads);
         let fate = match (refused_install, left) {
             (Some(code), _) => Some(Fate::Refused(generation, recipe, code)),
             (None, None) => None,
@@ -1300,18 +1315,26 @@ impl FacadeServices {
                 held.lots = held.lots.saturating_add(1);
                 say_carried(&self.board, self.main, track, held.lots);
                 held.graphs = Some(left);
-                return;
+                None
             }
             (None, Some(_)) if held.again => {
+                if unkeyed {
+                    self.unbuilt.push((track, BINDING_REFUSED));
+                }
                 Some(Fate::Refused(generation, recipe, BINDING_REFUSED))
             }
             (None, Some(left)) => {
                 held.again = true;
                 held.graphs = Some(left);
-                return;
+                None
             }
         };
-        self.graphs.swap_remove(at);
+        if held.graphs.is_none() {
+            self.graphs.swap_remove(at);
+        }
+        if keyed {
+            self.tell(Fate::TypesInForce(recipe));
+        }
         if let Some(fate) = fate {
             self.tell(fate);
         }
@@ -3622,8 +3645,9 @@ mod tests {
     }
 
     /// The recipe of a reload whose compilation is refused ends the reload: the next lot of the
-    /// track says it to the world, once. Fault caught: a world that waits for ever for graphs that
-    /// cannot be.
+    /// track says it to the world, once; a lot that comes back without having said it — refused, or
+    /// failed before node S6 — leaves it to the next. Faults caught: a world that waits for ever for
+    /// graphs that cannot be; a refusal lost with its lot.
     #[test]
     fn a_reload_whose_graphs_cannot_be_built_is_said_to_its_world() {
         let mut harness = harness();
@@ -3639,12 +3663,67 @@ mod tests {
                 .contains(ServiceDemand::GRAPHS),
             "the next lot of the track is asked"
         );
-        let bundle = harness.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
-        assert!(bundle.types_refused.is_some() && bundle.graphs.is_none());
+        let lost = harness.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
+        assert!(lost.types_refused.is_some() && lost.graphs.is_none());
+        harness.services.give_back(lost);
+        let mut bundle = harness.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
+        assert!(bundle.types_refused.take().is_some(), "node S6 says it");
         harness.services.give_back(bundle);
         let again = harness.services.take(TrackId::MAIN, ServiceDemand::MODULES);
         assert!(again.types_refused.is_none(), "said once");
         harness.services.give_back(again);
+    }
+
+    /// The graphs of a reload that two lots bring back untouched are refused for good, and the
+    /// reload with them: the next lot says it to the world. Fault caught: a world that waits for
+    /// ever for graphs nobody carries any more.
+    #[test]
+    fn a_reload_whose_graphs_are_never_taken_is_said_to_its_world() {
+        let mut harness = harness();
+        assert!(harness.services.types_wait(TrackId::MAIN));
+        let _report = harness.serve_main(false);
+        harness.lot_back();
+        assert!(harness.raised(ModuleDemand::COMPILED, MARGIN));
+        for _ in 0..2 {
+            let untouched = harness.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
+            assert!(untouched.graphs.is_some() && untouched.types_refused.is_none());
+            harness.services.give_back(untouched);
+        }
+        let told = harness.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
+        assert!(told.graphs.is_none());
+        assert_eq!(told.types_refused, Some(BINDING_REFUSED));
+        harness.services.give_back(told);
+    }
+
+    /// The world has its new keys, and its graph of steps comes back refused: the host builds from
+    /// now on for the types the world has. Fault caught: every graph after it compiled for the
+    /// types before, and refused.
+    #[test]
+    fn the_host_follows_the_types_of_a_world_whose_graph_of_steps_is_refused() {
+        let mut harness = harness();
+        assert!(harness.services.types_wait(TrackId::MAIN));
+        let _report = harness.serve_main(false);
+        harness.lot_back();
+        assert!(harness.raised(ModuleDemand::COMPILED, MARGIN));
+        let mut bundle = harness.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
+        let given = bundle
+            .graphs
+            .as_deref_mut()
+            .and_then(|graphs| graphs.types.take());
+        assert!(given.is_some(), "the lot of rekey gives the types");
+        harness.services.give_back(bundle);
+        let published = harness.services.types.clone();
+        let world = harness.world.id();
+        let target = harness
+            .services
+            .host_mut()
+            .and_then(|host| host.birth_target(world, AuthorityCheck::Off));
+        assert!(
+            target
+                .zip(published)
+                .is_some_and(|(target, types)| Arc::ptr_eq(&target.types, &types)),
+            "the types of the reload"
+        );
     }
 
     /// The return of a lot of the main track posts the pump of the scheduler; a post refused

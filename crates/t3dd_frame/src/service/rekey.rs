@@ -83,11 +83,6 @@ impl CompiledTypes {
         self.more = more;
         self
     }
-
-    /// The types the graphs were compiled for.
-    pub fn types(&self) -> &FrozenTypes {
-        &self.types
-    }
 }
 
 /// A new keying prepared at node S6, until the conductor installs the graphs it bound: it moves
@@ -97,6 +92,8 @@ pub(crate) struct RekeyLoad {
     index: Arc<DeclIndex>,
     /// What node S6 prepared; taken by the first exchange, made again when one was refused.
     prepared: Option<PreparedRekey>,
+    /// Whether the world has its new keys, the rules of its links and its outcome.
+    keyed: bool,
     /// The mode of authority the graphs were compiled for, when the world waits for it.
     authority: Option<AuthorityCheck>,
     step: Option<CompiledStep>,
@@ -166,8 +163,8 @@ pub(super) fn brings_new_keys(served: &mut ServiceLoad, world: &mut World) -> bo
 /// `ServiceLoad::rekey`, which the conductor exchanges on the return. Refused — by the host, which
 /// could not build the graphs (`ServiceBundle::types_refused`), by a graph missing, by a running
 /// pair or by the world —, the new graphs fall here, on the worker, the outcome is kept for
-/// `world.types_reloaded` and the code is left in the bundle. Two tests of an `Option` for any
-/// other lot.
+/// `world.types_reloaded` and the code is left in the bundle of the graphs refused: a refusal the
+/// host wrote is taken, so that it knows it said. Two tests of an `Option` for any other lot.
 pub(crate) fn prepare_exchange(lot: &mut TrackLot) {
     let TrackLot {
         world,
@@ -181,7 +178,7 @@ pub(crate) fn prepare_exchange(lot: &mut TrackLot) {
         .graphs
         .as_deref_mut()
         .and_then(|graphs| graphs.types.take());
-    let prepared = match (bundle.types_refused, brought) {
+    let prepared = match (bundle.types_refused.take(), brought) {
         (None, None) => return,
         (Some(_), _) => Err(graphs_not_built()),
         (None, Some(types)) => {
@@ -213,7 +210,9 @@ pub(crate) fn prepare_exchange(lot: &mut TrackLot) {
             served.rekey = Some(load);
         }
         Err(error) => {
-            bundle.types_refused = Some(error.code());
+            if graphs.is_some() {
+                bundle.types_refused = Some(error.code());
+            }
             // A reload nobody asked has no outcome to keep: its graphs fall all the same.
             let _ = world.types_reloaded(Err(error));
         }
@@ -233,6 +232,7 @@ fn prepare(world: &World, types: CompiledTypes) -> Result<Box<RekeyLoad>, EcsErr
         types: types.types,
         index: types.index,
         prepared: Some(prepared),
+        keyed: false,
         authority: None,
         step: None,
         service: None,
@@ -263,11 +263,12 @@ impl RekeyLoad {
     /// rekey, no step played meanwhile, said once.
     fn exchange(&mut self, track: TrackId, world: &mut World, history: Option<&mut StepHistory>) {
         self.old.clear();
-        if world.types().stamp() != self.types.stamp()
-            && let Err(error) = self.take_keys(world)
-        {
-            self.wait(track, error.code());
-            return;
+        if !self.keyed {
+            if let Err(error) = self.take_keys(world) {
+                self.wait(track, error.code());
+                return;
+            }
+            self.keyed = true;
         }
         if let Some(mode) = self.authority {
             if let Err(error) = world.set_authority_check(mode) {
@@ -310,13 +311,18 @@ impl RekeyLoad {
     }
 
     /// The second phase: `world` takes its new keys, the rules of its links with them, and keeps
-    /// the outcome.
+    /// the outcome. A world that has the keys already took them in a lot one of its observers ended
+    /// by a panic (`StructureObserver::rekeyed`): only what follows is left, its counts lost.
     fn take_keys(&mut self, world: &mut World) -> Result<(), EcsError> {
-        let prepared = match self.prepared.take() {
-            Some(prepared) => prepared,
-            None => world.prepare_rekey(&self.types)?,
+        let report = if world.types().stamp() == self.types.stamp() {
+            RekeyReport::default()
+        } else {
+            let prepared = match self.prepared.take() {
+                Some(prepared) => prepared,
+                None => world.prepare_rekey(&self.types)?,
+            };
+            world.apply_rekey(prepared)?
         };
-        let report = world.apply_rekey(prepared)?;
         if let Err(error) = world.follow_relation_keys(&self.index) {
             t3dd_journal::journal!(
                 warn,

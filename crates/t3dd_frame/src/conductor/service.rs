@@ -150,7 +150,8 @@ pub struct ServiceBundle {
     pub step_graph_refused: Option<FrameError>,
     /// Why the reload of the types its world waits for was refused. Written by the facade when it
     /// could not build the graphs of the track for the new types: node S6 then ends the reload by
-    /// that refusal. Written by node S6 when a graph is missing or the world refuses the new keys:
+    /// that refusal and takes it, so that one still there on the return was not said. Written by
+    /// node S6 when a graph is missing or the world refuses the new keys:
     /// the graphs brought are gone, those before stay.
     pub types_refused: Option<ErrorCode>,
     /// The trim the demand of the lot carries (`ServiceDemand::TRIM`), when it was asked with a
