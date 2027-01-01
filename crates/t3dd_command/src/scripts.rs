@@ -1207,7 +1207,17 @@ pub(crate) fn script_run(
             // on a track closed, or counts it from the first step of the table born. The main
             // track is not looked at: its lines keep their step, and a turn more gives nothing.
             core::sync::atomic::fence(Ordering::SeqCst);
-            if !state.run.paces_current_table(registry, track) {
+            // The step before the line played meanwhile: the hold published above lets the track
+            // play up to that line, and a boundary that read no sleeper yet wakes nobody. Held at the
+            // line, or paused, the track plays no later one, which would. The same two sides: the
+            // step of the track written, then the sleepers read; the sleep written, then the step
+            // read. Only when that step moved since the lines were given: a turn more gives the line.
+            let came = state
+                .run
+                .step_now_on(registry, track)
+                .is_some_and(|now| now >= due)
+                && steps(&state.run) != given_at;
+            if came || !state.run.paces_current_table(registry, track) {
                 return Ok(JobStep::Continue);
             }
         }

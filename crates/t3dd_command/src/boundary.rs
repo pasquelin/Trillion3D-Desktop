@@ -2284,8 +2284,10 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     };
     // The step given to the game actions without a date: the next one once this lot opens
     // `tick`; a lot without a step leaves it at `tick`, the first step opened plays them.
+    // Sequentially consistent, before the read of the sleepers (`wake_due_sleepers`): a replay that
+    // falls asleep writes its sleep, then reads this step (`script_run`).
     if opens_step {
-        inbound.next_tick.store(tick.0 + 1, Ordering::Release);
+        inbound.next_tick.store(tick.0 + 1, Ordering::SeqCst);
     }
     // The delay of `busy` the gate advises for this track: the budget of the version applied
     // to its world, published when it changes.

@@ -5,6 +5,9 @@
 //! each line at the step it was recorded at, and its job is woken by the boundary of the step
 //! before, so that the line reaches its track before its step begins.
 
+use core::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
 use super::*;
 use crate::envelope::Status;
 use crate::scripts::ScriptReport;
@@ -107,6 +110,42 @@ fn a_track_born_during_a_replay_is_held_at_the_step_of_its_version() -> Outcome 
     run_until_answered(&registry, &runner, &mut main, pending.invocation, ROUNDS)
         .ok_or("a report")?;
     assert_eq!(registry.replay_hold(OTHER), None, "let go");
+    Ok(())
+}
+
+/// The step before a line plays while the replay falls asleep until it: the boundary of that step,
+/// which reads the sleepers before the replay is among them, wakes nobody, and a track held at the line
+/// plays no other. The replay reads the step again and gives its line. Fault posed: that step not read
+/// again → the replay sleeps until `script.hold_max_ms` lets the track go, for ever on a paused track.
+#[test]
+fn a_step_played_while_the_replay_falls_asleep_gives_its_line() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let main = Arc::new(Mutex::new(Track::open(&registry, TrackId::MAIN)?));
+    let script = script_text(&[&set_line(TrackId::MAIN, 3, 1)]);
+    let args = serde_json::json!({ "script": script }).to_string();
+    called_at_once(&registry, &mut interface(), "script.run", &args)?;
+    let (beside, met) = (Arc::clone(&main), AtomicBool::new(false));
+    let hook: crate::jobs::SleepPointHook = Box::new(move |registry, reached| {
+        if reached == crate::jobs::SleepPoint::StateWritten
+            && !met.swap(true, Ordering::AcqRel)
+            && let Ok(mut main) = beside.lock()
+        {
+            main.step(registry);
+        }
+    });
+    registry
+        .jobs
+        .at_sleep_point
+        .set(hook)
+        .map_err(|_| "one hook")?;
+    runner.run_once(&registry);
+    let mut main = main.lock().map_err(|_| "the track")?;
+    assert_eq!(main.tick, 1, "the step before the line played");
+    // No step wakes the replay from here: the track waits for the line.
+    runner.run_once(&registry);
+    main.step(&registry);
+    assert_eq!(main.world.value, 3, "the line at its step");
     Ok(())
 }
 
