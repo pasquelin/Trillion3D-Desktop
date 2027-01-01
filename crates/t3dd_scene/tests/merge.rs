@@ -28,14 +28,24 @@ fn id(rank: u64) -> String {
     StableId::from_parts(0x1f2c_4a1b_7e3d_5f60, rank).to_string()
 }
 
-/// A scene of the objects and tables `body`.
+/// A scene of the objects and tables `body`, as the document writes it.
 fn scene(body: &str) -> String {
-    format!("format = \"t3dd.scene.v1\"\n\n{body}")
+    written(format!("format = \"t3dd.scene.v1\"\n\n{body}"))
+}
+
+/// `text` as the document writes it; a text that does not read stays as it is.
+fn written(text: String) -> String {
+    tree_of(&text).map_or(text, |tree| {
+        let mut canonical = String::new();
+        write_source_tree(&tree, &mut canonical);
+        canonical
+    })
 }
 
 /// An object `rank`, its other keys `keys`, then `blocks`.
 fn object(rank: u64, keys: &str, blocks: &str) -> String {
-    format!("[[object]]\nid = \"{}\"\n{keys}\n{blocks}\n", id(rank))
+    let gap = if blocks.is_empty() { "" } else { "\n" };
+    format!("[[object]]\nid = \"{}\"\n{keys}\n{gap}{blocks}", id(rank))
 }
 
 /// The text of the merge of three texts, and its report. The result is checked at each merge: it
@@ -417,7 +427,10 @@ fn overrides_and_metadata_are_leaves() -> Outcome {
     let with = |first: &str, second: &str, meta: &str| {
         scene(&object(
             1,
-            &format!("order = \"a\"\ninstance_of = {{ id = \"{}\" }}", id(9)),
+            &format!(
+                "order = \"a\"\ninstance_of = {{ document = \"{}\" }}",
+                id(9)
+            ),
             &format!(
                 "{}\n{}\n[object.meta]\n{meta}\n",
                 part(2, first),

@@ -171,9 +171,9 @@ fn entry_of(key: &str, value: &str) -> Result<SourceTree, &'static str> {
         .read_shard(&text, &mut tree)
         .map_err(|_| NOT_A_VALUE)?;
     // The keys of the object, the table of the metadata and its one entry, nothing slipped in.
-    let alone = tree.objects.len() == 1
-        && tree.tables.len() == 2
-        && tree.entries.len() == 2
+    let alone = matches!(tree.objects[..], [_])
+        && matches!(tree.tables[..], [_, _])
+        && matches!(tree.entries[..], [_, _])
         && tree.trailer_tables().is_empty();
     alone.then_some(tree).ok_or(NOT_A_VALUE)
 }

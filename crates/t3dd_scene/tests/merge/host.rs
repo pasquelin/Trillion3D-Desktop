@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use t3dd_base::test_support::Outcome;
-use t3dd_base::{HostSet, KnownModule, ModuleName, RawHandle, TickIndex, TrackId};
+use t3dd_base::{HostSet, KnownModule, ModuleName, Nanos, RawHandle, TickIndex, TrackId};
 use t3dd_command::persist::{
     FileWrite, MemoryStorage, PersistOptions, StorageCalls, StorageError, StoragePath,
     StorageReads, WrittenFiles, replace_files,
@@ -18,7 +18,8 @@ use t3dd_command::test_support::{
 use t3dd_command::{
     BoundaryBudget, BoundaryInput, BoundaryReads, CallRequest, CallTicket, CommandError,
     DocumentId, Envelope, HistoryBounds, HistoryStore, HostFacts, OpenDocuments, PersistSync,
-    PlayLimits, PlayerTable, Registry, Status, apply_surface_writes,
+    PlayLimits, PlayerTable, Registry, Status, apply_surface_writes, boundary_read_count,
+    play_boundary_reads,
 };
 use t3dd_ecs::test_support::types_of;
 use t3dd_ecs::{Component, ComponentDecl, ComponentSet, Role};
@@ -517,12 +518,11 @@ impl Track {
             },
         );
         self.tick += 1;
-        while let Some(envelope) = self.registry.take_outbound() {
-            if envelope.invocation == invocation {
-                return Ok(envelope);
-            }
-        }
-        Err(format!("{name} never answered").into())
+        let reads = boundary_read_count(&self.world);
+        play_boundary_reads(&self.registry, &self.world, 0..reads, Nanos(u64::MAX));
+        KeptAnswers::default()
+            .take(&self.registry, invocation)
+            .ok_or_else(|| format!("{name} never answered").into())
     }
 
     /// The conflicts the document keeps.

@@ -1,5 +1,6 @@
 //! The merge of three texts: a document, or one of its shard files, as git gives them.
 
+use crate::diff::tree::MAX_SIDES;
 use crate::format::SceneError;
 #[cfg(feature = "engine")]
 use crate::format::syntax::SceneText;
@@ -21,7 +22,7 @@ use crate::merge::three_way::{MergeOptions, MergeReport, merge3};
 /// A text that cannot be read, three texts that are not of one format, or more conflicts than
 /// `options.max_conflicts`.
 pub fn merge_texts(
-    [base, ours, theirs]: [&str; 3],
+    [base, ours, theirs]: [&str; MAX_SIDES],
     options: &MergeOptions,
     report: &mut MergeReport,
 ) -> Result<String, MergeError> {

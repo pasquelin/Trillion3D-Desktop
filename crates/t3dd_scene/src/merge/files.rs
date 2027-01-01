@@ -11,6 +11,7 @@ use t3dd_command::persist::{FileWrite, StoragePath};
 use t3dd_command::{CommandError, Registry, published};
 use t3dd_ecs::FrozenTypes;
 
+use crate::diff::tree::MAX_SIDES;
 use crate::document::{Document, DocumentLimits, DocumentRead, DocumentWriter};
 use crate::format::syntax::{SceneText, SourceTree, TreeWriter};
 use crate::format::{ReadReport, RecordReader, SceneError};
@@ -70,7 +71,7 @@ impl MergeHost {
 #[derive(Clone, Debug)]
 pub struct MergeDocuments {
     /// The header file, or the one file, of each version: base, ours, theirs.
-    pub versions: [StoragePath; 3],
+    pub versions: [StoragePath; MAX_SIDES],
     /// Where the result is written; `None`, nothing is.
     pub out: Option<StoragePath>,
     /// The most conflicts before the merge is given up (`scene.merge.max_conflicts`).

@@ -36,9 +36,8 @@ use crate::merge::error::MergeError;
 use crate::merge::naming::{Named, name_of, variant_name};
 use crate::merge::sides::{Pick, Side, merged_order, pick};
 
-/// The most conflicts of a merge before it is given up: the default of the setting
-/// `scene.merge.max_conflicts`, and what the merge driver of git follows, which runs without a
-/// host and reads no setting.
+/// Setting default (scene.merge.max_conflicts): the most conflicts of a merge before it is given
+/// up. The merge driver of git, which runs without a host and reads no setting, follows it too.
 pub const DEFAULT_MAX_CONFLICTS: u32 = 10_000;
 
 /// The comments of an element that has none.
@@ -453,7 +452,9 @@ impl<'t> Merging<'t, '_> {
                 self.count(side);
                 self.take_object(side, &nodes);
                 if let Some(node) = side.of(&nodes) {
-                    self.scan_tables(side, self.tree(side).tables(&node));
+                    let held = Side::Base.of(&nodes);
+                    let held = held.map_or(&[][..], |base| self.tree(Side::Base).tables(&base));
+                    self.scan_changed(side, self.tree(side).tables(&node), held);
                 }
             }
             Pick::Conflict if everywhere => return true,
@@ -605,6 +606,35 @@ impl<'t> Merging<'t, '_> {
         }
     }
 
+    /// `scan`, over the values of `tables` that the base, which holds `held` there, does not
+    /// hold: an identity `side` did not write is not one it needs.
+    fn scan_changed(&mut self, side: Side, tables: &[Table], held: &[Table]) {
+        if self.removed_by_ours.is_empty() && self.removed_by_theirs.is_empty() {
+            return;
+        }
+        let (tree, base) = (self.tree(side), self.tree(Side::Base));
+        let held: Vec<(TableKind, Named, &Table)> = held
+            .iter()
+            .map(|table| (table.kind(), name_of(base, table, ""), table))
+            .collect();
+        for table in tables {
+            let (kind, name) = (table.kind(), name_of(tree, table, ""));
+            let before = held
+                .iter()
+                .find(|(held, named, _)| *held == kind && *named == name)
+                .map(|(_, _, table)| *table);
+            for entry in tree.entries(table) {
+                let value = tree.value(entry);
+                let known = before
+                    .and_then(|table| base.entry(table, tree.key(entry)))
+                    .is_some_and(|entry| base.value(entry) == value);
+                if !known {
+                    self.scan(side, value);
+                }
+            }
+        }
+    }
+
     // ---- tables ----
 
     /// Ends the walk of the header: its tables merged.
@@ -712,7 +742,13 @@ impl<'t> Merging<'t, '_> {
             Pick::Same => Side::Ours,
             Pick::Changed(side) => {
                 self.count(side);
-                self.scan_rows(side, unit);
+                for row in unit {
+                    let tables = row.sides.tables;
+                    let held = Side::Base.of(&tables);
+                    if let Some(table) = side.of(&tables) {
+                        self.scan_changed(side, &[table], held.as_slice());
+                    }
+                }
                 side
             }
             Pick::Conflict => {

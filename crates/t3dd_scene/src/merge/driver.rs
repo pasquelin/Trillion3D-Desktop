@@ -6,12 +6,14 @@ use std::io;
 use std::path::Path;
 use std::process::Command;
 
+use crate::diff::tree::MAX_SIDES;
 use crate::merge::error::MergeError;
 use crate::merge::text::merge_texts;
 use crate::merge::three_way::{MergeOptions, MergeReport};
 
-/// What the text merge names each version in the markers it leaves.
-const LABELS: [&str; 3] = ["ours", "base", "theirs"];
+/// Fixed (format): what the text merge names each version in the markers it leaves, in the order
+/// `git merge-file` takes them.
+const LABELS: [&str; MAX_SIDES] = ["ours", "base", "theirs"];
 
 /// Fixed (format): the most conflicts the status of `git merge-file` counts; above, the status
 /// says an error.
@@ -88,7 +90,7 @@ fn text_of(bytes: &[u8]) -> &str {
 
 /// Merges the lines of the files `[ours, base, theirs]` by `git merge-file`; the text, and
 /// whether it holds markers of conflicts.
-fn merge_lines(files: [&Path; 3]) -> io::Result<(Vec<u8>, bool)> {
+fn merge_lines(files: [&Path; MAX_SIDES]) -> io::Result<(Vec<u8>, bool)> {
     let mut git = Command::new("git");
     git.args(["merge-file", "--stdout"]);
     for label in LABELS {

@@ -80,7 +80,7 @@ pub enum ConflictKind {
 
 impl ConflictKind {
     /// Every kind, in the order of their declaration.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: &[Self] = &[
         Self::Field,
         Self::Key,
         Self::Override,
@@ -111,7 +111,7 @@ impl ConflictKind {
 
     /// Reads the text of a kind.
     pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.text() == text)
+        Self::ALL.iter().copied().find(|kind| kind.text() == text)
     }
 
     /// Whether a conflict of this kind stops the merge until a person settles it: every one

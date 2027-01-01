@@ -196,6 +196,7 @@ carried scene.file_settings
 carried scene.index_settings
 carried scene.inline_array_settings
 carried scene.load_settings
+carried scene.merge_settings
 carried scene.play_settings
 carried scene.query_settings
 carried scene.save_settings
