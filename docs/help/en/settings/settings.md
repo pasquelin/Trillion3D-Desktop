@@ -216,6 +216,14 @@ nor written.
 Each time a file is written, the previous version is kept: a removed line can always be
 restored, by `backup.restore` with the arguments the answer gives in `way_back`
 (see [Undo what a command took away](../commands-and-automation/commands.md#undo-what-a-command-took-away)).
+`backup.restore` puts the file back; then call `setting.file.reload`, so that the engine reads it.
+`setting.file.reload` itself keeps a copy of the version it replaces when another tool changed the file.
+
+A value of the session, of the player or of a simulated fact has no file of its own yet. `way_back`
+then gives the call that puts the values back: `setting.set`, `setting.clear`, or `setting.import`
+with `clear` for the values that were not there. `setting.save` takes values out of the session too:
+restore the file, then give `left_session` of its result to `setting.import`.
+
 If another program writes the file while a command edits it, the command answers
 `command.conflict` and the text of that program stays: call the command again. If a file
 cannot be put back, the others still are. The answer is then the error of the storage, and it names
@@ -406,6 +414,21 @@ have every line seen by the person who confirms, give the script whole, not its 
 
 The files read when the program starts and the `--set` of its launch are applied as written:
 they are those of the person who launches it.
+
+The files that hold these values are guarded too. Without the scope `admin`, a command that writes or
+puts back a file at a path you give waits for a person when that path reaches one of them:
+
+- `settings/project.toml` and `settings/platforms/`;
+- every file of the user (`user:`), every kept copy (`backup:`) and every checkpoint (`checkpoint:`);
+- each file given with `--settings-file`.
+
+Another root, another case or another spelling of the name does not get around it. A link that leads
+there is refused (`command.link_outside_project`), for every caller. `backup.restore` with `group`,
+and `persist.pending.resume`, always wait: their arguments do not say which files they write.
+
+When `setting.import` or `setting.file.reload` reads a file without `admin`, the line of a setting
+marked admin is refused and the former value stays. The file keeps the line as it is: a later save of
+the player's file does not lose it.
 
 ## Commands
 

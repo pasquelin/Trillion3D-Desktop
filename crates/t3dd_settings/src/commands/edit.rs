@@ -51,13 +51,14 @@ use t3dd_command::{
 
 use crate::address::{Address, UserProfileId};
 use crate::codes;
-use crate::commands::admin_writes::{MarkedTargets, names};
+use crate::commands::admin_writes::{MarkedTargets, keep_marked_values, marked_file_kept, names};
 use crate::commands::answer::{
     ValueTexts, all_projects_absent, author_files_absent, catalog, failure, no_service, search,
     settings_file_error,
 };
 use crate::commands::catalog::SettingsCatalog;
 use crate::commands::declared::FileSettings;
+use crate::commands::former::session_value;
 use crate::commands::forms::{FileWritten, NamedValue, NamesArgs, PATH_BYTES, SettingState};
 use crate::commands::observe::{Aim, Said, written_states_of};
 use crate::commands::search::SettingsSearch;
@@ -185,6 +186,15 @@ pub(crate) struct FileWork {
     /// values only, a few dozen lines (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md` point 12 and
     /// `001-socle-du-moteur-et-reglages/227-reglages-decision-049-la-source-global-telle-que-le-lot-lecrit.md` point 6). Given back to be freed off the frame at the end applied.
     pub(crate) held_source: Option<SourceSnapshot>,
+    /// For a file read again, what the registry holds of it, copied at S2: kept as a copy before a
+    /// text another tool wrote replaces it
+    /// (`001-socle-du-moteur-et-reglages/201-reglages-decision-023-destructrice.md`, point 4).
+    pub(crate) in_memory: Option<SourceSnapshot>,
+    /// What the registry holds for it of the settings marked `admin`, copied at S2.
+    pub(crate) marked: SourceSnapshot,
+    /// The settings marked `admin` whose entry the job left unapplied, its caller without the
+    /// scope `admin`: the file says something else of them.
+    pub(crate) unapplied: Vec<SettingKey>,
 }
 
 impl FileWork {
@@ -212,7 +222,60 @@ impl FileWork {
             pending: 0,
             held_source: None,
             held_unreadable: false,
+            in_memory: None,
+            marked: SourceSnapshot::default(),
+            unapplied: Vec::new(),
         }
+    }
+
+    /// The same file, with what the registry holds of it: nothing when that is empty, nor for a file
+    /// the engine ships, which no call writes.
+    pub(crate) fn remembering(mut self, source: SourceSnapshot) -> Self {
+        let empty = self.layer == FileLayer::EngineProfiles
+            || source.values.is_empty()
+                && source.profiles.is_empty()
+                && source.conditions.is_empty()
+                && source.limits.is_empty()
+                && source.platform_order.is_none();
+        self.in_memory = (!empty).then_some(source);
+        self
+    }
+
+    /// The text of what the registry holds of this file, when the text `read` of the disk is about
+    /// to replace it and says something else.
+    fn text_given_up(
+        &self,
+        read: Option<&SettingsText>,
+        index: &DeclIndex,
+    ) -> Result<Option<String>, SettingsFileError> {
+        let Some(source) = self
+            .in_memory
+            .as_ref()
+            .filter(|_| matches!(self.change, FileChange::Reload))
+        else {
+            return Ok(None);
+        };
+        let of_player = || {
+            let mut text = String::new();
+            crate::file::write_player_file(
+                index,
+                source,
+                &crate::file::KeptEntries::default(),
+                "",
+                &mut text,
+            )
+            .map(|()| text)
+        };
+        #[cfg(feature = "author-files")]
+        let text = if self.is_author_file() {
+            crate::file::author_source_text(source, index)
+        } else {
+            of_player()
+        }?;
+        // A build without the files of the author refuses one before its work.
+        #[cfg(not(feature = "author-files"))]
+        let text = of_player()?;
+        Ok(Some(text).filter(|text| read.is_none_or(|read| read.text != *text)))
     }
 
     /// The file for all the projects at `path`, as the registry holds it: a text changed on the
@@ -620,9 +683,18 @@ pub(crate) fn prepare(
     make: impl FnOnce(&mut SettingsService) -> Result<AuthorWork, CommandError>,
 ) -> Result<Prepared, CommandError> {
     let dry_run = ctx.site().dry_run();
+    let admin = ctx.caller_grants().admin();
     let prepared = ctx
         .with_module_state::<SettingsService, _>(|service| {
             let mut work = make(service)?;
+            for file in work.every_file() {
+                if !admin {
+                    file.marked = service.registry().marked_of(file.layer);
+                } else if service.has_unapplied(file.layer) {
+                    // An entry of it waited for the scope `admin`: the same text says more now.
+                    file.held = None;
+                }
+            }
             if !cfg!(feature = "author-files") && work.files.iter().any(FileWork::is_author_file) {
                 return Err(author_files_absent());
             }
@@ -690,8 +762,8 @@ fn handed_work(
 /// and compiles their shape. The work stays where it was handed: a step run again from its
 /// start finds it whole, and the end applied gives its compiler back.
 pub(crate) fn run(result: &mut FileWritten, ctx: &mut JobCtx<'_>) -> Result<JobStep, CommandError> {
-    let index = catalog(ctx.registry())?.index();
-    run_work(index, result, ctx)
+    let catalog = catalog(ctx.registry())?;
+    run_work(catalog, result, ctx)
 }
 
 /// Takes, for the work, the file the registry reads that its path names written another way:
@@ -899,10 +971,12 @@ fn parse(
 /// step run again from its start finds it whole. What the job answers is set whole, never
 /// added to: a step run again answers once.
 fn run_work(
-    index: &DeclIndex,
+    catalog: &SettingsCatalog,
     result: &mut FileWritten,
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
+    let index = catalog.index();
+    let admin = ctx.caller_grants().admin();
     recognized(ctx)?;
     let work = handed_work(ctx.handed())?;
     let paths: Vec<StoragePath> = work.files.iter().map(|file| file.path.clone()).collect();
@@ -941,8 +1015,25 @@ fn run_work(
         prepared,
         report,
         changed_on_disk,
+        written,
+        #[cfg(feature = "author-files")]
+        limited,
         ..
     } = work;
+    if !admin
+        && let Some(refusal) = files
+            .iter()
+            .filter(|file| file.change.removes())
+            .find_map(|file| marked_file_kept(catalog, &file.path, &file.marked))
+    {
+        return Err(refusal);
+    }
+    // What the call itself writes, which its caller may: the gate asked a person.
+    #[cfg(feature = "author-files")]
+    let limited_key = limited.as_ref().map(|(key, _)| *key);
+    #[cfg(not(feature = "author-files"))]
+    let limited_key = None;
+    let own_keys: Vec<_> = written.iter().copied().chain(limited_key).collect();
     // A work that carries the file of the project reads the files of the player at the most
     // the cap of every list admits, as a launch does: the project may raise the cap, and its
     // swap, first, makes the cap each is judged at.
@@ -975,6 +1066,10 @@ fn run_work(
     let mut on_disk = false;
     // The faults of a file whose swap is skipped; the swaps of the end applied add theirs.
     let mut refused = Vec::new();
+    // What the registry holds of the files another tool rewrote, kept before they replace it.
+    let mut given_up: Vec<(StoragePath, String)> = Vec::new();
+    // For each file, the entries marked `admin` its caller may not apply.
+    let mut unapplied: Vec<Vec<SettingKey>> = vec![Vec::new(); files.len()];
     for (at, ((file, read), text)) in files.iter().zip(&reads).zip(&texts).enumerate() {
         // Not read at all: refused whole, every setting it held changed.
         if all_projects_reload == Some(at)
@@ -982,6 +1077,16 @@ fn run_work(
         {
             let mut source = prepare_source(&SourceSnapshot::default(), parsed);
             widen(&mut source, file);
+            unapplied[at] = if admin {
+                Vec::new()
+            } else {
+                keep_marked_values(catalog, &mut source, &file.marked, &own_keys, &mut refused)
+            };
+            given_up.extend(
+                file.text_given_up(None, index)
+                    .map_err(|error| settings_file_error(&error))?
+                    .map(|text| (file.path.clone(), text)),
+            );
             changed = changed.saturating_add(t3dd_base::saturated_u32(source.changed.len()));
             prepared.push(Some(Box::new(source)));
             continue;
@@ -1000,6 +1105,11 @@ fn run_work(
             prepared.push(None);
             continue;
         }
+        given_up.extend(
+            file.text_given_up(read.as_ref(), index)
+                .map_err(|error| settings_file_error(&error))?
+                .map(|text| (file.path.clone(), text)),
+        );
         let now = match (text.as_deref(), read) {
             _ if file.change.removes() => None,
             (Some(text), _) => Some((text, ContentHash::of(text.as_bytes()))),
@@ -1052,15 +1162,6 @@ fn run_work(
             // Compared to the source the registry holds: a setting it does not hold (refused
             // before, admitted now) is changed though its line is not.
             beyond_held(&mut source, file);
-            // The same text, every line held already: nothing to swap. The faults of its
-            // reading are said all the same, as a swap would say them.
-            if same_text && source.changed.is_empty() {
-                for error in &source.errors {
-                    crate::commands::files::push_refused_entries(index, error, &mut refused);
-                }
-                prepared.push(None);
-                continue;
-            }
         } else {
             // A text read compared to the source the registry holds: the changes are those of
             // its entries. Otherwise, a file gone among them, every setting it held is changed.
@@ -1071,6 +1172,19 @@ fn run_work(
                 && held != file.held
                 && !matches!(file.change, FileChange::Reload)
                 && !file.change.removes();
+        }
+        if !admin && !file.change.removes() {
+            unapplied[at] =
+                keep_marked_values(catalog, &mut source, &file.marked, &own_keys, &mut refused);
+        }
+        // The same text, every line held already: nothing to swap. The faults of its reading are
+        // said all the same, as a swap would say them.
+        if same_text && source.changed.is_empty() {
+            for error in &source.errors {
+                crate::commands::files::push_refused_entries(index, error, &mut refused);
+            }
+            prepared.push(None);
+            continue;
         }
         changed = changed.saturating_add(t3dd_base::saturated_u32(source.changed.len()));
         prepared.push(Some(Box::new(source)));
@@ -1097,6 +1211,20 @@ fn run_work(
             Some((write, read.as_ref().map(|read| read.content)))
         })
         .unzip();
+    for (file, unapplied) in handed_work(ctx.handed())?.files.iter_mut().zip(unapplied) {
+        file.unapplied = unapplied;
+    }
+    if !given_up.is_empty() {
+        // Before anything is applied: a copy that cannot be written refuses the call.
+        let copies: Vec<FileWrite<'_>> = given_up
+            .iter()
+            .map(|(path, text)| FileWrite {
+                path,
+                bytes: text.as_bytes(),
+            })
+            .collect();
+        ctx.keep_copies(&copies)?;
+    }
     let mut answered = Vec::new();
     let mut written = WrittenFiles::default();
     if !writes.is_empty() {
@@ -1438,6 +1566,10 @@ pub(crate) fn apply(
                     ..
                 } = &mut *work;
                 for (file, source) in files.iter().zip(prepared.iter_mut()) {
+                    // A source swapped in says anew what of it waits for the scope `admin`.
+                    if source.is_some() {
+                        service.say_unapplied(file.layer, &file.unapplied);
+                    }
                     // Every file of the player, a write due at the start or not: a change made
                     // during the work is never undone.
                     let Some(profile) = file.player_file() else {
@@ -1461,6 +1593,9 @@ pub(crate) fn apply(
             // The values compared to leave to be freed off the frame.
             for file in work.every_file() {
                 if let Some(held) = file.held_source.take() {
+                    service.release_source(held);
+                }
+                if let Some(held) = file.in_memory.take() {
                     service.release_source(held);
                 }
             }
@@ -1583,11 +1718,13 @@ fn pose(
         if !still || refused_set.contains(&key) {
             continue;
         }
-        let name = Box::from(registry.name(key));
+        let name: Box<str> = Box::from(registry.name(key));
+        let left = session_value(registry, &name, &value);
         // What its judgment refuses is the answer of the call, as the refusals of its swaps
         // (`001-socle-du-moteur-et-reglages/194-reglages-decision-019-2-reglages-amendement-19-suite-2.md`,
         // point 51 (c)).
         if let Some(cleared) = clear_one(service, call, commands, name, Source::Session) {
+            result.left_session.extend(left);
             let index = service.registry().decl_index();
             result.refused.extend(
                 cleared

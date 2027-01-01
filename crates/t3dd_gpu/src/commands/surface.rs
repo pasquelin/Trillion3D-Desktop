@@ -364,6 +364,15 @@ mod set {
         pub(crate) clamped: u64,
     }
 
+    /// The scopes of a write at the path given: its class, and a person for a file of settings.
+    fn surface_export_check(
+        registry: &t3dd_command::Registry,
+        args: &SurfaceExportArgs,
+        grants: t3dd_command::Grants,
+    ) -> Result<bool, CommandError> {
+        t3dd_command::write_waits_at(registry, t3dd_command::Effect::Persist, &args.path, grants)
+    }
+
     /// Write the last image a surface presented into a PNG file: the capture of an image.
     ///
     /// A background job, never on a thread of the image: the record of the surface read, then
@@ -375,6 +384,7 @@ mod set {
     #[command(
         name = "gpu.surface.export",
         effect = persist,
+        checked_by = surface_export_check,
         undone_by = t3dd_command::BACKUP_RESTORE,
         phase = background,
         scope = global,

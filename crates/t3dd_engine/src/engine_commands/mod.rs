@@ -920,7 +920,10 @@ mod set {
         match simulated_fact(args)? {
             Some(fact) => t3dd_settings::commands::fact_simulate_check(
                 commands,
-                &FactSimulateArgs { facts: vec![fact] },
+                &FactSimulateArgs {
+                    facts: vec![fact],
+                    ..FactSimulateArgs::default()
+                },
                 grants,
             ),
             None => t3dd_settings::commands::fact_clear_check(

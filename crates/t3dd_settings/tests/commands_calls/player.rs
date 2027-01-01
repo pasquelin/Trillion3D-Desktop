@@ -18,12 +18,12 @@ use t3dd_settings::commands::commands::{
 };
 
 /// The file of the player the host publishes.
-fn player_file() -> Outcome<StoragePath> {
+pub(crate) fn player_file() -> Outcome<StoragePath> {
     Ok(StoragePath::new(StorageRoot::User, "player/settings.json").ok_or("a path")?)
 }
 
 /// `setting.user_save_delay_ms` as the registry runs it.
-fn save_delay_ms(host: &mut Host) -> Outcome<u32> {
+pub(crate) fn save_delay_ms(host: &mut Host) -> Outcome<u32> {
     let set = host
         .lent
         .0

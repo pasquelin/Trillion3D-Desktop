@@ -22,6 +22,7 @@ use crate::commands::answer::{
     target_text,
 };
 use crate::commands::catalog::SettingsCatalog;
+use crate::commands::former::Former;
 use crate::commands::forms::{
     Cleared, FactArg, FactsResult, NamedValue, NamesArgs, SaveArgs, SetArgs, SettingState, Written,
 };
@@ -833,15 +834,17 @@ pub(crate) fn clear_one(
 }
 
 /// The clears of `args` in `source`, in the pass, and the values that show again: all or
-/// nothing, every clear checked by the registry before one is posed (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
+/// nothing, every clear checked by the registry before one is posed; each entry removed is read in
+/// `former` before it goes (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/163-reglages-sommaire-et-validation.md`,
 /// `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 5).
 pub(crate) fn clear(
     service: &mut SettingsService,
     call: InvocationId,
     commands: &t3dd_command::Registry,
     args: &NamesArgs,
-    source: Source,
+    former: &mut Former,
 ) -> Result<(Cleared, Said), CommandError> {
+    let source = former.source();
     let requests = clear_requests(service.registry(), args, source)?;
     try_clears(service.registry(), &requests, |_, _| {})?;
     // The settings the clear removes an entry of, read before it: what it says is said of them
@@ -852,6 +855,9 @@ pub(crate) fn clear(
     for request in &requests {
         let reached = service.registry().cleared_keys(request);
         cleared.extend(reached.into_iter().filter(|held| seen.insert(*held)));
+    }
+    for &(key, address) in &cleared {
+        former.keep(service.registry(), key, address);
     }
     let mut removed = 0;
     let mut refused = Vec::new();

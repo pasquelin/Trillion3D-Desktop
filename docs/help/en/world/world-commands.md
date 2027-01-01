@@ -112,13 +112,19 @@ A name of `components` the world does not know is refused, with `by_component` o
 | `entity.relation.add` | links a source to a target with a `payload`; for a type of one target, the pair to the old target is replaced; a pair made already takes the payload given, and stays as it is without one | `entity.relation.remove`; for a pair replaced, `entity.relation.add` with `replaced_target` and `payload_before` from its result; for a payload replaced, the same command with `payload_before` |
 | `entity.relation.remove` | undoes a pair | `entity.relation.add` with the same arguments and `payload_before` from its result as `payload` |
 | `component.set` | writes the value of a component the entity has, or its one field `field` | the same command with `value_before` from its result |
-| `component.add` | gives the entity a component; one it has already is replaced, and the result says it (`replaced`) | `component.remove`; for a component replaced, `component.set` with `value_before` |
-| `component.remove` | takes a component away | `component.add` with `value_before` from its result, then `component.enable` or `component.disable` as `enabled_before` says, for a type with a switch |
+| `component.add` | gives the entity a component; one it has already is replaced, and the result says it (`replaced`) | `component.remove`; for a component replaced, `component.set` with `value_before`. `enabled` gives the state of its switch, for a type that has one |
+| `component.remove` | takes a component away | `component.add` with `value_before` from its result as `value`, and `enabled_before` as `enabled` for a type with a switch |
 | `world.resource.set` | writes the value of a resource the world holds, or its one field `field` | the same command with `value_before` from its result |
 | `world.event.add` | writes an event, of the step that opens next | nothing: its queue forgets it after the steps it keeps |
 | `component.enable` / `component.disable` | turns the switch of a component on or off; the row does not move | each other |
 | `world.random.set` | sets the seed of the world, 128 bits in hexadecimal, which every draw of the world follows | the same command with `seed_before` from its result |
 | `world.types.reload` | freezes the declared types again and gives the world their new keys, as a reload of the code of the game does: each type keeps its rows, its chunks and its marks; no entity moves; declarations that hold, type by type, the very declarations of the world change nothing (`rekeyed: false`); any change, a name or a range included, gives new keys; a type renamed takes its new name; a type declared otherwise at the same shape is refused | nothing to put back: the world is the same, under new keys |
+
+You do not have to build these calls. Each answer names the call that puts things back, with its
+arguments, in `way_back`
+(see [Undo what a command took away](../commands-and-automation/commands.md#undo-what-a-command-took-away)).
+A call that changed nothing answers `null`. `entity.destroy`, and `entity.move` in `move`, answer
+that nothing undoes them: the handles of the entities end.
 
 Every one of them takes `dry_run`: the answer is then the plan of what the call would do, and
 nothing changes; the plan refuses what the call would refuse, and never holds the world from

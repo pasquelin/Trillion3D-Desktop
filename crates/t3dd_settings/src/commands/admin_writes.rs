@@ -9,17 +9,18 @@
 //! lookup in the frozen index, or a pass over the short lists the catalogue made at its
 //! freeze. It takes no lock, reads no disk and allocates nothing.
 
-use t3dd_command::{CommandError, Effect, Grants, Registry};
+use t3dd_command::{CommandError, Effect, Grants, Registry, StoragePath};
 
 use crate::codes;
 use crate::commands::answer::{catalog, failure};
 use crate::commands::catalog::SettingsCatalog;
 use crate::commands::forms::{
-    FactArg, FactClearArgs, FactSimulateArgs, ImportArgs, NamedValue, NamesArgs, PlatformClearArgs,
-    PlatformSetArgs, ProjectSetArgs, SaveArgs, SetArgs,
+    FactArg, FactClearArgs, FactSimulateArgs, ImportArgs, ImportTarget, NamedValue, NamesArgs,
+    PlatformClearArgs, PlatformSetArgs, ProjectSetArgs, RefusedEntry, SaveArgs, SetArgs,
 };
 use crate::index::{Lookup, SettingKey};
-use crate::registry::SettingsRegistry;
+use crate::registry::{SettingsRegistry, sorted_get};
+use crate::source::{FileLimit, PreparedSource, SourceSnapshot};
 
 /// What the arguments of a write name, which a setting marked `admin` may be among.
 #[derive(Clone, Copy)]
@@ -217,14 +218,25 @@ pub(crate) fn saved(args: &SaveArgs) -> MarkedTargets<'_> {
     listed_targets(&args.names, args.prefix.as_deref(), args.all)
 }
 
-/// `setting.import`: the values it gives; a file it names is read by a job.
+/// `setting.import`: the values it gives and the names it clears, in the session or in the
+/// player's file (the class of a write of a file then); a file it names is read by a job.
 pub(crate) fn import_check(
     commands: &Registry,
     args: &ImportArgs,
     grants: Grants,
 ) -> Result<bool, CommandError> {
-    let targets = MarkedTargets::Values(&args.values);
-    admin_writes_check(commands, Effect::Control, targets, grants)
+    let effect = match args.to {
+        ImportTarget::Session => Effect::Control,
+        ImportTarget::User => Effect::Persist,
+    };
+    let posed = admin_writes_check(
+        commands,
+        effect,
+        MarkedTargets::Values(&args.values),
+        grants,
+    )?;
+    let cleared = listed_targets(&args.clear, None, false);
+    Ok(posed | admin_writes_check(commands, effect, cleared, grants)?)
 }
 
 /// `setting.project.set` and `setting.all_projects.set`: one setting, or a selector, in the file
@@ -267,7 +279,13 @@ pub fn fact_simulate_check(
     grants: Grants,
 ) -> Result<bool, CommandError> {
     let targets = MarkedTargets::Facts(&args.facts);
-    admin_writes_check(commands, Effect::Control, targets, grants)
+    let given = admin_writes_check(commands, Effect::Control, targets, grants)?;
+    // No name there gives no fact back: the targets read it as every fact.
+    if args.clear.is_empty() {
+        return Ok(given);
+    }
+    let back = MarkedTargets::FactNames(&args.clear);
+    Ok(given | admin_writes_check(commands, Effect::Control, back, grants)?)
 }
 
 /// `setting.fact.clear`: facts given back to the machine.
@@ -330,6 +348,92 @@ pub(crate) fn values_admitted_in_a_profile(
         }
     }
     Ok(())
+}
+
+/// Puts back, in a file read for a caller without the scope `admin`, what the registry held of each
+/// setting marked `admin` (`held`): an entry that would pose, change or remove its value or its
+/// limit does not apply, and is said refused. The settings `written` by the call itself pass: a
+/// person confirmed them. Gives the settings refused.
+pub(crate) fn keep_marked_values(
+    catalog: &SettingsCatalog,
+    source: &mut PreparedSource,
+    held: &SourceSnapshot,
+    written: &[SettingKey],
+    refused: &mut Vec<RefusedEntry>,
+) -> Vec<SettingKey> {
+    let mut kept = Vec::new();
+    for key in catalog
+        .marked_keys()
+        .iter()
+        .copied()
+        .filter(|key| !written.contains(key))
+    {
+        let values = &mut source.snapshot.values;
+        let former = held.get(key);
+        let value_kept =
+            sorted_get(values, key).map(|entry| &entry.value) != former.map(|entry| &entry.value);
+        if value_kept {
+            let at = values.partition_point(|(other, _)| *other < key);
+            values.retain(|(other, _)| *other != key);
+            if let Some(former) = former {
+                values.insert(at, (key, former.clone()));
+            }
+            source.changed.retain(|changed| *changed != key);
+        }
+        let limits = &mut source.snapshot.limits;
+        let bounds = |limits: &[FileLimit]| {
+            limits
+                .iter()
+                .find(|limit| limit.key == key)
+                .map(|limit| (limit.min.clone(), limit.max.clone()))
+        };
+        let limit_kept = bounds(limits) != bounds(&held.limits);
+        if limit_kept {
+            let at = limits.partition_point(|limit| limit.key < key);
+            limits.retain(|limit| limit.key != key);
+            if let Some(former) = held.limits.iter().find(|limit| limit.key == key) {
+                limits.insert(at, former.clone());
+            }
+        }
+        if value_kept || limit_kept {
+            refused.push(marked_refused(catalog, key));
+            kept.push(key);
+        }
+    }
+    kept
+}
+
+/// The refusal of the entry a file holds for the setting `key`, marked `admin`.
+pub(crate) fn marked_refused(catalog: &SettingsCatalog, key: SettingKey) -> RefusedEntry {
+    let name = catalog.index().name(key);
+    RefusedEntry {
+        name: String::from(name),
+        code: t3dd_command::codes::PERMISSION_DENIED.to_string(),
+        message: format!(
+            "{name} needs the scope admin: its value stays as it was; write it by its name (setting.set, setting.user.set, setting.project.set), which a person confirms"
+        ),
+    }
+}
+
+/// The refusal of the removal of a file that gives a setting marked `admin`, asked without the
+/// scope `admin`; none when it gives none.
+pub(crate) fn marked_file_kept(
+    catalog: &SettingsCatalog,
+    path: &StoragePath,
+    held: &SourceSnapshot,
+) -> Option<CommandError> {
+    let key = held
+        .values
+        .first()
+        .map(|(key, _)| *key)
+        .or_else(|| held.limits.first().map(|limit| limit.key))?;
+    Some(failure(
+        t3dd_command::codes::PERMISSION_DENIED,
+        format!(
+            "{path} gives {}, which needs the scope admin: clear it by its name first, which a person confirms",
+            catalog.index().name(key)
+        ),
+    ))
 }
 
 /// Whether `grants` hold the class `effect`: `Ok(false)` granted, `Ok(true)` under

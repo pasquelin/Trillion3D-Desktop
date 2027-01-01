@@ -86,14 +86,15 @@ mod handlers {
     };
     use crate::commands::catalog::schema_answer;
     use crate::commands::edit::{AuthorTarget, AuthorWrite, author_plan};
+    use crate::commands::former::{Former, facts_before, facts_way_back, say_way_back};
     use crate::commands::forms::{
         CheckResult, Cleared, CoverageResult, Description, DiffArgs, DiffResult, ExportArgs,
         ExportResult, FactClearArgs, FactList, FactSimulateArgs, FactsResult, FileList,
         FileWritten, FingerprintArgs, FingerprintResult, GetArgs, GetResult, ImportArgs,
-        ImportResult, ListArgs, ListResult, MachineCheck, MachineCheckArgs, MatchClearArgs,
-        MatchSetArgs, MergeArgs, MergeResult, MigrateResult, NameArgs, NamesArgs, OrderArgs,
-        PathArgs, PendingResult, PlatformArgs, PlatformClearArgs, PlatformCreateArgs, PlatformList,
-        PlatformSetArgs, ProfileArgs, ProfileClearArgs, ProfileDiffArgs, ProfileList,
+        ImportResult, ImportTarget, ListArgs, ListResult, MachineCheck, MachineCheckArgs,
+        MatchClearArgs, MatchSetArgs, MergeArgs, MergeResult, MigrateResult, NameArgs, NamesArgs,
+        OrderArgs, PathArgs, PendingResult, PlatformArgs, PlatformClearArgs, PlatformCreateArgs,
+        PlatformList, PlatformSetArgs, ProfileArgs, ProfileClearArgs, ProfileDiffArgs, ProfileList,
         ProfileListArgs, ProfileRow, ProfileWriteArgs, ProjectSetArgs, ProvenanceResult, SaveArgs,
         SaveTarget, SchemaArgs, SchemaGenerateArgs, SchemaResult, SchemaWritten, SearchArgs,
         SearchResult, SelectorList, SetArgs, UserArgs, UserCreateArgs, UserCreated, UserList,
@@ -356,9 +357,11 @@ mod handlers {
     /// Written at the path of `setting.schema_path` unless a path is given, the former file
     /// kept. Every file of the author the engine writes names that setting's path on its first
     /// line.
-    #[command(name = "setting.schema.generate", effect = persist, phase = background,
+    #[command(name = "setting.schema.generate", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE,
+              undo = recoverable, phase = background,
               scope = global, priority = background,
-              prepared_at_boundary = schema_generate_prepare, example(args = "{}"),
+              prepared_at_boundary = schema_generate_prepare,
+              checked_by = files::schema_generate_check, example(args = "{}"),
               errors = FILE_WRITE_ERRORS)]
     fn schema_generate(
         _args: &SchemaGenerateArgs,
@@ -613,20 +616,23 @@ mod handlers {
     /// The value is written as on the command line: JSON (`4`, `true`, `"fast"`, `[1, 2]`), a
     /// plain text (`fast`, `24000/1001`), or `auto` for the rule of a derived default. Answers
     /// the state read back and the version the change goes out in.
-    #[command(name = "setting.set", effect = control, scope = global,
+    #[command(name = "setting.set", effect = control, undone_by = result, scope = global,
               checked_by = session_set_check,
               example(args = r#"{"name":"setting.list_page_size","value":"50"}"#),
               errors = WRITE)]
     fn set(args: &SetArgs, result: &mut Written, ctx: &mut ControlCtx<'_>) -> HandlerResult {
         let call = ctx.site().invocation();
         let commands = ctx.site().registry();
-        let outcome = ctx
+        let (outcome, way_back) = ctx
             .with_module_state::<SettingsService, _>(|service| {
+                let mut former = Former::of(ImportTarget::Session);
+                former.keep_named(service.registry(), &args.name);
                 let outcome = session::write(service, call, commands, args, Source::Session)?;
                 *result = session::written(service.registry(), &args.name, &outcome);
-                Ok::<_, CommandError>(outcome)
+                Ok::<_, CommandError>((outcome, former.way_back(service.registry())))
             })
             .map_err(|_| no_service())??;
+        say_way_back(way_back, ctx.site());
         for code in session::warnings_of(&outcome, &result.state) {
             ctx.site().warn(code);
         }
@@ -673,19 +679,22 @@ mod handlers {
     }
 
     /// Remove settings from the session: by name, by prefix, or all; what was under shows.
-    #[command(name = "setting.clear", effect = control, scope = global,
+    #[command(name = "setting.clear", effect = control, undone_by = result, scope = global,
               checked_by = session_clear_check,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
               errors = READ_ERRORS)]
     fn clear(args: &NamesArgs, result: &mut Cleared, ctx: &mut ControlCtx<'_>) -> HandlerResult {
         let call = ctx.site().invocation();
         let commands = ctx.site().registry();
-        let said;
-        (*result, said) = ctx
+        let (said, way_back);
+        (*result, said, way_back) = ctx
             .with_module_state::<SettingsService, _>(|service| {
-                session::clear(service, call, commands, args, Source::Session)
+                let mut former = Former::of(ImportTarget::Session);
+                let (cleared, said) = session::clear(service, call, commands, args, &mut former)?;
+                Ok::<_, CommandError>((cleared, said, former.way_back(service.registry())))
             })
             .map_err(|_| no_service())??;
+        say_way_back(way_back, ctx.site());
         for code in said.codes() {
             ctx.site().warn(code);
         }
@@ -703,7 +712,7 @@ mod handlers {
     }
 
     /// Replace facts of the machine for the session, to try another machine (development).
-    #[command(name = "setting.fact.simulate", effect = control, scope = global,
+    #[command(name = "setting.fact.simulate", effect = control, undone_by = result, scope = global,
               checked_by = fact_simulate_check,
               example(args = r#"{"facts":[{"name":"memory.total_bytes","value":"4294967296"}]}"#),
               errors = FACTS)]
@@ -714,11 +723,23 @@ mod handlers {
     ) -> HandlerResult {
         let call = ctx.site().invocation();
         let commands = ctx.site().registry();
-        *result = ctx
+        let way_back;
+        (*result, way_back) = ctx
             .with_module_state::<SettingsService, _>(|service| {
-                session::simulate_facts(service, call, commands, &args.facts)
+                let given = args.facts.iter().map(|fact| fact.name.as_str());
+                let before =
+                    facts_before(service, given.chain(args.clear.iter().map(String::as_str)));
+                let mut result = session::simulate_facts(service, call, commands, &args.facts)?;
+                // No name there would give every fact back.
+                if !args.clear.is_empty() {
+                    let back = session::clear_facts(service, call, commands, &args.clear)?;
+                    result.applied = result.applied.saturating_add(back.applied);
+                    result.waiting = result.waiting.saturating_add(back.waiting);
+                }
+                Ok::<_, CommandError>((result, facts_way_back(service, before)))
             })
             .map_err(|_| no_service())??;
+        say_way_back(way_back, ctx.site());
         Ok(facts_applied(result))
     }
 
@@ -728,11 +749,17 @@ mod handlers {
         args: &FactSimulateArgs,
         ctx: &ObserveCtx<'_>,
     ) -> Result<Plan, CommandError> {
-        session::simulate_facts_plan(ctx, &args.facts)
+        let mut plan = session::simulate_facts_plan(ctx, &args.facts)?;
+        if !args.clear.is_empty() {
+            let back = session::clear_facts_plan(ctx, &args.clear)?;
+            plan.summary.push_str(&format!("; {}", back.summary));
+            plan.changes.extend(back.changes);
+        }
+        Ok(plan)
     }
 
     /// Give simulated facts back to the machine: those named, or all.
-    #[command(name = "setting.fact.clear", effect = control, scope = global,
+    #[command(name = "setting.fact.clear", effect = control, undone_by = result, scope = global,
               checked_by = fact_clear_check,
               example(args = "{}"))]
     fn fact_clear(
@@ -742,11 +769,20 @@ mod handlers {
     ) -> HandlerResult {
         let call = ctx.site().invocation();
         let commands = ctx.site().registry();
-        *result = ctx
+        let way_back;
+        (*result, way_back) = ctx
             .with_module_state::<SettingsService, _>(|service| {
-                session::clear_facts(service, call, commands, &args.names)
+                let simulated: Vec<String> = service
+                    .simulated_facts()
+                    .iter()
+                    .map(|(name, _)| String::from(&**name))
+                    .collect();
+                let before = facts_before(service, simulated.iter().map(String::as_str));
+                let result = session::clear_facts(service, call, commands, &args.names)?;
+                Ok::<_, CommandError>((result, facts_way_back(service, before)))
             })
             .map_err(|_| no_service())??;
+        say_way_back(way_back, ctx.site());
         Ok(facts_applied(result))
     }
 
@@ -762,7 +798,7 @@ mod handlers {
     ///
     /// The file is written `setting.user_save_delay_ms` after the last change of the profile,
     /// its former version kept; `name@user:<profile>` writes a user profile.
-    #[command(name = "setting.user.set", effect = persist, scope = global,
+    #[command(name = "setting.user.set", effect = persist, undone_by = result, scope = global,
               prepared_at_boundary = user_set_prepare, checked_by = user_set_check,
               example(args = r#"{"name":"setting.list_page_size","value":"50"}"#),
               errors = WRITE)]
@@ -785,7 +821,7 @@ mod handlers {
     }
 
     /// Remove settings from the player's file: by name, by prefix, or all.
-    #[command(name = "setting.user.clear", effect = persist, scope = global,
+    #[command(name = "setting.user.clear", effect = persist, undone_by = result, scope = global,
               prepared_at_boundary = user_clear_prepare, checked_by = file_clear_check,
               example(args = r#"{"names":["setting.list_page_size"]}"#),
               errors = READ_ERRORS)]
@@ -808,7 +844,7 @@ mod handlers {
     }
 
     /// Create a user profile, its starting values from the accessibility of the platform.
-    #[command(name = "setting.user.create", effect = persist, scope = global,
+    #[command(name = "setting.user.create", effect = persist, undone_by = "setting.user.remove", scope = global,
               prepared_at_boundary = user_create_prepare,
               example(args = r#"{"profile":"guest"}"#),
               errors = USER_CREATE)]
@@ -841,7 +877,8 @@ mod handlers {
     /// Called by the service `setting.user_save_delay_ms` after the last change of a profile,
     /// and by the facade at the close; one write per profile at a time. A replayed call writes
     /// nothing.
-    #[command(name = "setting.user.save", effect = persist, phase = background,
+    #[command(name = "setting.user.save", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE,
+              undo = recoverable, phase = background,
               scope = global, priority = background,
               prepared_at_boundary = user_save_prepare, applied_at_boundary = user_save_apply,
               example(args = "{}"), example(args = r#"{"profile":"guest"}"#),
@@ -880,7 +917,8 @@ mod handlers {
     }
 
     /// Remove a user profile: its file goes first, its last version kept, then the profile.
-    #[command(name = "setting.user.remove", effect = persist, phase = background,
+    #[command(name = "setting.user.remove", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE,
+              undo = recoverable, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = user_remove_prepare,
               applied_at_boundary = user_remove_apply,
@@ -922,7 +960,8 @@ mod handlers {
     // ----- S2, a job, S2: the files of the author ------------------------------------------
 
     /// Set a value, or choose a profile, in `settings/project.toml`, keeping its form.
-    #[command(name = "setting.project.set", effect = persist, phase = background,
+    #[command(name = "setting.project.set", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE,
+              undo = recoverable, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = project_set_prepare, applied_at_boundary = written_apply,
               checked_by = project_set_check,
@@ -966,7 +1005,8 @@ mod handlers {
     }
 
     /// Remove values from `settings/project.toml`: by name, by prefix, or all.
-    #[command(name = "setting.project.clear", effect = persist, phase = background,
+    #[command(name = "setting.project.clear", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE,
+              undo = recoverable, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = project_clear_prepare,
               applied_at_boundary = project_clear_apply, checked_by = file_clear_check,
@@ -1011,7 +1051,8 @@ mod handlers {
     /// It holds the person's values for all the projects on this computer; the project wins over
     /// it, profiles included. The file keeps its form, and is made when absent. Read by a host
     /// of development alone: any other answers `setting.all_projects_absent`.
-    #[command(name = "setting.all_projects.set", effect = persist, phase = background,
+    #[command(name = "setting.all_projects.set", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE,
+              undo = recoverable, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = all_projects_set_prepare,
               applied_at_boundary = written_apply,
@@ -1052,7 +1093,8 @@ mod handlers {
 
     /// Remove values from the file for all the projects (shown « Global »): by name, by prefix,
     /// or all.
-    #[command(name = "setting.all_projects.clear", effect = persist, phase = background,
+    #[command(name = "setting.all_projects.clear", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE,
+              undo = recoverable, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = all_projects_clear_prepare,
               applied_at_boundary = project_clear_apply, checked_by = file_clear_check,
@@ -1091,7 +1133,8 @@ mod handlers {
     ///
     /// For a platform that does not apply here, the value is checked alone; its combination is
     /// judged where the file applies.
-    #[command(name = "setting.platform.set", effect = persist, phase = background,
+    #[command(name = "setting.platform.set", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE,
+              undo = recoverable, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = platform_set_prepare,
               applied_at_boundary = platform_set_apply, checked_by = platform_set_check,
@@ -1138,7 +1181,8 @@ mod handlers {
     }
 
     /// Remove values and limits from a platform file.
-    #[command(name = "setting.platform.clear", effect = persist, phase = background,
+    #[command(name = "setting.platform.clear", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE,
+              undo = recoverable, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = platform_clear_prepare,
               applied_at_boundary = platform_clear_apply, checked_by = platform_clear_check,
@@ -1185,7 +1229,7 @@ mod handlers {
     }
 
     /// Create a platform file with its conditions, and put it in the order of the project.
-    #[command(name = "setting.platform.create", effect = persist, phase = background,
+    #[command(name = "setting.platform.create", effect = persist, undone_by = "setting.platform.remove", phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = platform_create_prepare,
               applied_at_boundary = platform_create_apply,
@@ -1217,15 +1261,25 @@ mod handlers {
     }
 
     fn platform_create_apply(
-        _args: &PlatformCreateArgs,
+        args: &PlatformCreateArgs,
         result: &mut FileWritten,
         ctx: &mut EditCtx<'_>,
     ) -> Result<JobStep, CommandError> {
-        files::written_apply(result, ctx)
+        let step = files::written_apply(result, ctx)?;
+        // Its file and its place in the order go together, which a copy of the order alone
+        // would not do.
+        ctx.site().undone_by(
+            crate::commands::set::commands::PlatformRemoveCommand::NAME,
+            &PlatformArgs {
+                platform: args.platform.clone(),
+            },
+        );
+        Ok(step)
     }
 
     /// Remove a platform file, its last version kept, and take it out of the order.
-    #[command(name = "setting.platform.remove", effect = persist, phase = background,
+    #[command(name = "setting.platform.remove", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE,
+              undo = recoverable, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = platform_remove_prepare,
               applied_at_boundary = platform_remove_apply,
@@ -1265,7 +1319,8 @@ mod handlers {
     }
 
     /// Set conditions of a platform file on the facts of the machine.
-    #[command(name = "setting.platform.match.set", effect = persist, phase = background,
+    #[command(name = "setting.platform.match.set", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE,
+              undo = recoverable, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = match_set_prepare, applied_at_boundary = match_set_apply,
               example(args = r#"{"platform":"small","conditions":[{"fact":"os","equals":"linux"}]}"#),
@@ -1301,7 +1356,8 @@ mod handlers {
     }
 
     /// Remove conditions of a platform file; without any, it applies everywhere.
-    #[command(name = "setting.platform.match.clear", effect = persist, phase = background,
+    #[command(name = "setting.platform.match.clear", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE,
+              undo = recoverable, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = match_clear_prepare,
               applied_at_boundary = match_clear_apply,
@@ -1341,7 +1397,8 @@ mod handlers {
     }
 
     /// Write the whole order of the platforms of the project: the later wins.
-    #[command(name = "setting.platform.order.set", effect = persist, phase = background,
+    #[command(name = "setting.platform.order.set", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE,
+              undo = recoverable, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = order_set_prepare, applied_at_boundary = order_set_apply,
               example(args = r#"{"order":["small","large"]}"#),
@@ -1377,7 +1434,7 @@ mod handlers {
     }
 
     /// Create a profile in its file, keeping the form of the file.
-    #[command(name = "setting.profile.create", effect = persist, phase = background,
+    #[command(name = "setting.profile.create", effect = persist, undone_by = "setting.profile.remove", phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = profile_create_prepare,
               applied_at_boundary = profile_create_apply,
@@ -1466,15 +1523,24 @@ mod handlers {
     }
 
     fn profile_create_apply(
-        _args: &ProfileWriteArgs,
+        args: &ProfileWriteArgs,
         result: &mut FileWritten,
         ctx: &mut EditCtx<'_>,
     ) -> Result<JobStep, CommandError> {
-        files::written_apply(result, ctx)
+        let step = files::written_apply(result, ctx)?;
+        ctx.site().undone_by(
+            crate::commands::set::commands::ProfileRemoveCommand::NAME,
+            &ProfileArgs {
+                selector: args.selector.clone(),
+                profile: args.profile.clone(),
+            },
+        );
+        Ok(step)
     }
 
     /// Change a profile; one shipped by the engine is replaced by one of the project.
-    #[command(name = "setting.profile.set", effect = persist, phase = background,
+    #[command(name = "setting.profile.set", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE,
+              undo = recoverable, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = profile_set_prepare,
               applied_at_boundary = profile_set_apply,
@@ -1519,7 +1585,8 @@ mod handlers {
     }
 
     /// Remove values from a profile of the project.
-    #[command(name = "setting.profile.clear", effect = persist, phase = background,
+    #[command(name = "setting.profile.clear", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE,
+              undo = recoverable, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = profile_clear_prepare,
               applied_at_boundary = profile_clear_apply,
@@ -1568,7 +1635,8 @@ mod handlers {
     }
 
     /// Remove a profile from its file; refused while a source chooses it or one extends it.
-    #[command(name = "setting.profile.remove", effect = persist, phase = background,
+    #[command(name = "setting.profile.remove", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE,
+              undo = recoverable, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = profile_remove_prepare,
               applied_at_boundary = profile_remove_apply,
@@ -1621,7 +1689,10 @@ mod handlers {
     /// To the player's file, they are posed at once and the file written shortly after; to a
     /// file of the author, the file is edited keeping its form. They leave the session unless
     /// `keep_in_session`.
-    #[command(name = "setting.save", effect = persist, phase = background, scope = global,
+    ///
+    /// Two calls undo it: the one `way_back` names puts the file back, then `setting.import` with
+    /// the values of `left_session` puts them back in the session.
+    #[command(name = "setting.save", effect = persist, undone_by = result, phase = background, scope = global,
               priority = interactive,
               prepared_at_boundary = save_prepare, applied_at_boundary = save_apply,
               checked_by = save_check,
@@ -1651,11 +1722,11 @@ mod handlers {
 
     fn save_prepare(
         args: &SaveArgs,
-        _result: &mut FileWritten,
+        result: &mut FileWritten,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<Prepared, CommandError> {
         match args.to {
-            SaveTarget::User => player::save_to_user(args, ctx),
+            SaveTarget::User => player::save_to_user(args, result, ctx),
             SaveTarget::Project | SaveTarget::Platform | SaveTarget::AllProjects => {
                 author_work!(ctx, args, crate::commands::project::save_to_file)
             }
@@ -1671,7 +1742,10 @@ mod handlers {
     }
 
     /// Read again files of settings, all or one, and apply what changed.
-    #[command(name = "setting.file.reload", effect = control, phase = background,
+    ///
+    /// A file another tool rewrote replaces what the engine held of it: that version is kept first
+    /// as a copy, which `way_back` names. Once it is put back, this command reads it again.
+    #[command(name = "setting.file.reload", effect = control, undone_by = result, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = file_reload_prepare,
               applied_at_boundary = file_reload_apply,
@@ -1711,16 +1785,19 @@ mod handlers {
         result: &mut FileWritten,
         ctx: &mut EditCtx<'_>,
     ) -> Result<JobStep, CommandError> {
+        // What it takes away is a text kept as a copy, which then says how it comes back.
+        ctx.site().took_nothing();
         files::written_apply(result, ctx)
     }
 
     /// Migrate a file of settings: former names renamed, the format brought up to date.
     ///
     /// The report says what was kept, renamed and dropped, with the value of each line dropped.
-    #[command(name = "setting.file.migrate", effect = persist, phase = background,
+    #[command(name = "setting.file.migrate", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE,
+              undo = recoverable, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = file_migrate_prepare,
-              applied_at_boundary = file_migrate_apply,
+              applied_at_boundary = file_migrate_apply, checked_by = files::migrate_check,
               example(args = r#"{"path":"project:settings/project.toml"}"#),
               errors = WRITES_FILE_BY_PATH)]
     fn file_migrate(
@@ -1761,8 +1838,10 @@ mod handlers {
 
     /// Pose values in the session, from a file of settings or given in the call.
     ///
-    /// Each entry refused is said with its place; the others are posed.
-    #[command(name = "setting.import", effect = control, phase = background, scope = global,
+    /// Each entry refused is said with its place; the others are posed. With `clear`, settings lose
+    /// their own value in the same call; with `to: user`, both act on the player's file. The answer
+    /// names, in `way_back`, the call that gives back what was there before.
+    #[command(name = "setting.import", effect = control, undone_by = result, phase = background, scope = global,
               priority = interactive,
               prepared_at_boundary = import_prepare, applied_at_boundary = import_apply,
               checked_by = import_check,
@@ -1783,12 +1862,26 @@ mod handlers {
         let mut plan = Plan {
             summary: match &args.path {
                 Some(path) => format!("poses the values of {path} in the session"),
-                None => format!("poses {} values in the session", args.values.len()),
+                None => {
+                    let place = match args.to {
+                        ImportTarget::Session => "the session",
+                        ImportTarget::User => "the player's file",
+                    };
+                    let (posed, cleared) = (args.values.len(), args.clear.len());
+                    format!("poses {posed} values in {place} and removes {cleared}")
+                }
             },
             ..Plan::default()
         };
-        let (targets, change) = many_writes(&args.values, Source::Session);
+        let source = args.to.source();
+        let (targets, change) = many_writes(&args.values, source);
         session::mark_plan(&mut plan, ctx, targets, change);
+        let cleared = MarkedTargets::Names {
+            names: &args.clear,
+            prefix: None,
+            all: false,
+        };
+        session::mark_plan(&mut plan, ctx, cleared, MarkedChange::Clear(source));
         Ok(plan)
     }
 
@@ -1813,7 +1906,8 @@ mod handlers {
     /// Give every value, or those a source writes, or write them in a JSON file.
     ///
     /// The file is written at the path given, in the form of the player's file.
-    #[command(name = "setting.export", effect = persist, scope = global,
+    #[command(name = "setting.export", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE,
+              undo = recoverable, scope = global,
               prepared_at_boundary = export_prepare, checked_by = export_check,
               example(args = "{}"),
               example(args = r#"{"path":"project:exports/settings.json","include":"explicit"}"#),
@@ -1904,7 +1998,8 @@ mod handlers {
     ///
     /// Conflicts stay in the file, in `[[merge_conflict]]`; the file is written to `out` when
     /// given, nothing is written otherwise.
-    #[command(name = "setting.file.merge", effect = persist, phase = background,
+    #[command(name = "setting.file.merge", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE,
+              undo = recoverable, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = file_merge_prepare, checked_by = file_merge_check,
               example(args = r#"{"base":"project:a.base.toml","ours":"project:a.toml","theirs":"project:a.theirs.toml"}"#),

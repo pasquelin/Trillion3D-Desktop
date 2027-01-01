@@ -181,6 +181,25 @@ impl Bench {
         Ok(result_of(name, &envelope)?)
     }
 
+    /// The member `way_back` of the answer of `name` called with `args`, which goes through.
+    pub fn way_back(&mut self, name: &str, args: &str) -> Outcome<serde_json::Value> {
+        let envelope = self.answer(CallRequest::json(name, args), false)?;
+        if envelope.error.is_some() {
+            return Err(format!("{name} {args}: {envelope:?}").into());
+        }
+        Ok(envelope.json_value(&self.registry)["way_back"].clone())
+    }
+
+    /// Calls `name` with `args`, then the command its answer names: the name of that command.
+    pub fn undone(&mut self, name: &str, args: &str) -> Outcome<String> {
+        let back = self.way_back(name, args)?;
+        let command = back["command"]
+            .as_str()
+            .ok_or_else(|| format!("{name} {args} names no way back: {back}"))?;
+        self.way_back(command, &back["args"].to_string())?;
+        Ok(command.to_owned())
+    }
+
     /// The plan of a dry run of `name` with `args`.
     pub fn plan(&mut self, name: &str, args: &str) -> Outcome<t3dd_command::Plan> {
         let envelope = self.answer(CallRequest::json(name, args).dry_run(), false)?;

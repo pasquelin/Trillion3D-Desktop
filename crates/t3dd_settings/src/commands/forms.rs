@@ -546,6 +546,8 @@ pub struct FactArg {
 pub struct FactSimulateArgs {
     /// The facts to give in place of the machine's.
     pub facts: Vec<FactArg>,
+    /// Simulated facts given back to the machine in the same call.
+    pub clear: Vec<String>,
 }
 
 /// The arguments of `setting.fact.clear`.
@@ -613,7 +615,29 @@ pub struct NamedValue {
     pub value: String,
 }
 
-/// The arguments of `setting.import`: a file, or values.
+/// Where `setting.import` poses the values it is given.
+#[t3dd_command::command_args]
+#[reflect(name = "setting.import_target", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImportTarget {
+    /// The session: lost at the close.
+    #[default]
+    Session,
+    /// The player's file, or that of the user profile a name gives (`name@user:<profile>`).
+    User,
+}
+
+impl ImportTarget {
+    /// The source the values are posed in.
+    pub(crate) const fn source(self) -> Source {
+        match self {
+            Self::Session => Source::Session,
+            Self::User => Source::User,
+        }
+    }
+}
+
+/// The arguments of `setting.import`: a file, or values and names.
 #[t3dd_command::command_args]
 #[reflect(name = "setting.import_args", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -623,6 +647,10 @@ pub struct ImportArgs {
     pub path: Option<String>,
     /// Values, when no file is named.
     pub values: Vec<NamedValue>,
+    /// Settings whose own value is removed in the same call, when no file is named.
+    pub clear: Vec<String>,
+    /// Where the values are posed and removed; a file is always read into the session.
+    pub to: ImportTarget,
 }
 
 /// One entry refused, with its place.
@@ -646,8 +674,10 @@ pub struct RefusedEntry {
 #[reflect(name = "setting.import_result", default)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ImportResult {
-    /// The values posed in the session.
+    /// The values posed.
     pub posed: u32,
+    /// The values removed.
+    pub cleared: u32,
     /// The entries refused, each with why.
     pub refused: Vec<RefusedEntry>,
 }
@@ -775,6 +805,19 @@ pub struct SaveArgs {
     pub keep_in_session: bool,
 }
 
+/// A value a call took out of the session.
+#[t3dd_command::command_result]
+#[reflect(name = "setting.session_value", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionValue {
+    /// The setting.
+    #[reflect(trusted)]
+    pub name: String,
+    /// The value it had in the session, as on the command line.
+    #[reflect(untrusted)]
+    pub value: String,
+}
+
 /// What a write of a file did.
 #[t3dd_command::command_result]
 #[reflect(name = "setting.file_written", default)]
@@ -791,6 +834,9 @@ pub struct FileWritten {
     pub version: Option<u64>,
     /// The values the call posed or removed, read back.
     pub states: Vec<SettingState>,
+    /// The values `setting.save` took out of the session: `setting.import` with them puts them
+    /// back there, once the file is put back.
+    pub left_session: Vec<SessionValue>,
 }
 
 /// The arguments of `setting.project.set`.

@@ -59,6 +59,8 @@ mod shipped_build;
 mod test_shaders;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod ways_back;
 mod words;
 mod workspace;
 

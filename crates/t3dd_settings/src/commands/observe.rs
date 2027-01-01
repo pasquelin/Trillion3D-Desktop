@@ -1337,6 +1337,8 @@ pub(crate) fn platform_list(service: &SettingsService) -> PlatformList {
     let mut platforms: Vec<PlatformRow> = registry
         .platforms
         .iter()
+        // One removed leaves an empty source, which the project does not name any more.
+        .filter(|platform| platform.snapshot.origin.is_some() || platform.rank.is_some())
         .map(|platform| PlatformRow {
             platform: String::from(platform.name.as_str()),
             file: platform

@@ -400,6 +400,8 @@ pub(crate) enum GivenWayBack {
     Copies { group: String, file: Option<String> },
     /// Nothing does: the condition of the way back did not hold.
     Never { reason: String, loses_work: bool },
+    /// The call took nothing away.
+    Nothing,
 }
 
 /// Where a call is when its way back is written.
@@ -442,6 +444,7 @@ pub(crate) fn way_back_answered(
         (_, Some(GivenWayBack::Never { reason, loses_work })) if at != WayBackAt::Nothing => {
             no_way_back(reason, *loses_work)
         }
+        (_, Some(GivenWayBack::Nothing)) => Value::Null,
         (Some(WayBack::InResult), None) if at != WayBackAt::Nothing => way_back_of(decl),
         (_, None) if at == WayBackAt::Before => way_back_of(decl),
         _ => Value::Null,

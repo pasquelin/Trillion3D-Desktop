@@ -1819,6 +1819,70 @@ pub mod commands {
         Ok((entity, session))
     }
 
+    /// Plays `edit`, an edit of the scene, and names `editor.edit.undo` in its answer when it made a
+    /// step of undo, or changed the one of a gesture.
+    fn stepped(
+        ctx: &mut ControlCtx<'_>,
+        edit: impl FnOnce(&mut ControlCtx<'_>) -> Result<NoResult, CommandError>,
+    ) -> Result<NoResult, CommandError> {
+        let next = session(ctx)?.editor.history.next_stamp();
+        let answer = edit(ctx)?;
+        if session(ctx)?.editor.history.stepped_since(next) {
+            ctx.site().undone_by(EditUndoCommand::NAME, &NoArgs {});
+        }
+        Ok(answer)
+    }
+
+    /// Says what shows again the scene a call left: `back`, or nothing once it `forgot` changes
+    /// not saved.
+    fn scene_left(
+        ctx: &mut ControlCtx<'_>,
+        forgot: bool,
+        back: Option<(&'static str, &dyn t3dd_reflect::Reflect)>,
+    ) {
+        if forgot {
+            let lost = t3dd_base::message!("the changes not saved of the scene");
+            ctx.site().not_undone(lost.to_string(), true);
+        } else if let Some((command, args)) = back {
+            ctx.site().undone_by(command, args);
+        }
+    }
+
+    /// The call that opens the project of `folder` again.
+    fn reopening(folder: &std::path::Path) -> ProjectArgs {
+        ProjectArgs {
+            folder: folder.display().to_string(),
+            ..ProjectArgs::default()
+        }
+    }
+
+    /// Says how a call that opens the project of `folder` is undone: the one shown before, `left`,
+    /// opens again, unless its changes not saved were forgotten.
+    fn project_left(
+        ctx: &mut ControlCtx<'_>,
+        (left, forgot): (Option<std::path::PathBuf>, bool),
+        folder: &str,
+    ) {
+        let left = left.filter(|left| !same_folder(left, std::path::Path::new(folder)));
+        let back = left.as_deref().map(reopening);
+        scene_left(
+            ctx,
+            forgot,
+            back.as_ref()
+                .map(|back| (ProjectOpenCommand::NAME, back as &dyn t3dd_reflect::Reflect)),
+        );
+    }
+
+    /// The folder of the project shown, and whether opening another one forgets changes not saved:
+    /// none is when it is `kept` in a tab.
+    fn project_shown(
+        editor: &crate::session::Editor,
+        kept: bool,
+    ) -> (Option<std::path::PathBuf>, bool) {
+        let shown = (!editor.change.closed()).then(|| editor.scene.project.clone());
+        (shown, !kept && editor.history.unsaved())
+    }
+
     /// The author of the call: the interface, or a program linked, each its own. The history keeps
     /// the gesture of one whole while another edits the scene.
     fn author(ctx: &mut ControlCtx<'_>) -> t3dd_command::SourceId {
@@ -2029,16 +2093,14 @@ pub mod commands {
     ///
     /// Ten times more by default (`editor.growth`), up to `editor.most_boxes`; refused at that
     /// size, or past it.
-    #[command(name = "editor.swarm.add", effect = control,
+    #[command(name = "editor.swarm.add", effect = control, undone_by(command = "editor.swarm.remove", while = "no box was changed, and no object removed"),
               errors(codes::MAKING, codes::AT_BOUND),
               example(args = "{}"))]
     pub(crate) fn swarm_add(
         _args: &NoArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let session = session(ctx)?;
-        session.editor.asked_world = Some(boxes_asked(session, true)?);
-        Ok(NoResult::default())
+        swarm_asked(true, ctx)
     }
     #[plan]
     fn swarm_add_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
@@ -2047,20 +2109,41 @@ pub mod commands {
 
     /// Fewer boxes in the swarm, ten times fewer by default (`editor.growth`); none below the
     /// first size.
-    #[command(name = "editor.swarm.remove", effect = control,
+    #[command(name = "editor.swarm.remove", effect = control, undone_by(command = "editor.swarm.add", while = "no box was changed, and no object removed"),
               errors(codes::MAKING, codes::AT_BOUND),
               example(args = "{}"))]
     pub(crate) fn swarm_remove(
         _args: &NoArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let session = session(ctx)?;
-        session.editor.asked_world = Some(boxes_asked(session, false)?);
-        Ok(NoResult::default())
+        swarm_asked(false, ctx)
     }
     #[plan]
     fn swarm_remove_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         swarm_plan(false, ctx)
+    }
+
+    /// Asks a swarm of more boxes (`more`) or of fewer, and says that the other command takes it back,
+    /// unless a change of a box, or the way back to an object removed, is lost with it.
+    fn swarm_asked(more: bool, ctx: &mut ControlCtx<'_>) -> Result<NoResult, CommandError> {
+        let session = session(ctx)?;
+        session.editor.asked_world = Some(boxes_asked(session, more)?);
+        let swarm = &session.swarm;
+        let forgets = (session.editor.history).forgets_without(|entity| swarm.carries_over(entity));
+        if forgets || (swarm.swarm() > 0 && swarm.changes() > 0) {
+            let lost = t3dd_base::message!(
+                "the changes made to the boxes of the swarm, and the way back to the objects removed"
+            );
+            ctx.site().not_undone(lost.to_string(), false);
+        } else {
+            let back = if more {
+                SwarmRemoveCommand::NAME
+            } else {
+                SwarmAddCommand::NAME
+            };
+            ctx.site().undone_by(back, &NoArgs {});
+        }
+        Ok(NoResult::default())
     }
 
     /// What more boxes (`more`) or fewer would do: the swarm is made again, and what is kept to undo of
@@ -2344,7 +2427,8 @@ pub mod commands {
     /// for it, for a disk that answers no more: the saving may be lost, and its changes, not saved
     /// yet, ask for `discard` too. The changes of the projects open in tabs count as those of the scene
     /// shown. `editor.app.cancel_close` gives up a close that waits.
-    #[command(name = "editor.app.close", effect = control, errors(codes::UNSAVED),
+    #[command(name = "editor.app.close", effect = control, undone_by(command = "editor.app.cancel_close", while = "no change not saved was forgotten"),
+              errors(codes::UNSAVED),
               example(args = "{}"))]
     pub(crate) fn app_close(
         args: &CloseArgs,
@@ -2360,6 +2444,8 @@ pub mod commands {
             forgets: args.discard.then(|| editor.history.point()),
             unwaited: args.unwaited,
         });
+        let forgot = crate::tabs::unsaved_state(editor).is_some();
+        scene_left(ctx, forgot, Some((AppCancelCloseCommand::NAME, &NoArgs {})));
         Ok(NoResult::default())
     }
     #[plan]
@@ -2605,7 +2691,7 @@ pub mod commands {
     /// in front of the editor then says how it opens, alone or its folder as the project
     /// (asked each time, whatever `editor.project.outside_file` keeps for the files she chooses
     /// herself), and `editor.scene.get` says the scene shown.
-    #[command(name = "editor.scene.open", effect = control,
+    #[command(name = "editor.scene.open", effect = control, undone_by(command = "editor.scene.open", while = "no change not saved was forgotten"),
               errors(codes::NO_NAME, codes::NOT_A_SCENE, codes::UNSAVED, codes::MAKING, codes::OUTSIDE_PROJECT),
               example(args = r#"{"path": "Scenes/Main.scene.toml"}"#))]
     pub(crate) fn scene_open(
@@ -2619,6 +2705,8 @@ pub mod commands {
             return Ok(NoResult::default());
         }
         let path = open_target(&session.editor, &args.path, discard)?;
+        let forgot = session.editor.history.unsaved();
+        let back = scene_again(&session.editor, false);
         session.editor.scene.open_asked = Some(Some(path));
         session.editor.scene.forgetting = false;
         session
@@ -2626,6 +2714,7 @@ pub mod commands {
             .kept_mut(writ())
             .documents
             .open_document(crate::documents::SCENE);
+        scene_reopened(ctx, forgot, back);
         Ok(NoResult::default())
     }
     #[plan]
@@ -2646,6 +2735,27 @@ pub mod commands {
         };
         let plan = plan_of(format!("the scene {path} is read, then shown"));
         Ok(saying_the_loss(plan, (args.discard, Some(true)), ctx))
+    }
+
+    /// The call that opens again the scene shown; none for one that has no file. `discard`, that it
+    /// forgets what is shown in its place.
+    fn scene_again(editor: &crate::session::Editor, discard: bool) -> Option<SceneOpenArgs> {
+        editor.scene.file.as_deref().map(|file| SceneOpenArgs {
+            path: file.display().to_string(),
+            discard,
+            // Opened from out of the project, it is asked about again.
+            outside: in_project(editor, file.to_path_buf()).is_err(),
+        })
+    }
+
+    /// Says that `back` opens again the scene a call replaced ([`scene_left`]).
+    fn scene_reopened(ctx: &mut ControlCtx<'_>, forgot: bool, back: Option<SceneOpenArgs>) {
+        scene_left(
+            ctx,
+            forgot,
+            back.as_ref()
+                .map(|back| (SceneOpenCommand::NAME, back as &dyn t3dd_reflect::Reflect)),
+        );
     }
 
     /// The file `args` names, when it lies out of the project and the person is to be asked about it:
@@ -2957,7 +3067,7 @@ pub mod commands {
     /// unless `discard` asks to forget them: called by a program, a person agrees to it first.
     /// Called by a command, a scene out of the project is not saved in its place until the person
     /// in front of the editor agrees to it: the saving asks her.
-    #[command(name = "editor.rescue.restore", effect = control,
+    #[command(name = "editor.rescue.restore", effect = control, undone_by(command = "editor.scene.open", while = "no change not saved was forgotten"),
               errors(codes::NO_RESCUE, codes::MAKING, codes::UNSAVED),
               example(args = "{}"))]
     pub(crate) fn rescue_restore(
@@ -2970,6 +3080,9 @@ pub mod commands {
         // Taken whatever comes of the call: refused, it gives no right to the next one.
         let by_person = editor.rescue.persons_call.take_if(|by| *by == call);
         rescue_restorable(editor, discard)?;
+        let forgot = editor.history.unsaved();
+        // The scene of the copy is shown not saved, and its copy stays: nothing is lost by it.
+        let back = scene_again(editor, true);
         editor.rescue.asked = Some(crate::rescue::Asked::Restore {
             by_person: by_person.is_some(),
         });
@@ -2977,6 +3090,7 @@ pub mod commands {
             .kept_mut(writ())
             .documents
             .open_document(crate::documents::SCENE);
+        scene_reopened(ctx, forgot, back);
         Ok(NoResult::default())
     }
     #[plan]
@@ -3067,13 +3181,19 @@ pub mod commands {
                 )
             });
         }
+        let back = if back {
+            EditRedoCommand::NAME
+        } else {
+            EditUndoCommand::NAME
+        };
+        ctx.site().undone_by(back, &NoArgs {});
         Ok(NoResult::default())
     }
 
     /// Undo the last edit of the document in front.
     ///
     /// The scene is the one document that keeps a history: refused while another is in front.
-    #[command(name = "editor.edit.undo", effect = control,
+    #[command(name = "editor.edit.undo", effect = control, undone_by = "editor.edit.redo",
               errors(codes::MAKING, codes::NO_HISTORY, codes::NOTHING_TO_UNDO, codes::GONE),
               example(args = "{}"))]
     pub(crate) fn edit_undo(
@@ -3090,7 +3210,7 @@ pub mod commands {
     /// Redo the last edit undone of the document in front.
     ///
     /// Refused while it keeps no history.
-    #[command(name = "editor.edit.redo", effect = control,
+    #[command(name = "editor.edit.redo", effect = control, undone_by = "editor.edit.undo",
               errors(codes::MAKING, codes::NO_HISTORY, codes::NOTHING_TO_REDO, codes::GONE),
               example(args = "{}"))]
     pub(crate) fn edit_redo(
@@ -3376,7 +3496,7 @@ pub mod commands {
     /// Remove an object of the scene: one step of undo.
     ///
     /// The one named by `entity` or by `name`, else all those chosen.
-    #[command(name = "editor.entity.remove", effect = control,
+    #[command(name = "editor.entity.remove", effect = control, undone_by = "editor.edit.undo",
               errors(codes::MAKING, codes::NONE_CHOSEN, codes::GONE, codes::UNKNOWN_NAME,
                      t3dd_command::codes::CONFLICT),
               example(args = r#"{"name": "Box"}"#))]
@@ -3384,27 +3504,29 @@ pub mod commands {
         args: &ObjectArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let session = session(ctx)?;
-        not_making(&session.editor)?;
-        let entities = objects_named(session, args)?;
-        if entities.iter().any(|entity| !session.swarm.holds(*entity)) {
-            return Err(entity_gone());
-        }
-        let mut edits = Vec::with_capacity(entities.len());
-        for entity in entities {
-            let values = session
-                .swarm
-                .remove(entity)
-                .ok()
-                .flatten()
-                .ok_or_else(entity_gone)?;
-            let axes = forget_entity(&mut session.editor, entity);
-            edits.push(Edit::Removed(values, entity, axes));
-        }
-        if let Some(edits) = Edits::of(edits) {
-            session.editor.history.record(edits);
-        }
-        Ok(NoResult::default())
+        stepped(ctx, |ctx| {
+            let session = session(ctx)?;
+            not_making(&session.editor)?;
+            let entities = objects_named(session, args)?;
+            if entities.iter().any(|entity| !session.swarm.holds(*entity)) {
+                return Err(entity_gone());
+            }
+            let mut edits = Vec::with_capacity(entities.len());
+            for entity in entities {
+                let values = session
+                    .swarm
+                    .remove(entity)
+                    .ok()
+                    .flatten()
+                    .ok_or_else(entity_gone)?;
+                let axes = forget_entity(&mut session.editor, entity);
+                edits.push(Edit::Removed(values, entity, axes));
+            }
+            if let Some(edits) = Edits::of(edits) {
+                session.editor.history.record(edits);
+            }
+            Ok(NoResult::default())
+        })
     }
     #[plan]
     fn entity_remove_plan(args: &ObjectArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
@@ -3412,24 +3534,26 @@ pub mod commands {
     }
 
     /// Give an entity a colour: one step of undo.
-    #[command(name = "editor.colour.set", effect = control,
+    #[command(name = "editor.colour.set", effect = control, undone_by = "editor.edit.undo",
               errors(codes::MAKING, codes::GONE, codes::NO_SHAPE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "red": 230, "green": 90, "blue": 60}"#))]
     pub(crate) fn colour_set(
         args: &ColourArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let by = author(ctx);
-        let session = session(ctx)?;
-        let (entity, from, to) = recolouring(session, args)?;
-        if to != from {
-            session.swarm.paint(entity, to);
-        }
-        session
-            .editor
-            .history
-            .end(by, Edit::Recoloured(entity, from, to));
-        Ok(NoResult::default())
+        stepped(ctx, |ctx| {
+            let by = author(ctx);
+            let session = session(ctx)?;
+            let (entity, from, to) = recolouring(session, args)?;
+            if to != from {
+                session.swarm.paint(entity, to);
+            }
+            session
+                .editor
+                .history
+                .end(by, Edit::Recoloured(entity, from, to));
+            Ok(NoResult::default())
+        })
     }
     #[plan]
     fn colour_set_plan(args: &ColourArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
@@ -3441,30 +3565,32 @@ pub mod commands {
     /// The calls of a gesture say `ongoing`; `editor.colour.set`, or a call without it, ends the
     /// gesture as its one step of undo. A call that never said it is a whole step. A gesture nobody
     /// ends loses nothing: the scene is changed, and what comes next makes a step of it.
-    #[command(name = "editor.colour_shown.set", effect = control,
+    #[command(name = "editor.colour_shown.set", effect = control, undone_by = "editor.edit.undo",
               errors(codes::MAKING, codes::GONE, codes::NO_SHAPE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "red": 230, "green": 90, "blue": 60}"#))]
     pub(crate) fn colour_show(
         args: &ColourShownArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let by = author(ctx);
-        let session = session(ctx)?;
-        let colour = ColourArgs {
-            entity: args.entity,
-            red: args.red,
-            green: args.green,
-            blue: args.blue,
-        };
-        let (entity, from, to) = recolouring(session, &colour)?;
-        if to != from {
-            session.swarm.paint(entity, to);
-        }
-        session
-            .editor
-            .history
-            .show(by, Edit::Recoloured(entity, from, to), args.ongoing);
-        Ok(NoResult::default())
+        stepped(ctx, |ctx| {
+            let by = author(ctx);
+            let session = session(ctx)?;
+            let colour = ColourArgs {
+                entity: args.entity,
+                red: args.red,
+                green: args.green,
+                blue: args.blue,
+            };
+            let (entity, from, to) = recolouring(session, &colour)?;
+            if to != from {
+                session.swarm.paint(entity, to);
+            }
+            session
+                .editor
+                .history
+                .show(by, Edit::Recoloured(entity, from, to), args.ongoing);
+            Ok(NoResult::default())
+        })
     }
     #[plan]
     fn colour_show_plan(
@@ -3753,7 +3879,7 @@ pub mod commands {
     /// The calls of a gesture say `ongoing`; `editor.entity.move`, or a call without it, ends the
     /// gesture as its one step of undo. A call that never said it is a whole step. A gesture nobody
     /// ends loses nothing: the scene is changed, and what comes next makes a step of it.
-    #[command(name = "editor.position.set", effect = control,
+    #[command(name = "editor.position.set", effect = control, undone_by = "editor.edit.undo",
               errors(codes::MAKING, codes::GONE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "x": 0.0, "y": 1.0, "z": 0.0}"#))]
     pub(crate) fn position_set(
@@ -3876,7 +4002,7 @@ pub mod commands {
     /// In degrees, about the axis x of the world, then y, then z; an axis left out keeps its angle.
     /// One step of undo, none when it is so already; the calls of a gesture say `ongoing`, and one
     /// without it ends the gesture.
-    #[command(name = "editor.rotation.set", effect = control,
+    #[command(name = "editor.rotation.set", effect = control, undone_by = "editor.edit.undo",
               errors(codes::MAKING, codes::GONE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "y": 45.0}"#))]
     pub(crate) fn rotation_set(
@@ -3900,7 +4026,7 @@ pub mod commands {
     ///
     /// 1 is its own size; an axis left out keeps its scale. One step of undo, none when it is so
     /// already; the calls of a gesture say `ongoing`, and one without it ends the gesture.
-    #[command(name = "editor.scale.set", effect = control,
+    #[command(name = "editor.scale.set", effect = control, undone_by = "editor.edit.undo",
               errors(codes::MAKING, codes::GONE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "x": 2.0, "y": 2.0, "z": 2.0}"#))]
     pub(crate) fn scale_set(
@@ -3928,59 +4054,63 @@ pub mod commands {
         (ongoing, together): (bool, bool),
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let by = author(ctx);
-        let (entity, session) = editable(entity, ctx)?;
-        let others = going_with(session, by, (entity, way), together);
-        let edits = posed_together(session, by, (entity, way, value), &others)?;
-        session.editor.history.show(by, edits, ongoing);
-        Ok(NoResult::default())
+        stepped(ctx, |ctx| {
+            let by = author(ctx);
+            let (entity, session) = editable(entity, ctx)?;
+            let others = going_with(session, by, (entity, way), together);
+            let edits = posed_together(session, by, (entity, way, value), &others)?;
+            session.editor.history.show(by, edits, ongoing);
+            Ok(NoResult::default())
+        })
     }
 
     /// Move an entity to a point: one step of undo, none when it is there already.
     ///
     /// Where it starts is read in the world; `from_x`, `from_y` and `from_z`, when given, are
     /// checked against it: the move is refused (`command.conflict`) if the entity moved since.
-    #[command(name = "editor.entity.move", effect = control,
+    #[command(name = "editor.entity.move", effect = control, undone_by = "editor.edit.undo",
               errors(codes::MAKING, codes::GONE, t3dd_command::codes::CONFLICT),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "to_x": 1.0, "to_y": 0.5, "to_z": 0.0}"#))]
     pub(crate) fn entity_move(
         args: &MoveArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let by = author(ctx);
-        let (entity, session) = editable(&args.entity, ctx)?;
-        let others = going_with(session, by, (entity, PoseWay::Move), args.together);
-        let believed = [args.from_x, args.from_y, args.from_z];
-        if believed.iter().any(Option::is_some) {
-            let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
-            let pose = values.pose();
-            let at = pose.at;
-            let stands = |at: Vec3| {
-                believed
-                    .into_iter()
-                    .zip([at.x, at.y, at.z])
-                    .all(|(believed, is)| believed.is_none_or(|believed| believed == is))
-            };
-            // The end of a gesture says where the gesture began, any other move where it is.
-            let gesture = (session.editor.history).moving(by, PoseWay::Move, (entity, &others));
-            let began = gesture.map(|edits| edits.lead.before(pose).at);
-            if !stands(at) && !began.is_some_and(stands) {
-                return Err(refuse(
-                    &t3dd_command::codes::CONFLICT,
-                    t3dd_base::message!(
-                        "the entity is at {x}, {y}, {z}, not where the call says: leave out \
+        stepped(ctx, |ctx| {
+            let by = author(ctx);
+            let (entity, session) = editable(&args.entity, ctx)?;
+            let others = going_with(session, by, (entity, PoseWay::Move), args.together);
+            let believed = [args.from_x, args.from_y, args.from_z];
+            if believed.iter().any(Option::is_some) {
+                let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
+                let pose = values.pose();
+                let at = pose.at;
+                let stands = |at: Vec3| {
+                    believed
+                        .into_iter()
+                        .zip([at.x, at.y, at.z])
+                        .all(|(believed, is)| believed.is_none_or(|believed| believed == is))
+                };
+                // The end of a gesture says where the gesture began, any other move where it is.
+                let gesture = (session.editor.history).moving(by, PoseWay::Move, (entity, &others));
+                let began = gesture.map(|edits| edits.lead.before(pose).at);
+                if !stands(at) && !began.is_some_and(stands) {
+                    return Err(refuse(
+                        &t3dd_command::codes::CONFLICT,
+                        t3dd_base::message!(
+                            "the entity is at {x}, {y}, {z}, not where the call says: leave out \
                          from_x, from_y and from_z, or give these",
-                        x = at.x,
-                        y = at.y,
-                        z = at.z
-                    ),
-                ));
+                            x = at.x,
+                            y = at.y,
+                            z = at.z
+                        ),
+                    ));
+                }
             }
-        }
-        let to = [args.to_x, args.to_y, args.to_z].map(Some);
-        let edits = posed_together(session, by, (entity, PoseWay::Move, to), &others)?;
-        session.editor.history.end(by, edits);
-        Ok(NoResult::default())
+            let to = [args.to_x, args.to_y, args.to_z].map(Some);
+            let edits = posed_together(session, by, (entity, PoseWay::Move, to), &others)?;
+            session.editor.history.end(by, edits);
+            Ok(NoResult::default())
+        })
     }
     #[plan]
     fn entity_move_plan(args: &MoveArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
@@ -3991,36 +4121,38 @@ pub mod commands {
     ///
     /// One step of undo; none when it is so already. Hidden, it is chosen no more; undoing shows
     /// it and chooses it again.
-    #[command(name = "editor.visibility.set", effect = control,
+    #[command(name = "editor.visibility.set", effect = control, undone_by = "editor.edit.undo",
               errors(codes::MAKING, codes::GONE),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "shown": false}"#))]
     pub(crate) fn visibility_set(
         args: &ShowArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let (entity, session) = editable(&args.entity, ctx)?;
-        let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
-        // As it stands already: no step, so that undoing never gives it the other state; hidden,
-        // it is chosen no more all the same.
-        if values.visibility.shown == args.shown {
+        stepped(ctx, |ctx| {
+            let (entity, session) = editable(&args.entity, ctx)?;
+            let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
+            // As it stands already: no step, so that undoing never gives it the other state; hidden,
+            // it is chosen no more all the same.
+            if values.visibility.shown == args.shown {
+                if !args.shown {
+                    session.editor.kept_mut(writ()).selection.take_out(entity);
+                }
+                return Ok(NoResult::default());
+            }
+            if !session.swarm.show(entity, args.shown) {
+                return Err(entity_gone());
+            }
+            // What is hidden is chosen no more, in the same step: nothing then frames, removes or
+            // hides again an entity no one sees; undoing shows it and chooses it again.
             if !args.shown {
                 session.editor.kept_mut(writ()).selection.take_out(entity);
             }
-            return Ok(NoResult::default());
-        }
-        if !session.swarm.show(entity, args.shown) {
-            return Err(entity_gone());
-        }
-        // What is hidden is chosen no more, in the same step: nothing then frames, removes or
-        // hides again an entity no one sees; undoing shows it and chooses it again.
-        if !args.shown {
-            session.editor.kept_mut(writ()).selection.take_out(entity);
-        }
-        session
-            .editor
-            .history
-            .record(Edit::Shown(entity, args.shown));
-        Ok(NoResult::default())
+            session
+                .editor
+                .history
+                .record(Edit::Shown(entity, args.shown));
+            Ok(NoResult::default())
+        })
     }
     #[plan]
     fn visibility_set_plan(args: &ShowArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
@@ -4030,31 +4162,33 @@ pub mod commands {
     /// Show the entities chosen in the view (`on`), or hide them, as `editor.visibility.set` does.
     ///
     /// One step of undo for all.
-    #[command(name = "editor.visibility.set_chosen", effect = control,
+    #[command(name = "editor.visibility.set_chosen", effect = control, undone_by = "editor.edit.undo",
               errors(codes::MAKING, codes::NONE_CHOSEN, codes::GONE),
               example(args = r#"{"on": false}"#))]
     pub(crate) fn visibility_set_chosen(
         args: &SwitchArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let session = session(ctx)?;
-        not_making(&session.editor)?;
-        chosen_or_refused(&session.editor)?;
-        // Hidden, they are chosen no more, in the same step.
-        let mut edits = Vec::new();
-        for entity in session.editor.kept().selection.all().to_vec() {
-            let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
-            if values.visibility.shown != args.on && session.swarm.show(entity, args.on) {
-                edits.push(Edit::Shown(entity, args.on));
+        stepped(ctx, |ctx| {
+            let session = session(ctx)?;
+            not_making(&session.editor)?;
+            chosen_or_refused(&session.editor)?;
+            // Hidden, they are chosen no more, in the same step.
+            let mut edits = Vec::new();
+            for entity in session.editor.kept().selection.all().to_vec() {
+                let values = session.swarm.read(entity).ok_or_else(entity_gone)?;
+                if values.visibility.shown != args.on && session.swarm.show(entity, args.on) {
+                    edits.push(Edit::Shown(entity, args.on));
+                }
             }
-        }
-        if !args.on {
-            session.editor.kept_mut(writ()).selection.clear();
-        }
-        if let Some(edits) = Edits::of(edits) {
-            session.editor.history.record(edits);
-        }
-        Ok(NoResult::default())
+            if !args.on {
+                session.editor.kept_mut(writ()).selection.clear();
+            }
+            if let Some(edits) = Edits::of(edits) {
+                session.editor.history.record(edits);
+            }
+            Ok(NoResult::default())
+        })
     }
     #[plan]
     fn visibility_set_chosen_plan(
@@ -4068,28 +4202,30 @@ pub mod commands {
     ///
     /// Its spaces at both ends are left out; past the longest name, it is cut. The same name
     /// again changes nothing; one step of undo otherwise.
-    #[command(name = "editor.entity_name.set", effect = control,
+    #[command(name = "editor.entity_name.set", effect = control, undone_by = "editor.edit.undo",
               errors(codes::MAKING, codes::GONE, codes::NO_NAME),
               example(args = r#"{"entity": {"index": 1, "generation": 1}, "name": "Table"}"#))]
     pub(crate) fn entity_name_set(
         args: &NameArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
-        let (entity, session) = editable(&args.entity, ctx)?;
-        let from = session
-            .swarm
-            .read(entity)
-            .map(|values| values.naming)
-            .ok_or_else(entity_gone)?;
-        let to = naming_of(session, &args.name)?;
-        if to != from {
-            session.swarm.name(entity, to);
-            session
-                .editor
-                .history
-                .record(Edit::Renamed(entity, from, to));
-        }
-        Ok(NoResult::default())
+        stepped(ctx, |ctx| {
+            let (entity, session) = editable(&args.entity, ctx)?;
+            let from = session
+                .swarm
+                .read(entity)
+                .map(|values| values.naming)
+                .ok_or_else(entity_gone)?;
+            let to = naming_of(session, &args.name)?;
+            if to != from {
+                session.swarm.name(entity, to);
+                session
+                    .editor
+                    .history
+                    .record(Edit::Renamed(entity, from, to));
+            }
+            Ok(NoResult::default())
+        })
     }
     #[plan]
     fn entity_name_set_plan(args: &NameArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
@@ -4410,7 +4546,7 @@ pub mod commands {
     /// `discard` asks to forget them (called by a program, a person agrees to it first): its file is
     /// then read again, so that opening it shows what
     /// is saved. The tab of the calibrator closes its views with it.
-    #[command(name = "editor.document.close", effect = control,
+    #[command(name = "editor.document.close", effect = control, undone_by(command = "editor.document.open", while = "no change not saved was forgotten"),
               errors(codes::UNKNOWN, codes::UNSAVED, codes::MAKING),
               example(args = r#"{"tab": 0}"#))]
     pub(crate) fn document_close(
@@ -4420,14 +4556,15 @@ pub mod commands {
         let discard = Discard::called(args.discard, ctx);
         let session = session(ctx)?;
         let tab = usize::try_from(args.tab).unwrap_or(usize::MAX);
-        if forgets_the_scene(&session.editor, args.tab, discard)? {
+        let forgot = forgets_the_scene(&session.editor, args.tab, discard)?;
+        if forgot {
             let scene = &mut session.editor.scene;
             scene.open_asked = Some(scene.file.clone());
             scene.forgetting = true;
         }
         let kept = session.editor.kept_mut(writ());
-        let calibrator =
-            kept.documents.document(tab) == Some(crate::calibrator::CALIBRATOR_DOCUMENT);
+        let document = kept.documents.document(tab);
+        let calibrator = document == Some(crate::calibrator::CALIBRATOR_DOCUMENT);
         if !kept.documents.close(tab) {
             return Err(unknown("tab", args.tab));
         }
@@ -4442,6 +4579,10 @@ pub mod commands {
             kept.fields.libraries[welcome] =
                 crate::panels::FieldValues::opening().libraries[welcome];
         }
+        let back = DocumentArgs {
+            document: t3dd_base::saturated_u32(document.unwrap_or_default()),
+        };
+        scene_left(ctx, forgot, Some((DocumentOpenCommand::NAME, &back)));
         Ok(NoResult::default())
     }
     #[plan]
@@ -5302,7 +5443,7 @@ pub mod commands {
     /// read, the window says so with `opened` (only it: a folder it did not just read is refused,
     /// `editor.not_read`): the project comes first among the projects opened, what the browser chose
     /// and scrolled in the one before goes, and `editor.project.path` is written for it.
-    #[command(name = "editor.project.open", effect = control,
+    #[command(name = "editor.project.open", effect = control, undone_by(command = "editor.project.open", while = "no change not saved was forgotten"),
               errors(codes::NO_NAME, codes::NOT_READ, codes::UNSAVED, codes::MAKING, codes::CHANGING_PROJECT,
                      codes::WORK_UNDER_WAY),
               example(args = r#"{"folder": "Games/Castle"}"#))]
@@ -5348,9 +5489,12 @@ pub mod commands {
             ask_project(editor, folder);
             return Ok(Applied::Done);
         }
-        let parks = keeps_place(editor, &folder, args.tab) && !never_opened(editor);
-        editor.tabs.asked(parks, false);
-        Ok(start_change(editor, folder, invocation))
+        let keeps = keeps_place(editor, &folder, args.tab);
+        let shown = project_shown(editor, keeps);
+        editor.tabs.asked(keeps && !never_opened(editor), false);
+        let answer = start_change(editor, folder.clone(), invocation);
+        project_left(ctx, shown, &folder);
+        Ok(answer)
     }
 
     /// Whether the project shown never opened, with nothing to lose: it leaves no tab behind it.
@@ -5466,7 +5610,7 @@ pub mod commands {
     /// `editor.project.get_change` says the end, or why it was not made, by its code: a disk full, a
     /// folder nobody may write in. A name no system takes is refused at once
     /// (`project.name_invalid`). `t3dd project create` makes one without an editor.
-    #[command(name = "editor.project.create", effect = control,
+    #[command(name = "editor.project.create", effect = control, undone_by(command = "editor.project.open", while = "no change not saved was forgotten"),
               errors(project::NAME_INVALID, project::ALREADY_EXISTS, project::PATH_TOO_LONG,
                      codes::UNKNOWN_NAME, codes::UNSAVED, codes::MAKING, codes::CHANGING_PROJECT,
                      codes::WORK_UNDER_WAY),
@@ -5496,8 +5640,11 @@ pub mod commands {
             return Ok(Applied::ReadLater(ProjectGetChangeCommand::REF.name));
         }
         let parks = args.tab && !never_opened(editor);
+        let shown = project_shown(editor, args.tab);
         editor.tabs.asked(parks, false);
-        Ok(start_change(editor, folder, invocation))
+        let answer = start_change(editor, folder.clone(), invocation);
+        project_left(ctx, shown, &folder);
+        Ok(answer)
     }
     #[plan]
     fn project_create_plan(
@@ -5615,7 +5762,7 @@ pub mod commands {
     /// to it first); work under way in the engine too (`editor.work_under_way`), unless `stop_work`
     /// stops it. Refused when none is open (`editor.no_project`), when `folder` is not open
     /// (`editor.unknown_name`), and while another change is under way (`editor.changing_project`).
-    #[command(name = "editor.project.close", effect = control,
+    #[command(name = "editor.project.close", effect = control, undone_by(command = "editor.project.open", while = "no change not saved was forgotten"),
               errors(codes::NO_PROJECT, codes::UNSAVED, codes::MAKING, codes::CHANGING_PROJECT,
                      codes::NO_NAME, codes::UNKNOWN_NAME, codes::WORK_UNDER_WAY),
               example(args = "{}"))]
@@ -5629,16 +5776,29 @@ pub mod commands {
         let work = work_left(ctx.registry(), args.stop_work);
         let editor = &mut session(ctx)?.editor;
         if let Some(folder) = may_close_project(editor, &args.folder, discard, work)? {
+            let forgot = (editor.tabs.place(&folder)).is_some_and(crate::tabs::Place::unsaved);
             let _closed = editor.tabs.close(&folder);
+            // Shown again in a tab of its own: the project in front stays open.
+            let back = ProjectArgs {
+                tab: true,
+                ..reopening(&folder)
+            };
+            scene_left(ctx, forgot, Some((ProjectOpenCommand::NAME, &back)));
             return Ok(Applied::Done);
         }
+        let back = reopening(&editor.scene.project);
+        let forgot = editor.history.unsaved();
         let beside = editor.tabs.neighbour(&editor.scene.project);
         if let Some(beside) = beside.map(|folder| folder.display().to_string()) {
             editor.tabs.asked(false, true);
-            return Ok(start_change(editor, beside, invocation));
+            let answer = start_change(editor, beside, invocation);
+            let back = ProjectArgs { tab: true, ..back };
+            scene_left(ctx, forgot, Some((ProjectOpenCommand::NAME, &back)));
+            return Ok(answer);
         }
         let point = editor.history.point();
         editor.change.ask_close(point, invocation);
+        scene_left(ctx, forgot, Some((ProjectOpenCommand::NAME, &back)));
         Ok(Applied::ReadLater(ProjectGetChangeCommand::REF.name))
     }
     #[plan]
@@ -5909,7 +6069,8 @@ pub mod commands {
     }
 
     /// Put every panel back where it lay at the opening, at its size, open or closed as it was.
-    #[command(name = "editor.layout.restore", effect = control, example(args = "{}"))]
+    #[command(name = "editor.layout.restore", effect = control, no_way_back(reason = "the places and the sizes a person gave to the panels"),
+              example(args = "{}"))]
     pub(crate) fn layout_reset(
         _args: &NoArgs,
         ctx: &mut ControlCtx<'_>,
@@ -6087,7 +6248,7 @@ pub mod commands {
     /// edit after it undone, every one up to it done, as many undos or redos as that takes, each
     /// played as `editor.edit.undo` or `.redo` plays it. Refused while the scene is not in front,
     /// or for a row the history does not hold.
-    #[command(name = "editor.history_step.set", effect = control,
+    #[command(name = "editor.history_step.set", effect = control, undone_by = "editor.history_step.set",
               errors(codes::MAKING, codes::NO_HISTORY, codes::UNKNOWN, codes::GONE),
               example(args = r#"{"row": 0}"#))]
     pub(crate) fn history_go(
@@ -6106,6 +6267,11 @@ pub mod commands {
         }
         for _ in done..wanted {
             replay(session, false)?;
+        }
+        if wanted != done {
+            let row = t3dd_base::saturated_u32(done);
+            ctx.site()
+                .undone_by(HistoryGoCommand::NAME, &RowArgs { row });
         }
         Ok(NoResult::default())
     }
@@ -6980,7 +7146,8 @@ pub mod commands {
     /// place lost these keys by default to another action, which giving them there does already:
     /// refused without keys, or with keys the place has by default in no profile. Unchanged when
     /// no place changes.
-    #[command(name = "editor.shortcut.set", effect = control, errors(codes::BAD_KEYS, codes::UNKNOWN_NAME),
+    #[command(name = "editor.shortcut.set", effect = control, undone_by(command = "editor.shortcut.set", while = "no other place lost the keys given"),
+              errors(codes::BAD_KEYS, codes::UNKNOWN_NAME),
               example(args = r#"{"action": "editor.edit.undo", "slot": 0, "keys": "⌘U"}"#))]
     pub(crate) fn shortcut_set(
         args: &ShortcutArgs,
@@ -6990,8 +7157,18 @@ pub mod commands {
         let boost = session(ctx)?.settings.followed().navigation.now().boost_key;
         let (action, held) = shortcut_held(args, boost)?;
         let slot = usize::try_from(args.slot).unwrap_or(usize::MAX);
-        let changed = session(ctx)?.shortcuts.set(action, slot, held);
+        let shortcuts = &mut session(ctx)?.shortcuts;
+        let before = shortcuts.clone();
+        let changed = shortcuts.set(action, slot, held);
+        let back = before.giving_back(shortcuts, action, slot);
         Ok(if changed {
+            match back {
+                Some(back) => ctx.site().undone_by(ShortcutSetCommand::NAME, &back),
+                None => {
+                    let lost = t3dd_base::message!("the keys given, lost by another place");
+                    ctx.site().not_undone(lost.to_string(), false);
+                }
+            }
             Applied::Done
         } else {
             Applied::Unchanged
@@ -8550,6 +8727,7 @@ pub(crate) const SHORTCUTS_FILE: &str = "shortcuts.txt";
 /// The shortcuts of the session: what each place of each action a key plays holds, the keys
 /// read in that order, and the words a menu writes for each, written again only when a place
 /// changes (`editor.shortcut.set`).
+#[derive(Clone)]
 pub(crate) struct Shortcuts {
     held: [[Held; SLOTS]; BOUND_COUNT],
     words: [t3dd_controls::widgets::Small; BOUND_COUNT],
@@ -8665,6 +8843,33 @@ impl Shortcuts {
     /// Whether a place changed.
     pub(crate) fn set(&mut self, action: Action, slot: usize, held: Held) -> bool {
         self.give((action, slot), held, true, |_| {})
+    }
+
+    /// The call that gives the place `slot` of `action` back what it held in these shortcuts, those
+    /// before the call, once it gave `now`; none when another place changed too.
+    fn giving_back(&self, now: &Self, action: Action, slot: usize) -> Option<ShortcutArgs> {
+        let rank = bound_rank(action)?;
+        let before = self.held.iter().flatten().zip(now.held.iter().flatten());
+        if before.filter(|(before, now)| before != now).count() != 1 {
+            return None;
+        }
+        let held = *self.held.get(rank)?.get(slot)?;
+        let (default, taken, combination) = match held {
+            Held::Default => (true, false, None),
+            Held::Given(combination) => (false, false, combination),
+            Held::Taken(lost) => (false, true, Some(lost)),
+        };
+        let mut words = t3dd_controls::widgets::Small::new();
+        if let Some(combination) = combination {
+            t3dd_controls::widgets::shortcut_words(&mut words, combination, &KEY_WORDS);
+        }
+        Some(ShortcutArgs {
+            action: binding_name(rank)?.to_owned(),
+            slot: t3dd_base::saturated_u32(slot),
+            keys: words.as_str().to_owned(),
+            default,
+            taken,
+        })
     }
 
     /// [`Self::set`], each other action the combination given is taken from told to `lost`; the
@@ -14535,6 +14740,8 @@ mod capture_tests {
 // The commands of the document of the scene, called as a terminal calls them.
 #[cfg(test)]
 mod scene_tests;
+#[cfg(test)]
+mod way_back_tests;
 
 // The objects of the scene, edited as a terminal or an agent does.
 #[cfg(test)]

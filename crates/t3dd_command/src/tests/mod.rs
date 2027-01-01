@@ -659,6 +659,7 @@ pub(crate) fn registry_on_storage(
     let mut builder = RegistryBuilder::new(DIRECTORY, values, host(true));
     builder.with_storage(storage);
     builder.add_set(&crate::commands::CORE_SET)?;
+    builder.publish(Box::new(crate::FilesGuard::of(&[], &[])))?;
     for set in sets {
         builder.add_set(set)?;
     }
@@ -679,6 +680,7 @@ fn builder_with(
     let mut builder = RegistryBuilder::new(DIRECTORY, settings, host);
     builder.add_set(&crate::commands::CORE_SET)?;
     builder.add_set(&DEMO_SET_OF)?;
+    builder.publish(Box::new(crate::FilesGuard::of(&[], &[])))?;
     more(&mut builder)?;
     Ok(builder)
 }

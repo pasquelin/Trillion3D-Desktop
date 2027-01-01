@@ -28,9 +28,8 @@
 | 252 | [Boucle d'image : retour en arrière](P1-coeur-du-moteur/094-boucle-d-image-retour-en-arriere) |
 | 258 | [Boucle d'image : étalonnage de la photo](P1-coeur-du-moteur/100-boucle-d-image-etalonnage-de-la-photo) |
 | 259 | [Boucle d'image : service par piste](P1-coeur-du-moteur/191-boucle-d-image-service-par-piste) |
-| 261 | [Socle : réglages retours des commandes](P1-coeur-du-moteur/187-socle-reglages-retours-des-commandes) |
 | 262 | [Socle : réglages borne lue sur l'appareil](P1-coeur-du-moteur/215-socle-reglages-borne-lue-sur-l-appareil) |
-| 263 | [Scènes : projection incrémentale](P1-coeur-du-moteur/116-scenes-projection-incrementale) : restent (a) les paquets vers les autres pistes et (e) les liens d'un type de lien |
+| 263 | [Scènes : projection incrémentale](P1-coeur-du-moteur/116-scenes-projection-incrementale) |
 | 264 | [Scènes : fusion à trois voies](P1-coeur-du-moteur/122-scenes-fusion-a-trois-voies) |
 | 265 | [Ordonnanceur : destructeurs en panique](P1-coeur-du-moteur/166-ordonnanceur-destructeurs-en-panique) |
 | 266 | [Socle : étalonnage du chronomètre hors démarrage](P1-coeur-du-moteur/172-socle-etalonnage-du-chronometre-hors-demarrage) |

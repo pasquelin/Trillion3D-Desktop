@@ -32,9 +32,9 @@ use t3dd_base::{
 };
 use t3dd_collections::{ContentHash, drawn_bits, install_hash_seed, unseeded_tables};
 use t3dd_command::{
-    BoundaryReads, CallSource, Capabilities, Effect, Grants, HostFacts as CommandHostFacts,
-    NoDocuments, PlayerTable, RegistryBuilder, ShippedOutput, StorageBackend, StoragePath,
-    StorageRoot,
+    BoundaryReads, CallSource, Capabilities, Effect, FilesGuard, Grants,
+    HostFacts as CommandHostFacts, NoDocuments, PlayerTable, RegistryBuilder, ShippedOutput,
+    StorageBackend, StoragePath, StorageRoot,
 };
 use t3dd_ecs::{FrozenTypes, TypeRegistry};
 use t3dd_journal::{IdleWakerHold, hold_idle_waker};
@@ -777,6 +777,9 @@ struct Frozen {
     declared: crate::host::DeclaredSettings,
     /// What the files of settings hold that is refused, each with its file.
     files_refused: Box<[FileRefused]>,
+    /// The files the launch names, which give settings or facts: kept as those of the settings
+    /// are (`FilesGuard`).
+    launch_files: Vec<StoragePath>,
 }
 
 /// The declarations of the types of the world a host with a conductor publishes with the
@@ -1128,6 +1131,14 @@ fn freeze(
         }
         None => (None, None),
     };
+    let launch_files = launched
+        .read
+        .files
+        .iter()
+        .map(|file| &*file.path)
+        .chain(Some(file_settings.facts_override.as_str()).filter(|path| !path.is_empty()))
+        .filter_map(|given| session_path(given, working))
+        .collect();
     Ok(Frozen {
         clock,
         host,
@@ -1148,6 +1159,7 @@ fn freeze(
                 why: refused.why,
             })
             .collect(),
+        launch_files,
     })
 }
 
@@ -1304,6 +1316,7 @@ fn common_start(
         world_types,
         declared,
         files_refused,
+        launch_files,
     } = freeze(launch, with_modules, storage_of, &mut steps)?;
     let memory_facts = rule_facts(registry.facts(), &machine.memory);
     if memory_facts.allowed_bytes < BUDGET_BYTES_LOWEST {
@@ -1454,7 +1467,9 @@ fn common_start(
                     .map(|(module, lists)| (*module, lists.as_slice())),
             ),
     )?;
-    builder.with_storage(storage_of(storage_roots(early, &commands_values)));
+    let roots = storage_roots(early, &commands_values);
+    let guard = FilesGuard::of(&roots, &launch_files);
+    builder.with_storage(storage_of(roots));
     // One origin per host: the registry reads its deadlines on the clock of the freeze.
     builder.with_clock(clock);
     builder.project(&project_name(&project));
@@ -1463,6 +1478,7 @@ fn common_start(
     let mut published: Vec<Box<dyn core::any::Any + Send + Sync>> = vec![
         Box::new(catalog),
         Box::new(search),
+        Box::new(guard),
         Box::new(SchedulerHandle::new(&scheduler)),
         Box::new(HostStateHandle(Arc::clone(&state))),
         Box::new(code_table),

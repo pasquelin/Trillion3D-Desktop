@@ -2683,7 +2683,7 @@ mod declared {
         /// The copies put back, each in the place of its file.
         #[reflect(untrusted)]
         pub copies: Vec<String>,
-        /// The files put back.
+        /// The files put back. `setting.file.reload` makes the engine read those of the settings.
         #[reflect(untrusted)]
         pub files: Vec<String>,
     }
@@ -2772,14 +2772,18 @@ mod declared {
         Ok(Applied::Done)
     }
 
-    /// The scopes of `backup.restore`: its class; and a group, whose files are not read here, waits
+    /// The scopes of `backup.restore`: its class; a file of settings by its path
+    /// ([`crate::FilesGuard`]); and a group, whose files are not read here, waits
     /// for a person whoever calls without the scope `admin`.
     fn check_restore(
         registry: &Registry,
         args: &BackupArgs,
         grants: crate::endpoint::Grants,
     ) -> Result<bool, CommandError> {
-        let confirm = registry.admit_class(Effect::Persist, grants)?;
+        let confirm = match args.path.as_deref() {
+            Some(path) => crate::write_waits_at(registry, Effect::Persist, path, grants)?,
+            None => registry.admit_class(Effect::Persist, grants)?,
+        };
         Ok(confirm || (args.group.is_some() && !grants.admin()))
     }
 
@@ -2817,7 +2821,9 @@ mod declared {
     /// Put a kept copy back, or every copy of a group, all or none; the versions replaced are kept.
     ///
     /// The answer names, in `way_back`, the group of the versions replaced: this command puts them
-    /// back in turn. A group waits for a person, unless the caller holds the scope `admin`.
+    /// back in turn. A group, or a file that holds settings, waits for a person, unless the caller
+    /// holds the scope `admin`. A file of settings put back is not read again by itself: call
+    /// `setting.file.reload` next.
     #[command(
         name = "backup.restore",
         effect = persist,
@@ -2901,10 +2907,25 @@ mod declared {
         Ok(Applied::Done)
     }
 
+    /// The scopes of `persist.pending.resume`: its class; the files of a write interrupted are not
+    /// read here, so it waits for a person whoever calls without the scope `admin`.
+    fn check_resume(
+        registry: &Registry,
+        _args: &PendingArgs,
+        grants: crate::endpoint::Grants,
+    ) -> Result<bool, CommandError> {
+        let confirm = registry.admit_class(Effect::Persist, grants)?;
+        Ok(confirm || !grants.admin())
+    }
+
     /// Complete or roll back the interrupted writes, or keep the disk with accept.
+    ///
+    /// Waits for a person, unless the caller holds the scope `admin`: a write interrupted may be one
+    /// of the settings.
     #[command(
         name = "persist.pending.resume",
         effect = persist,
+        checked_by = check_resume,
         undone_by = result,
         example(args = "{}"),
         undo = recoverable,
