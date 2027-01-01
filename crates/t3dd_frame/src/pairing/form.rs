@@ -285,10 +285,10 @@ impl FrameConductor {
     /// The pair of `track`, if it is of one, ends, its mirror left as a view; `track` may be gone
     /// already.
     pub(crate) fn forget_pair_of(&mut self, track: TrackId) {
-        let Some(at) = self.pairs.iter().position(|formed| formed.holds(track)) else {
+        let Some(formed) = self.pairs.iter().find(|formed| formed.holds(track)) else {
             return;
         };
-        let FormedPair { pair, group, link } = self.pairs.swap_remove(at);
+        let (pair, group, link) = (formed.pair, formed.group, Arc::clone(&formed.link));
         link.end();
         let _ = self.dissolve_group(group);
         self.set_role(pair.mirror, TrackRole::View);
@@ -303,6 +303,37 @@ impl FrameConductor {
             // without effect.
             if done && let Some(lot) = self.lot_home(side) {
                 lot.boundary.hook = None;
+            }
+        }
+    }
+
+    /// Marks the worlds at home of each pair: in motion while one of its tracks is not paused
+    /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md`
+    /// A40.2 (c)). Marked, a world refuses a move of entities, other keys of its types and the
+    /// switch of a system, which one world alone would take. Called at each cycle before its
+    /// launches, so that no lot leaves with a mark out of date; nothing without a pair.
+    pub(crate) fn mark_pairs(&mut self) {
+        let mut at = 0;
+        while let Some(formed) = self.pairs.get(at) {
+            let sides = [formed.pair.authority, formed.pair.mirror];
+            let ended = formed.link.ended();
+            let running = !ended
+                && sides.into_iter().any(|side| {
+                    self.tracks()
+                        .get(side)
+                        .is_some_and(|sim| !matches!(sim.state, TrackState::Paused { .. }))
+                });
+            let mut out = false;
+            for side in sides {
+                match self.lot_home(side) {
+                    Some(lot) => lot.world.set_pair_running(running),
+                    None => out |= self.track_slots(side).is_some(),
+                }
+            }
+            if ended && !out {
+                self.pairs.swap_remove(at);
+            } else {
+                at += 1;
             }
         }
     }
@@ -342,8 +373,8 @@ impl FrameConductor {
 }
 
 impl FormedPair {
-    /// Whether `track` is one of the two.
+    /// Whether `track` is one of the two, the pair not ended.
     fn holds(&self, track: TrackId) -> bool {
-        self.pair.authority == track || self.pair.mirror == track
+        (self.pair.authority == track || self.pair.mirror == track) && !self.link.ended()
     }
 }

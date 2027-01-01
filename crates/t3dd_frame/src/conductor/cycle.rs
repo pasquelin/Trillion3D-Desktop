@@ -1054,7 +1054,8 @@ pub struct FrameConductor {
     ring_stages: Vec<u16>,
     tracks: TrackTable,
     entries: Vec<Option<TrackEntry>>,
-    /// The pairs formed (`pair_tracks`), few: one per authority.
+    /// The pairs formed (`pair_tracks`), few: one per authority; one ended stays until its worlds
+    /// carry its mark no more (`mark_pairs`).
     #[cfg(feature = "paired-tracks")]
     pub(crate) pairs: Vec<crate::pairing::FormedPair>,
     main_track: Option<TrackId>,
@@ -5501,6 +5502,9 @@ impl FrameConductor {
         if self.alone_holds != 0 {
             self.sweep_alone_holds(now);
         }
+        // The worlds of the pairs say whether their pair plays, before a lot takes one out.
+        #[cfg(feature = "paired-tracks")]
+        self.mark_pairs();
         self.launch_tracks(scheduler, services, now, &mut report);
         self.launch_images(now, forced, paced, ImagePass::All, &mut report);
         if core::mem::take(&mut self.sim_started) {

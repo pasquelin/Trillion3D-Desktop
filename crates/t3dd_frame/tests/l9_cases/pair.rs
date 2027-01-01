@@ -332,6 +332,37 @@ fn pair_lockstep_never_deadlocks() {
     });
 }
 
+/// Whether each world of `pair`, at home, says its pair in motion.
+fn marks(bench: &mut Bench, pair: TrackPair) -> [bool; 2] {
+    [pair.authority, pair.mirror].map(|side| bench.rig.home_lot(side).world.pair_running())
+}
+
+/// The mark of a pair in motion is on both worlds while it plays, and on none once it is paused or
+/// ended: what refuses a change of one world alone reads it. Fault caught: a mark never set, or
+/// left on a world alone.
+#[test]
+fn the_pair_mark_follows_resume_and_pause() {
+    within(|| {
+        let mut bench = bench_of(WORKERS);
+        let pair = paired(&mut bench, "l9.mark", SPEC);
+        bench.step();
+        assert_eq!(marks(&mut bench, pair), [false; 2], "formed, paused");
+        for _ in 0..2 {
+            resume(&mut bench, pair.mirror);
+            bench.steps_of_time(TO_LEVEL);
+            assert_eq!(marks(&mut bench, pair), [true; 2], "in motion");
+            pause(&mut bench, pair.mirror);
+            bench.step();
+            assert_eq!(marks(&mut bench, pair), [false; 2], "paused");
+        }
+        resume(&mut bench, pair.mirror);
+        bench.steps_of_time(TO_LEVEL);
+        assert!(bench.rig.conductor.unpair_tracks(pair.mirror).is_ok());
+        bench.step();
+        assert_eq!(marks(&mut bench, pair), [false; 2], "ended");
+    });
+}
+
 /// While a lot of the authority stays out, the mirror plays up to its lead and waits there; that lot
 /// home, both play on. Alone: it raises `GATE`. Fault caught: a mirror without a bound, which the
 /// turns of `pair_lockstep_never_deadlocks` never see, the authority catching up at each.
