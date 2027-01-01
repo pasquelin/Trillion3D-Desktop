@@ -250,11 +250,16 @@ pub(super) fn mark(bench: &mut Bench, track: TrackId, digit: u32) {
     let _ = bench.call(track, "rewind.mark.run", &format!("{{\"digit\":{digit}}}"));
 }
 
-/// What the world of `track` holds of predicted: its marks and the print of its speeds.
+/// What the world of `track` holds of predicted: its marks and the print of its speeds. The number
+/// of its last entity is left: a birth undone then played again takes a new generation at its index,
+/// so that a handle kept from before never names it.
 pub(super) fn held(bench: &mut Bench, track: TrackId) -> (Marks, ContentHash) {
     let world = &bench.rig.home_lot(track).world;
     let marks = match world.resource::<Marks>() {
-        Ok(marks) => *marks,
+        Ok(marks) => Marks {
+            last: None,
+            ..*marks
+        },
         Err(error) => panic!("the marks: {error}"),
     };
     let mut out = [("", ContentHash::of(b""))];

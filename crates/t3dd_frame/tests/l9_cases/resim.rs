@@ -41,7 +41,7 @@ use super::rewind::{
 use crate::l2_common::{within, world_of};
 
 /// Sends a game action at each third step, as a game does.
-#[system(module = "rewind", always, predicted)]
+#[system(module = "rewind", always, predicted, touches(), destroys_with())]
 fn tell(
     marks: t3dd_ecs::ResourceRead<'_, Marks>,
     deferred: &mut DeferredWriter<'_>,
@@ -616,7 +616,7 @@ static CELL_RESOURCES: ResourceSet = ResourceSet {
 };
 
 /// Fixed (test): the rows of a cell.
-const CELL_ROWS: i64 = 64;
+const CELL_ROWS: u32 = 64;
 
 /// Lets a cell in at the step of an action of the game: its rows follow from that action alone.
 #[system(
@@ -641,8 +641,10 @@ fn let_in(world: &mut World) -> Result<(), EcsError> {
     for row in 0..CELL_ROWS {
         batch
             .column(section, speed)?
-            .push_reflected(&Speed(row ^ order.cast_signed()))?;
+            .push_reflected(&Speed(i64::from(row) ^ order.cast_signed()))?;
     }
+    // A cell enters whole.
+    batch.group(&[(section, 0, CELL_ROWS)])?;
     let origin = BatchOrigin::Cell {
         cell: CellKey::default(),
         version: ContentHash::of(&order.to_le_bytes()),

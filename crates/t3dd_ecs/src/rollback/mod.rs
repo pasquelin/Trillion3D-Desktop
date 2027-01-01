@@ -928,9 +928,10 @@ impl World {
         self.cells.rollback.followed.exclusive()?.clear();
         let state = &mut self.rollback;
         state.active = false;
-        state.structure.clear();
-        state.toggles.clear();
-        state.cells.clear();
+        // Their room given back: a world that keeps no step any more holds none for them.
+        state.structure = VecDeque::new();
+        state.toggles = VecDeque::new();
+        state.cells = VecDeque::new();
         state.dead_open.clear();
         state.captures.clear();
         state.resources.clear();

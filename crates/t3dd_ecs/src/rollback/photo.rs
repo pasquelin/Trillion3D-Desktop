@@ -112,7 +112,7 @@ pub(crate) trait PhotoColumn: Send + Sync {
     fn rebase(&mut self, cx: &PhotoCx<'_, '_>) -> Result<(), EcsError>;
     /// Drops the segments of the labels at or under `floor`.
     fn drop_through(&mut self, floor: u64);
-    /// Drops everything, the room kept: the window closes.
+    /// Drops everything and gives the room back: the window closes.
     fn clear(&mut self);
     /// The bytes the segments hold now, by their count of values: what the bound of the
     /// memory is compared with.
@@ -490,9 +490,9 @@ impl<T: Reflected + Copy> PhotoColumn for TypedPhoto<T> {
     }
 
     fn clear(&mut self) {
-        self.shadow.clear();
-        self.entries.clear();
-        self.runs.clear();
+        self.shadow = Vec::new();
+        self.entries = VecDeque::new();
+        self.runs = VecDeque::new();
         self.pending = 0;
         self.since = None;
     }

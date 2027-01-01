@@ -190,7 +190,7 @@ impl Bench {
             rig,
             gate: Arc::default(),
             registry,
-            source: CallSource::interface(9),
+            source: t3dd_command::test_support::interface_person_numbered(9),
             now,
             answers: KeptAnswers::default(),
             status,

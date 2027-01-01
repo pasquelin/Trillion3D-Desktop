@@ -1029,6 +1029,8 @@ static REWIND_STEP: AtomicU64 = AtomicU64::new(0);
     module = "rewound",
     exclusive,
     predicted,
+    touches(),
+    destroys_with(),
     before = "demo.take_rules",
     before = "demo.spawn",
     before = "demo.advance",

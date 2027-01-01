@@ -23,7 +23,7 @@ use crate::l2_common::{within, world_of};
 
 /// A spark: whether it is of every step, or of the steps of one side of the switch.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Default, Reflect, Event)]
-#[reflect(name = "effects.spark")]
+#[reflect(name = "rewind.sparked")]
 #[event(presentation)]
 struct Spark(u32);
 
