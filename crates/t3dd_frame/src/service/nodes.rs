@@ -246,13 +246,13 @@ impl ExclusiveTask for SettingsPublication {
                     Some(budget.end()),
                 ),
             );
+            *lent_room = emptied(lent.lots);
             *progress = progress
                 .saturating_add(report.applied)
                 .saturating_add(report.slices)
                 .saturating_add(report.passed_on)
                 // A call that begins to wait for worlds moved on too.
                 .saturating_add(u32::from(!wanted.is_empty()));
-            *lent_room = emptied(lent.lots);
             *lends_served = lends_served.saturating_add(report.lends);
             *lends_looked = true;
             // The pass in the history of the main track, after the step its boundary accepted

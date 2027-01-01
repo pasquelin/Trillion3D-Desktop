@@ -355,6 +355,15 @@ impl Bench {
     }
 }
 
+/// A test that fails opens its gates: no worker stays held past it.
+impl Drop for Bench {
+    fn drop(&mut self) {
+        for other in &self.others {
+            other.gate.closed.store(false, Ordering::Release);
+        }
+    }
+}
+
 /// The code a call was refused with.
 fn code(answer: &Envelope) -> &'static str {
     match &answer.error {
