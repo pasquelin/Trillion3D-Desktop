@@ -29,7 +29,7 @@ use t3dd_scene::document::{
     Document, DocumentError, DocumentKey, InstanceLink, KeysReplaced, OverrideAddress,
     OverrideEdit, Removed, Replaced,
 };
-use t3dd_scene::format::syntax::LoadMode;
+use t3dd_scene::format::syntax::{LoadMode, SceneText};
 use t3dd_scene::format::{EntityIds, SceneError};
 use t3dd_scene::identity::derived_id;
 use t3dd_scene::index::DocumentIndex;
@@ -1099,24 +1099,35 @@ label = "another"
 mass = 7.0
 "#;
 
-/// Opens the level of `files`, finds the file of each of its links through the index of the
-/// documents under `scenes`, opens it and checks that it carries the identity the link names:
-/// the documents open, the level's key, and the path found for each link.
+/// Opens the level of `files` and its links, through an index built now (`open_links_of`).
 fn open_linked_level(files: &mut MemoryFiles) -> Outcome<(Open, DocumentKey, Vec<String>)> {
     let mut index = DocumentIndex::new();
     let report = index.build(&["scenes"], files);
     assert!(report.unreadable.is_empty(), "{:?}", report.unreadable);
+    open_links_of(LEVEL_PATH, &mut index, files)
+}
+
+/// Opens the document at `path`, then each of its links through `index`, and checks that the
+/// document opened carries the identity the link names: the documents open, the key of the
+/// first, and the path found for each link.
+fn open_links_of(
+    path: &str,
+    index: &mut DocumentIndex,
+    files: &mut MemoryFiles,
+) -> Outcome<(Open, DocumentKey, Vec<String>)> {
     let mut open = Open::new()?;
-    let level = open.open(files.text(LEVEL_PATH).ok_or("the level")?)?;
+    let level = open.open(files.text(path).ok_or("the level")?)?;
     let mut links = Vec::new();
     each_link(open.document(level).ok_or("the level")?, &mut |link| {
         links.push((link.document, link.hint.map(str::to_owned)));
     });
     let mut found = Vec::new();
     for (document, hint) in links {
-        let path = index.resolve(document, hint.as_deref(), files)?.to_owned();
-        let text = files.text(&path).ok_or("the file found")?;
-        assert_eq!(open.open(text)?, document, "{path}");
+        let mut text = SceneText::default();
+        let path = index
+            .open(document, hint.as_deref(), files, &mut text)?
+            .to_owned();
+        assert_eq!(open.open(&text.text)?, document, "{path}");
         found.push(path);
     }
     Ok((open, level, found))
@@ -1124,6 +1135,53 @@ fn open_linked_level(files: &mut MemoryFiles) -> Outcome<(Open, DocumentKey, Vec
 
 /// The path of the level, which does not move.
 const LEVEL_PATH: &str = "scenes/levels/level.scene.toml";
+
+/// The index is built once, when the session begins. A level is open; the files it links to are
+/// renamed and moved, another document written at an old path; another level linked to them is
+/// then opened: each of its links opens the file of its identity at its new place, and a file
+/// removed is not found, whatever lies at its old path.
+#[test]
+fn rename_during_session_keeps_links() -> Outcome {
+    const OTHER_PATH: &str = "scenes/levels/other.scene.toml";
+    let other = LINKED_LEVEL.replace("5555000000000000", "6666000000000000");
+    let mut files = MemoryFiles::new(&[
+        (LEVEL_PATH, LINKED_LEVEL),
+        (OTHER_PATH, &other),
+        ("scenes/terrain.scene.toml", LINKED_TERRAIN),
+        ("scenes/props/crate.scene.toml", BASE),
+    ]);
+    let mut index = DocumentIndex::new();
+    index.build(&["scenes"], &mut files);
+    let (_, _, found) = open_links_of(LEVEL_PATH, &mut index, &mut files)?;
+    assert_eq!(
+        found,
+        ["scenes/terrain.scene.toml", "scenes/props/crate.scene.toml"]
+    );
+    let mut files = MemoryFiles::new(&[
+        (LEVEL_PATH, LINKED_LEVEL),
+        (OTHER_PATH, &other),
+        ("scenes/ground/terrain v2.scene.toml", LINKED_TERRAIN),
+        ("scenes/archive/old crate.scene.toml", BASE),
+        ("scenes/props/crate.scene.toml", AT_THE_OLD_PATH),
+    ]);
+    let (open, level, found) = open_links_of(OTHER_PATH, &mut index, &mut files)?;
+    assert_eq!(
+        found,
+        [
+            "scenes/ground/terrain v2.scene.toml",
+            "scenes/archive/old crate.scene.toml"
+        ]
+    );
+    assert_eq!(open.resolve(level)?.missing().count(), 0);
+    // The crate removed: its link is said broken, never answered by the file at its old path.
+    let mut files = MemoryFiles::new(&[
+        (OTHER_PATH, &other),
+        ("scenes/ground/terrain v2.scene.toml", LINKED_TERRAIN),
+        ("scenes/props/crate.scene.toml", AT_THE_OLD_PATH),
+    ]);
+    assert!(open_links_of(OTHER_PATH, &mut index, &mut files).is_err());
+    Ok(())
+}
 
 #[test]
 fn rename_keeps_links() -> Outcome {
