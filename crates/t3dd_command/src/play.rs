@@ -1768,6 +1768,8 @@ mod tests {
                 pending_capacity: None,
                 seq_sources_per_player: 1,
                 held_per_player: defaults::PLAY_HELD_PER_PLAYER,
+                pair_queue_capacity: None,
+                log_capacity: None,
             },
             Rate::whole(120),
         );

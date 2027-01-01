@@ -109,7 +109,8 @@ impl FrameConductor {
             }
             let sides = [formed.pair.authority, formed.pair.mirror];
             let waits = sides.map(|side| route.waits_for(&[side]));
-            if waits == [false; 2] || (again && waits != [true; 2]) {
+            let (one, both) = (waits.contains(&true), !waits.contains(&false));
+            if !one || (again && !both) {
                 continue;
             }
             let [authority, mirror] = sides.map(|side| self.planned_end(side));

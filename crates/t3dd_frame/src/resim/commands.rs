@@ -117,10 +117,10 @@ mod set {
 
     /// The cell of `track` for a call of the going back, refused when the track is of a group or
     /// under a control.
-    fn judged<'c>(
-        cell: Result<&'c mut TrackControl, CommandError>,
+    fn judged(
+        cell: Result<&mut TrackControl, CommandError>,
         (track, retry_after_ms): (TrackId, u64),
-    ) -> Result<&'c mut TrackControl, CommandError> {
+    ) -> Result<&mut TrackControl, CommandError> {
         let cell = cell?;
         let view = cell.view();
         if view.grouped {

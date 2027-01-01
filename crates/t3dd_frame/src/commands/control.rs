@@ -848,9 +848,9 @@ pub(crate) fn view_of(sim: &crate::track::SimTrack, hold: Option<StepHold>) -> C
 pub(crate) const ORDER_AT_BOUNDARY: &str = "order_at_boundary";
 
 /// The cell of control among what the loop lends a call, or why the call has none.
-pub(crate) fn cell_in<'c>(
-    state: Option<&'c mut (dyn core::any::Any + Send)>,
-) -> Result<&'c mut TrackControl, CommandError> {
+pub(crate) fn cell_in(
+    state: Option<&mut (dyn core::any::Any + Send)>,
+) -> Result<&mut TrackControl, CommandError> {
     state
         .and_then(|state| state.downcast_mut::<TrackControl>())
         .ok_or_else(errors::no_loop)
