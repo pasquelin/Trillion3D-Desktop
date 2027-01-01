@@ -21,10 +21,9 @@ use crate::commands::{
     ControlEnd, ControlFailure, ControlFinish, Fault, MemberFact, StepSystems, alone,
 };
 use crate::conductor::port::Returned;
-use crate::conductor::{CycleReport, TrackLot, errors as loop_errors};
+use crate::conductor::{CycleReport, TrackLot, errors};
 use crate::history::StepHistory;
 use crate::resim::{Again, PlayedAgain, ReplayGraphs, Rewind, budget_permille, replay_slot};
-use crate::step::errors;
 use crate::track::{FrameError, TrackState};
 
 /// The steps a track plays again.
@@ -84,14 +83,14 @@ fn place_replay(
         None => {
             let slot = scheduler
                 .reserve_graph_slot()
-                .map_err(|error| loop_errors::graph(&error))?;
+                .map_err(|error| errors::graph(&error))?;
             *place = Some(slot);
             slot
         }
     };
     scheduler
         .install_graph(slot, graph)
-        .map_err(|refused| loop_errors::graph(&refused.error))?;
+        .map_err(|refused| errors::graph(&refused.error))?;
     Ok(slot)
 }
 
