@@ -325,7 +325,8 @@ impl Registry {
     /// The step the version of the settings a lot of service makes is dated at on `track`, another
     /// than the main one: the step a replay holds it at, while the line of a version that replay
     /// forces is given and not answered (`ScriptRun`). `None` the rest of the time: a setting a person
-    /// writes during a replay applies at once, as without one. One atomic read without a replay.
+    /// writes during a replay applies at once, as without one. One atomic read without a replay. Node
+    /// S2 reads it before its pass: read as the lot leaves, it would miss a line given since.
     pub fn version_hold(&self, track: TrackId) -> Option<TickIndex> {
         if self.scripts.versions_given.load(Ordering::Acquire) == 0 {
             return None;

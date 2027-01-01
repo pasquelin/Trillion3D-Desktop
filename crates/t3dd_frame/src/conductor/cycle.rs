@@ -8259,14 +8259,14 @@ impl FrameConductor {
                 Some(flight) if flight.kind == LotKind::Step => flight.plan.end(),
                 _ => sim.clock.next_tick(),
             };
-            // Another track a replay holds: the version of this lot applies there at the step held,
-            // that of the session, which it did not plan.
+            // Another track a replay holds: node S2 may date the version of this lot there
+            // (`Registry::version_hold`), a step it did not plan.
             entry.version_hold = registry
                 .as_ref()
                 .filter(|_| id != main)
-                .and_then(|registry| registry.version_hold(id));
+                .and_then(|registry| registry.replay_hold(id));
             if let Some(case) = load.first_unplanned.get_mut(usize::from(id.to_raw())) {
-                *case = entry.version_hold.map_or(first, |hold| hold.max(first));
+                *case = first;
             }
             if id == main {
                 // The main track's own list travels in its own lot: S1 reads it there.
