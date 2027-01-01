@@ -596,8 +596,9 @@ fn play_game(worlds: u32, role: &str, make: fn(Arc<Registry>) -> Game) -> Game {
             "--set=frame.idle.sleep=false",
         ],
     );
-    *GAME_RUN.locked() = Some(make(commands));
-    run_to_its_stop(engine);
+    *GAME_RUN.locked() = Some(make(Arc::clone(&commands)));
+    // The game ends itself: the hand only bounds it.
+    run_under_a_hand(engine, commands, |_| false);
     GAME_RUN
         .locked()
         .take()
