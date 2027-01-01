@@ -639,6 +639,24 @@ fn declared_default_is_running_value() {
     );
 }
 
+/// Opens the track `second`, which is born paused, and lets it play: its number, once it began
+/// steps.
+fn open_second(caller: &mut Caller) -> TrackId {
+    caller.done("world.track.open", &json!({"name": "second"}));
+    let mut second = None;
+    wait_for("the birth of the second track", || {
+        second = track(caller, "second");
+        second.is_some()
+    });
+    let second = second.unwrap_or_default();
+    let number = u16::try_from(count(&second["track"]))
+        .unwrap_or_else(|error| panic!("the number of a track: {error}"));
+    let second = TrackId::from_raw(number);
+    caller.done_by(CallRequest::json("frame.resume", "{}").on(second));
+    wait_for("the steps of the second track", || next_step(caller) > 2);
+    second
+}
+
 /// Two tracks take the same version each at its own step, and neither waits for the other: the
 /// main one, held in the very step that applied it, lets the second apply it and play on. Fault to
 /// see failing: a version applied to the second track only once the main one is home.
@@ -649,18 +667,7 @@ fn tracks_apply_version_concurrently() {
     let engine = started(&folder, &PRESENT, &[FOUR_WORKERS, SLEEP_OFF]);
     during_run(engine, |caller| {
         play(2);
-        caller.done("world.track.open", &json!({"name": "second"}));
-        let mut second = None;
-        wait_for("the birth of the second track", || {
-            second = track(caller, "second");
-            second.is_some()
-        });
-        let second = second.unwrap_or_default();
-        let number = u16::try_from(count(&second["track"]))
-            .unwrap_or_else(|error| panic!("the number of a track: {error}"));
-        let second = TrackId::from_raw(number);
-        caller.done_by(CallRequest::json("frame.resume", "{}").on(second));
-        wait_for("the steps of the second track", || next_step(caller) > 2);
+        open_second(caller);
         let before = applied_steps(caller, "second").len();
 
         NOTES.locked().hold_step_at = Some(7);
@@ -744,11 +751,31 @@ fn after_steps<T: Send + 'static>(
 /// Fixed (test): the steps a session plays between two of its writes.
 const BETWEEN_WRITES: u64 = 30;
 
-/// The session of a person: a write in a pause, `BETWEEN_WRITES` steps, a write in another pause, as
-/// many steps, a write while the track plays. Its export, and how far after the first pause each
-/// version reached the world.
-fn recorded_session() -> (String, [u64; 3]) {
-    after_steps(2, &[SESSION_SEED], |caller| {
+/// The steps at which the versions of a session were applied: on the main track, how far after the
+/// step of the first pause each reached the world; on the second one, the steps of its own.
+type Applied = ([u64; 3], Vec<u64>);
+
+/// The steps the second track applied its `WRITES` versions at, once it applied them all.
+fn taken_by_second(caller: &mut Caller) -> Vec<u64> {
+    let mut steps = Vec::new();
+    wait_for("the versions on the second track", || {
+        steps = applied_steps(caller, "second");
+        steps.len() >= WRITES
+    });
+    assert_eq!(steps.len(), WRITES, "each version once: {steps:?}");
+    steps
+}
+
+/// Fixed (test): the writes of a session.
+const WRITES: usize = 3;
+
+/// The session of a person beside whose main track a second one plays: a write in a pause of the
+/// main track, `BETWEEN_WRITES` steps, a write in another pause, as many steps, a write while both
+/// play. Its script, the lines of the second track put where that track is open, and the steps the
+/// versions were applied at.
+fn recorded_session() -> (String, Applied) {
+    after_steps(2, &[SESSION_SEED, SLEEP_OFF], |caller| {
+        let second_track = open_second(caller);
         let first = write_in_a_pause(caller, "7");
         play(BETWEEN_WRITES);
         let second = write_in_a_pause(caller, "8");
@@ -761,15 +788,32 @@ fn recorded_session() -> (String, [u64; 3]) {
             [0, second - first],
             "a write made in a pause takes effect at the step the track plays next"
         );
-        let export = caller.done("session.export_script", &json!({}));
-        let script = export["script"].as_str().unwrap_or_default();
-        (script.to_owned(), taken)
+        let beside = taken_by_second(caller);
+        let mut export = |track: TrackId| {
+            let export = caller.done("session.export_script", &json!({"track": track.to_raw()}));
+            export["script"].as_str().unwrap_or_default().to_owned()
+        };
+        let main = export(TrackId::MAIN);
+        let of_second = export(second_track);
+        // The resume of the second track, after the line that opens it.
+        let mut script = String::new();
+        for line in main.lines() {
+            script.push_str(line);
+            script.push('\n');
+            if line.contains("world.track.open") {
+                for line in of_second.lines().skip(1) {
+                    script.push_str(line);
+                    script.push('\n');
+                }
+            }
+        }
+        (script, (taken, beside))
     })
 }
 
-/// Replays `script` in an engine started with `more`, once it played `before` steps: how far after
-/// the first pause each version reached the world.
-fn replay(script: &str, before: u64, more: &[&str]) -> [u64; 3] {
+/// Replays `script` in an engine started with `more`, once it played `before` steps: the steps the
+/// versions were applied at.
+fn replay(script: &str, before: u64, more: &[&str]) -> Applied {
     let call = json!({"script": script, "stop_on_error": true});
     after_steps(before, more, move |caller| {
         let report = caller.done("script.run", &call);
@@ -784,22 +828,27 @@ fn replay(script: &str, before: u64, more: &[&str]) -> [u64; 3] {
                 |tick| count(&tick),
             );
         play(2);
-        taken_after(paused)
+        (taken_after(paused), taken_by_second(caller))
     })
 }
 
-/// Each version of a session exported, then replayed, is applied at the step it was applied at when
-/// recorded, written in a pause or while the track plays: in real time on one worker as well as fast
-/// as possible on four, from another step of another engine. Faults to see failing: a version dated a
-/// step later than the first step not planned; an export that puts a write before its pause; a replay
-/// that lets the track run past the step of a write not applied yet.
+/// Each version of a session exported, then replayed, is applied by each track at the step it was
+/// applied at when recorded, written in a pause or while the tracks play: in real time on one worker
+/// as well as fast as possible on four, from another step of another engine. Faults to see failing: a
+/// version dated a step later than the first step not planned; an export that puts a write before its
+/// pause; a replay that lets a track run past the step of a write not applied yet.
 #[test]
 fn version_applied_at_recorded_tick_on_replay() {
     let _alone = alone();
     let (script, recorded) = recorded_session();
-    let in_real_time = replay(&script, 2, &[SESSION_SEED, "--set=task.frame_workers=1"]);
+    let one_worker = [SESSION_SEED, SLEEP_OFF, "--set=task.frame_workers=1"];
+    let in_real_time = replay(&script, 2, &one_worker);
     assert_eq!(in_real_time, recorded, "in real time: {script}");
-    let fastest = replay(&script, 300, &[SESSION_SEED, FASTEST, FOUR_WORKERS]);
+    let fastest = replay(
+        &script,
+        300,
+        &[SESSION_SEED, SLEEP_OFF, FASTEST, FOUR_WORKERS],
+    );
     assert_eq!(fastest, recorded, "as fast as possible: {script}");
 }
 
