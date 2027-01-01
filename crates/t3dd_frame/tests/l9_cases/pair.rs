@@ -20,7 +20,7 @@ use super::bench::{
 use super::commands::commands_on;
 use super::holder::{GATE, holds};
 use super::tally::{Row, Tally, calls};
-use crate::l2_common::{wait_for, within, within_alone};
+use crate::l2_common::{step_lots, wait_for, within, within_alone};
 
 /// Fixed (test): the most steps of a lot of the pairs of the tests, and the places of the queue of
 /// each command.
@@ -621,6 +621,26 @@ fn a_paused_pair_takes_other_bounds() {
         pause(&mut bench, pair.mirror);
         assert_equal(&mut bench, pair);
         assert_eq!(tally(&mut bench, pair.authority).digits, 3);
+        // In motion, the most steps of a lot changes alone: late, each track plays one a lot.
+        assert!(
+            bench
+                .rig
+                .conductor
+                .set_pair_max_ticks(pair.mirror, 1)
+                .is_ok()
+        );
+        resume(&mut bench, pair.mirror);
+        let counts = |bench: &Bench, track| (bench.steps(track), step_lots(&bench.rig, track));
+        for side in [pair.authority, pair.mirror] {
+            let before = counts(&bench, side);
+            for _ in 0..TO_LEVEL {
+                bench.leap(2);
+                bench.step();
+            }
+            let after = counts(&bench, side);
+            assert!(after.0 > before.0);
+            assert_eq!(after.0 - before.0, after.1 - before.1, "one step a lot");
+        }
     });
 }
 

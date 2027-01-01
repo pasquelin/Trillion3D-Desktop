@@ -1,7 +1,7 @@
 # 094 — `frame-L9`
 
 - **Famille** : P1
-- **État** : EN COURS (pistes jumelles, file, registre des effets et branche du journal faits ; le reste est dit sous « Reste à faire »)
+- **État** : EN COURS (pistes jumelles et file faites ; le reste est dit sous « Reste à faire »)
 - **Ce que c'est** : frame-L6b ; de tout ecs-L10, ecs-L10a et ecs-L10b seulement (`002-boucle-d-image/001-frame-sommaire-et-validation.md` A62 point 
 
 ## La ligne du plan, telle qu'écrite
@@ -44,17 +44,17 @@ change ses bornes par `set_pair_max_ticks` et `resize_pair`. Aucune commande ne 
 8. **Deux pistes de réglages différents** (cadence, bornes des actions, pas variable) sont refusées
    (`frame.pairing_settings_differ`).
 9. **La reprise** compare les empreintes des composants et les issues des changements de joueurs. Elle ne
-   compare pas les ressources : `World::fingerprint_components` ne les lit pas.
+   compare pas les ressources : `World::fingerprint_components` ne les lit pas. Deux mondes dont une
+   ressource diffère reprennent donc sans refus. La documentation de `pair_tracks` le dit à l'appelant.
 10. **La fin d'une paire.** L'autorité joue encore, à leur pas, les actions des pas qu'elle n'avait pas joués.
-11. **Le registre des effets** (`EffectLedger`) a une table par pas de la fenêtre. `open_step` et
-    `close_step` encadrent un pas ; `close_step` rend les clés annulées. `effect_key` donne l'empreinte de la
-    clé du monde (A11.48). `EffectOutbox` n'est pas écrit : `EventOutbox::send_from` du monde tient ce rôle.
-12. **La branche abandonnée** (A24.1) vit dans `PlayLog` : `keeping_branch`, `abandon_after`, `swap_branch`,
-    `forget_branch`. Ses places sont réservées avec le journal.
+    D'un lot du miroir encore sorti, elle reçoit les actions déjà copiées. Une paire mise en pause d'abord
+    n'en perd aucune. Le retrait d'une des deux pistes finit la paire ; le miroir resté seul est une vue.
+11. **La constante `PAIRED_TRACKS_BUILT`** est dans `t3dd_frame`, et sa ligne dans `engine.info`.
+12. **La marque « paire en marche »** (A40.2 (c)) est sur les deux mondes tant qu'une des deux pistes n'est pas
+    en pause. Le conducteur la pose avant chaque départ de lot, et non au nœud S2 : il connaît l'état des deux
+    pistes, une faute et la fin d'une paire comprises. Un monde marqué n'est pas prêté.
 
-13. **La constante `PAIRED_TRACKS_BUILT`** est dans `t3dd_frame`, et sa ligne dans `engine.info`.
-
-**Fichiers touchés hors de la ligne** : `t3dd_command` (`pair_queue.rs`, `play_log.rs`, `play.rs`, `boundary.rs`,
+**Fichiers touchés hors de la ligne** : `t3dd_command` (`pair_queue.rs`, `play.rs`, `boundary.rs`,
 `decl.rs`, `lib.rs`, essais) et `t3dd_frame/src/conductor/{hook,cycle}.rs`, par de petites lignes.
 
 **Sources** (lues par leur résumé de recherche, le 2027-01-01) : l'avance bornée entre deux simulations
@@ -62,13 +62,22 @@ change ses bornes par `set_pair_max_ticks` et `resize_pair`. Aucune commande ne 
 états suivis en retard (Cronin et autres, https://www.eecg.utoronto.ca/~ashvin/courses/ece1746/2003/reading/cronin-netgames02.pdf) ;
 la comparaison d'empreintes d'un pas (https://gafferongames.com/post/deterministic_lockstep/) ; l'annulation
 paresseuse, qui compare les sorties rejouées avant d'annuler (West,
-https://eecs.ceas.uc.edu/~paw/classes/ece975/sp2011/papers/west-88.pdf). Le registre des effets suit ce dernier principe.
+https://eecs.ceas.uc.edu/~paw/classes/ece975/sp2011/papers/west-88.pdf), principe du registre des effets à venir.
 
 **Reste à faire.**
 
 - **Bloqué par la question ouverte de la ligne** : un module ne s'installe que dans le monde de la piste
   principale. Tant qu'un architecte n'a pas dit comment un miroir reçoit ses ressources,
   `frame.pairing.create`, le rôle `local_pair` et l'exemple ne peuvent pas naître.
+- **Réglages au même pas.** La paire compare les réglages de simulation à sa naissance seulement. Ensuite, un
+  changement de `frame.sim.rate_hz` ou de `command.play.*` atteint chaque piste à un pas différent et sépare
+  les mondes. Restent à écrire : les versions datées à leur propre pas, la même `command.play.max_players`
+  imposée, et le refus d'un réglage d'horloge écrit sur l'autorité.
+- **Registre des effets** (`EffectLedger`, clés d'effet, `EffectOutbox`) et **branche abandonnée** du journal
+  (A24.1). Une première écriture, sans appelant, est dans l'historique au commit `2f592b4`. La relecture l'a
+  sortie du lot : rien ne l'appelle avant le retour d'une piste. Sa branche du journal oubliait qu'un pas
+  avait perdu des actions (`broken`) ; le second temps corrige ce défaut en la reprenant.
+- Comparaison des ressources à la reprise d'une paire.
 - Essais de la paire qui manquent : `pair_queue_holds_a_catchup_lot` et `world_batch_same_cuts_solo_pair_burst`.
 - Commandes, sujets et réglages : `frame.pairing.*`, `frame.resim.*`, `frame.rollback.*`, `frame.effects.*`,
   `frame.rewind.from_start` ; rôle `local_pair` ; naissance du miroir au nœud S2.
@@ -82,16 +91,28 @@ https://eecs.ceas.uc.edu/~paw/classes/ece975/sp2011/papers/west-88.pdf). Le regi
 
 ## Rapport
 
-**Premier temps (2027-01-01), pas encore relu.** Le contrôle Linux du passage 53096939642 (`af466c9`) est vert :
-3 721 essais sans option, 3 871 avec toutes les options.
+**Premier temps (2027-01-01), relu en entier.** Le contrôle du passage 53102272963 (`ec4c33d`, avant la relecture) est
+vert sous Linux et macOS. La relecture a corrigé quatre défauts :
+
+- les deux mondes d'une paire ne portaient pas la marque que A40.2 (c) demande à ce lot : un prêt pouvait
+  déplacer des entités d'un seul des deux mondes ;
+- le miroir d'une autorité retirée gardait le rôle de miroir d'une piste disparue ;
+- une paire défaite pendant un lot du miroir perdait les actions déjà copiées ;
+- la documentation ne disait ni les ressources non comparées, ni les réglages changés en marche.
 
 **Essais du critère de fin faits** : `pair_player_changes_apply_same_step`, `pair_resumes_only_when_worlds_match`,
 `pair_pause_step_resume_stays_matched`, `pair_lockstep_never_deadlocks`, `pair_follows_mirror_clock`,
 `pairing_destroy_equal_loses_nothing` (par l'appel de l'hôte), `the_group_hook_passes_its_own_track`,
-`paired_forward_allocates_nothing` (le fil du conducteur ; la file se mesure dans
-`pair_queue_input_full_and_slot`), `effects_over_step_bound_dropped`.
+`paired_forward_allocates_nothing` (le fil du conducteur ; les crochets d'un worker se mesurent dans
+`the_hooks_of_a_pair_allocate_nothing`, la file dans `pair_queue_input_full_and_slot`).
 
-**Fautes vues rouges** (travail Linux du passage 53096955568, branche jetable supprimée ; les deux dernières lignes disent leur passage) :
+**Essais ajoutés à la relecture** : `the_mirror_waits_at_its_lead`, `a_pair_resumes_after_a_step_of_one_side_failed`,
+`a_pair_ends_with_one_of_its_tracks`, `the_hooks_of_a_pair_allocate_nothing`,
+`the_pair_mark_follows_resume_and_pause`, `a_pair_that_plays_lends_neither_world`. `pair_lockstep_never_deadlocks` ne
+rougit pas pour une avance sans borne : l'autorité y rattrape son miroir à chaque tour. Le premier de ces essais
+retient un lot de l'autorité, et rougit.
+
+**Fautes vues rouges** (travail Linux du passage 53096955568, branche jetable supprimée ; les dernières lignes disent leur passage) :
 
 | Faute | Essai rouge |
 |-------|-------------|
@@ -100,6 +121,8 @@ https://eecs.ceas.uc.edu/~paw/classes/ece975/sp2011/papers/west-88.pdf). Le regi
 | la reprise ne compare plus les mondes | `pair_resumes_only_when_worlds_match` |
 | l'avance du miroir sans borne | `one_of_the_two_tracks_always_plays` |
 | une allocation dans la marche | `paired_forward_allocates_nothing` |
-| la branche du journal garde ses pas à l'envers | `play_log_swaps_its_one_branch` |
 | l'autorité suit sa propre horloge : vrai défaut du lot, trouvé par l'essai à double vitesse, puis corrigé (passage 53099416467) | `pair_follows_mirror_clock` |
-| un effet de plus que la borne d'un pas (passage 53099411197) | `effects_over_step_bound_dropped` |
+| l'avance du miroir sans borne (passage 53105810962, comme les lignes suivantes) | `the_mirror_waits_at_its_lead`, `a_pair_resumes_after_a_step_of_one_side_failed` |
+| une allocation dans le crochet du miroir | `the_hooks_of_a_pair_allocate_nothing` |
+| le rôle du miroir gardé au retrait de l'autorité | `a_pair_ends_with_one_of_its_tracks` |
+| les mondes d'une paire sans marque | `the_pair_mark_follows_resume_and_pause`, `a_pair_that_plays_lends_neither_world` |
