@@ -4653,14 +4653,17 @@ impl Running {
         let second = !change.no_engine()
             && command::commands::changes_project(&self.session.editor, &folder)
             && !command::commands::keeps_place(&self.session.editor, &folder, false);
-        let place = self.session.settings.followed().project.now().open_second;
-        if second && place == OpenSecond::Ask && !self.quiet {
-            self.second_due = Some((folder, source));
-            self.woken = true;
-        } else if second {
-            self.open_at(place, folder, source);
-        } else {
+        if !second {
             self.open_project(folder, source);
+            return;
+        }
+        let settings = self.session.settings.followed().project.now();
+        match ways_out::second_opens(settings, self.quiet) {
+            Some(place) => self.open_at(place, folder, source),
+            None => {
+                self.second_due = Some((folder, source));
+                self.woken = true;
+            }
         }
     }
 
@@ -4753,10 +4756,10 @@ impl Running {
         let Some(index) = self.windows.iter().position(at) else {
             return;
         };
-        let example = self.session.settings.followed().project.now().show_example;
+        let settings = self.session.settings.followed().project.now();
         let shown = ProjectsShown {
             folders: self.session.recent_projects_shown().to_vec(),
-            example: example && !self.hide_example_due,
+            example: ways_out::offers_example(settings, self.hide_example_due),
             alone: self.alone,
         };
         let window = &mut self.windows[index];

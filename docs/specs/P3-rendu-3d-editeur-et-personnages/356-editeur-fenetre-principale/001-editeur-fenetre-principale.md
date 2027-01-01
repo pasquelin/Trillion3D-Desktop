@@ -271,6 +271,7 @@ Chaque essai de ce tableau a été vu rouge sous sa faute, sur une branche suppr
 | Un dossier déposé est un projet ; un fichier, une scène ou rien | `a_folder_dropped_is_a_project_and_a_file_a_scene_or_nothing` |
 | Sans question possible, un fichier hors du projet s'ouvre seul ou reste fermé, et le journal le dit | `a_file_out_of_the_project_is_said_where_no_question_shows`, `a_question_the_system_does_not_show_says_so` |
 | Un nouveau projet abandonné à une question rend sa page remplie | `a_new_project_given_up_gives_its_page_back_as_it_was_filled`, `a_new_project_is_named_placed_and_asked_with_the_keys_alone` |
+| Chaque réglage de #2, écrit comme la fenêtre des réglages l'écrit, change ce que fait l'éditeur : un second projet, l'exemple, le lancement ; un fichier hors du projet ; la pause, la cadence, un seul projet actif. La fermeture du dernier projet et la question avant de quitter : tableau suivant. | `the_settings_of_what_opens_change_what_the_editor_opens`, `the_setting_of_a_file_out_of_the_project_changes_how_it_opens`, `the_settings_of_the_turns_change_how_a_project_runs` |
 | La bande des onglets : elle paraît dès deux projets, un clic affiche, le bouton ferme | `the_header_shows_the_tabs_of_the_projects_once_two_are_open`, `a_tab_shows_its_project_and_its_button_closes_it` |
 | L'avertissement vient quand la personne éteint le réglage, pas au lancement | `several_projects_at_once_are_warned_of_when_the_switch_goes_off` |
 | L'éditeur s'ouvre sur le dernier projet, ou sur aucun | `the_editor_opens_on_the_last_project_or_on_none` |

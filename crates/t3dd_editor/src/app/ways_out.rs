@@ -1,10 +1,11 @@
 //! Where a person goes as a window closes
 //! (docs/specs/P3-rendu-3d-editeur-et-personnages/356-editeur-fenetre-principale/001-editeur-fenetre-principale.md):
 //! the main one closes its project and gives its place to the window of the projects; that one, no
-//! project being open, quits the editor. What the settings change of it is read here too.
+//! project being open, quits the editor. What the settings change of it, and of another project that
+//! opens, is read here too.
 
 use super::*;
-use crate::settings::AfterLastClose;
+use crate::settings::{AfterLastClose, ProjectSettings};
 
 /// What the button of the system asks of the main window, the editor up and followed by a person or
 /// not (`quiet`): its project closes, the editor stays. None: the loop ends, a run nobody follows, or
@@ -27,6 +28,22 @@ pub(super) fn closing_of(kind: WindowKind, alone: bool) -> Action {
 /// nothing at the launch, which nothing closed.
 pub(super) fn after_last_close(kept: AfterLastClose, launch: bool) -> Option<Action> {
     (kept == AfterLastClose::Quit && !launch).then_some(Action::Quit)
+}
+
+/// Where another project opens, one being open, by `settings` (`editor.project.open_second`); none, the
+/// person is asked. Nobody is in a run nobody follows (`quiet`): it takes the place of the one shown.
+pub(super) fn second_opens(settings: &ProjectSettings, quiet: bool) -> Option<OpenSecond> {
+    match settings.open_second {
+        OpenSecond::Ask if quiet => Some(OpenSecond::Replace),
+        OpenSecond::Ask => None,
+        place => Some(place),
+    }
+}
+
+/// Whether the window of the projects offers the one of example, by `settings`
+/// (`editor.project.show_example`); never once the person hid it, the setting under way (`hidden`).
+pub(super) fn offers_example(settings: &ProjectSettings, hidden: bool) -> bool {
+    settings.show_example && !hidden
 }
 
 /// The question asked before the editor quits with nothing to lose, when the person wants it
@@ -125,5 +142,50 @@ mod tests {
             Some(Label::Quit.text(Language::English))
         );
         assert_eq!(quit_question(asks, true, Language::English), None);
+    }
+
+    /// The settings of what opens act as they are written: another project asks where it goes, or goes
+    /// where its line says; the example is offered, or not; the editor opens on the last project, or
+    /// on the window of the projects. Fault posed: one of them not read → its line of the settings
+    /// changes nothing.
+    #[test]
+    fn the_settings_of_what_opens_change_what_the_editor_opens() {
+        use crate::settings::AtLaunch;
+        let (_turn, _host, mut session, mut link) = opened_on_host(0);
+        let second = |session: &Session, quiet| {
+            second_opens(session.settings.followed().project.now(), quiet)
+        };
+        let example = |session: &Session, hidden| {
+            offers_example(session.settings.followed().project.now(), hidden)
+        };
+        // Whether the editor opens without a project, one being known.
+        let without = |session: &Session| {
+            let project = session.settings.followed().project.now();
+            let Ok(crate::args::Parsed::Run(mut options)) = crate::args::parse([]) else {
+                panic!("an editor opened alone");
+            };
+            options.opens_on((project.at_launch, ""), || Some("/last".into()));
+            options.no_project
+        };
+        assert_eq!(second(&session, false), None, "asked");
+        assert_eq!(second(&session, true), Some(OpenSecond::Replace));
+        assert!(example(&session, false) && !example(&session, true));
+        assert!(!without(&session), "the last project");
+
+        let mut writes = |session: &mut Session, name, words: &str| {
+            let written = write_setting(session, &mut link, name, Some(words));
+            assert!(written.is_ok(), "{name}: {written:?}");
+        };
+        for place in [OpenSecond::Tab, OpenSecond::Replace, OpenSecond::Window] {
+            // The window writes a choice by its rank.
+            let rank = (place as usize).to_string();
+            writes(&mut session, ProjectSettings::OPEN_SECOND_NAME, &rank);
+            assert_eq!(second(&session, false), Some(place));
+        }
+        writes(&mut session, ProjectSettings::SHOW_EXAMPLE_NAME, "false");
+        assert!(!example(&session, false));
+        let window = (AtLaunch::ProjectsWindow as usize).to_string();
+        writes(&mut session, ProjectSettings::AT_LAUNCH_NAME, &window);
+        assert!(without(&session), "the window of the projects");
     }
 }

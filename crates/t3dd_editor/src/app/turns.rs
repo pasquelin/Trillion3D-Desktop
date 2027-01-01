@@ -13,6 +13,7 @@ use std::sync::mpsc::Receiver;
 
 use super::*;
 use crate::session::Runs;
+use crate::settings::ProjectSettings;
 
 /// Fixed (format): the file that holds the number of the process of the editor chosen last.
 pub(super) const TURN_FILE: &str = "project_that_runs";
@@ -46,6 +47,23 @@ fn runs(seen: Seen) -> Runs {
     } else {
         Runs::Whole
     }
+}
+
+/// How a project runs by `settings`: a window of its editor has the focus or not (`active`), shows
+/// something (`showing`), and another editor was chosen since (`elsewhere`).
+fn runs_by(settings: &ProjectSettings, (active, showing, elsewhere): (bool, bool, bool)) -> Runs {
+    runs(Seen {
+        active,
+        showing,
+        elsewhere: settings.one_at_a_time && elsewhere,
+        pauses: settings.pause_out_of_sight,
+        limited: settings.unfocused_rate_hz > 0,
+    })
+}
+
+/// The time between two images without the focus, by `settings`.
+fn unfocused_period(settings: &ProjectSettings) -> Duration {
+    Duration::from_secs(1) / settings.unfocused_rate_hz.max(1)
 }
 
 /// What the file of the turn says, read off the loop.
@@ -259,21 +277,13 @@ impl Running {
         let settings = self.session.settings.followed().project.now();
         let every = Duration::from_millis(u64::from(settings.turn_look_ms));
         let lock_tries = self.session.settings.editor().lock_tries_most;
-        let (one, pauses) = (settings.one_at_a_time, settings.pause_out_of_sight);
-        let limited = settings.unfocused_rate_hz > 0;
         let active = self.active();
         let runs = if whole || self.quiet {
             Runs::Whole
         } else {
-            let moves = one && self.live_reason().is_some();
+            let moves = settings.one_at_a_time && self.live_reason().is_some();
             self.turns.follow((active, moves), (every, lock_tries), now);
-            runs(Seen {
-                active,
-                showing: self.showing(),
-                elsewhere: one && self.turns.elsewhere,
-                pauses,
-                limited,
-            })
+            runs_by(settings, (active, self.showing(), self.turns.elsewhere))
         };
         // Told at each turn: a world made since is another one.
         self.session.swarm.hold(runs.said().is_some());
@@ -320,14 +330,7 @@ impl Running {
 
     /// The time between two images without the focus.
     fn unfocused_period(&self) -> Duration {
-        let rate = self
-            .session
-            .settings
-            .followed()
-            .project
-            .now()
-            .unfocused_rate_hz;
-        Duration::from_secs(1) / rate.max(1)
+        unfocused_period(self.session.settings.followed().project.now())
     }
 
     /// Plays the steps of the world the images without the focus leave out, as an image is drawn at
@@ -411,6 +414,42 @@ mod tests {
             }
         }
         images
+    }
+
+    /// The settings of the turns act as they are written: a hidden project pauses, or goes on; the
+    /// images without the focus are thirty a second, as many as asked, or all; another project chosen
+    /// pauses this one, or both run. Fault posed: one of them not read → its line of the settings
+    /// changes nothing.
+    #[test]
+    fn the_settings_of_the_turns_change_how_a_project_runs() {
+        let (_turn, _host, mut session, mut link) = crate::test_kit::opened_on_host(0);
+        let (hidden, beside) = ((false, false, false), (false, true, false));
+        let chosen_elsewhere = (false, true, true);
+        let now = |session: &crate::session::Session, seen| {
+            let settings = session.settings.followed().project.now();
+            (runs_by(settings, seen), unfocused_period(settings))
+        };
+        let second = Duration::from_secs(1);
+        assert_eq!(now(&session, hidden).0, Runs::PausedUnseen);
+        assert_eq!(now(&session, beside), (Runs::Limited, second / 30));
+        assert_eq!(now(&session, chosen_elsewhere).0, Runs::PausedElsewhere);
+
+        let mut writes = |session: &mut _, name, words| {
+            let written = crate::test_kit::write_setting(session, &mut link, name, Some(words));
+            assert!(written.is_ok(), "{name}: {written:?}");
+        };
+        writes(
+            &mut session,
+            ProjectSettings::PAUSE_OUT_OF_SIGHT_NAME,
+            "false",
+        );
+        assert_eq!(now(&session, hidden).0, Runs::Limited, "it goes on");
+        writes(&mut session, ProjectSettings::UNFOCUSED_RATE_HZ_NAME, "24");
+        assert_eq!(now(&session, beside), (Runs::Limited, second / 24));
+        writes(&mut session, ProjectSettings::ONE_AT_A_TIME_NAME, "false");
+        assert_eq!(now(&session, chosen_elsewhere).0, Runs::Limited, "both run");
+        writes(&mut session, ProjectSettings::UNFOCUSED_RATE_HZ_NAME, "0");
+        assert_eq!(now(&session, beside).0, Runs::Whole, "no limit");
     }
 
     /// The focus given back, the very next image is due at once, then one at each image of the screen:

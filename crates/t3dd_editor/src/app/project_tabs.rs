@@ -658,6 +658,27 @@ mod tests {
         }
     }
 
+    /// `editor.project.outside_file` acts as it is written: the person is asked, or the file she chose
+    /// opens as its line says. Fault posed: the setting not read → its line changes nothing.
+    #[test]
+    fn the_setting_of_a_file_out_of_the_project_changes_how_it_opens() {
+        let (_turn, _host, mut session, mut link) = crate::test_kit::opened_on_host(0);
+        let name = crate::settings::ProjectSettings::OUTSIDE_FILE_NAME;
+        for (kept, opens) in [
+            (OutsideFile::Alone, Some(OutsideOpens::Alone)),
+            (OutsideFile::ItsFolder, Some(OutsideOpens::ItsFolder)),
+            (OutsideFile::Ask, None),
+        ] {
+            // The window writes a choice by its rank.
+            let rank = (kept as usize).to_string();
+            let written =
+                crate::test_kit::write_setting(&mut session, &mut link, name, Some(&rank));
+            assert!(written.is_ok(), "{written:?}");
+            let kept = session.settings.followed().project.now().outside_file;
+            assert_eq!(how_outside(kept, false, false), opens);
+        }
+    }
+
     /// The person asked about a file out of the project opens it alone, or with its folder, by the
     /// button that says so, and closed by other means the question opens nothing. Alone, that file is
     /// admitted out of the project shown, and no other. Faults posed: the two buttons exchanged → the
