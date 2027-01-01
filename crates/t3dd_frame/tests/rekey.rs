@@ -452,11 +452,22 @@ impl Bench {
         panic!("the exchange of {track} never starts");
     }
 
-    /// The lots of service of `track` launched or refused, its lots of rekey among them.
-    fn service_tried(&self, track: TrackId) -> u64 {
+    /// The lots of rekey of `track` launched or refused: its lots of service past those the facade
+    /// served.
+    fn rekeys_tried(&self, track: TrackId) -> usize {
         let kind = LotKind::Service.rank();
         let lots = self.rig.conductor.track_lots(track);
-        lots.map_or(0, |(left, refused)| left[kind] + refused[kind])
+        let tried = lots.map_or(0, |(left, refused)| left[kind] + refused[kind]);
+        let served = self.facade.taken.iter().filter(|of| **of == track).count();
+        usize::try_from(tried).map_or(0, |tried| tried.saturating_sub(served))
+    }
+
+    /// Plays `steps` steps as `play`, but an exchange of `track` whose lot was tried past the
+    /// `before` first is left to the next step: it is tried again at that instant, never at this one.
+    fn play_tries(&mut self, track: TrackId, before: usize, steps: u64) {
+        self.advance(steps, |bench| {
+            bench.facade.lent == 0 || bench.rekeys_tried(track) > before
+        });
     }
 
     /// The world of `track`, at home.
@@ -785,19 +796,14 @@ fn an_exchange_that_waits_holds_its_track_alone_and_ends() {
         let mark = bench.mark(track);
         let from = bench.steps(track);
         let stamp = bench.world(track).types().stamp();
-        bench.facade.taken.clear();
-        let before = bench.service_tried(track);
+        let before = bench.rekeys_tried(track);
         let (call, share) = bench.waiting_exchange(track);
-        // Its lot of rekey left once at least: one more than those the facade served.
-        bench.advance(1, |bench| {
-            let served = bench.facade.taken.iter().filter(|of| **of == track).count();
-            usize::try_from(bench.service_tried(track) - before).is_ok_and(|lots| lots > served)
-        });
-        let tried = bench.service_tried(track);
+        bench.play_tries(track, before, 1);
+        let tried = bench.rekeys_tried(track);
         let (waits_at, main_from) = (bench.steps(track), bench.steps(main));
         bench.advance(WATCHED, |_| true);
         // Counted, not waited for: an exchange given up is red at once.
-        assert!(bench.service_tried(track) > tried, "tried again");
+        assert!(bench.rekeys_tried(track) > tried, "tried again");
         assert_eq!(
             bench.steps(main),
             main_from + WATCHED,
@@ -858,8 +864,11 @@ fn a_panic_of_an_observer_at_its_new_keys_ends_the_reload_all_the_same() {
             .world(track)
             .add_structure_observer(Box::new(PanicsOnKeys));
         let failed = bench.rig.conductor.status().stage_failed;
+        let before = bench.rekeys_tried(track);
         let call = bench.ask(track);
-        bench.advance(A_FEW_STEPS, |_| true);
+        // Its first lot fails in one step, the next goes in another.
+        bench.play_tries(track, before, A_FEW_STEPS);
+        assert_eq!(bench.facade.lent, 0, "the exchange ends");
         let done = bench.outcome(track, call);
         assert!(done.is_ok(), "{done:?}");
         assert_eq!(bench.said(), 1, "said once");
