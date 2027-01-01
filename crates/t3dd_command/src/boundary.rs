@@ -1216,6 +1216,32 @@ impl TrackCommands {
             ranked: None,
             last_found: None,
             owner_state,
+            #[cfg(feature = "rollback")]
+            replayed: None,
+        }
+    }
+
+    /// The sink of `sent_calls` for the step `tick` played again: the ranks are those of its first
+    /// pass, and nothing of it is said nor recorded, which that pass did; the handlers are lent
+    /// nothing of the owner.
+    #[cfg(feature = "rollback")]
+    pub fn replayed_calls<'a>(
+        &'a mut self,
+        registry: &'a Registry,
+        tick: TickIndex,
+        track: TrackId,
+        steps: &'a mut dyn StepSink,
+    ) -> SentCalls<'a> {
+        SentCalls {
+            commands: self,
+            registry,
+            tick,
+            track,
+            steps,
+            ranked: None,
+            last_found: None,
+            owner_state: None,
+            replayed: Some(0),
         }
     }
 
@@ -5445,6 +5471,10 @@ pub struct SentCalls<'a> {
     last_found: Option<(&'static CommandDecl, CommandId)>,
     /// What the holder of the boundary lends the handlers of the commands the systems sent.
     owner_state: Option<&'a mut (dyn core::any::Any + Send)>,
+    /// The next rank of a step played again (`TrackCommands::replayed_calls`); none for a step
+    /// played for the first time.
+    #[cfg(feature = "rollback")]
+    replayed: Option<u32>,
 }
 
 impl SentCommandSink for SentCalls<'_> {
@@ -5475,6 +5505,13 @@ impl SentCommandSink for SentCalls<'_> {
     }
 
     fn next_rank(&mut self) -> u32 {
+        #[cfg(feature = "rollback")]
+        if let Some(next) = self.replayed.as_mut() {
+            let rank = *next;
+            *next += 1;
+            self.ranked = Some(rank);
+            return rank;
+        }
         let rank = self.commands.take_rank();
         self.ranked = Some(rank);
         rank
@@ -5499,6 +5536,12 @@ impl SentCommandSink for SentCalls<'_> {
     /// of the boundary.
     fn record(&mut self, command: CommandId, status: Status) {
         let ranked = self.ranked.take();
+        #[cfg(feature = "rollback")]
+        if let Some(next) = self.replayed.as_mut() {
+            // A command without a stamp took its rank here.
+            *next += u32::from(ranked.is_none());
+            return;
+        }
         let stamped = ranked.is_some();
         let rank = ranked.unwrap_or_else(|| self.commands.take_rank());
         let invocation = crate::ids::InvocationId {

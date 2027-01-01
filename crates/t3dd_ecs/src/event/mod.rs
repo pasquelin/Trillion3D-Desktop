@@ -303,6 +303,15 @@ pub(crate) trait EventRing: Any + Send + Sync {
     /// `generation`: a run dropped reads again what it had read, a loss it counted is never
     /// counted again, and one it did not read yet is still counted (`011-api-publique.md` precision 24 point 18).
     fn give_back(&self, rank: u32, generation: u32, cursor: u64);
+    /// Steps are about to be played again by the graph `graph`: its readers read what comes from now
+    /// on, and the ring keeps where that starts.
+    #[cfg(feature = "rollback")]
+    fn replay_begins(&mut self, graph: u8);
+    /// The steps were played again up to `last`: each reader of the graph `graph`, which did not play
+    /// them, leaves what they ranged. One that had not read the step before its own reads, in its
+    /// place, what `last` ranged anew.
+    #[cfg(feature = "rollback")]
+    fn replay_ends(&mut self, graph: u8, last: TickIndex);
     /// Calls `f` with each event kept from `cursor` on, with its place, `most` at most; returns
     /// the number after the last read and the events lost before the first kept.
     fn read(
@@ -368,6 +377,12 @@ impl EventRing for KeptPlace {
     }
 
     fn give_back(&self, _rank: u32, _generation: u32, _cursor: u64) {}
+
+    #[cfg(feature = "rollback")]
+    fn replay_begins(&mut self, _graph: u8) {}
+
+    #[cfg(feature = "rollback")]
+    fn replay_ends(&mut self, _graph: u8, _last: TickIndex) {}
 
     fn read(
         &self,
@@ -460,6 +475,9 @@ pub(crate) struct Ring<E> {
     turns_left: usize,
     /// The ranks of the events of the step by source, for a type of presentation.
     ranks: SourceRanks,
+    /// The number of the first event ranged by steps played again (`EventRing::replay_begins`).
+    #[cfg(feature = "rollback")]
+    replayed_from: u64,
 }
 
 impl<E: Reflected> Ring<E> {
@@ -488,6 +506,8 @@ impl<E: Reflected> Ring<E> {
             retired_lost: 0,
             turns_left: 0,
             ranks: SourceRanks::new(presentation),
+            #[cfg(feature = "rollback")]
+            replayed_from: 0,
         }
     }
 
@@ -729,6 +749,35 @@ impl<E: Reflected> EventRing for Ring<E> {
         }
     }
 
+    #[cfg(feature = "rollback")]
+    fn replay_begins(&mut self, graph: u8) {
+        self.replayed_from = self.next;
+        for reader in &mut self.readers {
+            if matches!(reader.owner, ReaderOwner::Node { graph: owned, .. } if owned == graph) {
+                *reader.cursor.get_mut() = self.next;
+            }
+        }
+    }
+
+    #[cfg(feature = "rollback")]
+    fn replay_ends(&mut self, graph: u8, last: TickIndex) {
+        let from = self.replayed_from;
+        if from == self.next {
+            return;
+        }
+        let anew = self
+            .queues
+            .iter()
+            .find(|queue| queue.step == last && queue.first >= from && !queue.values.is_empty())
+            .map_or(self.next, |queue| queue.first);
+        for reader in &mut self.readers {
+            if matches!(reader.owner, ReaderOwner::Node { graph: owned, .. } if owned == graph) {
+                let cursor = reader.cursor.get_mut();
+                *cursor = if *cursor < from { anew } else { self.next };
+            }
+        }
+    }
+
     fn readers(&self, f: &mut dyn FnMut(&'static str, u64)) {
         for reader in self
             .readers
@@ -911,6 +960,28 @@ impl EventCells {
                 {
                     ring.key_boundary(at);
                 }
+            }
+        }
+    }
+
+    /// Steps are about to be played again by the graph `graph` (`EventRing::replay_begins`).
+    #[cfg(feature = "rollback")]
+    pub(crate) fn replay_begins(&self, graph: u8) {
+        self.each_ring(|ring| ring.replay_begins(graph));
+    }
+
+    /// The steps were played again up to `last` (`EventRing::replay_ends`).
+    #[cfg(feature = "rollback")]
+    pub(crate) fn replay_ends(&self, graph: u8, last: TickIndex) {
+        self.each_ring(|ring| ring.replay_ends(graph, last));
+    }
+
+    /// Calls `f` with each ring, the world out of a step: no ring is borrowed.
+    #[cfg(feature = "rollback")]
+    fn each_ring(&self, mut f: impl FnMut(&mut dyn EventRing)) {
+        for ring in &self.rings {
+            if let Ok(mut ring) = ring.try_borrow_mut() {
+                f(&mut **ring);
             }
         }
     }

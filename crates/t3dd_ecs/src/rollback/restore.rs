@@ -26,8 +26,22 @@ use crate::entity::observer::{StructureKind, StructureRecord};
 use crate::entity::world::{World, index_of};
 use crate::registry::decl::BundleValue;
 use crate::registry::error::{BorrowNow, EcsError};
+use crate::stage::GraphSlot;
 
 impl World {
+    /// The world went back, and the graph `graph` is about to play its steps again: its systems read
+    /// the events ranged from now on. Out of a step; no allocation.
+    pub fn replay_begins(&mut self, graph: GraphSlot) {
+        self.cells.events.replay_begins(graph.0);
+    }
+
+    /// The steps were played again up to `last`, and the graph `graph` plays the next one: its
+    /// systems never read what the steps played again ranged, apart from the events of `last` for a
+    /// system that had not read those of its first pass. Out of a step; no allocation.
+    pub fn replay_ends(&mut self, graph: GraphSlot, last: TickIndex) {
+        self.cells.events.replay_ends(graph.0, last);
+    }
+
     /// Goes back to the end of the step `tick`: refused when the window is zero
     /// (`RollbackOff`), past a batch of a service or what left the world whole
     /// (`RollbackBeforeLoad`, with its step and its owner), or under the floor

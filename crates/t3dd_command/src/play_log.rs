@@ -243,6 +243,11 @@ impl PlayLog {
         self.lost.is_none_or(|lost| lost <= tick)
     }
 
+    /// The last step that lost something; none while every action is kept.
+    pub fn lost_at(&self) -> Option<TickIndex> {
+        self.lost
+    }
+
     /// The track, at the end of the step `until`, goes back to the end of the step `tick` for good:
     /// the actions of the steps after it leave the order. They are the branch from now on, in place
     /// of the one before, when the journal keeps one. Never allocates.
