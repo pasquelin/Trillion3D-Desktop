@@ -12,8 +12,8 @@ use crate::document::store::{
     Column, CommentEntry, Document, KeptEntry, Link, NONE, ObjectRecord, TextRange, UnknownEntry,
     range_after,
 };
-use crate::document::syntax_copy::copy_object;
 use crate::format::SceneError;
+use crate::format::syntax::copy::copy_object;
 use crate::format::syntax::value::to_u32;
 
 /// `range`, in a buffer put after `base` bytes of another.

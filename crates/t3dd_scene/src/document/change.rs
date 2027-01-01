@@ -28,9 +28,9 @@ use crate::document::store::{
     ObjectSlot, References, TextRange, UNKNOWN, UnknownEntry, Waste, Work, YES, append, empty_map,
     flag, id_text, slice, slot_of, text_in,
 };
-use crate::document::syntax_copy::copy_object;
 use crate::document::walk::{each_handle_at, renumber_held};
 use crate::edit::kept::held_bytes;
+use crate::format::syntax::copy::copy_object;
 use crate::format::syntax::value::to_u32;
 use crate::format::syntax::{DocumentClass, DocumentFormat, SourceTree};
 use crate::format::{KeptReason, SourceSpot};

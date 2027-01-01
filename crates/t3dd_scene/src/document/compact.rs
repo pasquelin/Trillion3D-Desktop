@@ -22,7 +22,7 @@ use crate::document::store::{
     CommentEntry, KeptEntry, NONE, ObjectAux, SharedTexts, TextRange, UnknownEntry, Waste,
     empty_map, flag, slice, slice_mut, text_in,
 };
-use crate::document::syntax_copy::copy_object;
+use crate::format::syntax::copy::copy_object;
 use crate::format::syntax::value::to_u32;
 use crate::settings::{SceneDocumentsSettings, SettingOutOfRange};
 

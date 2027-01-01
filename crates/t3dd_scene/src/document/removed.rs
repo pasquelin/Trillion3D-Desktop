@@ -21,9 +21,9 @@ use crate::document::store::{
     CommentEntry, Document, KeptEntry, Link, NONE, ObjectAux, ObjectSlot, References, TextRange,
     UNKNOWN, UnknownEntry, append, empty_map, flag, range_after, slice, text_in,
 };
-use crate::document::syntax_copy::copy_object;
 use crate::document::walk::each_held_handle;
 use crate::format::syntax::SourceTree;
+use crate::format::syntax::copy::copy_object;
 use crate::format::syntax::value::{stored, to_u32};
 
 /// Everything `Document::remove_subtree` took away, to give back by

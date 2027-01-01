@@ -17,10 +17,11 @@ use crate::document::store::{
     AS_READ, CommentEntry, Document, KeptEntry, LooseBlock, NONE, ObjectRecord, UnknownEntry, flag,
     id_text, slice, slot_of,
 };
-use crate::document::syntax_copy::{
-    copy_entry, copy_entry_comments, copy_object_comments, copy_table, shape_of,
-};
+use crate::document::syntax_copy::shape_of;
 use crate::document::values::{Level, ValueReader};
+use crate::format::syntax::copy::{
+    copy_entry, copy_entry_comments, copy_object_comments, copy_table,
+};
 use crate::format::syntax::tree::Table;
 use crate::format::syntax::value::to_u32;
 use crate::format::syntax::{

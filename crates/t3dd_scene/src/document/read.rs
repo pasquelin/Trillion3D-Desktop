@@ -16,10 +16,11 @@ use crate::document::store::{
     AS_READ, CommentEntry, Document, KeptEntry, Link, LooseBlock, NONE, ObjectRecord, TailComment,
     TextRange, UnknownEntry, empty_map, flag, id_text,
 };
-use crate::document::syntax_copy::{copy_comments, copy_object, copy_table, says_more};
+use crate::document::syntax_copy::says_more;
 use crate::document::values::{Level, ValueReader};
 use crate::document::walk::each_held_handle;
 use crate::format::codes as format_codes;
+use crate::format::syntax::copy::{copy_comments, copy_object, copy_table};
 use crate::format::syntax::read::is_a_path;
 use crate::format::syntax::value::{ROOT, check_text_length, to_u32};
 use crate::format::syntax::{

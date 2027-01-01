@@ -7,6 +7,7 @@
 
 mod cell;
 mod class;
+pub(crate) mod copy;
 mod cut;
 pub(crate) mod events;
 pub(crate) mod position;

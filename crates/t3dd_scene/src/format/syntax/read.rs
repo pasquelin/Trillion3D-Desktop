@@ -95,17 +95,52 @@ impl SyntaxReader {
         cut_blocks(text, &mut blocks);
         let read = self
             .read_head(text, &blocks, out, Part::Head)
-            .and_then(|_| {
-                for block in &blocks.objects {
-                    self.carry();
-                    self.read_block(text, block.clone(), out, Part::Objects)?;
-                }
-                // The comments after the last node of the file end it.
-                out.tail = copy_comment_list(&self.values, self.values.tail_comments(), out);
-                Ok(())
-            });
+            .and_then(|_| self.read_objects(text, &blocks, out));
         self.blocks = blocks;
         read
+    }
+
+    /// Reads `text`, a file that holds objects alone (a shard of a document), into `out`: it
+    /// names no format, and a key or a table of the header in it is refused.
+    pub(crate) fn read_shard(
+        &mut self,
+        text: &str,
+        out: &mut SourceTree,
+    ) -> Result<(), SceneError> {
+        check_text_length(text.len())?;
+        let mut blocks = core::mem::take(&mut self.blocks);
+        cut_blocks(text, &mut blocks);
+        self.begin(out);
+        out.section = Section::Objects;
+        let read = self
+            .read_block(text, blocks.header.clone(), out, Part::Objects)
+            .and_then(|()| self.read_objects(text, &blocks, out));
+        self.blocks = blocks;
+        read
+    }
+
+    /// Empties `out` and what the reading of the file before left.
+    fn begin(&mut self, out: &mut SourceTree) {
+        out.clear();
+        self.lines = LineCursor::new();
+        self.carried.clear();
+        self.carried_text.clear();
+    }
+
+    /// Reads the blocks of the objects of `text`, then the comments that end it.
+    fn read_objects(
+        &mut self,
+        text: &str,
+        blocks: &Blocks,
+        out: &mut SourceTree,
+    ) -> Result<(), SceneError> {
+        for block in &blocks.objects {
+            self.carry();
+            self.read_block(text, block.clone(), out, Part::Objects)?;
+        }
+        // The comments after the last node of the file end it.
+        out.tail = copy_comment_list(&self.values, self.values.tail_comments(), out);
+        Ok(())
     }
 
     /// Keeps the comments after the last node of the block just read, for the next one.
@@ -130,10 +165,7 @@ impl SyntaxReader {
         out: &mut SourceTree,
         part: Part,
     ) -> Result<DocumentFormat, SceneError> {
-        out.clear();
-        self.lines = LineCursor::new();
-        self.carried.clear();
-        self.carried_text.clear();
+        self.begin(out);
         if let Some(schema) = blocks.schema.clone() {
             let path = text
                 .get(schema)

@@ -15,11 +15,9 @@ use crate::document::head_edit::tree_bytes;
 use crate::document::store::{
     Document, DocumentKey, NONE, ObjectSlot, flag, id_text, slice, text_in,
 };
-use crate::document::syntax_copy::{
-    Replacement, copy_entry, copy_object, copy_object_comments, copy_table, copy_table_replacing,
-    shape_of,
-};
+use crate::document::syntax_copy::{Replacement, copy_table_replacing, shape_of};
 use crate::document::walk::{each_handle_at, renumber, unexpected_refusal};
+use crate::format::syntax::copy::{copy_entry, copy_object, copy_object_comments, copy_table};
 use crate::format::syntax::scalars::write_text;
 use crate::format::syntax::tree::{ADD, COMPONENT, FIELD, PARENT, REMOVE, Span32, TARGET, VALUE};
 use crate::format::syntax::value::to_u32;

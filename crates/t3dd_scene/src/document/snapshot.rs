@@ -29,7 +29,8 @@ use crate::document::store::{
     AS_READ, Document, DocumentKey, Link, NONE, ObjectAux, ObjectRecord, ObjectSlot, TextRange,
     flag, fresh_generation, id_text, range_after, slice,
 };
-use crate::document::syntax_copy::{Replacement, copy_object, copy_table, copy_table_replacing};
+use crate::document::syntax_copy::{Replacement, copy_table_replacing};
+use crate::format::syntax::copy::{copy_object, copy_table};
 use crate::format::syntax::tree::Span32;
 use crate::format::syntax::value::to_u32;
 use crate::format::syntax::{SourceTree, Table, TableKind};

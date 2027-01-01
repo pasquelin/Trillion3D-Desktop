@@ -12,9 +12,8 @@ use crate::compose::keys::{INCLUDE_PATH, included, includes};
 use crate::diff::tree::INCLUDE_DOCUMENT;
 use crate::document::error::DocumentError;
 use crate::document::store::{Document, DocumentKey, id_text};
-use crate::document::syntax_copy::{
-    Replacement, copy_table, copy_table_but, copy_table_replacing, shape_of,
-};
+use crate::document::syntax_copy::{Replacement, copy_table_replacing, shape_of};
+use crate::format::syntax::copy::{copy_table, copy_table_but, same_tables};
 use crate::format::syntax::value::{NONE, to_u32};
 use crate::format::syntax::{SourceTree, Table, TableKind};
 
@@ -262,39 +261,4 @@ fn copy_table_without(from: &SourceTree, table: &Table, key: &str, to: &mut Sour
         return;
     }
     copy_table_but(from, table, Some(key), to);
-}
-
-/// Whether the tables `ours` of `a` and `theirs` of `b` write the same: kind, name, version,
-/// entries and comments, in order.
-pub(crate) fn same_tables(
-    a: &SourceTree,
-    ours: &[Table],
-    b: &SourceTree,
-    theirs: &[Table],
-) -> bool {
-    ours.len() == theirs.len()
-        && ours
-            .iter()
-            .zip(theirs)
-            .all(|(ours, theirs)| same_table(a, ours, b, theirs))
-}
-
-/// Whether `ours` of `a` and `theirs` of `b` write the same.
-fn same_table(a: &SourceTree, ours: &Table, b: &SourceTree, theirs: &Table) -> bool {
-    let (our_entries, their_entries) = (a.entries(ours), b.entries(theirs));
-    ours.kind() == theirs.kind()
-        && ours.version() == theirs.version()
-        && a.name(ours) == b.name(theirs)
-        && a.comment_range(ours.leading)
-            .eq(b.comment_range(theirs.leading))
-        && a.comment(ours.trailing) == b.comment(theirs.trailing)
-        && our_entries.len() == their_entries.len()
-        && our_entries.iter().zip(their_entries).all(|(ours, theirs)| {
-            a.key(ours) == b.key(theirs)
-                && a.slice(ours.value) == b.slice(theirs.value)
-                && ours.shape() == theirs.shape()
-                && a.comment_range(ours.leading)
-                    .eq(b.comment_range(theirs.leading))
-                && a.comment(ours.trailing) == b.comment(theirs.trailing)
-        })
 }

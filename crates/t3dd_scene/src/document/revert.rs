@@ -15,11 +15,11 @@ use t3dd_ecs::FrozenTypes;
 
 use crate::document::compact::{WithTexts, moved, texts_of};
 use crate::document::error::DocumentError;
-use crate::document::head_edit::same_tables;
 use crate::document::removed::Removed;
 use crate::document::store::{Document, LooseBlock, ObjectSlot, TailComment, flag};
 use crate::document::write::DocumentWriter;
 use crate::format::syntax::SourceTree;
+use crate::format::syntax::copy::same_tables;
 
 /// What differs between a document and a file of it, record by record (`Document::revert_diff`).
 /// Its buffers, and its writer, keep their capacity from one comparison to the next.
