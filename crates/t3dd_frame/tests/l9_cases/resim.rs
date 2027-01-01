@@ -17,7 +17,7 @@ use t3dd_ecs::{
     Predicted, Query, ReflectedValues, Resource, ResourceSet, SameBits, TypeRegistry, World,
     system,
 };
-use t3dd_frame::commands::{FRAME_SET, FramePauseCommand, FrameResumeCommand, TRACK_STEPPED};
+use t3dd_frame::commands::{FramePauseCommand, FrameResumeCommand, TRACK_STEPPED};
 use t3dd_frame::pairing::{PairParts, PairSpec, TrackPair};
 use t3dd_frame::resim::codes;
 use t3dd_frame::resim::commands::{
@@ -35,8 +35,8 @@ use t3dd_settings::SettingValue;
 use super::bench::{AWAKE, Bench, Service, WORKERS, assert_failed, paused_at, result_of};
 use super::rewind::actions::MarkCommand;
 use super::rewind::{
-    DIRECTORY, HASTEN, MARCH, MEDDLE, MarkArgs, Marks, RESOURCES, Speed, TYPES, asked, at, bench,
-    bench_on, done, enable, held, mark, play, restore, track, track_of, world,
+    HASTEN, MARCH, MEDDLE, MarkArgs, Marks, RESOURCES, Speed, TYPES, asked, at, bench, bench_on,
+    done, enable, held, mark, play, restore, track, track_of, world,
 };
 use crate::l2_common::facts::named_session_write;
 use crate::l2_common::settings::TrialSettings;
