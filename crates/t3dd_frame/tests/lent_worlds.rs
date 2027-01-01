@@ -50,12 +50,12 @@ use t3dd_frame::clock::SimStep;
 use t3dd_frame::conductor::{
     FrameSettings, NoServices, ServiceBundle, ServiceDemand, ServiceSource, TrackRemoval,
 };
-use t3dd_frame::service::ServiceTemplate;
+use t3dd_frame::service::{ServicePlace, ServiceTemplate};
 use t3dd_frame::step::{BoundarySettingsReader, SideNodes, StepSystem, StepTemplate, StepVariant};
 use t3dd_settings::commands::{FileSettings, SETTING_MODULE};
 use t3dd_settings::{SettingSetDecl, SettingValue, SettingsEntry};
-use t3dd_tasks::ExclusiveOutcome;
 use t3dd_tasks::test_support::exclusive_node;
+use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use crate::commands::{commands_on, test_settings_service};
 use crate::l2_common::facts::{named_session_write, registry_of};
@@ -103,6 +103,24 @@ struct Gate {
     reached: AtomicBool,
 }
 
+/// A node of the lot of service of the main track that fails while its flag is raised.
+struct FailWhile(Arc<AtomicBool>);
+
+impl ExclusiveTask for FailWhile {
+    fn run(
+        &self,
+        _ctx: &TaskContext<'_>,
+        _input: &mut dyn RunInput,
+    ) -> Result<ExclusiveOutcome, TaskFault> {
+        if self.0.load(Ordering::Acquire) {
+            return Err(TaskFault {
+                code: t3dd_frame::track::codes::UNKNOWN_TRACK,
+            });
+        }
+        Ok(ExclusiveOutcome::Continue)
+    }
+}
+
 /// A track of the tests and the gate of its steps.
 struct Played {
     track: TrackId,
@@ -115,6 +133,8 @@ struct Bench {
     rig: Rig,
     registry: Arc<Registry>,
     main: TrackId,
+    /// Raised, the lots of service of the main track fail after their node S2.
+    fails: Arc<AtomicBool>,
     others: Vec<Played>,
     now: Nanos,
     source: CallSource,
@@ -168,7 +188,14 @@ impl Bench {
             install_born(&mut rig, &mut service, track, name);
             Played { track, gate }
         };
-        let main = add("main", false, ServiceTemplate::main(Arc::clone(&registry))).track;
+        let fails = Arc::new(AtomicBool::new(false));
+        let template = ServiceTemplate::main(Arc::clone(&registry)).with_node(
+            ServicePlace::AfterTrim,
+            "test.fails",
+            ModuleName("trial"),
+            Box::new(FailWhile(Arc::clone(&fails))),
+        );
+        let main = add("main", false, template).track;
         let others = paused
             .iter()
             .enumerate()
@@ -181,6 +208,7 @@ impl Bench {
             rig,
             registry,
             main,
+            fails,
             others,
             now,
             source: CallSource::interface(9),
@@ -603,6 +631,36 @@ fn a_track_held_with_a_full_mailbox_empties_it() {
             "its mailbox was full, and emptied"
         );
         assert!(bench.answer(call).is_none(), "the call waits");
+        gate.closed.store(false, Ordering::Release);
+        assert_eq!(moved(&bench.answered(call, 0)).count, 1);
+        bench.play(A_FEW_STEPS);
+        bench.plays_on(home);
+    });
+}
+
+/// A track held plays what is due while the service of the main track waits after a failure, for the
+/// loan waits with it. Fault caught: the track held plays nothing for as long as that service fails.
+#[test]
+fn a_track_held_plays_while_the_service_waits_after_a_failure() {
+    within(|| {
+        let mut bench = Bench::new(&[false, false]);
+        let (home, out) = (bench.other(0), bench.other(1));
+        bench.mark(home, 1);
+        let gate = bench.keep_out(1);
+        let call = bench.call_move(home, out);
+        bench.until_wanted(2);
+        bench.play_but(WATCHED, 1);
+        let held = bench.steps(home);
+        bench.fails.store(true, Ordering::Release);
+        bench.rig.ask_service(bench.main);
+        bench.play_but(1, 1);
+        assert!(
+            bench.rig.conductor.status().stage_failed[1] > 0,
+            "the lot of service of the main track failed"
+        );
+        assert!(bench.steps(home) > held, "it plays what it owes");
+        assert!(bench.answer(call).is_none(), "the call waits");
+        bench.fails.store(false, Ordering::Release);
         gate.closed.store(false, Ordering::Release);
         assert_eq!(moved(&bench.answered(call, 0)).count, 1);
         bench.play(A_FEW_STEPS);

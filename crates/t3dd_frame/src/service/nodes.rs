@@ -533,17 +533,20 @@ impl LentWorlds for ServiceLent<'_> {
         track == self.main || lent_rank(&self.lots, track).is_ok()
     }
 
-    fn want(&mut self, track: TrackId) -> Result<(), LendRefusal> {
-        let LendAsks::Next { wanted, never } = &mut self.asks else {
-            return Err(LendRefusal::NotLent);
-        };
-        if never.contains(&track) {
-            return Err(LendRefusal::NotLent);
+    fn may_lend(&self, track: TrackId) -> Result<(), LendRefusal> {
+        match &self.asks {
+            LendAsks::Next { never, .. } if !never.contains(&track) => Ok(()),
+            LendAsks::Next { .. } | LendAsks::Over => Err(LendRefusal::NotLent),
         }
-        if track != self.main && !wanted.contains(&track) {
+    }
+
+    fn want(&mut self, track: TrackId) {
+        if let LendAsks::Next { wanted, .. } = &mut self.asks
+            && track != self.main
+            && !wanted.contains(&track)
+        {
             wanted.push(track);
         }
-        Ok(())
     }
 
     fn world(&mut self, track: TrackId) -> Result<&mut dyn WorldAccess, LendRefusal> {

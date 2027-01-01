@@ -222,14 +222,17 @@ impl LentWorlds for LentSet {
         track == TrackId::MAIN || self.other(track).is_some()
     }
 
-    fn want(&mut self, track: TrackId) -> Result<(), LendRefusal> {
+    fn may_lend(&self, track: TrackId) -> Result<(), LendRefusal> {
         if self.never == Some(track) {
             return Err(LendRefusal::NotLent);
         }
+        Ok(())
+    }
+
+    fn want(&mut self, track: TrackId) {
         if !self.wanted.contains(&track) {
             self.wanted.push(track);
         }
-        Ok(())
     }
 
     fn world(&mut self, track: TrackId) -> Result<&mut dyn WorldAccess, LendRefusal> {
@@ -413,6 +416,17 @@ static NOT_A_TRACK: CommandDecl = CommandDecl::new(
 .lends_tracks(&["name"])
 .global();
 
+static PREPARED: CommandDecl =
+    lt_move_decl(&["from_track", "to_track"]).prepared_at_boundary(prepare_nothing);
+
+fn prepare_nothing(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    _ctx: &mut ControlCtx<'_>,
+) -> Result<crate::decl::Prepared, CommandError> {
+    Err(crate::gate::internal())
+}
+
 fn read_nothing(
     _raw: &dyn Reflect,
     _out: &mut dyn Reflect,
@@ -430,6 +444,7 @@ fn lends_tracks_out_of_its_rules_is_refused_at_the_registration() -> Outcome {
         &TWICE,
         &NOT_A_FIELD,
         &NOT_A_TRACK,
+        &PREPARED,
     ] {
         let commands: &'static [&'static CommandDecl] = Box::leak(Box::new([decl]));
         let set: &'static CommandSet = Box::leak(Box::new(CommandSet {
@@ -665,6 +680,23 @@ fn a_track_that_will_never_be_lent_ends_the_move_with_its_error() -> Outcome {
         );
     }
     assert!(!registry.lends_waiting() && lent.order.is_empty());
+    Ok(())
+}
+
+/// A move one of whose worlds will never be lent ends, and asks for neither: the other track would
+/// be held for a call that is over.
+#[test]
+fn a_move_never_lent_one_world_asks_for_neither() -> Outcome {
+    let (registry, mut main, _second, mut lent, mut global) = lt_service()?;
+    let _third = Track::open(&registry, THIRD)?;
+    lent.never = Some(THIRD);
+    let moved = queue_move(&registry, &mut interface(), SECOND, THIRD)?;
+    service(&registry, &mut main, &mut lent, &mut global);
+    assert_eq!(
+        answer_of(&drain(&registry), moved)?.error_code(),
+        Some(codes::UNAVAILABLE)
+    );
+    assert!(lent.wanted.is_empty(), "{:?}", lent.wanted);
     Ok(())
 }
 

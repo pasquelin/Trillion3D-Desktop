@@ -2251,8 +2251,8 @@ fn lent_ranks(decl: &'static CommandDecl) -> [Option<usize>; LENT_TRACKS_MOST] {
     ranks
 }
 
-/// The rules of `lends_tracks`: a global control command, at most `LENT_TRACKS_MOST` distinct
-/// arguments, each the number of a track (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.15).
+/// The rules of `lends_tracks`: a global control command without a preparation, at most
+/// `LENT_TRACKS_MOST` distinct arguments, each the number of a track (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/007-commandes-les-trois-surfaces.md §3.15).
 fn check_lends_tracks(decl: &'static CommandDecl) -> Result<(), &'static str> {
     if decl.lends_tracks.is_empty() {
         return Ok(());
@@ -2261,6 +2261,12 @@ fn check_lends_tracks(decl: &'static CommandDecl) -> Result<(), &'static str> {
         return Err(
             "only a global control command needs the worlds of tracks (`lends_tracks`): it is \
              served at node S2, where the service lot lends them",
+        );
+    }
+    if decl.prepare.is_some() {
+        return Err(
+            "a command prepared at node S2 before its job takes no world of a track \
+             (`lends_tracks`): a call that waits for worlds runs its handler, never its preparation",
         );
     }
     if decl.lends_tracks.len() > LENT_TRACKS_MOST {
