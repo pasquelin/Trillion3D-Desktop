@@ -1272,7 +1272,6 @@ mod tests {
         "editor.camera.restore",
         "editor.document.close",
         "editor.entity.remove",
-        "editor.layout.restore",
         "editor.sample.clear",
         "editor.selection.clear",
         "editor.selection.remove",

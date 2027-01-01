@@ -138,10 +138,13 @@ fn a_scene_opened_names_the_one_before_or_says_what_is_lost() {
         answer["way_back"]["args"]["path"],
         first.display().to_string()
     );
+    // The scene asked for is not read in a test, and no other opens meanwhile.
+    session.editor.scene.open_asked = None;
     session.editor.history.mark_unsaved();
     host.say_unsaved_work(&session);
     let answer = done((&mut host, &mut session), "editor.scene.open", open);
     assert_eq!(answer["way_back"]["loses_work"], true, "{answer}");
+    session.editor.scene.open_asked = None;
     let answer = done(
         (&mut host, &mut session),
         "editor.app.close",

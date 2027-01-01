@@ -125,7 +125,7 @@ fn every_command_says_what_it_takes_away() -> Result<()> {
     let root = bench_runner::test_support::repository_root();
     let list = root.join(TAKES_NOTHING);
     let list = std::fs::read_to_string(&list).map_err(Error::io(action::READ, &list))?;
-    let wrong = unsaid(&all_acting(&root)?, &list);
+    let wrong = unsaid(&all_acting(root)?, &list);
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())
 }
