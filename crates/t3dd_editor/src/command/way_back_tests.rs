@@ -81,8 +81,9 @@ fn an_edit_of_an_object_is_undone_by_what_its_answer_names() {
         let again = undone((&mut host, &mut session), &answer);
         assert_eq!(seen(&mut session), before, "{name} undone");
         assert_eq!(again["way_back"]["command"], "editor.edit.redo", "{name}");
-        undone((&mut host, &mut session), &again);
+        let made = undone((&mut host, &mut session), &again);
         assert_eq!(seen(&mut session), after, "{name} made again");
+        assert_eq!(made["way_back"]["command"], "editor.edit.undo", "{name}");
         done((&mut host, &mut session), "editor.edit.undo", "{}");
     }
 }
