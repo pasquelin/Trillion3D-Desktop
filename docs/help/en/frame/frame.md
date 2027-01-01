@@ -904,8 +904,10 @@ loop lends them to the service of the main track:
 
 A track held loses at most the return of the other tracks held and that one lot of service. The
 main track plays on during the wait, and the wait launches no lot of service. A paused track is
-lent at once and stays paused; an asleep track wakes. Two calls in a row leave the steps due of
-the main track their turn between them. While no call needs a second world, nothing is held.
+lent at once and stays paused; an asleep track wakes. Between two loans in a row, every track plays
+the steps due, those held included. A track held also plays when its settings fill its mailbox
+(`frame.settings.mailbox_slots`), and while the service of the main track waits after a failure.
+While no call needs a second world, nothing is held.
 
 `frame.status` tells the tracks waited for (`lend_wanted`), the calls served (`lend_holds`) and the
 longest time a track was held (`lend_held_ns_max`).

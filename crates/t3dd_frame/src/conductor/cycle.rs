@@ -7620,6 +7620,25 @@ impl FrameConductor {
         })
     }
 
+    /// Whether a buffer of the route waits for a place in the mailbox of a target at home, full:
+    /// read once the route was delivered, which leaves there no other buffer of a target at home.
+    fn mailbox_full_at_home(&self) -> bool {
+        let Some(load) = self.main_load.as_deref() else {
+            return false;
+        };
+        load.route.targets().any(|target| match target {
+            PublishTarget::Track(track) => self
+                .entry(track)
+                .is_some_and(|entry| entry.carrier.is_some()),
+            PublishTarget::Output(name) => self
+                .stages
+                .iter()
+                .flatten()
+                .any(|stage| stage.name == name && stage.carrier.is_some()),
+            PublishTarget::User(_) => false,
+        })
+    }
+
     /// For each track at home, its lot of service if one waits, or its lot of steps if steps
     /// are due.
     fn launch_tracks(
@@ -7649,6 +7668,7 @@ impl FrameConductor {
         // The calls that wait for worlds, every track they need home: the lot of the main track
         // leaves with them (`lend`).
         let lends = self.lend_due();
+        let held_play = self.held_play(now);
         // Read once for the loop: no port is replaced, and no image leaves, while it runs.
         let port_room = self.port.capacity();
         let master_image = self.master_next_image();
@@ -7683,7 +7703,7 @@ impl FrameConductor {
                     entry.flight.is_none()
                         && entry.carrier.is_some()
                         && !entry.removing
-                        && entry.held_for_lending.is_none()
+                        && (held_play || entry.held_for_lending.is_none())
                 })
                 .map(|entry| {
                     let mut lot = track_lot(&mut entry.carrier);
@@ -7800,11 +7820,11 @@ impl FrameConductor {
             // A point of service is between two lots of steps (§3.8): after a lot of service,
             // the steps due go first, and what remains is served after them. The steps wait
             // at most the budget of one lot of service, whatever asks for the next. A loan goes
-            // before them, unless the lot before carried one: the tracks it holds play nothing
-            // meanwhile (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md`
+            // before them: the tracks it holds play nothing meanwhile. Between two loans in a row,
+            // every track has its turn
+            // (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md`
             // A40.2 (e)).
-            let lends_first = is_main && lends && !self.lending.lent_last;
-            if wanted && home.served_last && !lends_first {
+            if wanted && home.served_last && !(is_main && lends) {
                 match self.launch_steps(scheduler, track, now, master_image, home, report) {
                     // Left, or refused for a full queue (a lot of service would be too): the
                     // track is done for this cycle.
@@ -7819,6 +7839,7 @@ impl FrameConductor {
                 self.launch_steps(scheduler, track, now, master_image, home, report);
             }
         }
+        self.end_turn();
     }
 
     /// Whether the main service lot is held back: a track or stage in flight left with its list
@@ -9288,17 +9309,20 @@ impl FrameConductor {
     /// `MainServiceLoad::modules_due`), loss of the external source; now when something is due
     /// at once.
     fn deadline(&self, now: Nanos, paced: Paced) -> Option<Nanos> {
-        let mut deadline = None;
+        // The turn between two loans left the next one due: launched at once.
+        let mut deadline = self.lending.due_again.then_some(now);
+        let held_play = self.held_play(now);
         let master_image = self.master_next_image();
         for (id, track) in self.tracks.iter() {
             let Some(entry) = self.entry(id) else {
                 continue;
             };
-            // Held for a loan: nothing of it leaves before the loan, which waits for a return.
+            // Held for a loan: nothing of it leaves before the loan, which waits for a return,
+            // unless it plays all the same (`held_play`).
             if entry.flight.is_some()
                 || entry.waits_on.is_some()
                 || entry.blocked == Blocked::Slot
-                || entry.held_for_lending.is_some()
+                || (entry.held_for_lending.is_some() && !held_play)
             {
                 continue;
             }

@@ -52,13 +52,13 @@ use t3dd_frame::conductor::{
 };
 use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::step::{BoundarySettingsReader, SideNodes, StepSystem, StepTemplate, StepVariant};
-use t3dd_settings::SettingSetDecl;
 use t3dd_settings::commands::{FileSettings, SETTING_MODULE};
+use t3dd_settings::{SettingSetDecl, SettingValue, SettingsEntry};
 use t3dd_tasks::ExclusiveOutcome;
 use t3dd_tasks::test_support::exclusive_node;
 
 use crate::commands::{commands_on, test_settings_service};
-use crate::l2_common::facts::registry_of;
+use crate::l2_common::facts::{named_session_write, registry_of};
 use crate::l2_common::settings::TrialTrack;
 use crate::l2_common::{Rig, STEP_120, cycle_with, service_lots, step_lots, within};
 use crate::trial::{
@@ -124,7 +124,12 @@ struct Bench {
 impl Bench {
     /// The bench: its main track, then a track for each of `paused`, paused or not.
     fn new(paused: &[bool]) -> Self {
-        let mut rig = Rig::new(2, &FrameSettings::default());
+        Self::with(&FrameSettings::default(), paused)
+    }
+
+    /// The same, the conductor made with `settings`.
+    fn with(settings: &FrameSettings, paused: &[bool]) -> Self {
+        let mut rig = Rig::new(2, settings);
         let registry = Arc::new(commands_on(
             Some(rig.scheduler.clock()),
             &[],
@@ -420,6 +425,31 @@ impl ServiceSource for RemoveOnce {
     }
 }
 
+/// A facade that writes one value of a track in the settings, by the lot of service of the main one.
+struct WriteOnce(Option<u64>);
+
+impl ServiceSource for WriteOnce {
+    fn pending(&self, track: TrackId) -> ServiceDemand {
+        if track == TrackId::MAIN && self.0.is_some() {
+            ServiceDemand::FACTS
+        } else {
+            ServiceDemand::NONE
+        }
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        ServiceBundle::new(track, demand)
+    }
+
+    fn settings_entries(&mut self, _track: TrackId, entries: &mut Vec<SettingsEntry>) {
+        entries.extend(self.0.take().map(|value| {
+            named_session_write("trial.track.weight@other0", SettingValue::Unsigned(value))
+        }));
+    }
+
+    fn give_back(&mut self, _bundle: ServiceBundle) {}
+}
+
 /// A move between two tracks that are not the main one, then between one of them and the main one:
 /// both worlds change in one lot of service, and every track plays on with its own world.
 #[test]
@@ -539,6 +569,80 @@ fn a_track_held_for_a_move_loses_at_most_its_bound() {
             bench.steps(bench.main),
             "it played the steps it owed"
         );
+    });
+}
+
+/// A track held whose mailbox fills meanwhile plays a step to empty it: the buffer that waits for
+/// a place holds back the lot of service that carries the loan. Fault caught: the track held waits
+/// for the loan, the loan for its mailbox, and nothing leaves any more.
+#[test]
+fn a_track_held_with_a_full_mailbox_empties_it() {
+    /// More values than the mailbox has places.
+    const WRITES: u64 = 5;
+    within(|| {
+        let settings = FrameSettings {
+            settings_mailbox_slots: 2,
+            ..FrameSettings::default()
+        };
+        let mut bench = Bench::with(&settings, &[false, false]);
+        let (home, out) = (bench.other(0), bench.other(1));
+        bench.mark(home, 1);
+        let gate = bench.keep_out(1);
+        let call = bench.call_move(home, out);
+        bench.until_wanted(2);
+        let held = bench.steps(home);
+        for value in 1..=WRITES {
+            let mut facade = WriteOnce(Some(value));
+            bench.now = bench.now.saturating_add(NanoDuration(STEP_120));
+            bench.until_from(&mut facade, "the value written", &mut |bench| {
+                bench.rig.conductor.in_flight() <= 1
+            });
+        }
+        assert!(
+            bench.steps(home) > held,
+            "its mailbox was full, and emptied"
+        );
+        assert!(bench.answer(call).is_none(), "the call waits");
+        gate.closed.store(false, Ordering::Release);
+        assert_eq!(moved(&bench.answered(call, 0)).count, 1);
+        bench.play(A_FEW_STEPS);
+        bench.plays_on(home);
+    });
+}
+
+/// Moves the budget cuts, each served by a loan of its own: between two loans the tracks held play
+/// a step due. Fault caught: tracks held again at once, which play nothing while moves come.
+#[test]
+fn loans_in_a_row_leave_the_tracks_held_their_turn() {
+    /// The moves asked together.
+    const MOVES: u64 = 4;
+    /// The marks they move: far more than the budget of one lot of service pays for.
+    const MARKS: u64 = 8_000;
+    within(|| {
+        let mut bench = Bench::new(&[false, false]);
+        let (first, second) = (bench.other(0), bench.other(1));
+        bench.mark(first, MARKS);
+        for rank in 0..MOVES {
+            if rank % 2 == 0 {
+                bench.call_move(first, second);
+            } else {
+                bench.call_move(second, first);
+            }
+        }
+        // The calls served and the steps the first track played, after each cycle.
+        let mut seen = Vec::new();
+        bench.until("the moves served", &mut |bench| {
+            bench.now = bench.now.saturating_add(NanoDuration(STEP_120));
+            let served = bench.lends().1;
+            seen.push((served, bench.steps(first)));
+            served == MOVES
+        });
+        let after_the_first = seen.iter().find(|(served, _)| *served == 1);
+        let before_the_last = seen.iter().rev().find(|(served, _)| *served < MOVES);
+        let (Some((_, played)), Some((_, last))) = (after_the_first, before_the_last) else {
+            panic!("the budget lets every move in one lot");
+        };
+        assert!(last > played, "no step between the loans: {played}, {last}");
     });
 }
 

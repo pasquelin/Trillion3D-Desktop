@@ -25,9 +25,11 @@ use crate::track::TrackState;
 pub(super) struct Lending {
     /// How many tracks are held (`TrackEntry::held_for_lending`).
     held: u32,
-    /// Whether the last lot of service of the main track carried lent worlds: its steps due go
-    /// before the next loan.
-    pub(super) lent_last: bool,
+    /// Whether a loan just came home and a call asks for one more: the steps due of every track,
+    /// those held included, leave at this cycle, before the next loan.
+    turn: bool,
+    /// Whether that turn left the next loan due at once: the next cycle launches it.
+    pub(super) due_again: bool,
 }
 
 impl Lending {
@@ -39,7 +41,7 @@ impl Lending {
 
 impl FrameConductor {
     /// Whether a loan asks for a lot of service of the main track now: every track held is home,
-    /// or one of those asked for will never be lent, which the call must be told. One comparison
+    /// or one of those asked for will never be lent, which the call must be told. Two comparisons
     /// while none is held; a pass over the tracks otherwise.
     pub(super) fn lend_due(&self) -> bool {
         let Some(load) = self.main_load.as_deref() else {
@@ -48,11 +50,33 @@ impl FrameConductor {
         !load.never_lent.is_empty() || self.held_home()
     }
 
-    /// Whether tracks are held and all of them can leave now. One whose removal was accepted
-    /// never does: it leaves the table as soon as it is home, which lets it go, and its closed
-    /// table asks for the pass that ends the call.
+    /// Whether the tracks held play what is due all the same: at their turn between two loans; while
+    /// a buffer of the settings waits for a place in a full mailbox, which holds the lot of
+    /// service back, so the loan too, until a step or an image empties it; and while that lot
+    /// waits after a failure. One comparison while none is held.
+    pub(super) fn held_play(&self, now: Nanos) -> bool {
+        self.lending.held != 0
+            && (self.lending.turn
+                || self.mailbox_full_at_home()
+                || self
+                    .main_track
+                    .and_then(|main| self.entry(main))
+                    .and_then(|entry| entry.fail_wait)
+                    .is_some_and(|at| at > now))
+    }
+
+    /// The tracks launched what they could at this cycle: the turn between two loans is over.
+    pub(super) fn end_turn(&mut self) {
+        let turn = core::mem::take(&mut self.lending.turn);
+        self.lending.due_again = turn && self.lend_due();
+    }
+
+    /// Whether tracks are held and all of them can leave now, out of their turn. One whose removal
+    /// was accepted never does: it leaves the table as soon as it is home, which lets it go, and
+    /// its closed table asks for the pass that ends the call.
     fn held_home(&self) -> bool {
         self.lending.held != 0
+            && !self.lending.turn
             && self
                 .entries
                 .iter()
@@ -65,7 +89,6 @@ impl FrameConductor {
     /// main track: all of them, or none when one is not home. Within the room reserved with the
     /// table of the tracks.
     pub(super) fn lend_held(&mut self, load: &mut MainServiceLoad) {
-        self.lending.lent_last = false;
         if !self.held_home() {
             return;
         }
@@ -76,7 +99,6 @@ impl FrameConductor {
                 && let Some(carrier) = entry.carrier.take()
             {
                 load.lent.push((track, carrier));
-                self.lending.lent_last = true;
             }
         }
     }
@@ -112,8 +134,8 @@ impl FrameConductor {
 
     /// The lot of service of the main track came back with `load`, at `now`: the tracks it was
     /// lent go home and are let go, those no call waits for any more too; each track a call still
-    /// asks for is held, or said refused to the next pass when it will never be lent. Three
-    /// comparisons when no call waits.
+    /// asks for is held, or said refused to the next pass when it will never be lent. Held again
+    /// after a loan, they first have their turn. Three comparisons when no call waits.
     pub(super) fn follow_lends(&mut self, load: &mut MainServiceLoad, now: Nanos) {
         let looked = core::mem::take(&mut load.lends_looked);
         if self.lending.held == 0 && load.wanted.is_empty() && load.never_lent.is_empty() {
@@ -160,5 +182,6 @@ impl FrameConductor {
         }
         self.status.events.lend_wanted = u64::try_from(load.wanted.len()).unwrap_or(u64::MAX);
         load.wanted.clear();
+        self.lending.turn = lent && self.lending.held != 0;
     }
 }
