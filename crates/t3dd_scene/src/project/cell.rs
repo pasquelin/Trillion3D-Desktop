@@ -135,7 +135,7 @@ pub fn project_cell(
             warn,
             crate::CHANNEL,
             code = crate::format::codes::CELL_DELTA_BASE_CHANGED,
-            "the delta of the cell of document {} is kept, not applied: written against another content",
+            "the delta of the cell of document {} is kept, not applied: written against another content, or its base cannot be read",
             key.0
         );
     }

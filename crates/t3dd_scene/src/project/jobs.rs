@@ -9,6 +9,7 @@ use t3dd_base::TrackId;
 use t3dd_command::JobStep;
 use t3dd_tasks::{SteppedJob, TaskContext};
 
+use crate::document::DocumentKey;
 use crate::load::LoadReport;
 use crate::project::ProjectionError;
 use crate::project::feed::{FillOrder, FillStep};
@@ -34,7 +35,11 @@ pub trait WorkReturn: Send {
 /// The filling of the batch of a projection, from its first handles reserved.
 pub struct FillJob {
     track: TrackId,
+    document: DocumentKey,
+    /// The filling between two steps: the one under way has it, and a step that panics loses it.
     order: Option<FillOrder>,
+    /// Whether its end is said.
+    ended: bool,
     back: Box<dyn WorkReturn>,
 }
 
@@ -43,15 +48,22 @@ impl FillJob {
     pub fn new(track: TrackId, order: FillOrder, back: Box<dyn WorkReturn>) -> Self {
         Self {
             track,
+            document: order.document(),
             order: Some(order),
+            ended: false,
             back,
         }
     }
 
-    /// Says that the filling does not go on: the node gives its handles back to the world.
+    /// Says, unless its end is said, that the filling does not go on: the node gives its handles
+    /// back to the world.
     fn fail(&mut self) {
-        if let Some(order) = self.order.take() {
-            self.back.give(self.track, order.refused());
+        // What it held goes before its word (`FillOrder::refused`).
+        self.order = None;
+        if !core::mem::replace(&mut self.ended, true) {
+            let document = self.document;
+            self.back
+                .give(self.track, TrackWork::FillFailed { document });
         }
     }
 }
@@ -71,10 +83,12 @@ impl SteppedJob for FillJob {
                 JobStep::Continue
             }
             FillStep::Ended(work) => {
+                self.ended = true;
                 self.back.give(self.track, work);
                 JobStep::Done
             }
             FillStep::Parked => {
+                self.ended = true;
                 self.back.parked(self.track);
                 JobStep::Done
             }
@@ -87,7 +101,8 @@ impl SteppedJob for FillJob {
 }
 
 impl Drop for FillJob {
-    /// A job dropped before its end (the scheduler stopped) still says it ended.
+    /// A job dropped before its end (the scheduler stopped, a step that panicked) still says it
+    /// ended: the node that waits for it would wait for ever.
     fn drop(&mut self) {
         self.fail();
     }

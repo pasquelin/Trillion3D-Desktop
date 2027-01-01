@@ -11,12 +11,13 @@
 #[path = "common/prepared.rs"]
 mod prepared;
 
+use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::{HasErrorCode, NanoDuration, RawHandle, StableId, TrackId};
+use t3dd_base::{HasErrorCode, NanoDuration, RawHandle, StableId, TickIndex, TrackId};
 use t3dd_collections::{CONTENT_HASH_TEXT_BYTES, ContentHash};
 use t3dd_command::JobPriority;
 use t3dd_ecs::spatial::{
@@ -28,7 +29,9 @@ use t3dd_ecs::{
     FingerprintForm, FrozenTypes, OnTargetDestroyed, RelationDecl, RelationTargets, Role,
     TypeRegistry, World,
 };
+use t3dd_frame::clock::SimClock;
 use t3dd_frame::service::{ServiceNode, ServicePlace, ServiceTemplate};
+use t3dd_frame::step::STEP_RESOURCES;
 use t3dd_reflect::value_as;
 use t3dd_scene::compose::ResolveLimits;
 use t3dd_scene::document::{
@@ -46,8 +49,9 @@ use t3dd_scene::migrate::{
 use t3dd_scene::project::{
     AddRequest, ApplyProgress, CellContext, CellDelta, CellSource, FillJob, FillOrder,
     ProjectionError, ProjectionFinished, ProjectionMode, ProjectionOptions, SCENE_NODE,
-    SCENE_RESOURCES, SceneNode, SceneService, TrackWork, WorkNumber, WorkReturn, apply_pending,
-    deposit, entity_of, has_work, install, project_cell, projected_len, with_document,
+    SCENE_RESOURCES, SceneNode, SceneService, SliceRecord, TrackWork, WorkNumber, WorkReturn,
+    apply_pending, deposit, entity_of, has_work, install, project_cell, projected_len,
+    record_slices, with_document,
 };
 use t3dd_scene::settings::{
     OnError, Resume, Reveal, SceneLoadSettingSets, SceneLoadSettings, StableIds,
@@ -115,6 +119,36 @@ impl Component for Tie {
 static LINK_TYPES: ComponentSet = ComponentSet {
     module: "test",
     components: &[Tie::DECL],
+};
+
+/// Whether making a `Fragile` panics, as the code of a game in fault would.
+static FRAGILE_BREAKS: AtomicBool = AtomicBool::new(false);
+
+/// A component of a game whose starting value panics once asked to (`FRAGILE_BREAKS`).
+#[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+#[reflect(name = "test.fragile")]
+struct Fragile {
+    level: u32,
+}
+
+impl Default for Fragile {
+    fn default() -> Self {
+        assert!(
+            !FRAGILE_BREAKS.load(Ordering::Acquire),
+            "a component of the test breaks"
+        );
+        Self { level: 1 }
+    }
+}
+
+impl Component for Fragile {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<Fragile>().with_role(Role::Authored);
+}
+
+static FRAGILE_TYPES: ComponentSet = ComponentSet {
+    module: "test",
+    components: &[Fragile::DECL],
 };
 
 static RENDER_TYPES: ComponentSet = ComponentSet {
@@ -2199,6 +2233,102 @@ fn cell_projection_is_pure() -> Outcome {
         value_as::<ParentLink>(&*link).map(|link| link.parent),
         Some(crate_box)
     );
+    Ok(())
+}
+
+/// A filling whose step panics (the code of a component of the game in fault) still says its end:
+/// the node gives back the handles it reserved and says the failure, never waiting for ever.
+#[test]
+fn a_filling_that_panics_says_it_ended() -> Outcome {
+    let scheduler = Scheduler::start(
+        &SchedulerConfig::for_tests(1, 1),
+        &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
+    )?;
+    let kept = Kept::default();
+    let service = Scheduled {
+        spawner: scheduler.job_spawner(),
+        kept: kept.clone(),
+        done: Mutex::new(Vec::new()),
+    };
+    let mut world = world_of(&[&FRAGILE_TYPES])?;
+    let text = "format = \"t3dd.scene.v1\"\nid = \"dddd000000000000-0000000000000001\"\n\n[[object]]\nid = \"dddd000000000000-0000000000000010\"\n\n[object.\"test.fragile@1\"]\nlevel = 2\n";
+    queue(&mut world, text, options(ProjectionMode::Edit))?;
+    FRAGILE_BREAKS.store(true, Ordering::Release);
+    apply_pending(TRACK, &mut world, AMPLE, &service)?;
+    assert_eq!(world.status()?.reserved, 1);
+    assert!(
+        t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || !kept.running()),
+        "the filling never said its end"
+    );
+    for work in kept.back.locked().drain(..) {
+        deposit(&mut world, work)?;
+    }
+    apply_pending(TRACK, &mut world, AMPLE, &service)?;
+    assert!(matches!(
+        kept.failed.locked().as_slice(),
+        [Some(ProjectionError::Unfilled)]
+    ));
+    assert_eq!(world.status()?.reserved, 0);
+    assert!(!has_work(&world));
+    Ok(())
+}
+
+/// Each passage of the node that did something keeps one record: the last step the track played
+/// before it, and what it did. A passage that did nothing keeps none.
+#[test]
+fn each_slice_is_recorded_with_its_step() -> Outcome {
+    let mut registry = TypeRegistry::new();
+    registry.declare(&SPATIAL_TYPES);
+    registry.declare(&TEST_TYPES);
+    registry.declare_resources(&SPATIAL_RESOURCES);
+    registry.declare_resources(&SCENE_RESOURCES);
+    registry.declare_resources(&STEP_RESOURCES);
+    let mut world = tight(World::new(&registry.freeze()?, &test_rules())?)?;
+    install(&mut world)?;
+    world.insert_resource(SimClock::default())?;
+    let slices = record_slices(
+        &mut world,
+        NonZeroUsize::new(PASSAGES_MOST).ok_or("a room")?,
+    )?;
+
+    let service = Inline::new()?;
+    let mut small = options(ProjectionMode::Edit);
+    small.reserve_chunk = *SceneLoadSettings::RESERVE_CHUNK_RANGE.start();
+    queue(&mut world, &many(100), small)?;
+    let mut expected = Vec::new();
+    for step in 1..u64::try_from(PASSAGES_MOST)? {
+        world.resource_mut::<SimClock>()?.tick = TickIndex(step);
+        for work in service.take_back() {
+            deposit(&mut world, work)?;
+        }
+        if !has_work(&world) {
+            break;
+        }
+        let done = apply_pending(TRACK, &mut world, NONE, &service)?;
+        if done.work() > 0 {
+            expected.push(SliceRecord {
+                tick: TickIndex(step),
+                reserved: done.reserved,
+                groups: done.groups,
+                destroyed: done.destroyed,
+                finished: done.finished,
+            });
+        }
+    }
+    // At rest: nothing more is written.
+    apply_pending(TRACK, &mut world, NONE, &service)?;
+    let mut kept = Vec::new();
+    let read = slices.read_after(0, |_, record| kept.push(record));
+    assert_eq!(read.missed, 0);
+    assert_eq!(kept, expected);
+    let sums = kept.iter().fold((0, 0, 0), |sums, record| {
+        (
+            sums.0 + record.reserved,
+            sums.1 + record.groups,
+            sums.2 + record.finished,
+        )
+    });
+    assert_eq!(sums, (100, 100, 1));
     Ok(())
 }
 

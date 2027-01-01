@@ -12,6 +12,7 @@ use t3dd_base::RawHandle;
 use t3dd_collections::BoundedQueue;
 use t3dd_ecs::{CreationBatch, EntityHandle};
 
+use crate::document::DocumentKey;
 use crate::project::ProjectionError;
 use crate::project::plan::{BatchFill, FillInputs, FillReach};
 use crate::project::resource::{FilledProjection, PreparedProjection, TrackWork};
@@ -145,6 +146,11 @@ impl FillOrder {
         }))
     }
 
+    /// The document it fills.
+    pub(crate) fn document(&self) -> DocumentKey {
+        self.0.prepared.document
+    }
+
     /// Fills the objects whose handles are reserved, one at a time, until `yields`.
     #[must_use]
     pub fn advance(mut self, yields: &mut dyn FnMut() -> bool) -> FillStep {
@@ -182,7 +188,7 @@ impl FillOrder {
     #[must_use]
     pub fn refused(self) -> TrackWork {
         TrackWork::FillFailed {
-            document: self.0.prepared.document,
+            document: self.document(),
         }
     }
 
