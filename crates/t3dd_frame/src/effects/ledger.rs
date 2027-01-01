@@ -391,6 +391,13 @@ mod tests {
         assert_eq!(ledger.counts().dropped, 1);
         let (verdicts, gone) = play(&mut ledger, (2, true, 2), &keys[..16]);
         assert_eq!((verdicts, gone), (vec![Skip; 16], vec![]));
+        // A bound that is no power of two, whose table has room past it, holds all the same.
+        let mut odd = EffectLedger::new(LedgerSpec {
+            max_per_step: 5,
+            ..SPEC
+        });
+        let (verdicts, _) = play(&mut odd, (2, false, 2), &keys[..6]);
+        assert_eq!(verdicts, [Emit, Emit, Emit, Emit, Emit, Drop]);
         // At the end of the marks the tables are emptied: the window begins anew.
         ledger.mark = u32::MAX - 1;
         assert_eq!(play(&mut ledger, (3, false, 3), &[1]).0, [Emit]);

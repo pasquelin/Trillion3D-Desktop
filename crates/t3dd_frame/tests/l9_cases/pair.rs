@@ -317,6 +317,14 @@ fn pair_follows_mirror_clock() {
             played.0.abs_diff(played.1) <= u64::from(SPEC.lead()),
             "{played:?}"
         );
+        // Twice as fast as the authority's own clock: the mirror never waits for it.
+        let double = SimSpeed::new(2.0).unwrap_or(SimSpeed::NORMAL);
+        let now = bench.rig.conductor.time();
+        bench.rig.sim_mut(pair.mirror).clock.set_speed(double, now);
+        let before = bench.steps(pair.mirror);
+        bench.steps_of_time(40);
+        let played = bench.steps(pair.mirror) - before;
+        assert!((76..=82).contains(&played), "at double speed: {played}");
         // The speed of the authority alone is without effect.
         let now = bench.rig.conductor.time();
         let fast = SimSpeed::new(4.0).unwrap_or(SimSpeed::NORMAL);

@@ -82,4 +82,22 @@ https://eecs.ceas.uc.edu/~paw/classes/ece975/sp2011/papers/west-88.pdf). Le regi
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+**Premier temps (2027-01-01), pas encore relu.** Le contrôle Linux du passage 53096939642 (`af466c9`) est vert :
+3 721 essais sans option, 3 871 avec toutes les options.
+
+**Essais du critère de fin faits** : `pair_player_changes_apply_same_step`, `pair_resumes_only_when_worlds_match`,
+`pair_pause_step_resume_stays_matched`, `pair_lockstep_never_deadlocks`, `pair_follows_mirror_clock`,
+`pairing_destroy_equal_loses_nothing` (par l'appel de l'hôte), `the_group_hook_passes_its_own_track`,
+`paired_forward_allocates_nothing` (le fil du conducteur ; la file se mesure dans
+`pair_queue_input_full_and_slot`), `effects_over_step_bound_dropped`.
+
+**Fautes vues rouges** (travail Linux du passage 53096955568, branche jetable supprimée) :
+
+| Faute | Essai rouge |
+|-------|-------------|
+| la copie d'une action écrite un pas trop tard | `the_authority_plays_the_actions_of_its_mirror`, `pair_pause_step_resume_stays_matched`, `pairing_destroy_equal_loses_nothing` |
+| le crochet nomme l'autre piste | `the_group_hook_passes_its_own_track`, `pair_player_changes_apply_same_step` |
+| la reprise ne compare plus les mondes | `pair_resumes_only_when_worlds_match` |
+| l'avance du miroir sans borne | `one_of_the_two_tracks_always_plays` |
+| une allocation dans la marche | `paired_forward_allocates_nothing` |
+| la branche du journal garde ses pas à l'envers | `play_log_swaps_its_one_branch` |
