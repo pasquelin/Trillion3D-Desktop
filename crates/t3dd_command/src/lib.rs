@@ -196,7 +196,7 @@ pub use jobs::{
     SpawnRefused, Waiting,
 };
 #[cfg(feature = "paired-tracks")]
-pub use pair_queue::{PairConsumer, PairQueue, PairSlot};
+pub use pair_queue::{PairConsumer, PairPlace, PairQueue, PairReport, PairSlot};
 #[cfg(not(target_family = "wasm"))]
 pub use persist::NativeFiles;
 pub use persist::{
@@ -208,7 +208,7 @@ pub use play::{
     Admission, AudioClockId, BoundaryHook, ChangeRoute, DUPLICATE_WINDOW, DateKind, DateTarget,
     DatedPlayerChange, DepositedChange, LatePolicy, PlayBindings, PlayLimits, PlayStamp,
     PlayValues, PlayerChange, PlayerChangeOutcome, PlayerRow, PlayerTable, SourceLeft, StampTarget,
-    TimeBase, TimeBaseIndex, TimeBaseName,
+    StepInputs, TimeBase, TimeBaseIndex, TimeBaseName,
 };
 #[cfg(feature = "rollback")]
 pub use play_log::{PlayLog, ReplayReport, replay_logged_inputs};

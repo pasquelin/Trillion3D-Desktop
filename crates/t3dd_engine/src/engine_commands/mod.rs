@@ -61,6 +61,7 @@ pub(crate) struct FoundationFacts {
 /// The options of the multiplayer a crate of the foundation declares, each with whether this
 /// program is built with it (DEC-136).
 const MULTIPLAYER_OPTIONS: &[(&str, bool)] = &[
+    ("paired-tracks", t3dd_frame::PAIRED_TRACKS_BUILT),
     ("rollback", t3dd_ecs::ROLLBACK_BUILT),
     ("replication", t3dd_ecs::REPLICATION_BUILT),
 ];
