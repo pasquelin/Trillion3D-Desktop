@@ -68,6 +68,9 @@ pub(crate) struct RestoreCx<'a, 'g> {
     pub(crate) toggle: bool,
     /// The version the rows given back are marked at: a row given back is a write.
     pub(crate) version: u64,
+    /// Whether the type places its entity (`Placement`, `GlobalPlacement`): a row given back is a
+    /// jump (`World::mark_rollback_jumps`).
+    pub(crate) places: bool,
 }
 
 /// The photo of one type `predicted`, behind a trait: what the nodes of photo and the going
@@ -95,12 +98,14 @@ pub(crate) trait PhotoColumn: Send + Sync {
     fn newest(&self) -> Option<u64>;
     /// Gives back the old values of the segment of `label`, the newest first, into the rows of
     /// their entities still in the world with the type; the records `Replace` of a type that
-    /// records them go to `records`. Returns the rows given back.
+    /// records them go to `records`, the entities of a type that places them to `moved`. Returns
+    /// the rows given back.
     fn undo(
         &mut self,
         cx: &RestoreCx<'_, '_>,
         label: u64,
         records: &mut Vec<StructureRecord>,
+        moved: &mut Vec<EntityHandle>,
     ) -> Result<u32, EcsError>;
     /// The shadow takes the rows marked since the last photo, without a segment: after a going
     /// back, so that the shadow holds what was given back.
@@ -398,6 +403,7 @@ impl<T: Reflected + Copy> PhotoColumn for TypedPhoto<T> {
         cx: &RestoreCx<'_, '_>,
         label: u64,
         records: &mut Vec<StructureRecord>,
+        moved: &mut Vec<EntityHandle>,
     ) -> Result<u32, EcsError> {
         let Some(&(last, count)) = self.runs.back() else {
             return Ok(0);
@@ -444,6 +450,9 @@ impl<T: Reflected + Copy> PhotoColumn for TypedPhoto<T> {
                     StructureKind::Replace,
                     0,
                 ));
+            }
+            if cx.places {
+                moved.push(entity);
             }
             given = given.saturating_add(1);
         }

@@ -556,6 +556,9 @@ pub(crate) struct RollbackState {
     pub(crate) followed_here: BitSet,
     /// The records a going back gives the observers, their room kept.
     pub(crate) records: Vec<StructureRecord>,
+    /// The entities whose place the last going back gave back, an entity once for each row, their
+    /// room kept (`World::mark_rollback_jumps`).
+    pub(crate) moved: Vec<EntityHandle>,
     /// The goings back made, and what the last did.
     pub(crate) restores: u64,
     pub(crate) last_depth: u64,
@@ -726,10 +729,22 @@ impl World {
     /// world is prepared for breaks its rule (`RollbackScopeRefused`, `check_rollback_all_scope`):
     /// the window then stays as it was.
     pub fn set_rollback_scope(&mut self, scope: RollbackScope) -> Result<(), EcsError> {
+        let window = self.rollback_rules()?.window_ticks.unwrap_or(0);
+        self.set_rollback_window(scope, window)
+    }
+
+    /// `set_rollback_scope`, for a window of `window` steps its track chose: what
+    /// `ecs.rollback.window_ticks` says when it is written, what the track derives otherwise (the
+    /// rule `auto`). At most `settings::WINDOW_TICKS_MOST` steps.
+    pub fn set_rollback_window(
+        &mut self,
+        scope: RollbackScope,
+        window: u32,
+    ) -> Result<(), EcsError> {
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
         }
-        let window = self.rollback_rules()?.window_ticks.unwrap_or(0);
+        let window = window.min(settings::WINDOW_TICKS_MOST);
         if window > 0 && scope == RollbackScope::All {
             self.refuse_broken_graphs()?;
         }

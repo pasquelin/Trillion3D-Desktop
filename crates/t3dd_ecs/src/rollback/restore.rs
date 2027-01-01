@@ -83,6 +83,7 @@ impl World {
         // What the going back changes is neither handed to the graveyard nor followed again.
         let any_sink = mem::replace(&mut self.hooks.any_sink, false);
         self.rollback.restoring = true;
+        self.rollback.moved.clear();
         self.note_links(false)?;
         let mut records = mem::take(&mut self.rollback.records);
         records.clear();
@@ -115,8 +116,34 @@ impl World {
         state.last_depth = from.saturating_sub(target);
         state.last_nanos = clock.now().0;
         state.last = report;
+        // Between two steps, the next one the world opens is the one after `tick`; inside an
+        // exclusive node, the step open keeps its own.
+        if self.step.is_none() {
+            self.cells.run_versions.go_back(TickIndex(target));
+        }
         self.publish_rollback();
         Ok(report)
+    }
+
+    /// Marks that every entity whose place the last going back gave back jumped
+    /// (`mark_jump_now`): the publication of the next step moves it there without a slide. Asked by
+    /// the track of a world that publishes, once the world went back; nothing allocated. An entity
+    /// gone since, or without a placement, is passed over.
+    pub fn mark_rollback_jumps(&mut self) -> Result<(), EcsError> {
+        let mut moved = mem::take(&mut self.rollback.moved);
+        let mut marked = Ok(());
+        for entity in moved.drain(..) {
+            match self.mark_jump_now(entity) {
+                Ok(_) | Err(EcsError::NoComponent | EcsError::Stale) => {}
+                Err(error) => {
+                    marked = Err(error);
+                    break;
+                }
+            }
+        }
+        // The room kept for the next one.
+        self.rollback.moved = moved;
+        marked
     }
 
     /// Refuses a going back to `target` that could not bring back an entity destroyed after it
@@ -457,6 +484,10 @@ impl World {
         let layouts = cells.stores.read_layouts()?;
         let entities = cells.entities()?;
         let mut given = 0_u32;
+        let places = [
+            cells.types.key_of::<crate::spatial::Placement>(),
+            cells.types.key_of::<crate::spatial::GlobalPlacement>(),
+        ];
         for key in cells.types.keys() {
             let Some(Some(photo)) = cells.rollback.photos.get(key.index()) else {
                 continue;
@@ -470,12 +501,14 @@ impl World {
                 replace_recorded: decl.replace_recorded,
                 toggle: decl.toggle,
                 version: self.version,
+                places: places.contains(&Some(key)),
             };
-            given = given.saturating_add(
-                photo
-                    .exclusive(&cells.rollback.bytes)?
-                    .undo(&cx, label, records)?,
-            );
+            given = given.saturating_add(photo.exclusive(&cells.rollback.bytes)?.undo(
+                &cx,
+                label,
+                records,
+                &mut self.rollback.moved,
+            )?);
         }
         Ok(given)
     }

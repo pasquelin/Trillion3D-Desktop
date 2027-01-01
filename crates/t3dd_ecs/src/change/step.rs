@@ -550,6 +550,12 @@ impl RunVersions {
         TickIndex(self.tick.load(Ordering::Acquire))
     }
 
+    /// The world went back to the end of the step `tick`: the next one it opens follows it.
+    #[cfg(feature = "rollback")]
+    pub(crate) fn go_back(&self, tick: TickIndex) {
+        self.tick.store(tick.0, Ordering::Release);
+    }
+
     /// The step the track opens next, after the last it opened: the first of all while it
     /// opened none.
     pub(crate) fn next_tick(&self) -> TickIndex {

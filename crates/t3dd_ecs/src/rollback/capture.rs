@@ -123,7 +123,11 @@ impl FrameTask for PhotoNode {
             code: codes::NODE_NOT_BOUND,
         })?;
         let words = &share.cells.rollback.words;
+        // A node built for `marked` reads all that one built for `all` does, and the switch
+        // `Predicted` beside: it serves the two scopes, so that a track built with it changes its
+        // scope without another graph.
         if words.active.load(Ordering::Acquire)
+            && self.scope == RollbackScope::All
             && RollbackScope::of_byte(words.scope.load(Ordering::Acquire)) != self.scope
         {
             return Err(EcsError::RollbackScopeChanged.fault());
