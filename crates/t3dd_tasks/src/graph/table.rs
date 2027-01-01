@@ -11,6 +11,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::backtrace::Backtrace;
 use std::collections::VecDeque;
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use atomic_refcell::AtomicRefCell;
@@ -459,6 +460,8 @@ pub(crate) struct GraphRuntime {
     pub(crate) cache_misses: AtomicU64,
     /// The participants woken to clean their cache after a replacement.
     pub(crate) retire_wakes: AtomicU64,
+    /// The bodies retired whose destructor, code of the application, panicked as they were freed.
+    pub(crate) retire_panics: AtomicU64,
     /// The last batches a slow helper gave back to the fast family.
     pub(crate) tail_handoffs: AtomicU64,
     /// Tests only: while this is set, a slow helper is held right after it gave a last batch back.
@@ -546,6 +549,7 @@ impl GraphRuntime {
             made: AtomicU32::new(initial),
             cache_misses: AtomicU64::new(0),
             retire_wakes: AtomicU64::new(0),
+            retire_panics: AtomicU64::new(0),
             tail_handoffs: AtomicU64::new(0),
             #[cfg(test)]
             hold_handed_back: AtomicBool::new(false),
@@ -1049,13 +1053,35 @@ impl GraphRuntime {
     /// loop leaves last — calls it as it detaches: no task of retirement runs any more, and a body
     /// holds the registry of the commands, which holds the state of the scheduler. Of the two, the
     /// one that puts a body back reads the announcements again after a strong fence
-    /// (`round_again`), so that none is left by both.
+    /// (`round_again`), so that none is left by both. No frontier is above this thread: a body
+    /// whose destructor panics is caught here, told, and the next ones are freed — each panic took
+    /// its body out of the list, so this ends.
     pub(crate) fn free_retired_at_stop(&self, shared: &Shared) {
-        while !self.free_clean(shared)
-            && round_again::<Hardware>(&self.install_epoch, |newest| {
-                self.behind(shared, newest).next().is_some()
-            })
-        {}
+        loop {
+            // Unwind safe: `RetiredFall` gave back what the body held before the panic came here.
+            match std::panic::catch_unwind(AssertUnwindSafe(|| self.free_clean(shared))) {
+                Ok(true) => return,
+                Ok(false) => {
+                    let again = round_again::<Hardware>(&self.install_epoch, |newest| {
+                        self.behind(shared, newest).next().is_some()
+                    });
+                    if !again {
+                        return;
+                    }
+                }
+                Err(payload) => {
+                    // Its stack is not the one of a later panic of this thread; its text says it.
+                    drop(crate::diagnostics::take_panic_stack());
+                    t3dd_journal::journal!(
+                        error,
+                        crate::CHANNEL,
+                        "a graph replaced panicked as the stop freed it; the stop goes on: {}",
+                        t3dd_base::panic_text(payload.as_ref())
+                    );
+                    crate::diagnostics::let_go_caught(payload);
+                }
+            }
+        }
     }
 
     /// The places of the occupied participants whose caches are not said clean up to the
@@ -1090,7 +1116,12 @@ impl GraphRuntime {
             if retired.epoch <= clean {
                 // Every cache is clean of it: this is the last reference, here; its place is
                 // free again.
+                let fall = RetiredFall {
+                    shared,
+                    returned: false,
+                };
                 drop(retired.body);
+                fall.returned();
                 self.retired_taken.fetch_sub(1, Ordering::AcqRel);
             } else {
                 #[cfg(test)]
@@ -1111,7 +1142,8 @@ impl GraphRuntime {
     /// that installation, or finds a participant behind — one that took a place meanwhile —
     /// wakes it and ends: the task never waits, and past that turn goes round again only for
     /// a body that came to the list while it ran — from an installation, or put back by
-    /// another task of retirement.
+    /// another task of retirement. A body whose destructor panics unwinds the task up to the
+    /// frontier of its participant: `RetiredFall` posts another task for the bodies left.
     fn retire_now(&self, shared: &Shared) {
         // Once per task, before the announcements and the list are first read: a rest that
         // found the flag raised by this task's own token counts on this lowering, which must
@@ -1414,6 +1446,50 @@ pub(crate) fn lower_posted<A: Atomics>(posted: &A::Bool) {
 pub(crate) fn round_again<A: Atomics>(newest: &A::U64, behind: impl FnOnce(u64) -> bool) -> bool {
     A::fence(Ordering::SeqCst);
     !behind(newest.load(Ordering::Acquire))
+}
+
+/// The fall of a body retired, whose destructors are code of the application: unwound by a panic,
+/// it gives back what the body held (`retired_unwound`); `returned` once they returned, when it
+/// falls without a write.
+struct RetiredFall<'a> {
+    shared: &'a Shared,
+    /// Whether the destructors returned.
+    returned: bool,
+}
+
+impl RetiredFall<'_> {
+    /// The destructors returned: the guard falls without a write.
+    #[inline]
+    fn returned(mut self) {
+        self.returned = true;
+    }
+}
+
+impl Drop for RetiredFall<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        if !self.returned {
+            retired_unwound(self.shared);
+        }
+    }
+}
+
+/// The destructor of a body retired was unwound by a panic: its place among the retired ones is
+/// free again, the panic is counted, and the thread is marked with its number, a panic of the
+/// application (§3.24 « 1 bis »). The bodies left are for another task of retirement, posted
+/// unless one is already: the one unwound had lowered the flag and looks at them no more. Given the
+/// shared state, not the guard, so that the guard is never stored for it. Atomic operations and a
+/// wake only: nothing in it can panic during an unwinding.
+#[cold]
+#[inline(never)]
+fn retired_unwound(shared: &Shared) {
+    let graphs = &shared.graphs;
+    graphs.retired_taken.fetch_sub(1, Ordering::AcqRel);
+    graphs.retire_panics.fetch_add(1, Ordering::Relaxed);
+    crate::diagnostics::mark_application_panic();
+    if raise_posted::<Hardware>(&graphs.retire_posted, || !graphs.retired.is_empty()) {
+        graphs.post_retirement(shared, 0);
+    }
 }
 
 /// The name of the task of retirement: the text of its zone and of its measure of the probe.

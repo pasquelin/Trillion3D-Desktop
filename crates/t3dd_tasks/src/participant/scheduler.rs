@@ -161,6 +161,9 @@ pub struct SchedulerStatus {
     pub graph_spill_growths: u64,
     /// The last batches of a node a slow helper gave back to the fast family.
     pub graph_tail_handoffs: u64,
+    /// The graphs replaced or given back whose destructor panicked as they were freed: the rest
+    /// of the graphs retired is freed all the same. Always counted.
+    pub graph_retire_panics: u64,
     /// The tasks waiting in the inboxes of the attached threads, every band.
     pub inbox_waiting: usize,
     /// The background jobs.
@@ -2452,6 +2455,7 @@ impl Scheduler {
             worker_panics_engine,
             graph_spill_growths: shared.graphs.spill_growths.load(Ordering::Relaxed),
             graph_tail_handoffs: shared.graphs.tail_handoffs.load(Ordering::Relaxed),
+            graph_retire_panics: shared.graphs.retire_panics.load(Ordering::Relaxed),
             inbox_waiting,
             jobs: shared.jobs.status(),
             timers: shared.timers.status(),

@@ -1037,6 +1037,9 @@ pub struct StatusReport {
     pub graph_spill_growths: u64,
     /// The last batches of a node a slow helper gave back to the fast family.
     pub graph_tail_handoffs: u64,
+    /// The graphs replaced or given back whose destructor panicked as they were freed. Always
+    /// counted.
+    pub graph_retire_panics: u64,
     /// The systems suspended after a panic.
     pub suspended_systems: Vec<SuspendedEntry>,
     /// The places of the jobs of the commands.
@@ -1130,6 +1133,7 @@ pub(crate) fn status_of(scheduler: &Scheduler) -> StatusReport {
         perf_hint: status.perf_hint.name().to_owned(),
         graph_spill_growths: status.graph_spill_growths,
         graph_tail_handoffs: status.graph_tail_handoffs,
+        graph_retire_panics: status.graph_retire_panics,
         suspended_systems: scheduler
             .suspended_systems()
             .iter()
