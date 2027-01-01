@@ -170,6 +170,10 @@ pub struct Envelope {
     /// no step (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/008-commandes-les-commandes-de-jeu-une-estamp.md, §3.16); its end says the step that
     /// applied the change.
     pub applied_at_tick: Option<TickIndex>,
+    /// The step a line of a replay that is no game action was recorded at, on the track that paces
+    /// it: the boundary of an earlier step keeps it, so that a line given while the step before it is
+    /// played never applies a step early. None for any other call.
+    pub(crate) not_before: Option<TickIndex>,
     /// The stamp of a game action.
     pub stamp: Option<PlayStamp>,
     /// How many steps the application followed the step aimed at.
@@ -516,6 +520,7 @@ impl Envelope {
             track,
             generation: 0,
             applied_at_tick: None,
+            not_before: None,
             stamp: None,
             late_by: 0,
             undo: None,
@@ -839,6 +844,7 @@ impl Envelope {
             track: self.track,
             generation: self.generation,
             applied_at_tick: None,
+            not_before: self.not_before,
             stamp: self.stamp,
             late_by: 0,
             undo: None,

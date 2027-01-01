@@ -64,6 +64,82 @@ fn a_replay_applies_each_line_at_its_recorded_step() -> Outcome {
     Ok(())
 }
 
+/// A line given while the boundary of the step before reads its queue waits for its own step: the
+/// turn of the replay, woken by that boundary, runs beside it. Fault posed: the boundary applies
+/// every line it reads → the line is applied a step early; were it a pause, the line after it would
+/// wait for a step that never comes.
+#[test]
+fn a_line_read_by_the_boundary_before_its_step_waits_for_it() -> Outcome {
+    let registry = registry()?;
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let line = set_line(TrackId::MAIN, 5, 2);
+    let mut run = replay_of(REPLAY_RUN, &[&line], Grants::interface())?;
+    let _ = run.submit_due(&registry, TickIndex(main.tick));
+    main.step(&registry);
+    // The turn of the step 2, before the boundary of the step 1.
+    let _ = run.submit_due(&registry, TickIndex(2));
+    assert!(run.answers_awaited(), "given");
+    main.step(&registry);
+    assert_eq!(main.world.value, 0, "the boundary of the step 1 keeps it");
+    main.step(&registry);
+    assert_eq!(main.world.value, 5, "the boundary of the step 2 applies it");
+    collect_answers(&registry, &mut run);
+    assert!(run.is_done(), "{:?}", run.results());
+    run.end(&registry);
+    Ok(())
+}
+
+/// Leaves an order to the loop, as a pause or a resume does.
+fn order(_: &dyn Reflect, _: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+    ctx.site().orders_the_track();
+    Ok(Applied::Done)
+}
+
+/// Two orders of one replay, a pause then a resume, both read by one boundary: the second waits for
+/// the next one, where the loop took the first. Two orders of a person are both tried at once: the
+/// second is theirs to ask again. Fault posed: the second applied in the same boundary → the loop
+/// refuses it with `frame.control_in_progress`.
+#[test]
+fn a_replay_gives_one_order_to_the_loop_at_a_boundary() -> Outcome {
+    static ORDER: CommandDecl = CommandDecl::new(
+        "gi.order",
+        "Leave an order to the loop.",
+        desc!(crate::commands::NoArgs),
+        desc!(crate::commands::NoResult),
+        Entry::Control(order),
+    )
+    .examples(&[Example {
+        args: "{}",
+        result: None,
+    }])
+    .plan(plan);
+    static ORDER_SET: CommandSet = CommandSet {
+        module: Some(ModuleName("gi")),
+        commands: &[&ORDER],
+        topics: &[],
+    };
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&ORDER_SET)
+    })?;
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let line = r#"{"call":"gi.order","args":{},"track":0,"tick":0}"#;
+    let mut run = replay_of(REPLAY_RUN, &[line, line], Grants::interface())?;
+    let _ = run.submit_due(&registry, TickIndex(main.tick));
+    main.step(&registry);
+    assert_eq!(drain(&registry).len(), 1, "the first alone");
+    main.step(&registry);
+    assert_eq!(drain(&registry).len(), 1, "the second at the next boundary");
+    run.end(&registry);
+
+    let mut person = interface();
+    for _ in 0..2 {
+        queued(registry.call(&mut person, CallRequest::json("gi.order", "{}")))?;
+    }
+    main.step(&registry);
+    assert_eq!(drain(&registry).len(), 2, "a person is answered at once");
+    Ok(())
+}
+
 /// Fixed (test): the steps the main track played before the replay, past those of the other.
 const MAIN_AHEAD: u64 = 64;
 

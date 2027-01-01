@@ -1295,11 +1295,13 @@ enum Ring {
 }
 
 /// The records of a track and of the global record merged in one order, each ring in the order
-/// of its numbers (that of its one writer), never changed: from one ring to the other, by step,
-/// then pass, a boundary after the passes of the number it saw begun, then rank. With, for each
-/// record of each ring, its place in that order.
+/// of its numbers (that of its one writer), never changed: from one ring to the other, by pass,
+/// then step, a boundary after the passes of the number it saw begun, then rank. The pass comes
+/// first: node S2 dates a command by the last step played, one before the step a track paused
+/// stands at, where the boundary before it recorded the pause. Each with its step in that order,
+/// never before that of the record before it. With, for each record of each ring, its place.
 pub(crate) struct Merged<'r> {
-    order: Vec<&'r CallRecordEntry>,
+    pub(crate) order: Vec<(&'r CallRecordEntry, u64)>,
     track_at: Vec<usize>,
     global_at: Vec<usize>,
 }
@@ -1316,8 +1318,9 @@ impl<'r> Merged<'r> {
             global_at: Vec::with_capacity(global.len()),
         };
         let key =
-            |call: &CallRecordEntry, boundary: bool| (call.tick, call.pass, boundary, call.rank);
+            |call: &CallRecordEntry, boundary: bool| (call.pass, call.tick, boundary, call.rank);
         let (mut t, mut g) = (0, 0);
+        let mut step = 0;
         while t < track.len() || g < global.len() {
             let from_track = match (track.get(t), global.get(g)) {
                 (Some((_, call)), Some((_, other))) => key(call, true) < key(other, false),
@@ -1326,11 +1329,13 @@ impl<'r> Merged<'r> {
             };
             if from_track {
                 merged.track_at.push(merged.order.len());
-                merged.order.push(&track[t].1);
+                step = track[t].1.tick.max(step);
+                merged.order.push((&track[t].1, step));
                 t += 1;
             } else {
                 merged.global_at.push(merged.order.len());
-                merged.order.push(&global[g].1);
+                step = global[g].1.tick.max(step);
+                merged.order.push((&global[g].1, step));
                 g += 1;
             }
         }
@@ -1369,7 +1374,7 @@ impl<'r> Merged<'r> {
     /// remade too, which happens only at start-up; were it reached, the place found would lie
     /// between a record of an earlier step and one of a later step.
     pub(crate) fn before_step_after(&self, tick: u64) -> usize {
-        self.order.partition_point(|call| call.tick <= tick)
+        self.order.partition_point(|(_, step)| *step <= tick)
     }
 }
 
@@ -1455,7 +1460,7 @@ fn export_items<'r>(
                 });
             }
         }
-        let Some(call) = merged.order.get(place) else {
+        let Some(&(call, step)) = merged.order.get(place) else {
             break;
         };
         // An action sampled then refused played nothing, and no caller sent it: left out, or it
@@ -1467,7 +1472,7 @@ fn export_items<'r>(
             // waited for a place, would play it.
             SourceId::from_word(call.source) == source && !(call.stamped && call.code == too_late)
         };
-        if taken && within(call.tick) {
+        if taken && within(step) {
             if call.sampled && !scope.other_players && call.player != player.to_raw() {
                 others_left += 1;
                 continue;
@@ -1478,7 +1483,7 @@ fn export_items<'r>(
                 } else {
                     What::Call(call)
                 },
-                tick: call.tick,
+                tick: step,
             });
         }
     }
@@ -1612,6 +1617,9 @@ struct Awaited {
     /// The job it started, once its first answer said it: the line waits for the end of that
     /// job, its final answer.
     job: Option<JobId>,
+    /// For a global line given at its recorded step, until its first answer: that step, on the
+    /// main track, which opens no step after it meanwhile (`main_hold`).
+    global_at: Option<u64>,
 }
 
 /// The steps of a track other than the main one, for a replay at its recorded steps: the lines
@@ -1792,16 +1800,39 @@ impl ScriptRun {
             return None;
         }
         let start = self.start?;
+        // The step after that of a global line not answered: its change, dated by node S2 at the
+        // first step not planned, falls there, as it was recorded.
+        let answered_by = self
+            .waiting
+            .iter()
+            .filter_map(|awaited| awaited.global_at)
+            .min()
+            .map(|step| step.saturating_add(1));
         self.hold_from = self.hold_from.max(self.next);
         while self.hold_from < self.script.lines.len() {
             if let Some((track, at)) = self.line_step(registry, self.hold_from)
                 && track == TrackId::MAIN
             {
-                return Some(TickIndex(start.saturating_add(at)));
+                let due = start.saturating_add(at);
+                return Some(TickIndex(answered_by.map_or(due, |step| step.min(due))));
             }
             self.hold_from += 1;
         }
-        None
+        answered_by.map(TickIndex)
+    }
+
+    /// The step of the main track the line of rank `rank` was recorded at, when it is a global
+    /// call at its recorded step for a host that holds the main track; `None` otherwise.
+    fn global_step(&self, registry: &Registry, rank: usize) -> Option<u64> {
+        if self.asap || !self.holds_main {
+            return None;
+        }
+        let ScriptLine::Call(call) = self.script.lines.get(rank)? else {
+            return None;
+        };
+        is_global(registry, call)
+            .then(|| Some(self.start?.saturating_add(call.tick?)))
+            .flatten()
     }
 
     /// The track whose steps pace the line of rank `rank` and its step, relative to the start of
@@ -2192,7 +2223,14 @@ impl ScriptRun {
                             .zip(elapsed_on)
                             .is_some_and(|(at, elapsed)| at > elapsed)
                     };
-                    if early {
+                    // A call of a track recorded after a global one was accepted once node S2 had
+                    // applied it: given before its answer, it could let the track play first.
+                    let behind_a_global = self
+                        .waiting
+                        .iter()
+                        .any(|awaited| awaited.global_at.is_some())
+                        && !is_global(registry, call);
+                    if early || behind_a_global {
                         return None;
                     }
                     // Its step begun already on the track that paces it: given late, counted.
@@ -2352,6 +2390,7 @@ impl ScriptRun {
             self.end_pause(registry, true);
         }
         if answer_to_come(envelope) {
+            self.waiting[at].global_at = None;
             if let Some(job) = envelope.job {
                 self.waiting[at].job = Some(job);
             }
@@ -2496,11 +2535,13 @@ impl ScriptRun {
         (rank, plays): (usize, Option<TrackId>),
         job: Option<JobId>,
     ) {
+        let global_at = self.global_step(registry, rank).filter(|_| job.is_none());
         self.waiting.push(Awaited {
             invocation,
             rank,
             plays,
             job,
+            global_at,
         });
         // Closed since the gate gave it the action, the track needs no mark.
         if let Some(track) = plays
@@ -2614,11 +2655,19 @@ fn pace_of(registry: &Registry, call: &ScriptCall) -> TrackId {
     if track == TrackId::MAIN {
         return track;
     }
-    let global = registry
+    if is_global(registry, call) {
+        TrackId::MAIN
+    } else {
+        track
+    }
+}
+
+/// Whether the call line `call` is a global command of the host, which node S2 applies.
+fn is_global(registry: &Registry, call: &ScriptCall) -> bool {
+    registry
         .find(&call.name)
         .and_then(|id| registry.decl(id))
-        .is_some_and(|decl| decl.scope == crate::decl::Scope::Global);
-    if global { TrackId::MAIN } else { track }
+        .is_some_and(|decl| decl.scope == crate::decl::Scope::Global)
 }
 
 /// Names the track of the program on the lines of the main track the gate gives to it

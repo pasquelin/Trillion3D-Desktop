@@ -1249,6 +1249,13 @@ mod set {
             .ok_or_else(control_errors::no_loop)
     }
 
+    /// Leaves `order` in the cell, for the conductor to take once this boundary is over.
+    fn place_order(ctx: &mut ControlCtx<'_>, order: ControlOrder) -> Result<(), CommandError> {
+        cell_of(ctx)?.place(order);
+        ctx.site().orders_the_track();
+        Ok(())
+    }
+
     /// The view of the cell lent to the call, refused for a boundary that already applied an
     /// order.
     fn judged_view(ctx: &mut ControlCtx<'_>) -> Result<ControlView, CommandError> {
@@ -1302,13 +1309,16 @@ mod set {
             Err(_) => None,
         };
         let by = ctx.site().invocation();
-        cell_of(ctx)?.place(ControlOrder {
-            ask,
-            held,
-            retry_after_ms,
-            stall_after_ms,
-            by,
-        });
+        place_order(
+            ctx,
+            ControlOrder {
+                ask,
+                held,
+                retry_after_ms,
+                stall_after_ms,
+                by,
+            },
+        )?;
         Ok(if held.is_some() {
             Applied::Pending
         } else {
@@ -1422,13 +1432,16 @@ mod set {
             return Ok(Applied::Unchanged);
         }
         let by = ctx.site().invocation();
-        cell_of(ctx)?.place(ControlOrder {
-            ask: ControlAsk::Pause,
-            held: None,
-            retry_after_ms: 0,
-            stall_after_ms: 0,
-            by,
-        });
+        place_order(
+            ctx,
+            ControlOrder {
+                ask: ControlAsk::Pause,
+                held: None,
+                retry_after_ms: 0,
+                stall_after_ms: 0,
+                by,
+            },
+        )?;
         ctx.registry().track_paused_at(track, tick);
         result.paused_at = tick.0;
         Ok(Applied::Done)
@@ -1516,13 +1529,16 @@ mod set {
         }
         let held = ctx.site().hold_answer()?;
         let by = ctx.site().invocation();
-        cell_of(ctx)?.place(ControlOrder {
-            ask: ControlAsk::Step { steps: args.steps },
-            held: Some(held),
-            retry_after_ms: 0,
-            stall_after_ms,
-            by,
-        });
+        place_order(
+            ctx,
+            ControlOrder {
+                ask: ControlAsk::Step { steps: args.steps },
+                held: Some(held),
+                retry_after_ms: 0,
+                stall_after_ms,
+                by,
+            },
+        )?;
         Ok(Applied::Pending)
     }
 
@@ -1634,13 +1650,16 @@ mod set {
         }
         let held = ctx.site().hold_answer()?;
         let by = ctx.site().invocation();
-        cell_of(ctx)?.place(ControlOrder {
-            ask: ControlAsk::IdleCheck { ticks: args.ticks },
-            held: Some(held),
-            retry_after_ms: 0,
-            stall_after_ms,
-            by,
-        });
+        place_order(
+            ctx,
+            ControlOrder {
+                ask: ControlAsk::IdleCheck { ticks: args.ticks },
+                held: Some(held),
+                retry_after_ms: 0,
+                stall_after_ms,
+                by,
+            },
+        )?;
         Ok(Applied::Pending)
     }
 
@@ -1711,13 +1730,16 @@ mod set {
             return hold_for_conductor(ctx, ControlAsk::Resume);
         }
         let by = ctx.site().invocation();
-        cell_of(ctx)?.place(ControlOrder {
-            ask: ControlAsk::Resume,
-            held: None,
-            retry_after_ms: 0,
-            stall_after_ms: 0,
-            by,
-        });
+        place_order(
+            ctx,
+            ControlOrder {
+                ask: ControlAsk::Resume,
+                held: None,
+                retry_after_ms: 0,
+                stall_after_ms: 0,
+                by,
+            },
+        )?;
         // Said before the answer goes out: a replay waits for the steps again.
         ctx.registry().track_resumed(track);
         result.resumed_at = at.0;

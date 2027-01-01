@@ -4123,6 +4123,40 @@ fn exported_session_with_global_calls_replays_alike() -> Outcome {
     Ok(())
 }
 
+/// A global line holds the main track at the step after its own until it is answered, and the line
+/// of a track behind it is not given before: what the global line changes falls at the step it did
+/// when recorded. Faults posed: the track held at the next line alone → it runs past that step and
+/// the change comes late; the line behind given at once → it is applied before the change.
+#[test]
+fn a_global_line_holds_the_main_track_until_it_is_answered() -> Outcome {
+    let mut session = GlobalSession::new()?;
+    let mut run = super::replay_of(
+        1,
+        &[
+            r#"{"call":"gi.set","args":{"value":7},"track":0,"tick":1}"#,
+            r#"{"call":"demo.set","args":{"value":5},"track":0,"tick":4}"#,
+        ],
+        crate::endpoint::Grants::interface(),
+    )?
+    .holding_main();
+    let _ = run.submit_due(&session.registry, TickIndex(0));
+    assert!(session.lot().is_empty());
+    let _ = run.submit_due(&session.registry, TickIndex(1));
+    assert_eq!(run.main_hold(&session.registry), Some(TickIndex(2)));
+    // A turn at the step of the second line, the first not answered: nothing is given.
+    let _ = run.submit_due(&session.registry, TickIndex(4));
+    assert_eq!(run.main_hold(&session.registry), Some(TickIndex(2)));
+    let answers = session.lot();
+    assert_eq!(answers.len(), 1, "the global line alone");
+    assert_eq!((session.lent.value, session.main.world.value), (7, 0));
+    for envelope in answers {
+        run.collect(&session.registry, &envelope);
+    }
+    assert_eq!(run.main_hold(&session.registry), Some(TickIndex(4)));
+    run.end(&session.registry);
+    Ok(())
+}
+
 /// A host whose next lot holds a newer prepared command at the head of the global queue for
 /// want of a place for its answer: the end of a job that gives the tool back, then a prepared
 /// command that answers at once, behind them a command waiting for a retry; the outbound

@@ -1100,13 +1100,15 @@ pub(crate) fn script_run(
         while state.run.submit_due(registry, given_at.0).is_some() {
             state.unchecked += 1;
         }
+        let mut answered = false;
         for envelope in registry.scripts.take(state.number) {
-            state.run.collect(registry, &envelope);
+            answered |= state.run.collect(registry, &envelope);
         }
         let now = steps(&state.run);
         // A pause that ended by the answers collected gives its lines again, held first, even at
-        // the same steps: its start moves at its `submit_due`.
-        if now == given_at && !state.run.starts_now() {
+        // the same steps: its start moves at its `submit_due`. So does any answer: a line may have
+        // waited for it at the step it is due at (a call of a track behind a global one).
+        if now == given_at && !answered && !state.run.starts_now() {
             break;
         }
         given_at = now;

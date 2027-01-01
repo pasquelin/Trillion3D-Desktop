@@ -1401,6 +1401,10 @@ impl Registry {
         if decl.play == PlayKind::Input {
             envelope.stamp = Some(self.stamp(source, request, envelope.track)?);
             envelope.late_by = request.recorded.map_or(0, |recorded| recorded.late);
+        } else if source.id().run != 0
+            && let Some(DateTarget::Tick(step)) = request.at
+        {
+            envelope.not_before = Some(step);
         }
         // The key in flight from here: the call is parked or dispatched, its answer to come.
         if let Some(noted) = noted {
