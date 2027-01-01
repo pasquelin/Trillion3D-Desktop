@@ -94,4 +94,31 @@ l'ouverture du pas des familles.
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+**Relecture complète (2027-01-01, un tour).** Aucun défaut réel dans le code du moteur. La relecture a
+ajouté deux essais, complété `laps_are_planned_once_every_parameter_is` par un paramètre tenu dans un
+groupe, précisé deux commentaires de `StepQuota`, et écrit dans la spec 094 la remise des curseurs.
+
+**Contrôles sur GitHub (`tools/check.sh --lot`, macOS et Linux).** Verts : 53054167844 (code de
+l'auteur, `ca47334`), 53071470109 (après la relecture, `develop` réuni, `675509f`).
+
+**Fautes vues rouges.** L'auteur : passage 53062946215. La relecture, travail Linux des passages
+53075093422 (fautes 1, 4 et 6) et 53076988281 (fautes 2, 3 et 5), sur une branche jetable supprimée :
+
+| Faute | Essai rouge |
+|-------|-------------|
+| 1. un groupe de paramètres n'appelle plus `plan_rows` | `laps_are_planned_once_every_parameter_is` |
+| 2. `plan_rows` appelé avant les plans | `laps_are_planned_once_every_parameter_is`, et cinq essais de `family_window.rs` |
+| 3. le curseur n'est plus réduit quand des lignes partent | `the_cursor_moves_past_what_was_planned_only` |
+| 4. la durée de la dernière tâche remplace la somme | `the_tasks_of_a_node_add_their_units_and_their_time` |
+| 5. les unités de la dernière tâche remplacent la somme | `the_tasks_of_a_node_add_their_units_and_their_time` |
+| 6. le départ de la fenêtre est borné au lieu d'être réduit | `rows_destroyed_leave_the_same_windows_on_any_machine` |
+
+**Limites.**
+
+- Un changement peut être perdu quand une ligne passe derrière le curseur (« Les changements »).
+- Un système qui panique perd la fenêtre de ce pas : le curseur avance quand même.
+- Le retour en arrière n'existe pas encore : `frame-L9` remet les curseurs (spec 094).
+- Un système `predicted` et `derived` garde sa fenêtre : lu dans le code, sans essai dédié.
+- Aucun gain de vitesse n'est mesuré.
+
+**Conformité** : (à écrire à la fusion)
