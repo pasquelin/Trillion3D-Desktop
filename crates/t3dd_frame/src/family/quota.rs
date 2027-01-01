@@ -5,10 +5,17 @@
 //! one step to the next is computed once: the budget in nanoseconds, the duration of a
 //! sub-step and the share follow what they depend on, the target of « one step in n » moves by
 //! a subtraction, and a family at a rate of its own keeps the instant it opens next.
+//!
+//! The share of a node whose system has a query is a window of the rows of its first query
+//! (`docs/specs/P1-coeur-du-moteur/096-boucle-d-image-noeud-parallele/001-boucle-d-image-noeud-parallele.md`):
+//! the state keeps a cursor per member of the family (`MemberLap`), the plan of the node narrows
+//! the query to the share from the cursor, and node 1 alone moves the cursor, at the next step.
+//! The node is then cut among the workers as any other: which rows are served follows the world
+//! and the quota, never the cut nor the workers.
 
 use core::cell::Cell;
 use core::num::{NonZeroU32, NonZeroU64};
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use t3dd_alloc::CacheAligned;
 use t3dd_base::{MonotonicClock, Nanos, PERMILLE, Rate, SimInstant, TickIndex};
@@ -142,6 +149,67 @@ struct Reports {
     served: AtomicU64,
 }
 
+/// Where a member of a family is among the rows of the first query of its system: the rank it
+/// serves next, moved by node 1 alone, and the versions its laps began at. What its node
+/// planned at the step before is written once per step, by the plan of its first pass.
+#[derive(Debug, Default)]
+struct MemberLap {
+    /// The rank of the first row of the next window; below the rows of the query at its last
+    /// plan.
+    cursor: u32,
+    /// The version of the run that began the lap under way; 0 until a run begins it.
+    lap: u64,
+    /// The version of the run that began the lap before; 0 during the first, which reads every
+    /// change.
+    lap_before: u64,
+    /// The rows of the query at the last plan; 0 when nothing was planned since node 1 read it.
+    rows: AtomicU32,
+    /// The rows of the window at that plan.
+    len: AtomicU32,
+    /// The version of that run.
+    version: AtomicU64,
+}
+
+impl MemberLap {
+    /// The plan of a run at `version` narrowed the query, of `rows` rows, to `len` of them from
+    /// the cursor.
+    fn planned(&self, rows: u32, len: u32, version: WorldVersion) {
+        self.rows.store(rows, Ordering::Relaxed);
+        self.len.store(len, Ordering::Relaxed);
+        self.version.store(version.0, Ordering::Relaxed);
+    }
+
+    /// Node 1 moves the cursor past the window planned at the step before, `later` telling that
+    /// the step it opens is after that one: past the last row, a lap begins. Nothing moves when
+    /// no window was planned (a gate shut, a query without a row), nor at a step played again,
+    /// which serves the same rows.
+    fn advance(&mut self, later: bool) {
+        let rows = core::mem::take(self.rows.get_mut());
+        if !later {
+            return;
+        }
+        let Some(at) = self.cursor.checked_rem(rows) else {
+            return;
+        };
+        let version = *self.version.get_mut();
+        if self.lap == 0 {
+            self.lap = version;
+        }
+        // Below twice the rows: a window is one lap at most.
+        let past = u64::from(at) + u64::from((*self.len.get_mut()).min(rows));
+        let rows = u64::from(rows);
+        let past = if past < rows {
+            past
+        } else {
+            // Stopped at the last row, the lap begins at the next run, which gives its version.
+            let begun = if past > rows { version } else { 0 };
+            self.lap_before = core::mem::replace(&mut self.lap, begun);
+            past - rows
+        };
+        self.cursor = u32::try_from(past).unwrap_or(0);
+    }
+}
+
 /// A node of a family in the graph of the step: its rank, its pass, and the place of its system
 /// among the members of the family in a pass.
 #[derive(Clone, Copy, Debug)]
@@ -159,12 +227,13 @@ pub(crate) struct FamilyNodes {
     pub(crate) members: u32,
 }
 
-/// The place of a node of a family: the family, in the order of the declarations, and the
-/// node among the nodes of the family, `pass × members + member`.
+/// The place of a node of a family: the family, in the order of the declarations, the
+/// node among the nodes of the family, `pass × members + member`, and its member.
 #[derive(Clone, Copy, Debug)]
 struct NodePlace {
     family: usize,
     slot: u32,
+    member: u32,
 }
 
 /// The step of one family.
@@ -193,6 +262,8 @@ struct FamilyState {
     /// another value of it.
     imposed: Option<u32>,
     reports: CacheAligned<Reports>,
+    /// The laps of its members, by their rank among them.
+    laps: Box<[MemberLap]>,
 }
 
 impl FamilyState {
@@ -207,8 +278,27 @@ impl FamilyState {
         }
     }
 
-    /// The step of `clock`, of `step_ns` nanoseconds, the step before it `consecutive` or not.
-    fn begin(&mut self, clock: SimClock, step_ns: u64, consecutive: bool, weight: f64) {
+    /// The rows of the window of the member `member`, the same at each of its passes, so that a
+    /// row served plays every pass of the step: its share at the last pass of the step, the
+    /// least of its shares, one unit under the first at most.
+    #[inline]
+    fn rows_of(&self, member: u32) -> u32 {
+        let last = self.passes.get() - 1;
+        self.share_of(last.saturating_mul(self.members).saturating_add(member))
+    }
+
+    /// The step of `clock`, of `step_ns` nanoseconds, the step before it `consecutive` or not,
+    /// `later` telling that it is after the last step opened.
+    fn begin(
+        &mut self,
+        clock: SimClock,
+        step_ns: u64,
+        (consecutive, later): (bool, bool),
+        weight: f64,
+    ) {
+        for lap in &mut self.laps {
+            lap.advance(later);
+        }
         let served = core::mem::take(self.reports.served.get_mut());
         let spent = core::mem::take(self.reports.spent_ns.get_mut());
         let mut quota_stale = self.stale;
@@ -316,7 +406,11 @@ impl FamilySteps {
                 if let (Ok(rank), Some(slot)) = (usize::try_from(node.rank), slot)
                     && let Some(place) = places.get_mut(rank)
                 {
-                    *place = Some(NodePlace { family, slot });
+                    *place = Some(NodePlace {
+                        family,
+                        slot,
+                        member: node.member,
+                    });
                 }
             }
         }
@@ -369,6 +463,7 @@ impl FamilySteps {
                     mean_ns: 0.0,
                     imposed: None,
                     reports: CacheAligned::default(),
+                    laps: (0..nodes.members).map(|_| MemberLap::default()).collect(),
                 })
                 .collect(),
             places,
@@ -479,11 +574,12 @@ impl FamilySteps {
                 state.stale = true;
             }
         }
+        let later = !self.opened || clock.tick > self.tick;
         self.tick = clock.tick;
         self.opened = true;
         let weight = self.weight;
         for state in &mut self.families {
-            state.begin(clock, step_ns, consecutive, weight);
+            state.begin(clock, step_ns, (consecutive, later), weight);
         }
     }
 
@@ -714,6 +810,9 @@ pub struct QuotaNeed {
     /// The key of the state of the families, found when the system is built: the gate and the
     /// tasks read it by its key, never by a search.
     key: ResourceKey,
+    /// The rows of the window the last plan gave the first query of the system; `None` when it
+    /// was not narrowed.
+    narrowed: Option<u32>,
 }
 
 impl QuotaNeed {
@@ -742,6 +841,38 @@ impl QuotaNeed {
         self.playing(plan, |open, _| open).unwrap_or(false)
     }
 
+    /// The window of the rows of the first query of its system at `plan`, told to the lap of its
+    /// member by the first pass, for node 1 to move the cursor; `None` for a node that may not be
+    /// narrowed, and in a family of « one step in n », whose entities due are anywhere among the
+    /// rows. A few reads, no allocation.
+    fn window(&self, plan: &NeedPlan<'_>) -> Result<Option<RowsShare>, EcsError> {
+        let Some(rows) = plan.rows() else {
+            return Ok(None);
+        };
+        let steps = plan.share().resource_read_at::<FamilySteps>(self.key)?;
+        let place = steps.place(self.rank).ok_or(EcsError::UnknownType)?;
+        let family = steps
+            .families
+            .get(place.family)
+            .ok_or(EcsError::UnknownType)?;
+        if family.due.is_some() {
+            return Ok(None);
+        }
+        let lap = usize::try_from(place.member)
+            .ok()
+            .and_then(|member| family.laps.get(member))
+            .ok_or(EcsError::UnknownType)?;
+        let len = family.rows_of(place.member);
+        if self.pass == 0 {
+            lap.planned(rows, len, plan.version());
+        }
+        Ok(Some(RowsShare {
+            start: lap.cursor,
+            len,
+            since: WorldVersion(lap.lap_before),
+        }))
+    }
+
     /// When its node, shut off the cadence of its family alone, reopens: the next instant of
     /// the rate of the family, which the step that ends at or after it opens (`RateOpening`),
     /// read as it is. `None` open, past the passes of the step, without a share of the quota,
@@ -754,15 +885,31 @@ impl QuotaNeed {
     }
 }
 
+/// The window of rows of one run of a member of a family.
+#[derive(Clone, Copy)]
+struct RowsShare {
+    start: u32,
+    len: u32,
+    since: WorldVersion,
+}
+
 /// The parameter of a system of a family: the units its node may serve at this step, the
 /// entities due, the passes and the duration of a sub-step, and where it reports what it
 /// served. Its gate shuts the node off the rate of the family, past the passes of the step,
-/// and when its share of the quota is nothing. The node runs as one task: its share is served
-/// once, in the order of the rows of its first query, the same on every machine.
+/// and when its share of the quota is nothing.
+///
+/// A system with a query is given its share as a window of the rows of its first query, from
+/// where the step before stopped: it serves every row its walk gives it, and never counts them
+/// against `units`, since its node is cut into tasks that each walk a part of the window. The
+/// rows served are the same on every machine. Three systems are given no window: one of a family
+/// of « one step in n », whose walk gives every row (`is_due` keeps those of the step); one
+/// without a query; and one `predicted`, which runs as one task and serves `units` rows from a
+/// cursor its module keeps in a resource `predicted`.
 pub struct StepQuota<'w> {
     steps: ResourceRead<'w, FamilySteps>,
     at: usize,
     slot: u32,
+    narrowed: Option<u32>,
     pass: u32,
     due: Option<DueRule>,
     since: Cell<Nanos>,
@@ -775,10 +922,12 @@ impl StepQuota<'_> {
         self.steps.families.get(self.at)
     }
 
-    /// The units the node may serve at this step: its share of the quota of the family; what
-    /// is left waits for the next step.
+    /// The units the node may serve at this step, all its tasks together: its share of the quota
+    /// of the family, or the length asked of its window when its query is narrowed, which may be
+    /// more than the rows there are; what is left waits for the next step.
     pub fn units(&self) -> u32 {
-        self.state().map_or(0, |state| state.share_of(self.slot))
+        self.narrowed
+            .unwrap_or_else(|| self.state().map_or(0, |state| state.share_of(self.slot)))
     }
 
     /// Whether `entity` is due at this step: in a family of « one step in n », one entity in n,
@@ -808,9 +957,10 @@ impl StepQuota<'_> {
         self.steps.tick
     }
 
-    /// The node served `units` more units since it was given the parameter, or since its last
-    /// report: what the next quota of the family is computed from. Each report counts the time
-    /// since the one before, so that a node may report piece by piece.
+    /// The task served `units` more units since it was given the parameter, or since its last
+    /// report; those of every task of the node are added, and so are their durations: what the
+    /// next quota of the family is computed from. Each report counts the time since the one
+    /// before, so that a task may report piece by piece.
     pub fn served(&self, units: u32) {
         let now = self.steps.clock.now();
         let elapsed = now.0.saturating_sub(self.since.replace(now).0);
@@ -848,14 +998,29 @@ impl<'w> SystemNeed for StepQuota<'w> {
         need.accesses()
             .push(AccessKey::Resource(key), AccessMode::Read);
         need.accesses().changes_every_step();
-        // One task: each task of a node cut in blocks would be given the whole share, and the
-        // rows served would follow the cut, so the machine.
-        need.single_task();
+        // The share is a window of the rows of the first query, given at the plan: the tasks of
+        // the node each walk their part of it, whatever the cut.
+        need.want_row_laps();
         Ok(QuotaNeed {
             pass: need.pass(),
             rank,
             key,
+            narrowed: None,
         })
+    }
+
+    fn plan_rows(state: &mut Self::State, plan: &mut NeedPlan<'_>) -> Result<(), EcsError> {
+        state.narrowed = None;
+        let Some(share) = state.window(plan)? else {
+            return Ok(());
+        };
+        plan.narrow_rows(u64::from(share.start), share.len)?;
+        // A row was last served in the lap before: its changes since are those of that lap on.
+        if plan.filters_changes() {
+            plan.read_changes_since(share.since);
+        }
+        state.narrowed = Some(share.len);
+        Ok(())
     }
 
     fn gate(state: &Self::State, plan: &NeedPlan<'_>) -> bool {
@@ -878,6 +1043,7 @@ impl<'w> SystemNeed for StepQuota<'w> {
             steps,
             at: place.family,
             slot: place.slot,
+            narrowed: state.narrowed,
             pass: state.pass,
             due,
             since,
@@ -905,7 +1071,8 @@ mod tests {
     use t3dd_ecs::system;
 
     use super::{
-        DueRule, FamilyNode, FamilyNodes, FamilySteps, LEAST_QUOTA, RateOpening, next_quota,
+        Cell, DueRule, FamilyNode, FamilyNodes, FamilySteps, LEAST_QUOTA, MemberLap, Nanos,
+        Ordering, RateOpening, WorldVersion, next_quota,
     };
 
     use crate::clock::{SimClock, SimInstant};
@@ -1010,6 +1177,43 @@ mod tests {
     }
 
     #[test]
+    fn the_cursor_moves_past_what_was_planned_only() {
+        let mut lap = MemberLap::default();
+        let seen = |lap: &MemberLap| (lap.cursor, lap.lap_before, lap.lap);
+        // Nothing planned: the gate was shut, or the query had no row.
+        lap.advance(true);
+        lap.planned(0, 4, WorldVersion(1));
+        lap.advance(true);
+        assert_eq!(seen(&lap), (0, 0, 0));
+        // The first lap reads every change; the plan of a step played again moves nothing.
+        lap.planned(10, 6, WorldVersion(2));
+        lap.advance(false);
+        assert_eq!(seen(&lap), (0, 0, 0));
+        lap.planned(10, 6, WorldVersion(3));
+        lap.advance(true);
+        assert_eq!(seen(&lap), (6, 0, 3));
+        // Past the last row, the run that crossed it began a lap.
+        lap.planned(10, 6, WorldVersion(4));
+        lap.advance(true);
+        assert_eq!(seen(&lap), (2, 3, 4));
+        // Fewer rows: the cursor reduced as the window was. Stopped at the last row, the next
+        // run begins the lap.
+        lap.planned(2, 1, WorldVersion(5));
+        lap.advance(true);
+        assert_eq!(seen(&lap), (1, 3, 4));
+        lap.planned(2, 1, WorldVersion(6));
+        lap.advance(true);
+        assert_eq!(seen(&lap), (0, 4, 0));
+        lap.planned(2, 1, WorldVersion(7));
+        lap.advance(true);
+        assert_eq!(seen(&lap), (1, 4, 7));
+        // A window of every row is a lap by itself.
+        lap.planned(3, 9, WorldVersion(8));
+        lap.advance(true);
+        assert_eq!(seen(&lap), (1, 7, 8));
+    }
+
+    #[test]
     fn changed_passes_redo_the_share() -> Outcome {
         let families = one(
             "physics_solve",
@@ -1075,6 +1279,36 @@ mod tests {
         // The weight of the new measure: 1 000 + w × (3 000 − 1 000).
         assert_eq!(mean_after(0.125)?, 1_250.0);
         assert_eq!(mean_after(0.5)?, 2_000.0);
+        Ok(())
+    }
+
+    #[test]
+    fn the_tasks_of_a_node_add_their_units_and_their_time() -> Outcome {
+        let families = one("crowd", FamilyCadence::EveryStep)?;
+        let clock_of_tasks = MonotonicClock::start();
+        let mut world = world(0)?;
+        let steps = FamilySteps::new(&families, &[layout(2, 1, 1)], clock_of_tasks, &world);
+        world.insert_resource(steps)?;
+        // Two tasks of the node, both begun at the origin of the clock: each lasted at least
+        // until now.
+        let least = clock_of_tasks.now().0;
+        assert!(least > 0);
+        for units in [3, 4] {
+            let task = StepQuota {
+                steps: world.resource::<FamilySteps>()?,
+                at: 0,
+                slot: 0,
+                narrowed: None,
+                pass: 0,
+                due: None,
+                since: Cell::new(Nanos(0)),
+            };
+            task.served(units);
+        }
+        let steps = world.resource::<FamilySteps>()?;
+        let reports = &steps.families.first().ok_or("the family")?.reports;
+        assert_eq!(reports.served.load(Ordering::Relaxed), 7);
+        assert!(reports.spent_ns.load(Ordering::Relaxed) >= 2 * least);
         Ok(())
     }
 

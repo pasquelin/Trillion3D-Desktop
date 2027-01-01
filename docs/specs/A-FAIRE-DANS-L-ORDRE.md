@@ -25,7 +25,6 @@
 | 246 | [Éditeur : vue du rendu](P3-rendu-3d-editeur-et-personnages/360-editeur-vue-du-rendu) |
 | 247 | [Éditeur : sélection et inspecteur](P3-rendu-3d-editeur-et-personnages/361-editeur-selection-et-inspecteur) |
 | 251 | [Monde : photo du monde pour le retour en arrière](P1-coeur-du-moteur/382-monde-photo-du-monde-par-archetype) |
-| 254 | [Boucle d'image : nœud parallèle](P1-coeur-du-moteur/096-boucle-d-image-noeud-parallele) |
 | 252 | [Boucle d'image : retour en arrière](P1-coeur-du-moteur/094-boucle-d-image-retour-en-arriere) |
 | 257 | [Boucle d'image : regel des types](P1-coeur-du-moteur/099-boucle-d-image-regel-des-types) |
 | 258 | [Boucle d'image : étalonnage de la photo](P1-coeur-du-moteur/100-boucle-d-image-etalonnage-de-la-photo) |

@@ -45,6 +45,8 @@ et le relevé du quota.
   les systèmes de la famille le sont, donc un retour en arrière la remet (§3.17.2). Le curseur est un
   rang dans cet ordre ; une création ou une destruction le décale de la même façon sur toute machine,
   si bien que le rejeu sert les mêmes lignes. Ce qui ne tient pas dans le quota attend le pas suivant.
+  **Précisé par `096-boucle-d-image-noeud-parallele`** : hors d'un système `predicted`, `StepQuota`
+  tient ce curseur et restreint la première requête à la part du nœud ; le module n'en tient plus.
 - **La phase d'une entité** (étaler une cadence « un pas sur n » sur toutes les entités) est l'une des
   deux formes qu'offre déjà le monde, au choix du module : une **clé de groupe** (§3.19), si
   l'archétype n'en porte pas d'autre, pour que le parcours ne lise que le groupe dû ; sinon une

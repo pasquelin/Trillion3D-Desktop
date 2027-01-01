@@ -85,6 +85,15 @@ pub(crate) fn derive(input: &DeriveInput) -> syn::Result<TokenStream> {
                 ::core::result::Result::Ok(())
             }
 
+            fn plan_rows(
+                state: &mut Self::State,
+                plan: &mut #support::NeedPlan<'_>,
+            ) -> ::core::result::Result<(), ::t3dd_ecs::EcsError> {
+                #(<#types as #need>::plan_rows(&mut state.#ranks, plan)?;)*
+                let _ = (state, plan);
+                ::core::result::Result::Ok(())
+            }
+
             fn gate(state: &Self::State, plan: &#support::NeedPlan<'_>) -> bool {
                 let _ = (state, plan);
                 true #(&& <#types as #need>::gate(&state.#ranks, plan))*
