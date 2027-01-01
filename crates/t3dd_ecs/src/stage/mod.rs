@@ -185,15 +185,15 @@
 //! struct Focus(u32);
 //! ```
 //!
-//! A link `predicted`, and a switch on a keyed type: rules of shape the freeze holds too,
+//! A keyed type `predicted`, and a switch on a keyed type: rules of shape the freeze holds too,
 //! asserted from the engine's own rule on the key in cause (`ShapeRule`, E0080 with the words
 //! of the freeze):
 //!
 //! ```compile_fail,E0080
 //! #[derive(Clone, Copy, Default, t3dd_reflect::Reflect, t3dd_ecs::Component)]
-//! #[reflect(name = "demo.tether")]
-//! #[component(predicted, relation(targets = "one", on_target_destroyed = "remove"))]
-//! struct Tether;
+//! #[reflect(name = "demo.fuel")]
+//! #[component(predicted, storage = "keyed")]
+//! struct Fuel(u32);
 //! ```
 //!
 //! ```compile_fail,E0080

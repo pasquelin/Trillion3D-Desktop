@@ -18,7 +18,6 @@
 //! without the option `rollback`.
 
 use t3dd_base::StableId;
-#[cfg(feature = "rollback")]
 use t3dd_base::TickIndex;
 #[cfg(feature = "rollback")]
 use t3dd_collections::FastMap;
@@ -48,6 +47,8 @@ pub struct PresentationKey {
 /// world, which no other ever shares.
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct RangedAt {
+    /// The step the event is of: the one open, or the one that opens next.
+    pub(crate) step: TickIndex,
     #[cfg(feature = "rollback")]
     tick: TickIndex,
     #[cfg(feature = "rollback")]
@@ -60,17 +61,20 @@ pub(crate) struct RangedAt {
 impl RangedAt {
     /// The last step the track opened in `versions`; `in_step` says whether a step is open.
     pub(crate) fn of(versions: &RunVersions, in_step: bool) -> Self {
+        let step = if in_step {
+            versions.tick()
+        } else {
+            versions.next_tick()
+        };
         #[cfg(feature = "rollback")]
         let at = Self {
+            step,
             tick: versions.tick(),
             opened: versions.track_opening(),
             in_step,
         };
         #[cfg(not(feature = "rollback"))]
-        let at = {
-            let _ = (versions, in_step);
-            Self {}
-        };
+        let at = Self { step };
         at
     }
 }

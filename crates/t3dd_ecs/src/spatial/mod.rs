@@ -38,12 +38,18 @@ mod tests;
 
 pub use crate::registry::error::ParentRefusal;
 pub use calibrate::calibrate_propagation;
+#[cfg(feature = "rollback")]
+pub(crate) use calibrate::{changed_from, make_tree, tick_of};
+#[cfg(feature = "rollback")]
+pub(crate) use keeper::SpatialKeys;
 pub use links::{ChildPlace, PARENT_LINK_NAME};
 pub use placement::{
     GLOBAL_PLACEMENT_BYTES, GlobalPlacement, HIERARCHY_LINKS_BYTES, HierarchyDepth, HierarchyLinks,
     PARENT_LINK_BYTES, PLACEMENT_BYTES, ParentLink, Placement,
 };
 pub use propagate::{PROPAGATE, Propagation, PropagationForm, PropagationState, propagate};
+#[cfg(feature = "rollback")]
+pub(crate) use rows::write_row;
 pub(crate) use table::DEEPEST;
 pub use table::{HIERARCHY_ACCOUNT, HierarchyStatus, HierarchyTable, PropagationCosts};
 

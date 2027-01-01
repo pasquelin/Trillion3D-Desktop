@@ -451,11 +451,11 @@
       ],
       "busiest_processes": [
         "100.1 corespotlightd",
-        "28.1 Warp.app",
-        "23.0 claude",
+        "28.1 <another application>",
+        "23.0 <another tool>",
         "15.4 com.apple.Virtualization.VirtualMachine",
         "9.2 WindowServer",
-        "5.1 claude",
+        "5.1 <another tool>",
         "3.9 WallpaperSonomaExtension"
       ],
       "compilers_running": [],
@@ -486,12 +486,12 @@
       ],
       "busiest_processes": [
         "99.6 corespotlightd",
-        "14.5 Warp.app",
-        "11.4 claude",
+        "14.5 <another application>",
+        "11.4 <another tool>",
         "11.0 com.apple.Virtualization.VirtualMachine",
         "7.1 WindowServer",
         "4.9 WallpaperSonomaExtension",
-        "4.1 claude"
+        "4.1 <another tool>"
       ],
       "compilers_running": [],
       "benches_or_measured_programs_running": []
@@ -5080,9 +5080,9 @@
         "busiest_processes": [
           "101.6 corespotlightd",
           "23.8 com.apple.Virtualization.VirtualMachine",
-          "20.0 Warp.app",
-          "18.2 Docker Desktop Helper (Renderer).app",
-          "8.3 Docker.app",
+          "20.0 <another application>",
+          "18.2 <another application>",
+          "8.3 <another application>",
           "8.0 WindowServer",
           "4.1 WallpaperSonomaExtension"
         ],
@@ -5487,11 +5487,11 @@
         ],
         "busiest_processes": [
           "98.8 corespotlightd",
-          "21.4 Warp.app",
+          "21.4 <another application>",
           "20.8 com.apple.Virtualization.VirtualMachine",
           "7.7 WindowServer",
-          "6.5 Docker Desktop Helper (Renderer).app",
-          "4.0 Docker.app",
+          "6.5 <another application>",
+          "4.0 <another application>",
           "3.6 WallpaperSonomaExtension"
         ],
         "compilers_running": [],
@@ -6666,12 +6666,12 @@
         ],
         "busiest_processes": [
           "99.6 corespotlightd",
-          "14.5 Warp.app",
-          "11.4 claude",
+          "14.5 <another application>",
+          "11.4 <another tool>",
           "11.0 com.apple.Virtualization.VirtualMachine",
           "7.1 WindowServer",
           "4.9 WallpaperSonomaExtension",
-          "4.1 claude"
+          "4.1 <another tool>"
         ],
         "compilers_running": [],
         "benches_or_measured_programs_running": []

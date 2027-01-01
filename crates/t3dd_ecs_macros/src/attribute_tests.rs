@@ -119,10 +119,7 @@ fn the_rules_of_shape_are_asserted_from_the_engine_on_their_key() {
     for (attrs, asserted) in [
         (
             quote!(#[component(predicted)]),
-            vec![assertion(&[
-                rule("PredictedLink"),
-                rule("PredictedNotDense"),
-            ])],
+            vec![assertion(&[rule("PredictedNotDense")])],
         ),
         (
             quote!(#[component(toggle)]),
@@ -140,10 +137,7 @@ fn the_rules_of_shape_are_asserted_from_the_engine_on_their_key() {
         // derivation's own, so that the two never part.
         (
             quote!(#[component(predicted, relation(targets = "one", on_target_destroyed = "remove"))]),
-            vec![assertion(&[
-                rule("PredictedLink"),
-                rule("PredictedNotDense"),
-            ])],
+            vec![assertion(&[rule("PredictedNotDense")])],
         ),
         (
             quote!(#[component(toggle, storage = "keyed")]),
@@ -151,10 +145,7 @@ fn the_rules_of_shape_are_asserted_from_the_engine_on_their_key() {
         ),
         (
             quote!(#[component(predicted, storage = "keyed")]),
-            vec![assertion(&[
-                rule("PredictedLink"),
-                rule("PredictedNotDense"),
-            ])],
+            vec![assertion(&[rule("PredictedNotDense")])],
         ),
         (
             quote!(#[component(cosmetic, replicated)]),

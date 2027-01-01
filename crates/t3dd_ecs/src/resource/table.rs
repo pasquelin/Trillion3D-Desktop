@@ -139,7 +139,12 @@ impl<D: Declared> FrozenTable<D> {
     /// The rank of the declaration of `name`, its stable name or a former name: of one type
     /// only, the freeze made sure of it.
     fn find_by_name(&self, name: &str) -> Option<usize> {
-        self.by_name.get(name).map(|&rank| usize::from(rank))
+        self.rank_by_name(name).map(usize::from)
+    }
+
+    /// `find_by_name`, the rank as a key writes it.
+    pub(crate) fn rank_by_name(&self, name: &str) -> Option<u16> {
+        self.by_name.get(name).copied()
     }
 
     /// Whether the declaration of rank `at` and that of rank `new_at` in `new` are of one type of

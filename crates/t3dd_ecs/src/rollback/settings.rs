@@ -11,6 +11,7 @@
 //!   the memory allowed to the process between a floor and a cap, each a setting
 //!   (`memory_fraction`, `derived_floor_bytes`, `derived_cap_bytes`), the rule of
 //!   `ecs.log.max_bytes` written once (`log_max_bytes_rule`).
+//! - `ecs.rollback.block_copy_margin`: the bias between the two forms of the photo (`forms`).
 
 use t3dd_reflect::Reflect;
 use t3dd_settings::fact_names::MEMORY_ALLOWED_BYTES;
@@ -118,6 +119,17 @@ pub struct EcsRollbackSettings {
               origin = "reasoning: docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md §9, a large machine does not give the photos more than 1 GiB",
               sources = "project", writer = author)]
     pub derived_cap_bytes: u64,
+
+    /// How much dearer the photo of a whole block may be before the photo of a step keeps its
+    /// rows one by one: a block is kept whole when the share of its rows changed × the cost of a
+    /// row alone passes this margin × the cost of a row of a whole block, both timed at start on
+    /// this machine. 1 takes the form expected the cheaper; under it, blocks sooner; over it,
+    /// later. Never what a going back gives.
+    #[reflect(range(0.25..=4.0), unit = "ratio")]
+    #[setting(default = 1.0, machine = none,
+              origin = "reasoning: docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md §9, the cheaper form expected, without a bias; checked by bench/ecs-instantane",
+              sources = "project, session", writer = author)]
+    pub block_copy_margin: f64,
 }
 
 impl EcsRollbackSettings {

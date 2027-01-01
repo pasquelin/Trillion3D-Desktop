@@ -3,6 +3,8 @@
 
 use core::num::NonZeroUsize;
 use std::sync::Arc;
+#[cfg(target_vendor = "apple")]
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::task::{Wake, Waker};
 use std::thread::Thread;
@@ -46,6 +48,9 @@ pub enum WaitMethod {
     /// A futex wait with an absolute deadline on the monotonic clock of the system
     /// (`FutexDeadlineWaiter`): Linux and Android.
     FutexDeadline,
+    /// A timer of the kernel asked without the margin the system gives itself
+    /// (`StrictTimerWaiter`): the systems of Apple.
+    StrictTimer,
 }
 
 /// What the conductor's waits are worth: the lateness of its wakes past their deadline, at
@@ -65,11 +70,12 @@ pub struct WaitPrecision {
 
 /// The handle that wakes the conductor: lock-free, it never allocates. A wake sets the flag
 /// of the conductor, then moves only what the wait in force sleeps on: under Linux and Android,
-/// the futex word while a futex wait is in force (a system call only when it sleeps on it);
-/// otherwise, it unparks its thread. One store, one read of the method, one action.
+/// the futex word while a futex wait is in force, under the systems of Apple, the queue of events
+/// while a strict wait is (a system call only when the conductor sleeps on it); otherwise, it
+/// unparks its thread. One store, one read of the method, one action.
 ///
 /// Every wake of the conductor goes through its handle: the waits of the engine sleep on a
-/// flag of their own, or on the word, which only a handle moves, so that an unpark of the
+/// flag of their own, on the word or on the queue, which only a handle moves, so that an unpark of the
 /// conductor's thread from anywhere else ends no wait. Every wait of a conductor is made over
 /// one handle, whatever its method (`FrameWaitSettings::make_waiter_over`): a wait that replaces
 /// another at a boundary keeps the handles already given out, and a wake not yet taken.
@@ -95,15 +101,23 @@ struct WakeTarget {
     /// is made, read by each wake.
     #[cfg(any(target_os = "linux", target_os = "android"))]
     by_futex: AtomicBool,
+    /// The queue of events a strict wait sleeps on (Apple), opened by the first one.
+    #[cfg(target_vendor = "apple")]
+    queue: OnceLock<super::strict_timer::WakeQueue>,
+    /// Whether the wait in force sleeps on the queue (Apple): set by each wait when it is made,
+    /// read by each wake.
+    #[cfg(target_vendor = "apple")]
+    by_queue: AtomicBool,
 }
 
 impl WakeTarget {
     /// Wakes the wait in force: the flag first, then the method of the wait read, then only
-    /// what that wait sleeps on — the word of a futex wait, or the thread.
+    /// what that wait sleeps on — the word of a futex wait, the queue of a strict wait, or the
+    /// thread.
     ///
     /// No wake is lost while a new wait replaces the one in force: the new wait writes its
-    /// method, then reads what it sleeps on — the flag before a park, the count then the flag
-    /// for a futex wait (`FutexDeadlineWaiter::over`) —, all in the one order of `SeqCst`. A
+    /// method, then reads what it sleeps on — the flag before a park or a sleep on the queue, the
+    /// count then the flag for a futex wait (`FutexDeadlineWaiter::over`) —, all in the one order of `SeqCst`. A
     /// wake that read the old method stored its flag before that read, so before the method
     /// was written, so before the new wait reads the flag: the new wait sees the flag and
     /// returns at once. A wake that read the new method moves what the new wait sleeps on.
@@ -113,6 +127,13 @@ impl WakeTarget {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         if self.by_futex.load(Ordering::SeqCst) {
             self.word.wake();
+            return;
+        }
+        #[cfg(target_vendor = "apple")]
+        if self.by_queue.load(Ordering::SeqCst)
+            && let Some(queue) = self.queue.get()
+        {
+            queue.wake();
             return;
         }
         self.thread.unpark();
@@ -145,6 +166,10 @@ impl WakeHandle {
                 word: Arc::default(),
                 #[cfg(any(target_os = "linux", target_os = "android"))]
                 by_futex: AtomicBool::new(false),
+                #[cfg(target_vendor = "apple")]
+                queue: OnceLock::new(),
+                #[cfg(target_vendor = "apple")]
+                by_queue: AtomicBool::new(false),
             }),
         }
     }
@@ -170,6 +195,36 @@ impl WakeHandle {
         if was {
             self.target.woken.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// The wait made over this handle sleeps on the queue of events, opened if no strict wait did
+    /// before: each wake moves only that from now on. Written on the conductor's thread, before the
+    /// wait reads the flag (`wake_now`), the one thing that says a wake: none is left in the queue.
+    ///
+    /// # Errors
+    ///
+    /// The system refused the queue: the wait in force goes on being woken as before.
+    #[cfg(target_vendor = "apple")]
+    pub(crate) fn sleep_on_queue(&self) -> std::io::Result<()> {
+        if self.target.queue.get().is_none() {
+            let queue = super::strict_timer::WakeQueue::open()?;
+            // Made on the conductor's thread alone: never set twice.
+            let _ = self.target.queue.set(queue);
+        }
+        self.target.by_queue.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// The wait made over this handle parks the thread: each wake unparks it from now on.
+    #[cfg(target_vendor = "apple")]
+    pub(crate) fn sleep_on_thread(&self) {
+        self.target.by_queue.store(false, Ordering::SeqCst);
+    }
+
+    /// The queue of events a strict wait sleeps on, once one opened it.
+    #[cfg(target_vendor = "apple")]
+    pub(crate) fn queue(&self) -> Option<&super::strict_timer::WakeQueue> {
+        self.target.queue.get()
     }
 
     /// The thread the handle unparks: the conductor's, which the helpers of a wait wake.
@@ -499,6 +554,8 @@ impl ParkWaiter {
         // From now on a wake unparks the thread; the flag is read by the first wait, after.
         #[cfg(any(target_os = "linux", target_os = "android"))]
         handle.sleeps_on_futex(false);
+        #[cfg(target_vendor = "apple")]
+        handle.sleep_on_thread();
         Self {
             clock,
             woken: Arc::clone(handle.woken()),

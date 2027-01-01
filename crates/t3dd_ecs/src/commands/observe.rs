@@ -3,7 +3,7 @@
 //! writes them.
 
 use t3dd_collections::{BitSet, CONTENT_HASH_BYTES, ContentHash, find_name};
-use t3dd_command::{CommandError, Plan};
+use t3dd_command::{CommandError, Plan, ValueText};
 use t3dd_reflect::{FieldDesc, FieldFlags, NumericRange, Reflect, TypeKind};
 
 use crate::change::WorldVersion;
@@ -13,9 +13,9 @@ use crate::commands::forms::{
     ArchetypeListArgs, ArchetypeListResult, ArchetypeRow, ChangeListArgs, ChangeListResult,
     ChangeRow, ComponentDescribeResult, ComponentListArgs, ComponentListResult, ComponentRow,
     EntityDestroyArgs, EntityListArgs, EntityListResult, EntitySearchArgs, EntitySearchResult,
-    FieldRow, FingerprintArgs, FingerprintResult, FingerprintRow, RandomSetArgs, RelationArgs,
-    RelationListArgs, RelationListResult, RelationRow, ResourceListArgs, ResourceListResult,
-    ResourceRow, SetParentArgs, SwitchArgs,
+    FieldRow, FingerprintArgs, FingerprintResult, FingerprintRow, RandomSetArgs, RelationAddArgs,
+    RelationArgs, RelationListArgs, RelationListResult, RelationRow, ResourceListArgs,
+    ResourceListResult, ResourceRow, SetParentArgs, SwitchArgs,
 };
 use crate::commands::forms::{
     EventListArgs, EventListResult, EventReaderRow, EventRow, TypesReloadOutcomeRow,
@@ -23,6 +23,7 @@ use crate::commands::forms::{
 };
 use crate::commands::reach::{entity_of, entity_text, invalid, refused, type_of};
 use crate::commands::reads::{EntityFilter, KINDS, Page, Side, kind_text};
+use crate::commands::values::{filled, keep_read_only, place_of, plain, refuse_parent_link, said};
 use crate::commands::write::{seed_of, seed_text};
 use crate::entity::EntityHandle;
 use crate::entity::observer::StructureKind;
@@ -41,13 +42,16 @@ use crate::spatial::{
     ChildPlace, DEEPEST, GlobalPlacement, HierarchyStatus, HierarchyTable, PARENT_LINK_NAME,
     ParentLink,
 };
-use t3dd_base::{HasErrorCode, message};
+use t3dd_base::HasErrorCode;
 use t3dd_math::{Affine, Vec3};
 
 // ----- entities ------------------------------------------------------------------------------
 
 /// The keys of the types `names`, each living in the archetypes.
-fn dense_types(cells: &WorldCells, names: &[String]) -> Result<Vec<ComponentKey>, CommandError> {
+pub(crate) fn dense_types(
+    cells: &WorldCells,
+    names: &[String],
+) -> Result<Vec<ComponentKey>, CommandError> {
     names
         .iter()
         .map(|name| {
@@ -490,25 +494,15 @@ pub(crate) fn entity_set_parent_plan(
     })
 }
 
-/// The type of link `args` names, its declaration of link, its source and its target.
+/// The type of link `name`, its declaration of link, its source and its target.
 pub(crate) fn pair_of(
     cells: &WorldCells,
-    args: &RelationArgs,
+    name: &str,
+    source: &str,
+    target: &str,
 ) -> Result<(ComponentKey, RelationDecl, EntityHandle, EntityHandle), CommandError> {
-    let key = type_of(cells, &args.r#type)?;
-    if Some(key) == cells.types.key_of::<ParentLink>() {
-        return Err(CommandError::new(
-            EcsError::NotRelation.code(),
-            message!(
-                t3dd_base::joined_text!(
-                    "the hierarchy reads as the link `spatial.parent`, and is changed by `",
-                    super::EntitySetParentCommand::NAME,
-                    "`"
-                );
-                hint_command = super::EntitySetParentCommand::NAME
-            ),
-        ));
-    }
+    let key = type_of(cells, name)?;
+    refuse_parent_link(cells, key, EcsError::NotRelation.code())?;
     let link = cells
         .types
         .decl(key)
@@ -518,77 +512,138 @@ pub(crate) fn pair_of(
     Ok((
         key,
         link,
-        entity_of(cells, &args.source)?,
-        entity_of(cells, &args.target)?,
+        entity_of(cells, source)?,
+        entity_of(cells, target)?,
     ))
 }
 
-/// Whether `source` is linked to `target` by `key` already, and otherwise, for a type of one
-/// target, the target whose pair a link to `target` replaces: the same answer for the plan
-/// and the write.
+/// What a link of a source to a target meets, the same for the plan and the write.
+#[derive(Default)]
+pub(crate) struct LinkState {
+    /// The payload of the pair, when the two are linked already.
+    pub(crate) held: Option<ValueText>,
+    /// Otherwise, for a type of one target, the target whose pair the link replaces, and the
+    /// payload of that pair.
+    pub(crate) replaced: Option<(EntityHandle, ValueText)>,
+}
+
+/// The state of the pair of `source` and `target` by `key`.
 pub(crate) fn link_state(
     cells: &WorldCells,
     key: ComponentKey,
     link: RelationDecl,
     source: EntityHandle,
     target: EntityHandle,
-) -> Result<(bool, Option<EntityHandle>), CommandError> {
-    let mut linked = false;
+) -> Result<LinkState, CommandError> {
+    let mut held = None;
     let mut first = None;
     cells
-        .pairs_of(key, source, Side::Source, &mut |other| {
-            linked |= other == target;
-            first.get_or_insert(other);
+        .pairs_of(key, source, Side::Source, &mut |other, payload| {
+            if other == target {
+                held = Some(said(payload));
+            } else if link.targets == RelationTargets::One && first.is_none() {
+                first = Some((other, said(payload)));
+            }
         })
         .map_err(refused)?;
-    let replaced = first.filter(|_| !linked && link.targets == RelationTargets::One);
-    Ok((linked, replaced))
+    let replaced = first.filter(|_| held.is_none());
+    Ok(LinkState { held, replaced })
 }
 
-/// The maker of the starting value of the payload of the type of link `key`, which a pair made
-/// by `entity.relation.add` carries: `ecs.not_copyable` for a type without one.
-pub(crate) fn payload_of(
+/// What `entity.relation.add` with some arguments does, everything it can refuse refused.
+pub(crate) struct LinkMade {
+    pub(crate) key: ComponentKey,
+    pub(crate) link: RelationDecl,
+    pub(crate) source: EntityHandle,
+    pub(crate) target: EntityHandle,
+    /// The payload written; `None` for a pair made already, left as it is.
+    pub(crate) payload: Option<Box<dyn Reflect>>,
+    pub(crate) state: LinkState,
+}
+
+/// `entity.relation.add` with `args`, decided: the payload is that given, read over the
+/// starting value of the type (`ecs.not_copyable` for a type without one).
+pub(crate) fn link_made(
     cells: &WorldCells,
-    key: ComponentKey,
-) -> Result<fn() -> Box<dyn t3dd_reflect::Reflect>, CommandError> {
+    args: &RelationAddArgs,
+) -> Result<LinkMade, CommandError> {
+    let (key, link, source, target) = pair_of(cells, &args.r#type, &args.source, &args.target)?;
+    let state = link_state(cells, key, link, source, target)?;
+    let desc = cells.types.decl(key).map_err(refused)?.desc;
+    let mut made =
+        filled(desc, &args.payload).map_err(|error| error.at_field(place_of(args, "payload")))?;
+    let mut fields = Ok(());
     cells
-        .types
-        .decl(key)
-        .map_err(refused)?
-        .desc
-        .default_value
-        .ok_or_else(|| refused(EcsError::NotCopyable))
+        .pairs_of(key, source, Side::Source, &mut |other, payload| {
+            if other == target {
+                fields = keep_read_only(&mut *made, payload);
+            }
+        })
+        .map_err(refused)?;
+    fields.map_err(|error| refused(EcsError::Reflect(error)))?;
+    let kept = state.held.is_some() && args.payload.json().is_none();
+    Ok(LinkMade {
+        key,
+        link,
+        source,
+        target,
+        payload: (!kept).then_some(made),
+        state,
+    })
 }
 
-/// The plan of `entity.relation.add` (`add`) or `entity.relation.remove`.
-pub(crate) fn relation_plan(
+/// The plan of `entity.relation.add`.
+pub(crate) fn relation_add_plan(
     cells: &WorldCells,
-    args: &RelationArgs,
-    add: bool,
+    args: &RelationAddArgs,
 ) -> Result<Plan, CommandError> {
-    let (key, link, source, target) = pair_of(cells, args)?;
-    if add {
-        payload_of(cells, key)?;
-    }
-    let (linked, replaced) = link_state(cells, key, link, source, target)?;
+    let decided = link_made(cells, args)?;
+    let (source, target) = (decided.source, decided.target);
     let mut changes = Vec::new();
-    let summary = if add {
-        if linked {
-            format!("{source} is linked to {target} already")
-        } else {
-            if let Some(old) = replaced {
-                changes.push(format!("the pair of {source} to {old} would be replaced"));
+    if let Some((old, payload)) = &decided.state.replaced {
+        changes.push(format!(
+            "the pair of {source} to {old} would be replaced, its payload {}",
+            plain(payload)
+        ));
+    }
+    let summary = match (&decided.payload, &decided.state.held) {
+        (None, _) => format!("{source} is linked to {target} already"),
+        (Some(made), held) => {
+            if let Some(held) = held {
+                changes.push(format!("before {}", plain(held)));
             }
-            format!("{source} would be linked to {target}")
+            changes.push(format!("after {}", plain(&said(&**made))));
+            if held.is_some() {
+                format!("the payload of the link of {source} to {target} would be replaced")
+            } else {
+                format!("{source} would be linked to {target}")
+            }
         }
-    } else if linked {
-        format!("the link of {source} to {target} would be undone")
-    } else {
-        format!("{source} is not linked to {target}")
     };
     Ok(Plan {
         summary,
         changes,
+        ..Plan::default()
+    })
+}
+
+/// The plan of `entity.relation.remove`.
+pub(crate) fn relation_remove_plan(
+    cells: &WorldCells,
+    args: &RelationArgs,
+) -> Result<Plan, CommandError> {
+    let (key, link, source, target) = pair_of(cells, &args.r#type, &args.source, &args.target)?;
+    let held = link_state(cells, key, link, source, target)?.held;
+    Ok(Plan {
+        summary: if held.is_some() {
+            format!("the link of {source} to {target} would be undone")
+        } else {
+            format!("{source} is not linked to {target}")
+        },
+        changes: held
+            .iter()
+            .map(|held| format!("before {}", plain(held)))
+            .collect(),
         ..Plan::default()
     })
 }
@@ -614,11 +669,13 @@ pub(crate) fn relation_list(
     let skip = args.cursor.unwrap_or(0);
     let mut pairs = Vec::new();
     let mut seen = 0_u64;
-    let mut take = |name: &'static str, other: EntityHandle| {
+    // A payload is written for the pairs of the page only.
+    let mut take = |name: &'static str, other: EntityHandle, payload: Option<&dyn Reflect>| {
         if seen >= skip && pairs.len() < limit {
             pairs.push(RelationRow {
                 r#type: name.to_owned(),
                 other: entity_text(other),
+                payload: payload.map(said).filter(|payload| payload.json().is_some()),
             });
         }
         seen = seen.saturating_add(1);
@@ -630,12 +687,14 @@ pub(crate) fn relation_list(
         let decl = cells.types.decl(key).map_err(refused)?;
         if Some(key) == parent_link {
             cells
-                .hierarchy_of(entity, side, &mut |other| take(PARENT_LINK_NAME, other))
+                .hierarchy_of(entity, side, &mut |other| {
+                    take(PARENT_LINK_NAME, other, None)
+                })
                 .map_err(refused)?;
         } else if decl.relation.is_some() {
             cells
-                .pairs_of(key, entity, side, &mut |other| {
-                    take(decl.desc.stable_name, other);
+                .pairs_of(key, entity, side, &mut |other, payload| {
+                    take(decl.desc.stable_name, other, Some(payload));
                 })
                 .map_err(refused)?;
         } else if only.is_some() {
@@ -698,7 +757,7 @@ pub(crate) fn component_list(
 }
 
 /// The text of a range of numbers, `least..=most`.
-fn range_text(range: NumericRange) -> String {
+pub(crate) fn range_text(range: NumericRange) -> String {
     match range {
         NumericRange::Signed { min, max } => format!("{min}..={max}"),
         NumericRange::Unsigned { min, max } => format!("{min}..={max}"),
@@ -755,6 +814,10 @@ pub(crate) fn component_describe(
             .iter()
             .map(|variant| variant.name.to_owned())
             .collect(),
+        default_value: desc
+            .default_value
+            .map(|made| said(&*made()))
+            .filter(|value| value.json().is_some()),
     })
 }
 

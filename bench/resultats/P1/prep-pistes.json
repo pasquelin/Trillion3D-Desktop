@@ -148,8 +148,8 @@
         "96.7 mediaanalysisd",
         "46.2 Xcode.app",
         "41.0 com.apple.Virtualization.VirtualMachine",
-        "18.3 Warp.app",
-        "8.9 claude",
+        "18.3 <another application>",
+        "8.9 <another tool>",
         "8.6 WindowServer",
         "5.4 WallpaperSonomaExtension"
       ],
@@ -181,12 +181,12 @@
       ],
       "busiest_processes": [
         "21.1 com.apple.Virtualization.VirtualMachine",
-        "14.8 Warp.app",
+        "14.8 <another application>",
         "9.7 WindowServer",
         "7.6 WallpaperSonomaExtension",
         "2.9 VTDecoderXPCService",
-        "2.0 claude",
-        "1.7 Docker.app"
+        "2.0 <another tool>",
+        "1.7 <another application>"
       ],
       "compilers_running": [],
       "benches_or_measured_programs_running": []
@@ -3768,10 +3768,10 @@
         "busiest_processes": [
           "23.5 com.apple.Virtualization.VirtualMachine",
           "10.3 WindowServer",
-          "9.8 Warp.app",
+          "9.8 <another application>",
           "6.7 WallpaperSonomaExtension",
-          "5.7 claude",
-          "5.7 Docker.app",
+          "5.7 <another tool>",
+          "5.7 <another application>",
           "2.9 VTDecoderXPCService"
         ],
         "compilers_running": [],
@@ -3802,12 +3802,12 @@
         ],
         "busiest_processes": [
           "27.4 com.apple.Virtualization.VirtualMachine",
-          "14.4 Warp.app",
+          "14.4 <another application>",
           "9.7 WindowServer",
           "8.3 WallpaperSonomaExtension",
-          "2.8 Docker.app",
+          "2.8 <another application>",
           "2.7 VTDecoderXPCService",
-          "1.9 claude"
+          "1.9 <another tool>"
         ],
         "compilers_running": [],
         "benches_or_measured_programs_running": []
@@ -3837,12 +3837,12 @@
         ],
         "busiest_processes": [
           "21.1 com.apple.Virtualization.VirtualMachine",
-          "14.8 Warp.app",
+          "14.8 <another application>",
           "9.7 WindowServer",
           "7.6 WallpaperSonomaExtension",
           "2.9 VTDecoderXPCService",
-          "2.0 claude",
-          "1.7 Docker.app"
+          "2.0 <another tool>",
+          "1.7 <another application>"
         ],
         "compilers_running": [],
         "benches_or_measured_programs_running": []

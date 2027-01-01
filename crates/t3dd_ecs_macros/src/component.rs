@@ -356,10 +356,7 @@ fn shape_checks(attrs: &Attrs, ty: &syn::Ident) -> TokenStream {
     };
     let keys = [
         (attrs.toggle, vec![rule("ToggleNotDense")]),
-        (
-            attrs.predicted,
-            vec![rule("PredictedLink"), rule("PredictedNotDense")],
-        ),
+        (attrs.predicted, vec![rule("PredictedNotDense")]),
         (attrs.cosmetic, vec![rule("CosmeticNotLocal")]),
         (attrs.group_key, vec![rule("GroupKeyNotDense")]),
     ];

@@ -108,6 +108,24 @@ impl EntityTable {
         u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 
+    /// Whether `count` more entities can be made before the table is full. The free indexes are
+    /// counted one by one only when the end of the table alone does not hold them.
+    pub(crate) fn has_room(&self, count: u32) -> bool {
+        let Some(missing) = count.checked_sub(self.max.saturating_sub(self.end)) else {
+            return true;
+        };
+        let missing = usize::try_from(missing).unwrap_or(usize::MAX);
+        let mut free = self.free_head;
+        // Each index of the list is free once: the walk ends with the list.
+        (0..missing).all(|_| match self.entry(free) {
+            Some(entry) => {
+                free = entry.row;
+                true
+            }
+            None => false,
+        })
+    }
+
     /// The block and the place of `index`.
     fn place(&self, index: u32) -> (usize, usize) {
         super::part_and_place(index, self.block_entries)

@@ -3424,6 +3424,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "t3dd_apple_process_energy"
+version = "0.0.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "t3dd_asset"
 version = "0.0.0"
 
@@ -3708,6 +3715,7 @@ dependencies = [
  "atomic_refcell",
  "bytemuck",
  "libtest-mimic",
+ "nix",
  "rustix 1.1.6",
  "t3dd_alloc",
  "t3dd_base",

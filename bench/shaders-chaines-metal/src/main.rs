@@ -53,15 +53,17 @@ fn not_measured_here() -> Vec<Value> {
             "its compiler waits for the decision of the maintainer",
         ),
         bench_runner::case_not_measured(
-            "the time of the shader that reads a texture",
+            &format!(
+                "the time of `{}`, the shader that reads a texture",
+                fields::COMPILED_CASE
+            ),
             "it is compiled only: a way that refuses it is not admitted, and the reading itself \
              is a call of Metal, the same by every way",
         ),
         bench_runner::case_not_measured(
             "the clock of the card",
-            "the layer hands back no timestamp of Metal yet: a sample is read by the processor, \
-             from the deposit of a submission to its end seen, and the result gives the time of a \
-             submission that computes nearly nothing",
+            "a sample is read by the processor, from the deposit of a submission to its end seen; \
+             the result gives beside the time of a submission that computes nearly nothing",
         ),
     ]
 }

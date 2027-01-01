@@ -348,6 +348,8 @@ impl HelperSleepWaiter {
         // Made: from now on a wake unparks the thread; the flag is read by the first wait.
         #[cfg(any(target_os = "linux", target_os = "android"))]
         handle.sleeps_on_futex(false);
+        #[cfg(target_vendor = "apple")]
+        handle.sleep_on_thread();
         Ok(Self {
             shared,
             threads,

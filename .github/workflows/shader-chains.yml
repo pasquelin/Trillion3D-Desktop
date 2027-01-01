@@ -40,13 +40,14 @@ jobs:
       - uses: actions/checkout@v7
       - name: Toolchain of rust-toolchain.toml
         run: rustup toolchain install --no-self-update --profile minimal
-      # No cache: these two projects compile in seconds, and GitHub keeps 10 GB of caches for the whole
+      # No cache: a run is rare, and GitHub keeps 10 GB of caches for the whole
       # repository, which those of develop need (request 305).
       # The arguments of `dev.bench.check` for one project. `prep-memoire` reads its text settings
-      # through the same piece of `bench/shared`.
+      # through the same piece of `bench/shared`. `shaders-chaines-metal` (spec 332) chooses the way
+      # from the times of the card, which a machine of GitHub does not give: its tests alone run here.
       - name: Format, lints and tests of the bench
         run: |
-          for project in "$BENCH" bench/prep-memoire; do
+          for project in "$BENCH" bench/prep-memoire bench/shaders-chaines-metal bench/shaders-chaines-metal/timed; do
             cargo fmt --manifest-path "$project/Cargo.toml" --check
             cargo clippy --locked --manifest-path "$project/Cargo.toml" --all-targets -- -D warnings
             cargo test --locked --manifest-path "$project/Cargo.toml"

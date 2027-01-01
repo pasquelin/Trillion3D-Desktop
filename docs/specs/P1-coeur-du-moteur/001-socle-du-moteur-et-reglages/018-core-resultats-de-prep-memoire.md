@@ -21,7 +21,7 @@ sa libération.
 `machine_at_rest: false`, « a compiler or Cargo ran before or after the run »). Charge des
 autres programmes, en pourcentage d'un cœur : 374 % au départ (le banc part sous 400 %), de 35
 à 1 015 % après chaque lancement (médiane 244 %), 277 % à la fin ; moyenne de charge sur une
-minute de 3,8 à 35,1. Des programmes Node.js, une machine virtuelle, Docker et l'indexation de
+minute de 3,8 à 35,1. Des programmes Node.js, une machine virtuelle et l'indexation de
 Spotlight ont tourné tout du long ; **la compilation Rust d'un autre projet** (`rustc`, `cargo`)
 est vue après 77 des 152 lancements, du milieu de la deuxième passe à la fin. La colonne
 « Charge » dit, ligne par ligne, ce qui en dépend : les comparaisons à 8 et 12 threads (A1,
