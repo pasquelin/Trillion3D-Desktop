@@ -209,6 +209,8 @@ pub(crate) struct CommandAttrs {
     pub(crate) when_module_off: Option<ModuleOffWord>,
     pub(crate) admin: Option<Span>,
     pub(crate) destructive: Option<Span>,
+    /// How a destructive command is undone, or its mark « cannot be undone ».
+    pub(crate) way_back: Option<At<WayBackAttr>>,
     pub(crate) connection_state: Option<Span>,
     pub(crate) idempotent: Option<Span>,
     pub(crate) alloc_free: Option<Span>,
@@ -229,6 +231,88 @@ pub(crate) struct CommandAttrs {
     pub(crate) ending: Option<EndingAttr>,
     /// The arguments that name a track whose world the call needs.
     pub(crate) lends_tracks: Option<Vec<LitStr>>,
+}
+
+/// How a destructive command says its way back, or that it has none.
+pub(crate) enum WayBackAttr {
+    /// `way_back = step`.
+    Step,
+    /// `undone_by = result`.
+    InResult,
+    /// `undone_by = "…"`, or `undone_by(command = "…", while = "…")`.
+    Command {
+        command: TextOrPath,
+        when: Option<LitStr>,
+    },
+    /// `no_way_back(reason = "…")`, with `loses_work` when it loses the work of a person.
+    Never { reason: LitStr, loses_work: bool },
+}
+
+/// The one message of `way_back`: what it takes.
+const WAY_BACK_FORM: &str = "`way_back` takes `step`, a step of undo; a command undone by another \
+     says `undone_by`, one that nothing undoes says `no_way_back(reason = \"…\")`";
+
+/// The one message of `undone_by`: what it takes.
+const UNDONE_BY_FORM: &str = "`undone_by` takes the name of the command that puts back what was \
+     taken away, the path of that name, `result` when the result names it, or \
+     `(command = \"…\", while = \"…\")` for a way back that holds under a condition";
+
+/// Reads `undone_by = …` or `undone_by(command = "…", while = "…")`.
+fn undone_by_value(meta: &ParseNestedMeta) -> syn::Result<WayBackAttr> {
+    if meta.input.peek(Token![=]) {
+        let ahead = meta.input.fork();
+        ahead.parse::<Token![=]>()?;
+        if ahead.parse::<Ident>().is_ok_and(|word| word == "result")
+            && (ahead.is_empty() || ahead.peek(Token![,]))
+        {
+            meta.value()?.parse::<Ident>()?;
+            return Ok(WayBackAttr::InResult);
+        }
+        return Ok(WayBackAttr::Command {
+            command: text_or_path(meta, UNDONE_BY_FORM)?,
+            when: None,
+        });
+    }
+    let (mut command, mut when) = (None, None);
+    meta.parse_nested_meta(|inner| {
+        if inner.path.is_ident("command") {
+            set_once(&mut command, text_or_path(&inner, UNDONE_BY_FORM)?, &inner)
+        } else if inner.path.is_ident("while") {
+            set_once(&mut when, text_value(&inner)?, &inner)
+        } else {
+            Err(inner.error(UNDONE_BY_FORM))
+        }
+    })?;
+    match (command, when) {
+        (Some(command), Some(when)) => Ok(WayBackAttr::Command {
+            command,
+            when: Some(when),
+        }),
+        _ => Err(meta.error(UNDONE_BY_FORM)),
+    }
+}
+
+/// Reads `no_way_back(reason = "…")`, `loses_work` besides.
+fn no_way_back_value(meta: &ParseNestedMeta) -> syn::Result<WayBackAttr> {
+    const FORM: &str = "`no_way_back` takes `reason = \"…\"`, what is lost in words, and \
+         `loses_work` when it is the work of a person";
+    let (mut reason, mut loses_work) = (None, None);
+    meta.parse_nested_meta(|inner| {
+        if inner.path.is_ident("reason") {
+            set_once(&mut reason, text_value(&inner)?, &inner)
+        } else if inner.path.is_ident("loses_work") {
+            flag_at(&mut loses_work, &inner)
+        } else {
+            Err(inner.error(FORM))
+        }
+    })?;
+    match reason {
+        Some(reason) => Ok(WayBackAttr::Never {
+            reason,
+            loses_work: loses_work.is_some(),
+        }),
+        None => Err(meta.error(FORM)),
+    }
 }
 
 /// What `ending(…)` says: the topics of the end, how its answer is built, and the command that
@@ -479,6 +563,18 @@ impl CommandAttrs {
         Ok(read)
     }
 
+    /// Keeps the one way back of the command: a second one, of any of its three keys, is refused.
+    fn way_back(&mut self, value: WayBackAttr, meta: &ParseNestedMeta) -> syn::Result<()> {
+        if self.way_back.is_some() {
+            return Err(meta.error(
+                "a command says one way back: `way_back`, `undone_by` or `no_way_back`, once",
+            ));
+        }
+        let span = meta.path.span();
+        self.way_back = Some(At { value, span });
+        Ok(())
+    }
+
     /// Reads one key.
     fn key(&mut self, meta: &ParseNestedMeta) -> syn::Result<()> {
         let path = &meta.path;
@@ -531,6 +627,19 @@ impl CommandAttrs {
             flag_at(&mut self.admin, meta)
         } else if path.is_ident("destructive") {
             flag_at(&mut self.destructive, meta)
+        } else if path.is_ident("way_back") {
+            let step: Ident = meta
+                .value()?
+                .parse()
+                .map_err(|_| meta.error(WAY_BACK_FORM))?;
+            if step != "step" {
+                return Err(syn::Error::new(step.span(), WAY_BACK_FORM));
+            }
+            self.way_back(WayBackAttr::Step, meta)
+        } else if path.is_ident("undone_by") {
+            self.way_back(undone_by_value(meta)?, meta)
+        } else if path.is_ident("no_way_back") {
+            self.way_back(no_way_back_value(meta)?, meta)
         } else if path.is_ident("connection_state") {
             flag_at(&mut self.connection_state, meta)
         } else if path.is_ident("idempotent") {
@@ -571,7 +680,7 @@ impl CommandAttrs {
             Err(meta.error(
                 "a command takes `name`, `title`, `effect`, `phase`, `scope`, `undo`, `play`, \
                  `rate`, `errors`, `example`, `requires`, `when_module_off`, `admin`, \
-                 `destructive`, `connection_state`, `idempotent`, `alloc_free`, `gesture`, \
+                 `destructive`, `way_back`, `undone_by`, `no_way_back`, `connection_state`, `idempotent`, `alloc_free`, `gesture`, \
                  `takes_several_boundaries`, `priority`, `resumable`, \
                  `since`, `deprecated`, `available`, `checked_by`, `applied_at_boundary`, \
                  `prepared_at_boundary`, `switches_module`, `ending` and `lends_tracks`",

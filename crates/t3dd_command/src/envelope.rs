@@ -15,9 +15,12 @@ use t3dd_base::{
 use t3dd_collections::{InlineVec, NameId, name_text};
 use t3dd_reflect::{Reflect, ValueToSerde, write_path_names};
 
+use crate::catalog::{GivenWayBack, WAY_BACK_KEY, WayBackAt, way_back_answered};
+use crate::copies::CopyGroup;
 use crate::decl::CommandId;
 use crate::error::CommandError;
 use crate::ids::{Author, CallOrigin, DocumentId, InvocationId, JobId, StepGroup, StepNumber};
+use crate::persist::StoragePath;
 use crate::play::PlayStamp;
 use crate::registry::Registry;
 
@@ -93,11 +96,15 @@ pub struct UndoRef {
     pub step: StepNumber,
 }
 
-/// The warnings of an envelope: codes, in a fixed record.
+/// What a handler says beside its result: the warnings, codes in a fixed record, and the way back
+/// it read after it applied (`CallSite::undone_by`), which follow the call together from its handler
+/// to its envelope.
 #[derive(Clone, Debug, Default)]
 pub struct Warnings {
     codes: InlineVec<ErrorCode, WARNINGS_MAX>,
     dropped: u32,
+    /// What undoes the call, when its handler named it: never by a command without allocation.
+    pub(crate) way_back: Option<Box<GivenWayBack>>,
 }
 
 impl Warnings {
@@ -108,6 +115,25 @@ impl Warnings {
         }
         if self.codes.push(code).is_err() {
             self.dropped = self.dropped.saturating_add(1);
+        }
+    }
+
+    /// Names the call that undoes this one: see `CallSite::undone_by`.
+    pub(crate) fn undone_by(&mut self, command: &'static str, args: serde_json::Value) {
+        self.way_back = Some(Box::new(GivenWayBack::Command { command, args }));
+    }
+
+    /// Says the group of the copies the call keeps, `file` one of its files: what undoes it, unless
+    /// its handler says it itself.
+    pub(crate) fn kept_in(&mut self, group: &CopyGroup, file: Option<&StoragePath>) {
+        if matches!(
+            self.way_back.as_deref(),
+            None | Some(GivenWayBack::Copies { .. })
+        ) {
+            self.way_back = Some(Box::new(GivenWayBack::Copies {
+                group: group.to_string(),
+                file: file.map(StoragePath::to_text),
+            }));
         }
     }
 
@@ -1505,6 +1531,7 @@ impl Serialize for EnvelopeJson<'_> {
         )?;
         map.serialize_entry("undo", &envelope.undo.map(UndoJson))?;
         map.serialize_entry("undoable", &envelope.undo.is_some())?;
+        map.serialize_entry(WAY_BACK_KEY, &self.way_back())?;
         map.serialize_entry("job", &envelope.job.map(DisplayJson))?;
         map.serialize_entry(DRY_RUN_KEY, &envelope.dry_run)?;
         self.warnings(&mut map)?;
@@ -1529,6 +1556,20 @@ impl Serialize for EnvelopeJson<'_> {
 }
 
 impl EnvelopeJson<'_> {
+    /// How what the call took away comes back.
+    fn way_back(&self) -> serde_json::Value {
+        let envelope = self.envelope;
+        let at = match envelope.status {
+            _ if envelope.error.is_some() => WayBackAt::Failed,
+            Status::Done if !envelope.dry_run => WayBackAt::Applied {
+                stepped: envelope.undo.is_some(),
+            },
+            _ => WayBackAt::Before,
+        };
+        let decl = envelope.command.and_then(|id| self.registry.decl(id));
+        way_back_answered(decl, envelope.warnings.way_back.as_deref(), at)
+    }
+
     /// Writes the result and the error: those of the host, or, under the option `federation`,
     /// those a provider outside the host wrote, relayed as it wrote them, unless the host refused
     /// or ended the call itself (its own error then).

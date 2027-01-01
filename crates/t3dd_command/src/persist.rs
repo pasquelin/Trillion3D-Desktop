@@ -18,6 +18,9 @@ use std::sync::Mutex;
 use t3dd_collections::ContentHash;
 
 use crate::codes;
+use crate::copies::{
+    CopyGroup, CopyOrigin, drop_copies, group_of_copies, keep_copy, list_group, number_of_copy,
+};
 use crate::error::{CommandError, built};
 use crate::settings::{PersistSync, names};
 
@@ -296,6 +299,8 @@ pub enum StorageOp<'a> {
     },
     /// Syncs the entries of a folder (macOS, Linux); nothing where the system has none.
     SyncFolder(&'a StoragePath),
+    /// What the storage knows of a file without reading it: its bytes, its date.
+    Facts(&'a StoragePath),
 }
 
 /// What an operation of storage answers.
@@ -309,6 +314,8 @@ pub enum StorageAnswer {
     Flag(bool),
     /// The names of a folder.
     Names(Vec<String>),
+    /// The facts of a file.
+    Facts(FileFacts),
 }
 
 /// The answer of an operation of storage.
@@ -510,6 +517,14 @@ pub struct StorageLog {
     /// under way went past.
     said: usize,
     said_read: usize,
+    /// The group of the copies the call keeps, and the files it holds copies of: those of the runs
+    /// that ended, then those of the run under way, kept until the call ends, a job from its first
+    /// step to its last.
+    group: Option<CopyGroup>,
+    grouped: Vec<StoragePath>,
+    grouped_before: usize,
+    /// How many of them the list of the group says.
+    grouped_listed: usize,
     /// The log of a job run for a dry run: every operation that would change a file is
     /// refused before the backend sees it; reads go through.
     pub(crate) reads_only: bool,
@@ -556,6 +571,8 @@ impl StorageLog {
         self.batches_read = 0;
         self.locks_read = 0;
         self.said_read = 0;
+        self.grouped.truncate(self.grouped_before);
+        self.grouped_listed = self.grouped_before;
     }
 
     /// The next answer kept by an earlier run, on a replay.
@@ -584,8 +601,10 @@ impl StorageLog {
         true
     }
 
-    /// Forgets every answer and frees the locks: the handler is over.
+    /// Forgets every answer and frees the locks: the handler is over. The group of its copies
+    /// stays, for the next step of its job.
     pub(crate) fn clear(&mut self) {
+        self.grouped_before = self.grouped.len();
         self.rewind();
         self.answers.clear();
         self.waiting = None;
@@ -612,29 +631,47 @@ enum LogSlot<'a> {
     Owned(StorageLog),
 }
 
-/// The operations of storage of one handler, through its log: what a context hands as
-/// `files()`. Each method answers at once, from the log or from the backend, or stops the
-/// handler (`StorageError::waiting`).
-pub struct StorageCalls<'a> {
+/// The reads of storage of one handler, through its log: what a context hands as `files()`, which
+/// writes and removes nothing (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md §3.4). Each method answers at once, from
+/// the log or from the backend, or stops the handler (`StorageError::waiting`).
+pub struct StorageReads<'a> {
     backend: &'a dyn StorageBackend,
     log: LogSlot<'a>,
 }
 
-impl<'a> StorageCalls<'a> {
-    /// The operations of a handler, kept in `log`.
-    pub fn new(backend: &'a dyn StorageBackend, log: &'a mut StorageLog) -> Self {
+/// What the storage knows of a file without reading it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct FileFacts {
+    /// Its bytes.
+    pub len: u64,
+    /// The date of its last change, in milliseconds since 1970 (UTC): `None` on a storage that
+    /// keeps no date worth of trust.
+    pub modified: Option<u64>,
+}
+
+impl<'a> StorageReads<'a> {
+    /// The reads answered at once, outside a handler, as [`StorageCalls::immediate`].
+    pub fn immediate(backend: &'a dyn StorageBackend) -> Self {
+        Self {
+            backend,
+            log: LogSlot::Owned(StorageLog::new(StorageWake::NOBODY)),
+        }
+    }
+
+    /// The reads of a handler, kept in `log`.
+    pub(crate) fn new(backend: &'a dyn StorageBackend, log: &'a mut StorageLog) -> Self {
         Self {
             backend,
             log: LogSlot::Borrowed(log),
         }
     }
 
-    /// The operations of a caller off the frame that takes only answers given at once (a
-    /// host at its start, a tool, a test): an operation that would answer later fails.
-    pub fn immediate(backend: &'a dyn StorageBackend) -> Self {
-        Self {
-            backend,
-            log: LogSlot::Owned(StorageLog::new(StorageWake::NOBODY)),
+    /// What the storage knows of the file `path`; an error that says it is not found when there is
+    /// none.
+    pub fn facts(&mut self, path: &StoragePath) -> Result<FileFacts, StorageError> {
+        match self.run(StorageOp::Facts(path))? {
+            StorageAnswer::Facts(facts) => Ok(facts),
+            other => Err(unexpected(path, &other)),
         }
     }
 
@@ -701,32 +738,6 @@ impl<'a> StorageCalls<'a> {
         }
     }
 
-    /// Writes a file whole, creating its folders; synced when `sync`.
-    pub fn write(
-        &mut self,
-        path: &StoragePath,
-        bytes: &[u8],
-        sync: bool,
-    ) -> Result<(), StorageError> {
-        self.done(path, StorageOp::Write { path, bytes, sync })
-    }
-
-    /// Renames `from` onto `to`, replacing it; `sync`: whether the folder of the file a link `to`
-    /// names is synced ([`StorageOp::Rename`]).
-    pub fn rename(
-        &mut self,
-        from: &StoragePath,
-        to: &StoragePath,
-        sync: bool,
-    ) -> Result<(), StorageError> {
-        self.done(from, StorageOp::Rename { from, to, sync })
-    }
-
-    /// Removes a file; a missing file is not an error.
-    pub fn remove(&mut self, path: &StoragePath) -> Result<(), StorageError> {
-        self.done(path, StorageOp::Remove(path))
-    }
-
     /// Whether a file exists.
     pub fn exists(&mut self, path: &StoragePath) -> Result<bool, StorageError> {
         match self.run(StorageOp::Exists(path))? {
@@ -784,6 +795,163 @@ impl<'a> StorageCalls<'a> {
         }
     }
 
+    fn done(&mut self, path: &StoragePath, op: StorageOp<'_>) -> Result<(), StorageError> {
+        match self.run(op)? {
+            StorageAnswer::Done => Ok(()),
+            other => Err(unexpected(path, &other)),
+        }
+    }
+
+    /// Whether the lock of `path` is free now (taken and freed at once). Asked once: a
+    /// replay answers from the log.
+    pub fn lock_is_free(&mut self, path: &StoragePath) -> Result<bool, StorageError> {
+        let backend = self.backend;
+        let keep = !self.answers_at_once();
+        let log = self.log();
+        if let Some(answer) = log.replayed() {
+            return match answer? {
+                StorageAnswer::Flag(free) => Ok(free),
+                other => Err(unexpected(path, &other)),
+            };
+        }
+        let free = backend.try_lock(path)?.is_some();
+        if keep {
+            log.keep(Ok(StorageAnswer::Flag(free)));
+        }
+        Ok(free)
+    }
+
+    /// Where the file `path` of the project lands out of the folder of the project, its links
+    /// followed (`StorageBackend::link_out_of_project`): asked of the backend at once, never kept
+    /// in the log, the same answer at a replay.
+    pub fn link_out_of_project(&self, path: &StoragePath) -> Result<Option<String>, StorageError> {
+        self.backend.link_out_of_project(path)
+    }
+
+    /// Whether the backend answers every operation at once.
+    fn answers_at_once(&self) -> bool {
+        self.backend.answers_at_once()
+    }
+
+    /// Whether the storage has a place for the files of `root`.
+    fn holds_root(&self, root: StorageRoot) -> bool {
+        self.backend.holds_root(root)
+    }
+
+    /// The names of `pending/` the backend keeps.
+    fn pending_names(&self) -> Option<Vec<String>> {
+        self.backend.pending_names().and_then(PendingNames::get)
+    }
+}
+
+/// Every operation of storage of one handler: its reads, and the writes the one way of a command
+/// makes (`PersistCtx::replace_files`, `remove_files`), a host at its start, a tool or a test.
+pub struct StorageCalls<'a> {
+    reads: StorageReads<'a>,
+}
+
+impl<'a> core::ops::Deref for StorageCalls<'a> {
+    type Target = StorageReads<'a>;
+
+    fn deref(&self) -> &StorageReads<'a> {
+        &self.reads
+    }
+}
+
+impl<'a> core::ops::DerefMut for StorageCalls<'a> {
+    fn deref_mut(&mut self) -> &mut StorageReads<'a> {
+        &mut self.reads
+    }
+}
+
+impl<'a> StorageCalls<'a> {
+    /// The operations of a handler, kept in `log`.
+    pub fn new(backend: &'a dyn StorageBackend, log: &'a mut StorageLog) -> Self {
+        Self {
+            reads: StorageReads::new(backend, log),
+        }
+    }
+
+    /// The operations of a caller off the frame that takes only answers given at once (a
+    /// host at its start, a tool, a test): an operation that would answer later fails.
+    pub fn immediate(backend: &'a dyn StorageBackend) -> Self {
+        Self {
+            reads: StorageReads::immediate(backend),
+        }
+    }
+
+    /// Renames the file `path` onto `aside`, a name beside it that is free, so that its place is free
+    /// and nothing of it is lost: `false`, nothing touched, when a file has that name.
+    pub fn set_aside(
+        &mut self,
+        path: &StoragePath,
+        aside: &StoragePath,
+    ) -> Result<bool, StorageError> {
+        if self.exists(aside)? {
+            return Ok(false);
+        }
+        self.rename(path, aside, false)?;
+        Ok(true)
+    }
+
+    /// The group of the copies this handler keeps, drawn at its first copy and the same for every
+    /// write and removal of its call (`crate::copies`); `after`, the greatest order seen so far.
+    pub(crate) fn copy_group(&mut self, after: u64) -> CopyGroup {
+        if let Some(group) = &self.log().group {
+            return group.clone();
+        }
+        let batch = batch_name_of(process_token(), NEXT_BATCH.fetch_add(1, Ordering::Relaxed));
+        let group = CopyGroup::drawn(batch, after);
+        self.log().group = Some(group.clone());
+        group
+    }
+
+    /// Says that the group of this handler holds a copy of `path`.
+    pub(crate) fn grouped(&mut self, path: &StoragePath) {
+        let log = self.log();
+        if !log.grouped.contains(path) {
+            log.grouped.push(path.clone());
+        }
+    }
+
+    /// The group of this handler and its files, when it holds several and the list of them is to be
+    /// written: said once, until another file joins it.
+    pub(crate) fn group_to_list(&mut self) -> Option<(CopyGroup, Vec<StoragePath>)> {
+        let log = self.log();
+        let count = log.grouped.len();
+        if count < 2 || count == log.grouped_listed {
+            return None;
+        }
+        log.grouped_listed = count;
+        Some((log.group.clone()?, log.grouped.clone()))
+    }
+
+    /// Writes a file whole, creating its folders; synced when `sync`.
+    pub fn write(
+        &mut self,
+        path: &StoragePath,
+        bytes: &[u8],
+        sync: bool,
+    ) -> Result<(), StorageError> {
+        self.done(path, StorageOp::Write { path, bytes, sync })
+    }
+
+    /// Renames `from` onto `to`, replacing it; `sync`: whether the folder of the file a link `to`
+    /// names is synced ([`StorageOp::Rename`]).
+    pub fn rename(
+        &mut self,
+        from: &StoragePath,
+        to: &StoragePath,
+        sync: bool,
+    ) -> Result<(), StorageError> {
+        self.done(from, StorageOp::Rename { from, to, sync })
+    }
+
+    /// Removes a file; a missing file is not an error.
+    pub fn remove(&mut self, path: &StoragePath) -> Result<(), StorageError> {
+        self.done(path, StorageOp::Remove(path))
+    }
+
     /// Removes an empty folder.
     pub fn remove_folder(&mut self, folder: &StoragePath) -> Result<(), StorageError> {
         self.done(folder, StorageOp::RemoveFolder(folder))
@@ -803,13 +971,6 @@ impl<'a> StorageCalls<'a> {
     /// Syncs the entries of a folder.
     pub fn sync_folder(&mut self, folder: &StoragePath) -> Result<(), StorageError> {
         self.done(folder, StorageOp::SyncFolder(folder))
-    }
-
-    fn done(&mut self, path: &StoragePath, op: StorageOp<'_>) -> Result<(), StorageError> {
-        match self.run(op)? {
-            StorageAnswer::Done => Ok(()),
-            other => Err(unexpected(path, &other)),
-        }
     }
 
     /// Creates, locks and writes `path` by one handle (`StorageBackend::write_locked`), and
@@ -878,47 +1039,6 @@ impl<'a> StorageCalls<'a> {
         first
     }
 
-    /// Whether the lock of `path` is free now (taken and freed at once). Asked once: a
-    /// replay answers from the log.
-    pub fn lock_is_free(&mut self, path: &StoragePath) -> Result<bool, StorageError> {
-        let backend = self.backend;
-        let keep = !self.answers_at_once();
-        let log = self.log();
-        if let Some(answer) = log.replayed() {
-            return match answer? {
-                StorageAnswer::Flag(free) => Ok(free),
-                other => Err(unexpected(path, &other)),
-            };
-        }
-        let free = backend.try_lock(path)?.is_some();
-        if keep {
-            log.keep(Ok(StorageAnswer::Flag(free)));
-        }
-        Ok(free)
-    }
-
-    /// Where the file `path` of the project lands out of the folder of the project, its links
-    /// followed (`StorageBackend::link_out_of_project`): asked of the backend at once, never kept
-    /// in the log, the same answer at a replay.
-    pub fn link_out_of_project(&self, path: &StoragePath) -> Result<Option<String>, StorageError> {
-        self.backend.link_out_of_project(path)
-    }
-
-    /// Whether the backend answers every operation at once.
-    fn answers_at_once(&self) -> bool {
-        self.backend.answers_at_once()
-    }
-
-    /// Whether the storage has a place for the files of `root`.
-    fn holds_root(&self, root: StorageRoot) -> bool {
-        self.backend.holds_root(root)
-    }
-
-    /// The names of `pending/` the backend keeps.
-    fn pending_names(&self) -> Option<Vec<String>> {
-        self.backend.pending_names().and_then(PendingNames::get)
-    }
-
     fn set_pending_names(&self, names: &[String]) {
         if let Some(kept) = self.backend.pending_names() {
             kept.set(names);
@@ -962,7 +1082,8 @@ impl StorageOp<'_> {
             | Self::SameFile { .. }
             | Self::RootExists(_)
             | Self::List(_)
-            | Self::ListFolders(_) => None,
+            | Self::ListFolders(_)
+            | Self::Facts(_) => None,
             Self::Write { path, .. }
             | Self::Remove(path)
             | Self::RemoveFolder(path)
@@ -1022,6 +1143,8 @@ pub struct WrittenFiles {
     pub unreadable_records: Vec<String>,
     /// The old kept copies that could not be removed once the write held: a warning.
     pub copies_left: Vec<StoragePath>,
+    /// The group of the kept copies, when a file was replaced: `backup.restore` puts it back whole.
+    pub group: Option<CopyGroup>,
     /// A dry run: nothing was written; `files` are what the write would have made (their
     /// path, size and hash; no kept copy is known).
     pub dry_run: bool,
@@ -1105,7 +1228,7 @@ pub struct PersistOptions {
 /// The folder of the resume records, under the reserve.
 const PENDING_FOLDER: &str = "pending";
 /// The folder of the kept copies, under the reserve.
-const COPIES_FOLDER: &str = "copies";
+pub(crate) const COPIES_FOLDER: &str = "copies";
 /// The suffix of a temporary.
 const TEMP_SUFFIX: &str = "t3dd-writing";
 /// The end of the name of a resume record, after its batch.
@@ -1144,11 +1267,9 @@ pub(crate) fn is_temporary(name: &str) -> bool {
 
 /// The first line of a resume record: its format.
 const RECORD_FORMAT: &str = "t3dd.persist-record.v1";
-/// Fixed (format): the digits of the number of a kept copy, so that copies sort by name.
-const COPY_DIGITS: usize = 8;
 
 /// Fixed (format): the most decimal digits of the number of a batch (a `u64`).
-const BATCH_NUMBER_DIGITS_MOST: usize = u64::MAX.ilog10() as usize + 1;
+pub(crate) const BATCH_NUMBER_DIGITS_MOST: usize = u64::MAX.ilog10() as usize + 1;
 
 /// The most bytes a write adds to the name of a file for its temporary, written beside it
 /// (`.<file>.<batch>.t3dd-writing`, the batch `b<token>-<number>`): a caller that bounds the
@@ -1176,10 +1297,14 @@ const fn longest_root() -> usize {
 }
 
 /// The most bytes the path of a kept copy of a file, under the root `Backup`, adds to the path
-/// of the file under its own root (`copies/<root>/<path>/<number>`): a caller that bounds the
-/// paths of the files it writes leaves this room too.
-pub const COPY_PATH_EXTRA_BYTES: usize =
-    COPIES_FOLDER.len() + "/".len() + longest_root() + "/".len() + "/".len() + COPY_DIGITS;
+/// of the file under its own root (`copies/<root>/<path>/<name of the copy>`): a caller that bounds
+/// the paths of the files it writes leaves this room too.
+pub const COPY_PATH_EXTRA_BYTES: usize = COPIES_FOLDER.len()
+    + "/".len()
+    + longest_root()
+    + "/".len()
+    + "/".len()
+    + crate::copies::COPY_NAME_BYTES_MOST;
 
 /// The number drawn for the next batch of this process.
 static NEXT_BATCH: AtomicU64 = AtomicU64::new(1);
@@ -1320,6 +1445,9 @@ pub struct ResumeOutcome {
     pub files: Vec<StoragePath>,
     /// What was done.
     pub kind: ResumeKind,
+    /// The group of the copies of what this resume replaced or removed: `backup.restore` puts it
+    /// back whole.
+    pub group: Option<CopyGroup>,
 }
 
 impl ResumeOutcome {
@@ -1365,7 +1493,7 @@ fn pending_folder() -> Option<StoragePath> {
 }
 
 /// The folder of the kept copies of `path`.
-fn copies_folder(path: &StoragePath) -> Option<StoragePath> {
+pub(crate) fn copies_folder(path: &StoragePath) -> Option<StoragePath> {
     StoragePath::new(
         StorageRoot::Backup,
         &format!("{COPIES_FOLDER}/{}/{}", path.root.as_str(), path.relative),
@@ -1374,7 +1502,7 @@ fn copies_folder(path: &StoragePath) -> Option<StoragePath> {
 
 /// The hash of a file, `None` when it is absent.
 fn hash_of(
-    storage: &mut StorageCalls<'_>,
+    storage: &mut StorageReads<'_>,
     path: &StoragePath,
 ) -> Result<Option<ContentHash>, CommandError> {
     match storage.read(path) {
@@ -1388,7 +1516,7 @@ pub(crate) fn io(error: StorageError) -> CommandError {
     error.into_command()
 }
 
-fn bad_path(text: &str) -> CommandError {
+pub(crate) fn bad_path(text: &str) -> CommandError {
     built(
         codes::INVALID_ARGUMENTS,
         format!("not a logical path: {text}"),
@@ -1396,7 +1524,7 @@ fn bad_path(text: &str) -> CommandError {
 }
 
 /// The resume records waiting, by batch.
-fn records(storage: &mut StorageCalls<'_>) -> Result<BTreeMap<String, Record>, CommandError> {
+fn records(storage: &mut StorageReads<'_>) -> Result<BTreeMap<String, Record>, CommandError> {
     Ok(records_and_unreadable(storage, false)?.0)
 }
 
@@ -1404,7 +1532,7 @@ fn records(storage: &mut StorageCalls<'_>) -> Result<BTreeMap<String, Record>, C
 /// folder is listed once per process: the backend keeps its names after; `relist` lists it
 /// again (a record met that this process did not know: another process wrote it since).
 fn records_and_unreadable(
-    storage: &mut StorageCalls<'_>,
+    storage: &mut StorageReads<'_>,
     relist: bool,
 ) -> Result<(BTreeMap<String, Record>, Vec<String>), CommandError> {
     let folder = pending_folder().ok_or_else(|| bad_path(PENDING_FOLDER))?;
@@ -1469,7 +1597,7 @@ fn record_path(batch: &str) -> Option<StoragePath> {
 
 /// Read side: an interrupted write concerning `path`, without writing anything.
 pub fn pending_write(
-    storage: &mut StorageCalls<'_>,
+    storage: &mut StorageReads<'_>,
     path: &StoragePath,
 ) -> Result<Option<PendingWrite>, CommandError> {
     Ok(records(storage)?
@@ -1479,7 +1607,7 @@ pub fn pending_write(
 }
 
 /// The interrupted writes waiting, and the orphan temporaries next to their files.
-pub fn pending_list(storage: &mut StorageCalls<'_>) -> Result<Vec<PendingWrite>, CommandError> {
+pub fn pending_list(storage: &mut StorageReads<'_>) -> Result<Vec<PendingWrite>, CommandError> {
     Ok(records(storage)?.into_values().map(pending_of).collect())
 }
 
@@ -1522,6 +1650,7 @@ fn resume_record(
         batch: record.batch.clone(),
         files: files.clone(),
         kind,
+        group: None,
     };
     if accept {
         remove_record(storage, &record_file)?;
@@ -1564,7 +1693,10 @@ fn resume_record(
         }
         sync_parents(storage, record.lines.iter().map(|line| &line.path), sync).map_err(io)?;
         remove_record(storage, &record_file)?;
-        return Ok(outcome(ResumeKind::Completed));
+        return Ok(ResumeOutcome {
+            group: group_of_copies(record.lines.iter().map(|line| line.copy.as_ref())),
+            ..outcome(ResumeKind::Completed)
+        });
     }
     let mut can_roll_back = true;
     for (line, state) in record.lines.iter().zip(&states) {
@@ -1579,6 +1711,28 @@ fn resume_record(
     if !can_roll_back {
         return Ok(outcome(ResumeKind::Torn));
     }
+    // What the write cut had put in place is in no temporary any more: kept before it goes.
+    let mut kept = Vec::new();
+    let mut dropped_copies = Vec::new();
+    for (line, state) in record.lines.iter().zip(&states) {
+        if *state == FileState::Renamed && options.keeps_copies && line.old != Some(line.new) {
+            let origin = match line.old {
+                Some(_) => CopyOrigin::Replaced,
+                None => CopyOrigin::Removed,
+            };
+            let (copy, dropped) =
+                keep_copy(storage, &line.path, origin, options.backups_kept, sync)?;
+            // The version the file goes back to is read below: it goes last.
+            dropped_copies.extend(dropped.into_iter().filter(|old| {
+                !record
+                    .lines
+                    .iter()
+                    .any(|line| line.copy.as_ref() == Some(old))
+            }));
+            kept.push(copy);
+        }
+    }
+    list_group(storage, sync)?;
     for (line, state) in record.lines.iter().zip(&states) {
         if *state == FileState::Renamed {
             match (&line.copy, line.old) {
@@ -1592,11 +1746,16 @@ fn resume_record(
         storage.remove(&line.temp).map_err(io)?;
     }
     remove_record(storage, &record_file)?;
-    Ok(outcome(ResumeKind::RolledBack))
+    // The files are back: an old copy left is no failure of the resume.
+    let _left = drop_copies(storage, dropped_copies);
+    Ok(ResumeOutcome {
+        group: group_of_copies(kept.iter().map(Some)),
+        ..outcome(ResumeKind::RolledBack)
+    })
 }
 
 /// Syncs the folders of `paths`, once each.
-fn sync_parents<'a>(
+pub(crate) fn sync_parents<'a>(
     storage: &mut StorageCalls<'_>,
     paths: impl Iterator<Item = &'a StoragePath>,
     sync: bool,
@@ -1666,47 +1825,6 @@ fn remove_orphans(
         }
     }
     Ok(unknown)
-}
-
-/// The kept copies of `path`, oldest first.
-pub fn copies_of(
-    storage: &mut StorageCalls<'_>,
-    path: &StoragePath,
-) -> Result<Vec<StoragePath>, CommandError> {
-    let folder = copies_folder(path).ok_or_else(|| bad_path(&path.to_text()))?;
-    copies_in(storage, &folder)
-}
-
-/// The kept copies in `folder`, oldest first.
-fn copies_in(
-    storage: &mut StorageCalls<'_>,
-    folder: &StoragePath,
-) -> Result<Vec<StoragePath>, CommandError> {
-    let mut names = storage.list(folder).map_err(io)?;
-    // A name that is not a number is not a copy of ours.
-    names.retain(|name| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit()));
-    names.sort();
-    Ok(names.iter().filter_map(|name| folder.join(name)).collect())
-}
-
-/// The path of the next kept copy of `path`, and the copies to drop to keep `kept` in all.
-fn next_copy(
-    storage: &mut StorageCalls<'_>,
-    path: &StoragePath,
-    kept: u32,
-) -> Result<(StoragePath, Vec<StoragePath>), CommandError> {
-    let folder = copies_folder(path).ok_or_else(|| bad_path(&path.to_text()))?;
-    let existing = copies_in(storage, &folder)?;
-    let last = existing
-        .last()
-        .and_then(|copy| copy.file_name().parse::<u64>().ok())
-        .unwrap_or(0);
-    let next = folder
-        .join(&format!("{:0width$}", last + 1, width = COPY_DIGITS))
-        .ok_or_else(|| bad_path(&path.to_text()))?;
-    let keep = usize::try_from(kept).unwrap_or(usize::MAX);
-    let drop_count = (existing.len() + 1).saturating_sub(keep);
-    Ok((next, existing.into_iter().take(drop_count).collect()))
 }
 
 /// The interrupted writes of `paths` resumed, then their orphan temporaries removed: what a
@@ -1792,6 +1910,8 @@ pub struct RemovedFiles {
     pub unreadable_records: Vec<String>,
     /// The old kept copies that could not be removed once the removal held: a warning.
     pub copies_left: Vec<StoragePath>,
+    /// The group of the kept copies, when a file was removed: `backup.restore` puts it back whole.
+    pub group: Option<CopyGroup>,
     /// A dry run: nothing was removed; `files` are those the removal names (no kept copy is
     /// known).
     pub dry_run: bool,
@@ -1864,30 +1984,33 @@ pub fn remove_files(
             });
             continue;
         }
-        let (copy, dropped) = next_copy(storage, path, options.backups_kept)?;
-        storage.link_or_copy(path, &copy, sync).map_err(io)?;
+        let (copy, dropped) = keep_copy(
+            storage,
+            path,
+            CopyOrigin::Removed,
+            options.backups_kept,
+            sync,
+        )?;
         dropped_copies.extend(dropped);
         removed.files.push(RemovedFile {
             path: (*path).clone(),
             backup: Some(copy),
         });
     }
+    list_group(storage, sync)?;
     sync_parents(
         storage,
         removed.files.iter().filter_map(|file| file.backup.as_ref()),
         sync,
     )
     .map_err(io)?;
+    removed.group = group_of_copies(removed.files.iter().map(|file| file.backup.as_ref()));
     // 2. The files removed, then their folders.
     if let Err(failure) = remove_each(storage, &removed.files, sync) {
         return Err(io(put_removed_back(storage, &removed.files, sync, failure)));
     }
     // 3. The oldest copies: the removal holds, a copy left is said, never a failure.
-    for old in dropped_copies {
-        if storage.remove(&old).is_err() {
-            removed.copies_left.push(old);
-        }
-    }
+    removed.copies_left = drop_copies(storage, dropped_copies);
     Ok(removed)
 }
 
@@ -1958,7 +2081,7 @@ pub const BACK: &str = "back-";
 /// was; or, where the reserve lies on another disk, which no rename crosses, its bytes written
 /// aside then renamed, so that the file is never seen half written, the copy kept. The folder is
 /// synced when `sync`. An error that leaves the copy where it is names it.
-pub fn put_copy_back(
+fn put_copy_back(
     storage: &mut StorageCalls<'_>,
     path: &StoragePath,
     copy: &StoragePath,
@@ -1977,7 +2100,7 @@ pub fn put_copy_back(
     };
     // Not the temporary of the batch itself, written once already in this call: the number of
     // the copy names this one, which the next write of the file removes if a cut leaves it.
-    let name = temporary_name(path.file_name(), &format!("{BACK}{}", copy.file_name()));
+    let name = temporary_name(path.file_name(), &format!("{BACK}{}", number_of_copy(copy)));
     let Some(aside) = path.sibling(&name) else {
         return Err(kept_in(failure, copy));
     };
@@ -1986,6 +2109,43 @@ pub fn put_copy_back(
         bytes: &bytes,
     };
     put_by_temporary(storage, &file, &aside, (sync, None)).map_err(|error| kept_in(error, copy))
+}
+
+/// Puts the file `path`, which this call wrote or removed, back as it found it: its kept copy `copy`
+/// renamed onto it ([`put_copy_back`]), or the file the call made removed when there was none. Only
+/// what the call left there gives way, `left`, the hash of its bytes, none for a file removed: a
+/// text another program wrote after it, or its removal of the file, is the last word and stays. A
+/// text that comes between this reading and the rename, a very short moment, is not seen and gives
+/// way: no system renames on the condition of a content.
+pub fn take_back(
+    storage: &mut StorageCalls<'_>,
+    path: &StoragePath,
+    left: Option<ContentHash>,
+    copy: Option<&StoragePath>,
+    sync: bool,
+) -> Result<(), StorageError> {
+    let now = match storage.read(path) {
+        Ok(now) => Some(ContentHash::of(&now)),
+        Err(error) if error.not_found => None,
+        Err(error) => {
+            return Err(match copy {
+                Some(copy) => kept_in(error, copy),
+                None => error,
+            });
+        }
+    };
+    if now != left {
+        return Ok(());
+    }
+    let Some(copy) = copy else {
+        storage.remove(path)?;
+        if sync {
+            // Removed, it stays so after a cut of the power.
+            storage.sync_folder(&path.folder())?;
+        }
+        return Ok(());
+    };
+    put_copy_back(storage, path, copy, sync)
 }
 
 /// `error`, which left a file as a call made it, naming the copy that keeps the text the file
@@ -2067,12 +2227,18 @@ pub fn replace_files(
     let mut dropped_copies = Vec::new();
     for line in &mut lines {
         if line.old.is_some() {
-            let (copy, dropped) = next_copy(storage, &line.path, options.backups_kept)?;
-            storage.link_or_copy(&line.path, &copy, sync).map_err(io)?;
+            let (copy, dropped) = keep_copy(
+                storage,
+                &line.path,
+                CopyOrigin::Replaced,
+                options.backups_kept,
+                sync,
+            )?;
             dropped_copies.extend(dropped);
             line.copy = Some(copy);
         }
     }
+    list_group(storage, sync)?;
     // 3. The resume record.
     let record = Record {
         batch: batch.clone(),
@@ -2116,12 +2282,9 @@ pub fn replace_files(
     }
     // 6. The record removed: the write succeeded; then the oldest copies go.
     remove_record(storage, &record_file)?;
-    for old in dropped_copies {
-        // The write holds: a copy left is said, never a failure of what is written.
-        if storage.remove(&old).is_err() {
-            written.copies_left.push(old);
-        }
-    }
+    // The write holds: a copy left is said, never a failure of what is written.
+    written.copies_left = drop_copies(storage, dropped_copies);
+    written.group = group_of_copies(record.lines.iter().map(|line| line.copy.as_ref()));
     for (line, file) in record.lines.into_iter().zip(files) {
         written.files.push(WrittenFile {
             path: line.path,
@@ -2704,6 +2867,13 @@ impl MemoryStorage {
                 self.list(folder).map(StorageAnswer::Names)
             }
             StorageOp::ListFolders(folder) => self.list_folders(folder).map(StorageAnswer::Names),
+            // No date: what is in memory keeps none.
+            StorageOp::Facts(path) => self.read(path).map(|bytes| {
+                StorageAnswer::Facts(FileFacts {
+                    len: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
+                    modified: None,
+                })
+            }),
             // No folder without a file in it here: an empty one is already gone.
             StorageOp::RemoveFolder(folder) => {
                 if self.list(folder)?.is_empty() && self.list_folders(folder)?.is_empty() {
@@ -2873,6 +3043,7 @@ enum OwnedOp {
     RootExists(StorageRoot),
     List(StoragePath),
     ListFolders(StoragePath),
+    Facts(StoragePath),
     RemoveFolder(StoragePath),
     LinkOrCopy {
         from: StoragePath,
@@ -2910,6 +3081,7 @@ impl OwnedOp {
             StorageOp::RootExists(root) => Self::RootExists(root),
             StorageOp::List(folder) => Self::List(folder.clone()),
             StorageOp::ListFolders(folder) => Self::ListFolders(folder.clone()),
+            StorageOp::Facts(path) => Self::Facts(path.clone()),
             StorageOp::RemoveFolder(folder) => Self::RemoveFolder(folder.clone()),
             StorageOp::LinkOrCopy { from, to, sync } => Self::LinkOrCopy {
                 from: from.clone(),
@@ -2943,6 +3115,7 @@ impl OwnedOp {
             Self::RootExists(root) => StorageOp::RootExists(*root),
             Self::List(folder) => StorageOp::List(folder),
             Self::ListFolders(folder) => StorageOp::ListFolders(folder),
+            Self::Facts(path) => StorageOp::Facts(path),
             Self::RemoveFolder(folder) => StorageOp::RemoveFolder(folder),
             Self::LinkOrCopy { from, to, sync } => StorageOp::LinkOrCopy {
                 from,
@@ -3716,6 +3889,20 @@ mod native {
             Ok(names)
         }
 
+        /// The bytes and the date of the file `path`, read of its entry alone.
+        fn facts(&self, path: &StoragePath) -> Result<FileFacts, StorageError> {
+            let real = self.path(path)?;
+            let entry = fs::metadata(&real).map_err(|failure| error(&real, &failure))?;
+            let since_1970 = entry
+                .modified()
+                .ok()
+                .and_then(|date| date.duration_since(std::time::UNIX_EPOCH).ok());
+            Ok(FileFacts {
+                len: entry.len(),
+                modified: since_1970.and_then(|since| u64::try_from(since.as_millis()).ok()),
+            })
+        }
+
         /// Runs `op` in the calling task: the registry calls a backend from the tasks of
         /// jobs only, on the scheduler's bands, never on a thread of a frame.
         fn run(&self, op: StorageOp<'_>) -> StorageResult {
@@ -3732,6 +3919,7 @@ mod native {
                 }
                 StorageOp::Remove(path) => self.remove(path).map(|()| StorageAnswer::Done),
                 StorageOp::Exists(path) => Ok(StorageAnswer::Flag(self.exists(path))),
+                StorageOp::Facts(path) => self.facts(path).map(StorageAnswer::Facts),
                 StorageOp::SameFile { one, other } => {
                     self.same_file(one, other).map(StorageAnswer::Flag)
                 }
@@ -3904,6 +4092,7 @@ mod tests {
 
     use t3dd_base::test_support::{Outcome, TestFolder};
 
+    use crate::copies::copies_of;
     use crate::tests::spied_storage::{LockAsked, Spied, StorageSpy};
 
     fn path(relative: &str) -> Outcome<StoragePath> {
@@ -3922,7 +4111,9 @@ mod tests {
             .map(|root| -> Outcome<usize> {
                 let file = StoragePath::new(root, "scenes/a.scene.toml").ok_or("a path")?;
                 let copy = copies_folder(&file)
-                    .and_then(|folder| folder.join(&format!("{:0width$}", 1, width = COPY_DIGITS)))
+                    .and_then(|folder| {
+                        folder.join(&"0".repeat(crate::copies::COPY_NAME_BYTES_MOST))
+                    })
                     .ok_or("a copy")?;
                 Ok(copy.relative.len() - file.relative.len())
             })

@@ -29,8 +29,8 @@ use syn::{
 
 use crate::attrs::{
     CommandAttrs, Description, EffectWord, EndingAttr, ExampleAttr, ModuleOffWord, PhaseWord,
-    PlayWord, PriorityWord, ResumableWord, ScopeWord, SetAttrs, TopicAttrs, UndoWord, Words,
-    check_plan_attribute, word_named, word_of,
+    PlayWord, PriorityWord, ResumableWord, ScopeWord, SetAttrs, TopicAttrs, UndoWord, WayBackAttr,
+    Words, check_plan_attribute, word_named, word_of,
 };
 use t3dd_macro_support::{Refusals, TextOrPath, check_at, local, optional};
 
@@ -1050,15 +1050,29 @@ fn check_keys_in_place(command: &Command, refusals: &mut Refusals) {
             ),
         );
     }
-    if let Some(destructive) = attrs.destructive
-        && command.effect != EffectWord::External
+    let destructive = attrs
+        .destructive
+        .or(attrs.way_back.as_ref().map(|way_back| way_back.span));
+    if let Some(destructive) = destructive
+        && command.effect == EffectWord::Observe
     {
         refusals.at(
             destructive,
             format!(
-                "`destructive` says that an `external` command may lose data outside the engine; \
-                 the command `{name}` is `{}` (a `destroy` command always is)",
-                command.effect.word()
+                "`destructive` says that a command may take away or replace what exists; the \
+                 command `{name}` is `observe`, which changes nothing"
+            ),
+        );
+    }
+    if (attrs.destructive.is_some() || command.effect == EffectWord::Destroy)
+        && attrs.way_back.is_none()
+    {
+        refusals.at(
+            attrs.destructive.unwrap_or_else(|| command.name.span()),
+            format!(
+                "the destructive command `{name}` says neither its way back nor that it has none: \
+                 write `way_back = step`, `undone_by = \"…\"`, `undone_by = result`, or \
+                 `no_way_back(reason = \"…\")`"
             ),
         );
     }
@@ -1745,9 +1759,26 @@ fn write_decl(command: &Command, entry: TokenStream, shim_fields: TokenStream) -
         };
         fields.extend(quote!(when_module_off: #rule,));
     }
+    // A way back is that of a destructive command: saying it says it is one.
+    let way_back = attrs.way_back.as_ref();
+    let destructive = attrs.destructive.or(way_back.map(|way_back| way_back.span));
+    if let Some(way_back) = way_back {
+        let way_back = match &way_back.value {
+            WayBackAttr::Step => quote!(Step),
+            WayBackAttr::InResult => quote!(InResult),
+            WayBackAttr::Command { command, when } => {
+                let when = optional(when.as_ref().map(|when| quote!(#when)));
+                quote!(Command { command: #command, when: #when })
+            }
+            WayBackAttr::Never { reason, loses_work } => {
+                quote!(Never { reason: #reason, loses_work: #loses_work })
+            }
+        };
+        fields.extend(quote!(way_back: ::core::option::Option::Some(#c::WayBack::#way_back),));
+    }
     let flags = [
         (attrs.admin, quote!(admin)),
-        (attrs.destructive, quote!(destructive)),
+        (destructive, quote!(destructive)),
         (attrs.connection_state, quote!(connection_state)),
         (attrs.idempotent, quote!(idempotent)),
         (attrs.alloc_free, quote!(alloc_free)),

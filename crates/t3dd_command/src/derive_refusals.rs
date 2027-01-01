@@ -928,7 +928,7 @@ mod gesture_off_an_edit_refused {
     //! ```
 }
 
-mod destructive_off_external_refused {
+mod destructive_observation_refused {
     //! `destructive` on an observation (twin: `context_of_another_class_refused`):
     //!
     //! ```compile_fail

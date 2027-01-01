@@ -17,7 +17,7 @@ use t3dd_reflect::{NameRule, Reflect, ReflectSeed, UnknownFields, ValueToSerde};
 use crate::codes;
 use crate::context::{CallSite, ControlCtx, ObserveCtx};
 use crate::decl::{
-    Applied, CommandDecl, CommandId, Entry, Phase, Plan, PlayKind, Scope, WhenModuleOff,
+    Applied, CommandDecl, CommandId, Entry, Phase, Plan, PlayKind, Scope, WayBack, WhenModuleOff,
 };
 use crate::endpoint::{CallSource, Grants, KeyLookup};
 use crate::envelope::{Envelope, Status, Warnings};
@@ -884,6 +884,19 @@ pub(crate) static INVALID_ARGUMENTS: MessageTemplate = MessageTemplate::checked(
     Some("command.describe"),
 );
 
+/// The plan `summary` a person decides on, followed, for a command that nothing undoes, by that mark
+/// and what is lost.
+fn with_what_is_lost(decl: &CommandDecl, summary: &str) -> String {
+    let mut text = summary.to_owned();
+    if let Some(WayBack::Never { reason, .. }) = decl.way_back {
+        if !text.is_empty() {
+            text.push_str(". ");
+        }
+        crate::decl::write_cannot_be_undone(reason, &mut text);
+    }
+    text
+}
+
 impl Registry {
     /// The one gate. Never panics; always an envelope, now or through the outbound queue.
     pub fn call(&self, source: &mut CallSource, request: CallRequest<'_>) -> CallTicket {
@@ -1458,8 +1471,8 @@ impl Registry {
             self.plan_now(&mut probe, decl, None, None);
             probe
                 .result_as::<crate::decl::Plan>()
-                .map(|plan| plan.summary.clone())
-                .unwrap_or_default()
+                .map(|plan| with_what_is_lost(decl, &plan.summary))
+                .unwrap_or_else(|| with_what_is_lost(decl, ""))
         };
         let parked = envelope.hand_over();
         let parked =

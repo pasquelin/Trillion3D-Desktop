@@ -190,7 +190,9 @@ const COVERED_COMMANDS: [&str; 143] = [
 /// or one that only reads, whatever its arguments.
 fn covers(decl: &CommandDecl) -> bool {
     let reads = decl.effect() == Effect::Observe && decl.gate_check.is_none();
-    !decl.admin && (reads || COVERED_COMMANDS.binary_search(&decl.name).is_ok())
+    !decl.admin
+        && !decl.loses_work()
+        && (reads || COVERED_COMMANDS.binary_search(&decl.name).is_ok())
 }
 
 /// What tells the client that makes the calls of a source from any other, as its connection says it.
@@ -576,6 +578,16 @@ impl Registry {
         }
     }
 
+    /// Whether the call of `decl` with `args`, itself or a step of its batch, always loses the work
+    /// of a person, as the declaration says ([`CommandDecl::loses_work`]).
+    fn loses_work(&self, decl: &CommandDecl, args: &dyn Reflect) -> Result<bool, CommandError> {
+        if decl.name == RUN_BATCH {
+            crate::batch::loses_work(self, args)
+        } else {
+            Ok(decl.loses_work())
+        }
+    }
+
     /// The state of the work not saved now, for a call of `decl` with `args` that forgets it, the
     /// one of no work included; `None` for a call that forgets none.
     pub(crate) fn work_forgotten(&self, decl: &CommandDecl, args: &dyn Reflect) -> Option<u64> {
@@ -584,24 +596,30 @@ impl Registry {
             .then(|| self.unsaved_work().unwrap_or(NO_WORK))
     }
 
-    /// Whether the call of `decl` with `args` waits for a person because it loses work not saved. The
-    /// one rule of every command that does, by every way in: she agrees each time, a caller granted
-    /// the class `destroy` too (DEC-270, DEC-274); a caller refused that class is refused. Nothing to
-    /// lose, nothing asked: one atomic read.
+    /// Whether the call of `decl` with `args` waits for a person because it loses her work: always,
+    /// as its declaration says, or what is not saved. The one rule of every command that does, by
+    /// every way in: she agrees each time, a caller granted the class `destroy` too (DEC-270,
+    /// DEC-274); a caller refused that class is refused. Nothing to lose, nothing asked: one atomic
+    /// read.
     pub(crate) fn admit_loss(
         &self,
         decl: &CommandDecl,
         args: &dyn Reflect,
         grants: Grants,
     ) -> Result<bool, CommandError> {
-        if !self.holds_unsaved_work() {
-            return Ok(false);
-        }
-        if !self.forgets(decl, args)? {
+        let always = self.loses_work(decl, args)?;
+        if !always && !(self.holds_unsaved_work() && self.forgets(decl, args)?) {
             return Ok(false);
         }
         match grants.admits(Effect::Destroy) {
             Some(_) => Ok(true),
+            None if always => Err(built(
+                codes::PERMISSION_DENIED,
+                format!(
+                    "{} loses the work of a person, and this connection is refused the class destroy",
+                    decl.name
+                ),
+            )),
             None => Err(work_kept(decl.name)),
         }
     }
