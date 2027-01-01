@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 
 use t3dd_command::grammar::cited_below;
-use t3dd_command::{CommandError, Registry, published};
+use t3dd_command::{CommandError, InvocationId, Registry, published};
 use t3dd_math::{Affine, Vec3A, WorldPosition};
 
 use crate::commands::forms::{
@@ -296,14 +296,15 @@ pub(crate) fn declared_types(registry: &Registry) -> Result<&TypeRegistry, Comma
 
 /// `world.types.reload`: a freeze that holds, rank by rank, the very declarations of the world
 /// changes nothing and renumbers nothing. A world that carries the mark of a running pair
-/// refuses it (`world.pair_running`); one a graph is bound to (a running host) refuses it too
-/// (`ecs.binding_open`) until a service of the host gives the new keys out of the frame
-/// (`World::prepare_rekey`, `World::apply_rekey`): the lot `frame-regel` lifts this refusal and
-/// keeps the asking of the call for that service, the result then saying `scheduled`
+/// refuses it (`world.pair_running`). One whose storage a graph holds (a running host) keeps the
+/// asking of the call `invocation` (`World::ask_rekey`) for the point of service of its track,
+/// which gives the new keys out of the frame (`World::prepare_rekey`, `World::apply_rekey`): the
+/// result then says `scheduled`, the outcome is kept and said by `world.types_reloaded`
 /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md precision 52 point 10 (c), precision 79 point 4).
 pub(crate) fn types_reload(
     world: &mut World,
     frozen: &FrozenTypes,
+    invocation: InvocationId,
 ) -> Result<TypesReloadResult, CommandError> {
     // The same declarations and descriptions at every rank, none added, none forgotten: every
     // key and everything a type says are the world's already, nothing to renumber. Any other
@@ -319,8 +320,13 @@ pub(crate) fn types_reload(
     if world.pair_running() {
         return Err(refused(crate::EcsError::PairRunning));
     }
-    if world.cells.binding_open() {
-        return Err(refused(crate::EcsError::BindingOpen));
+    if world.storage_held() {
+        world.ask_rekey(invocation.number()).map_err(refused)?;
+        return Ok(TypesReloadResult {
+            scheduled: true,
+            types: t3dd_base::saturated_u32(world.types().len()),
+            ..TypesReloadResult::default()
+        });
     }
     let report = world.rekey(frozen).map_err(refused)?;
     Ok(TypesReloadResult {
@@ -342,6 +348,14 @@ mod tests {
     use crate::resource::{Resource, ResourceDecl, ResourceSet};
 
     use crate::ReflectedValues;
+
+    /// The reload of `world` to `frozen` by a call of the tests.
+    fn reload(
+        world: &mut crate::World,
+        frozen: &crate::FrozenTypes,
+    ) -> Result<super::TypesReloadResult, t3dd_command::CommandError> {
+        super::types_reload(world, frozen, t3dd_command::InvocationId::NONE)
+    }
 
     /// A count of life.
     #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, crate::Component)]
@@ -393,7 +407,7 @@ mod tests {
         world.create_now(&mut ReflectedValues(&[(Gauge::DECL, &Gauge { level: 50 })]))?;
         let mut after = TypeRegistry::new();
         after.declare(&WIDER);
-        let reloaded = super::types_reload(&mut world, &after.freeze()?)?;
+        let reloaded = reload(&mut world, &after.freeze()?)?;
         assert!(
             reloaded.rekeyed,
             "never `rekeyed: false` for a range changed"
@@ -438,7 +452,7 @@ mod tests {
         world.create_now(&mut ReflectedValues(&[(Health::DECL, &Health(3))]))?;
         let mut after = TypeRegistry::new();
         after.declare(&RENAMED);
-        let reloaded = super::types_reload(&mut world, &after.freeze()?)?;
+        let reloaded = reload(&mut world, &after.freeze()?)?;
         assert!(
             reloaded.rekeyed,
             "never `rekeyed: false` for a type renamed"
@@ -446,7 +460,7 @@ mod tests {
         let key = world.types().type_by_name("test.hp")?;
         assert_eq!(world.types().name_of(key), "test.hp");
         // The same declarations once more: nothing to change now.
-        assert!(!super::types_reload(&mut world, &after.freeze()?)?.rekeyed);
+        assert!(!reload(&mut world, &after.freeze()?)?.rekeyed);
         Ok(())
     }
 
@@ -517,13 +531,13 @@ mod tests {
             reason: crate::RekeyRefusal::TypeGone,
         };
         assert_eq!(world.cells.reload_outlook(&lost)?, gone);
-        assert!(super::types_reload(&mut world, &lost).is_err());
+        assert!(reload(&mut world, &lost).is_err());
         let kept = tanks(&CISTERNS)?;
         assert!(matches!(
             world.cells.reload_outlook(&kept)?,
             crate::entity::world::ReloadOutlook::Rekeys { .. }
         ));
-        assert!(super::types_reload(&mut world, &kept)?.rekeyed);
+        assert!(reload(&mut world, &kept)?.rekeyed);
         assert_eq!(*world.resource::<Tank>()?, Tank(4), "the resource kept");
         Ok(())
     }

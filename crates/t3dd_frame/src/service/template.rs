@@ -300,6 +300,11 @@ pub struct ServiceBindRefused {
 }
 
 impl CompiledService {
+    /// Whether it is the graph of service of the main track.
+    pub(crate) fn is_main(&self) -> bool {
+        self.main
+    }
+
     /// Binds the graph to `world`, on a binding of its storage (`World::storage_binding`), given
     /// back once bound: the nodes of the trim of the stores take their share of upkeep from it,
     /// which leaves the mode of authority of the world free; the other nodes take nothing. Out of

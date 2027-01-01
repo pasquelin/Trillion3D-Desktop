@@ -347,6 +347,9 @@ pub enum RekeyRefusal {
     /// The window of the going back is open: its photos, its graveyard and its records hold
     /// the keys of the types now.
     RollbackWindowOpen,
+    /// The graphs of the track were not built again for the new types, or not all of them: the
+    /// host compiles them beside the frame before its point of service gives the keys.
+    GraphsNotBuilt,
 }
 
 impl RekeyRefusal {
@@ -366,6 +369,7 @@ impl RekeyRefusal {
             Self::RollbackWindowOpen => {
                 "the window of the going back is open, its photos held by the keys of now"
             }
+            Self::GraphsNotBuilt => "the graphs of the track were not built for the new types",
         }
     }
 
@@ -395,6 +399,9 @@ impl RekeyRefusal {
             }
             Self::RollbackWindowOpen => {
                 "close the window first (set `ecs.rollback.window_ticks` to 0, then `World::set_rollback_scope`), reload, then open it again"
+            }
+            Self::GraphsNotBuilt => {
+                "read the journal for the graph refused, correct it, then reload again"
             }
         }
     }
@@ -1089,7 +1096,8 @@ impl fmt::Display for EcsError {
                         RekeyRefusal::DeferredPending
                         | RekeyRefusal::ChangedSincePrepared
                         | RekeyRefusal::PreparedForAnotherWorld
-                        | RekeyRefusal::RollbackWindowOpen,
+                        | RekeyRefusal::RollbackWindowOpen
+                        | RekeyRefusal::GraphsNotBuilt,
                         _,
                     )
                     | (_, None) => f.write_str(cause)?,
@@ -1438,6 +1446,7 @@ mod tests {
             (RekeyRefusal::TypeGone, "`a.b`"),
             (RekeyRefusal::ChangedSincePrepared, "prepare_rekey"),
             (RekeyRefusal::PreparedForAnotherWorld, "another world"),
+            (RekeyRefusal::GraphsNotBuilt, "reload again"),
         ] {
             let error = EcsError::RekeyRefused {
                 ty: Some("a.b"),

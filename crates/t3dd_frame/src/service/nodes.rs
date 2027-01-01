@@ -17,6 +17,7 @@ use t3dd_settings::commands::{PendingCommonReload, PendingReload, SettingsServic
 use t3dd_tasks::{BoundGraph, ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use super::birth::{CompiledTrackGraphs, clear_costs, give_birth, give_costs};
+use super::rekey::{brings_new_keys, prepare_exchange};
 use super::template::ServiceBindRefused;
 use crate::conductor::{
     COMPLETION_PORT, ClockReload, LotBudget, MainServiceLoad, ServiceDemand, ServiceDue,
@@ -923,11 +924,12 @@ fn answer_calls(lot: &mut TrackLot) -> Result<(), TaskFault> {
 /// authority the graphs of the bundle were compiled for set on the world, then those graphs
 /// bound, for the conductor to install on the return of the lot; the costs of the propagation
 /// given when they changed, or taken back when `costs` is `None`; the answers of the calls
-/// (`answer_calls`), unless the head node gave them; the mode of authority
-/// the world waits for noted; the deadline of the lot, which the conductor keeps in its sleep: the
+/// (`answer_calls`), unless the head node gave them; the new keys of a reload of the types
+/// prepared, its graphs brought (`prepare_exchange`); the mode of authority the world waits for
+/// noted; the deadline of the lot, which the conductor keeps in its sleep: the
 /// nearer of the deadline of the settings service and the due of the modules node S3 posed
 /// (`MainServiceLoad::modules_due`). A lot without an end, calls, a reload, graphs nor costs pays
-/// two tests of a flag, five of an `Option`, one comparison, and the comparison of two `Option`.
+/// two tests of a flag, seven of an `Option`, one comparison, and the comparison of two `Option`.
 /// The last node of the graph. Adds to the progress of the lot the graphs it bound, one for calls
 /// played, one for a reload of the clock taken and one for the costs given or taken back.
 pub(crate) struct ServiceEnd;
@@ -995,8 +997,13 @@ impl ExclusiveTask for ServiceEnd {
         {
             served.progress = served.progress.saturating_add(1);
         }
-        // Bound to the world, it would refuse the mode of the graphs below.
-        drop(served.superseded_graph.take());
+        // The graphs of new types wait for their keys, prepared once the calls are played.
+        let of_types = brings_new_keys(served, world);
+        // Bound to the world, it would refuse the mode of the graphs below; kept until the new keys
+        // of the types are prepared, which may be refused.
+        if !of_types {
+            drop(served.superseded_graph.take());
+        }
         let ServiceLoad {
             bundle,
             next_step_graph,
@@ -1007,6 +1014,7 @@ impl ExclusiveTask for ServiceEnd {
         if let Some(graphs) = bundle
             .as_mut()
             .and_then(|bundle| bundle.graphs.as_deref_mut())
+            .filter(|_| !of_types)
         {
             bind_graphs(world, graphs, (next_step_graph, next_service_graph));
             // A graph of steps bound: the history of the quotas follows its families.
@@ -1033,6 +1041,9 @@ impl ExclusiveTask for ServiceEnd {
         if !served.answers_first {
             answer_calls(lot)?;
         }
+        // After the calls: one of them may ask the reload, and none may wait as the keys are
+        // prepared.
+        prepare_exchange(lot);
         // A track that plays no step says here what its structure changed since it last said, its
         // calls and the global ones included: nothing when nothing moved.
         if lot.service.tells_structure
@@ -1145,7 +1156,7 @@ fn bind_graphs(
 }
 
 /// A binding refused at node S6, in the journal: the graph before serves until the next service.
-fn say_refused(error: &crate::track::FrameError) {
+pub(super) fn say_refused(error: &crate::track::FrameError) {
     t3dd_journal::journal!(
         warn,
         crate::CHANNEL,

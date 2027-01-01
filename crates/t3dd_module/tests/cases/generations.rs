@@ -354,7 +354,7 @@ fn building_a_recipe_allocates_nothing() -> Outcome {
             bench.host.board().give_recipe_back(compiled);
         }
         // The types of the main world changed: a recipe is due.
-        bench.host.types_changed(Arc::clone(&target.types));
+        assert!(bench.host.reload_types(None, Arc::clone(&target.types)));
         let mut report = ServeReport::default();
         let counted = allocations_of!(|| {
             report = serve_only(&mut bench.host, &mut ctx);
@@ -578,7 +578,7 @@ fn the_awaited_authority_clears_once_in_force() -> Outcome {
         !serve_only(&mut bench.host, &mut ctx).recipe_built,
         "nothing more is due"
     );
-    bench.host.types_changed(Arc::clone(&target.types));
+    assert!(bench.host.reload_types(None, Arc::clone(&target.types)));
     assert!(serve_only(&mut bench.host, &mut ctx).recipe_built);
     let next = bench.host.board().take_recipe().ok_or("the next recipe")?;
     assert_eq!(next.authority(), None);
@@ -633,13 +633,13 @@ fn two_recipes_given_back_are_both_kept() -> Outcome {
     let launch = bench.host.launch_recipe(target.clone(), 0)?;
     bench.host.graphs_in_force(launch.generation());
     let mut ctx = ServiceContext::main(&mut bench.world);
-    bench.host.types_changed(Arc::clone(&target.types));
+    assert!(bench.host.reload_types(None, Arc::clone(&target.types)));
     assert!(serve_only(&mut bench.host, &mut ctx).recipe_built);
     let spare = bench.host.board().take_recipe().ok_or("the spare recipe")?;
     bench.host.board().give_recipe_back(launch);
     bench.host.board().give_recipe_back(spare);
     for round in ["the first given back", "the second given back"] {
-        bench.host.types_changed(Arc::clone(&target.types));
+        assert!(bench.host.reload_types(None, Arc::clone(&target.types)));
         assert!(
             serve_only(&mut bench.host, &mut ctx).recipe_built,
             "{round}"

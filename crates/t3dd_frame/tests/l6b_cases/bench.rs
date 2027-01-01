@@ -452,6 +452,7 @@ impl Bench {
                 step: Some(step),
                 service: None,
                 authority: Some(mode),
+                types: None,
             }),
         )
     }

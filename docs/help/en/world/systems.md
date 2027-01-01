@@ -758,8 +758,11 @@ anything of the world changes.
 | `LayoutChanged` | a type has another shape, version or type of value | carry the world by the migration of the scene |
 | `DeclarationChanged` | a type is declared otherwise: storage, marks, switch, role, classes, group key, link, `replace_recorded`, companion, `switched_off_at_birth`; for a resource, `every_step` or `predicted`; for an event, `presentation` | declare it as it was, or carry the world by the migration |
 | `TypeGone` | a type the new code forgets is still held: an archetype, even empty, keyed values, links, a resource, events | declare it again, or take it out of the world first |
+| `RollbackWindowOpen` | the window of the going back is open: its photos hold the keys of now | close the window first |
+| `GraphsNotBuilt` | in a running host, the graphs of the track were not built for the new types | read the journal for the graph refused, correct it, then reload again |
 
 `world.rekey` is also refused during a step (`ecs.step_open`) and while a binding is open
 (`ecs.binding_open`); given the freeze the world has already, it changes nothing and gives an
-empty report, even then. It costs what it renumbers, never the entities: the types, the
+empty report, even then. In a running host, ask `world.types.reload`, which waits for the point of
+service of the track (`../frame/frame.md`, "The reload of the types"). It costs what it renumbers, never the entities: the types, the
 archetypes, the lanes of the writers and the records of the log.

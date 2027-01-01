@@ -19,7 +19,7 @@ use t3dd_base::{ModuleName, MonotonicClock, TrackId};
 use t3dd_ecs::AuthorityCheck;
 use t3dd_frame::conductor::TrackHook;
 use t3dd_frame::family::{Families, SystemFamily};
-use t3dd_frame::service::{CompiledTrackGraphs, ServicePlace, ServiceTemplate};
+use t3dd_frame::service::{CompiledTrackGraphs, CompiledTypes, ServicePlace, ServiceTemplate};
 use t3dd_frame::step::{OwnedStepTarget, StepSettings, StepSystem, StepTarget, StepTemplate};
 use t3dd_frame::track::FrameError;
 use t3dd_tasks::GraphCompiler;
@@ -85,6 +85,9 @@ pub struct GraphRecipe {
     /// passes moved, values that wait for a new graph of steps, the types of the main world
     /// changed): its graphs come in force at the generation in force.
     pub(crate) renewed: bool,
+    /// Whether its target holds the types of a reload its world waits for
+    /// (`ModuleHost::reload_types`): every graph of the track is compiled for them.
+    pub(crate) reloads_types: bool,
     pub(crate) target: OwnedStepTarget,
     board: Arc<ModuleBoard>,
     clock: MonotonicClock,
@@ -106,6 +109,7 @@ impl GraphRecipe {
             parts,
             authority: None,
             renewed: false,
+            reloads_types: false,
             target,
             board,
             clock,
@@ -128,6 +132,12 @@ impl GraphRecipe {
         self.authority
     }
 
+    /// Whether it is built for the types of a reload its world waits for: a recipe refused ends
+    /// that reload too.
+    pub fn reloads_types(&self) -> bool {
+        self.reloads_types
+    }
+
     /// Whether its graphs come in force even at the generation in force: built for a mode of
     /// authority the main world waits for, or for what the graphs hold while the set of modules
     /// stays (`004-monde-entites-et-composants` 55.1); always for a world other than the main one,
@@ -143,7 +153,9 @@ impl GraphRecipe {
     /// declaration; none for a world other than the main one), for the owned target; and, for
     /// the main world, its graph of service from `service`, with node S3 first before the trim,
     /// and the trim of the modules after the trim of the frame when a module is present. The
-    /// graph of service of another world depends on nothing a recipe changes: none is compiled.
+    /// graph of service of another world depends on nothing else a recipe changes than the types
+    /// of a reload: it is compiled for these alone. The graphs then carry the types to the point of
+    /// service (`CompiledTypes`).
     /// The recipe is only borrowed: the facade gives it back once the result is posted. The
     /// hook of the track, when one is given, judges the graph of steps first.
     ///
@@ -196,11 +208,29 @@ impl GraphRecipe {
             .with_families(families)
             .assemble(&target, &systems)?
             .compile_with(compiler, hook)?;
+        let types = if self.reloads_types {
+            Some(CompiledTypes::new(
+                Arc::clone(&self.target.types),
+                Arc::clone(&self.target.settings.index),
+                compiler,
+            )?)
+        } else {
+            None
+        };
         if self.track.is_some() {
+            let service = match types {
+                Some(_) => Some(
+                    ServiceTemplate::track()
+                        .for_world(&target)
+                        .compile_with(compiler)?,
+                ),
+                None => None,
+            };
             return Ok(CompiledTrackGraphs {
                 step: Some(step),
-                service: None,
+                service,
                 authority: self.authority,
+                types,
             });
         }
         // Compiled for the world of the main track, as the graph of steps: the nodes of the
@@ -223,6 +253,7 @@ impl GraphRecipe {
             step: Some(step),
             service: Some(service.compile_with(compiler)?),
             authority: self.authority,
+            types,
         })
     }
 }

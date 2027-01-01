@@ -186,7 +186,7 @@ fn a_second_recipe_keeps_the_passes_of_the_propagation() -> Outcome {
     let types = Arc::new(bench.world.types().clone());
     let mut ctx = ServiceContext::main(&mut bench.world);
     // The types of the main world changed: a second recipe is due.
-    bench.host.types_changed(types);
+    assert!(bench.host.reload_types(None, types));
     let report = serve_with(&mut bench.host, &mut ctx, &mut settings.service);
     assert!(report.recipe_built, "{report:?}");
     let second = taken(&bench.host, None)?;
@@ -353,7 +353,7 @@ fn older_recipe(
     at: u64,
     types: Arc<FrozenTypes>,
 ) -> Outcome<GraphRecipe> {
-    host.types_changed(types);
+    assert!(host.reload_types(None, types));
     assert!(lot_served(host, ctx, settings, at, None).recipe_built);
     taken(host, None)
 }
@@ -628,7 +628,7 @@ fn only_the_recipe_built_for_a_mode_reaches_it() -> Outcome {
     assert!(lot_served(&mut bench.host, &mut ctx, &mut settings, 2, Some(write)).recipe_built);
     // The older graphs come in force: the mode is not reached by them.
     in_force(&mut bench.host, older);
-    bench.host.types_changed(types);
+    assert!(bench.host.reload_types(None, types));
     assert!(lot_served(&mut bench.host, &mut ctx, &mut settings, 3, None).recipe_built);
     let newer = taken(&bench.host, None)?;
     assert_eq!(newer.authority(), Some(written), "the mode is still waited");
@@ -718,7 +718,7 @@ fn the_set_in_force_follows_an_older_recipe_of_its_generation() -> Outcome {
     ask(&bench.host, "set_kept", false, 1)?;
     assert!(serve_until_built(&mut bench.host, &mut ctx));
     let without = taken(&bench.host, None)?;
-    bench.host.types_changed(types);
+    assert!(bench.host.reload_types(None, types));
     assert!(serve_until_built(&mut bench.host, &mut ctx));
     let renewed = taken(&bench.host, None)?;
     assert_eq!(renewed.generation(), without.generation());
@@ -774,7 +774,7 @@ fn a_switch_on_failed_at_its_post_wants_another_set() -> Outcome {
     // The facade is done with the recipe that held it.
     let with_generation = with.generation();
     bench.host.board().give_recipe_back(with);
-    bench.host.types_changed(types);
+    assert!(bench.host.reload_types(None, types));
     assert!(serve_until_built(&mut bench.host, &mut ctx));
     let without = taken(&bench.host, None)?;
     assert!(

@@ -7,8 +7,8 @@ use t3dd_command::{EventSorter, Registry, SourceId, TopicId};
 use t3dd_ecs::change::NodeSet;
 use t3dd_ecs::commands::{
     COMPONENT_CHANGED, ChangeListResult, ENTITY_CREATED, ENTITY_DESTROYED, EventListResult,
-    IDENTITY_REFUSED, TYPES_RELOADED, WorldChangeListCommand, WorldEventListCommand,
-    WorldStatusCommand, WorldStatusResult, WorldTypesReloadCommand,
+    IDENTITY_REFUSED, TYPES_RELOADED, TypesReloadResult, WorldChangeListCommand,
+    WorldEventListCommand, WorldStatusCommand, WorldStatusResult, WorldTypesReloadCommand,
 };
 use t3dd_ecs::test_support::type_key;
 use t3dd_ecs::{
@@ -630,16 +630,14 @@ fn apply_refuses_new_keys_prepared_under_other_rules() -> Outcome {
     Ok(())
 }
 
-/// The number of the call that asked a reload of a service, in the tests.
-const INVOCATION_ASKED: u64 = 7;
-
 /// A size of chunk given between the two phases of a reload, the smallest the rules admit.
 const CHUNK_GIVEN: u32 = 4096;
 
-/// A reload asked while a graph is bound (a running host) is refused (`ecs.binding_open`), by the
-/// call and by its dry run, until a service of the host gives the new keys (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md
-/// precision 79 point 4); that service, asked by the world (`World::ask_rekey`), gives them in
-/// two phases and keeps their outcome.
+/// A reload asked while a graph is bound (a running host) waits for the point of service: the
+/// call says `scheduled`, the keys are kept, its dry run says what would change (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md
+/// precision 79 point 4); that service, asked by the call, gives them in two phases and keeps
+/// their outcome, under the number of the call. Faults caught: the reload refused while a graph
+/// is bound; the keys given under the graph.
 #[test]
 fn types_reload_with_a_binding_waits_for_its_service() -> Outcome {
     let mut reloaded = declared();
@@ -647,22 +645,17 @@ fn types_reload_with_a_binding_waits_for_its_service() -> Outcome {
     let mut bench = Bench::publishing(reloaded)?;
     let stamp = bench.world.types().stamp();
     let binding = bench.world.storage_binding()?;
-    assert_eq!(
-        bench.refusal(WorldTypesReloadCommand::NAME, "{}")?,
-        "ecs.binding_open"
-    );
-    assert_eq!(bench.world.types().stamp(), stamp, "the keys kept");
-    assert!(!bench.world.types_waiting(), "nothing asked of a service");
     let plan = bench.plan_on_share(WorldTypesReloadCommand::NAME, "{}")?;
-    assert!(
-        plan.summary.contains("ecs.binding_open"),
-        "{}",
-        plan.summary
-    );
-    // The service: asked, the binding let go, the two phases, the outcome kept.
-    bench.world.ask_rekey(INVOCATION_ASKED)?;
+    assert!(plan.summary.contains("types kept"), "{}", plan.summary);
+    assert!(!bench.world.types_waiting(), "a dry run asks nothing");
+    let asked: TypesReloadResult = bench.call(WorldTypesReloadCommand::NAME, "{}")?;
+    assert!(asked.scheduled && !asked.rekeyed, "{asked:?}");
+    assert_eq!(bench.world.types().stamp(), stamp, "the keys kept");
     assert!(bench.world.status()?.types_waiting);
+    // The service: the binding let go, the two phases, the outcome kept.
+    assert!(bench.world.storage_held());
     drop(binding);
+    assert!(!bench.world.storage_held());
     let frozen = {
         let mut types = declared();
         types.declare(&EXTRA);
@@ -672,10 +665,7 @@ fn types_reload_with_a_binding_waits_for_its_service() -> Outcome {
     let report = bench.world.apply_rekey(prepared);
     assert!(report.is_ok());
     let outcome = bench.world.types_reloaded(report)?;
-    assert_eq!(
-        outcome.invocation, INVOCATION_ASKED,
-        "the call that asked it"
-    );
+    assert_ne!(outcome.invocation, 0, "the call that asked it");
     let status = bench.world.status()?;
     assert!(!status.types_waiting);
     assert_eq!(status.last_types_reload, Some(outcome));

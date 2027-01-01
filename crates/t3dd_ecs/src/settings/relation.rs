@@ -244,6 +244,21 @@ impl World {
         Ok(RelationSlots(slots))
     }
 
+    /// Learns again where the key of each type of link sits in the copy of `ecs.relation.*`, by
+    /// its name in `index`, the registry the copies come from, then takes their rules
+    /// (`take_relation_rules`): what the service does once `apply_rekey` gave the world its new
+    /// keys, so that a type of link added by the reload takes the rule of its setting, never the
+    /// one it declares
+    /// (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md
+    /// precision 79 point 1 (b)). Out of a step (`StepOpen`); refused, the keys known before stay.
+    pub fn follow_relation_keys(&mut self, index: &DeclIndex) -> Result<(), EcsError> {
+        if self.step.is_some() {
+            return Err(EcsError::StepOpen);
+        }
+        self.relation_slots = self.name_relation_keys(index)?;
+        self.take_relation_rules()
+    }
+
     /// Takes the rules of the links from the copy of `ecs.relation.*` the world holds: each type
     /// of link whose key the world named (`name_relation_keys`) reads the value of its key, the
     /// others, and all of them without a copy, the rule their type declares. At the boundary

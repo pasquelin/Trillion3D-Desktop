@@ -40,7 +40,7 @@ use t3dd_base::{
 };
 use t3dd_collections::{BoundedQueue, FastMap, SequencedRing, WORD_BITS};
 use t3dd_command::{Capabilities, Registry};
-use t3dd_ecs::{AuthorityCheck, FrozenTypes, TypeRegistry};
+use t3dd_ecs::{AuthorityCheck, TypeRegistry};
 use t3dd_frame::step::StepSystem;
 use t3dd_settings::{DeclaredKey, FieldBits, SettingKey, SettingsRegistry};
 use t3dd_tasks::{JobSpawner, ModulePresence, TaskOpener, ThreadWatch};
@@ -719,17 +719,6 @@ impl ModuleHost {
     /// room of the threads watched grows at the next pass of node S3, never at a stop.
     pub fn values_changed(&mut self, values: ModuleHostValues) {
         self.values = values;
-    }
-
-    /// The main world changed its keys: the graphs bound to the old ones would be refused, so a
-    /// recipe is built with the types `types` at the next pass of node S3. Before the lot that
-    /// follows, by whoever rekeys the main world.
-    pub fn types_changed(&mut self, types: Arc<FrozenTypes>) {
-        if let Some(main) = self.main_world() {
-            main.base.types = types;
-            main.due = true;
-        }
-        self.board.wake();
     }
 
     /// Attaches the frozen registry of the commands, once it is made with the board published

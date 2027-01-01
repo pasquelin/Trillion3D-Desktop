@@ -179,10 +179,9 @@ goes, stays with a target that names nothing, or takes its source with the targe
 
 ### Reloading the types
 
-`world.types.reload` is refused while a graph of systems is bound to the world, while a step
-is open, while a part of its storage is lent to a node, or while a deferred change waits: the
-world is then exactly as it was. A host that reloads the code of a game releases its graphs
-first, then calls it, then builds its graphs again.
+`world.types.reload` is refused while a step is open, while the world is one side of a running
+pair, or, where no graph is bound, while a deferred change waits: the world is then exactly as
+it was.
 
 What a reload freezes again comes from the host. At its start, a host with tracks lists the
 types of the world once — those of the foundation, of the step and of what it shows, then the
@@ -194,9 +193,12 @@ answers `rekeyed: false` at once, every type kept at its key; its dry run reads 
 against the freeze published, without freezing anything during a frame. A type a module
 declares outside its domain refuses the start, the module named.
 
-A host that runs keeps its graphs bound to the world. The call is then refused with
-`ecs.binding_open`, unless a service of the host gives the new keys out of the frame: the
-outcome of such a reload is the event `world.types_reloaded` and a line of `world.status`.
+A host that runs keeps its graphs bound to the world. The call then answers `scheduled: true`
+and the frames go on. The host builds the graphs of the track again beside the frame. The
+point of service of the track gives the new keys, between two steps: see
+[The reload of the types](../frame/frame.md#the-reload-of-the-types). The outcome, a refusal included, is the event
+`world.types_reloaded` and a line of `world.status` (`types_waiting`, `last_types_reload`).
+A second call while one waits takes its place: the outcome names the last call.
 
 ## Following the changes
 
@@ -310,7 +312,7 @@ worlds belongs to a running pair (`world.pair_running`).
 | `ecs.not_copyable` | the type has no starting value (a stable identity apart), or the reflection does not describe the resource: no command makes a value of it |
 | `ecs.parent_refused` | the parent is not alive, is the entity itself, one of its descendants, or makes a tree too deep |
 | `command.busy` | a part of the world is in use by a node of the step: call again |
-| `ecs.rekey_refused`, `ecs.binding_open`, `ecs.step_open` | the types cannot take new keys now |
+| `ecs.rekey_refused`, `ecs.step_open` | the types cannot take new keys now |
 | `command.invalid_arguments` | a value is longer than `command.value_max_bytes`, a field inside it is refused, `args` is not an object, or a move names the same track twice |
 | `command.not_found` | a track a move names is not open, or closed while the move waited |
 

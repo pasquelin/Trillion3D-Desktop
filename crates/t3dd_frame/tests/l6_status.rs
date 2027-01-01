@@ -577,6 +577,7 @@ impl MisplacedBirth {
             step: None,
             service: None,
             authority: None,
+            types: None,
         };
         let born = spec("l6.misplaced", Rate::whole(120), StepMode::Fixed, true);
         Self {
