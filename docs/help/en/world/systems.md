@@ -361,9 +361,9 @@ The quota is the **family's**, not each system's: at the opening of the step, th
 family, a fraction of the step, divided by the mean time of a unit of work of the family over
 the steps before (`frame.family.quota_weight` weighs each new measure), is shared among the
 nodes of the family in the step — its systems times its passes — in the order of their ranks,
-the remainder one unit each to the first nodes. Each node has one unit at least. A system serves
-`StepQuota::units()` units, its share, and says how many it served with `StepQuota::served`
-(for a family of one step in n, the entities due it served). The share never depends on which
+the remainder one unit each to the first nodes. Each node has one unit at least. A system says
+how many units it served with `StepQuota::served`; each of its tasks says its own, and the
+engine adds them (for a family of one step in n, the entities due it served). The share never depends on which
 worker runs first: the same step makes the same world. A family named by a system but
 declared by no module is refused when the step is assembled (`frame.family_unknown`). A
 system joins a family with
@@ -375,15 +375,58 @@ Every parameter may shut its system's door at a step (`SystemNeed::gate`): the q
 off its cadence, past the passes of the step, or when it gives nothing. The door is read
 first, before anything else, so a system off its cadence costs one read and runs no block. A step it asked for with `WakeAt` that
 passes while its door is shut does not wake the graph at each step: the system keeps it, and
-runs when its door opens again. What a quota does not serve waits for the next step: serve the
-rows in the order of the walk, from a cursor kept in a resource of
-your module (`predicted` when the family is, so that a rewind puts it back). The order of a
-walk depends neither on the size of the chunks nor on the machine, so the same rows are served
-everywhere.
+runs when its door opens again.
 
-A node of a family runs as one task: its share is served once, in the order of the rows of its
-first query, the same on every machine whatever the cores and the size of the blocks; the other
-nodes of the step stay parallel. A family of several passes per step holds in one phase: its
+**The share of a system with a query is a window of rows.** The engine gives its first query,
+at each step, only the rows of its share, from where the step before stopped; past the last row
+it goes on at the first, one lap at most. Serve every row the walk gives you:
+
+```rust
+#[system(module = "npc", family = "npc_decide")]
+fn decide(quota: StepQuota<'_>, mut minds: Query<'_, &mut Mind>) -> Result<(), EcsError> {
+    let mut served = 0;
+    minds.for_each(|mut mind| {
+        mind.decide();
+        served += 1;
+    })?;
+    quota.served(served);
+    Ok(())
+}
+```
+
+- Keep no cursor and do not stop at `StepQuota::units()`: the system is cut into tasks that run
+  on several cores, each on its part of the window, and `units()` is the count for all of them.
+- The rows served follow the world and the quota only: they are the same whatever the cores and
+  the size of the blocks. No row out of the window is visited.
+- Each system of the family has a place of its own among its rows. Its passes of one step serve
+  the same rows, so that a row served plays the whole step. A step whose door is shut moves
+  nothing.
+- When entities are created or destroyed, a place among the rows names another row: a row may
+  then wait one lap more, or be served sooner.
+- **Changes** (`RowsChanged`, `AnyRowsChanged` on the first query): a change waits for the window
+  that holds its row. The filter keeps what changed since the lap before
+  began, so a change may be seen in two laps; and a system that writes the type it filters on
+  sees its own writes again at the next lap. One case loses a change: a creation or a destruction
+  moves the row behind the place reached, so that it waits one lap more, and the change is older
+  than the lap before. If each change counts, use a family of one step in n without a filter, or
+  a mark of your own that the system clears. `RowsAdded` in such a system reads from the same version, so it may give a row
+  more than once.
+
+Three kinds of systems have no window:
+
+| System | What it does |
+|--------|--------------|
+| in a family of one step in n | walks every row, on several cores, and keeps the rows due with `is_due`; do not stop at `units()` |
+| without a query | runs as one task, and serves `StepQuota::units()` units of its own |
+| `predicted` | runs as one task and walks every row; it serves `StepQuota::units()` rows from a cursor kept in a `predicted` resource of your module, so that a rewind puts it back |
+
+A `predicted` system whose **first query writes** cannot take a quota: it is refused when the step
+is assembled (`ecs.declaration_refused`). Where the authority is elsewhere, such a query keeps the
+predicted entities only, so a place among its rows names another row than on the authority. Take
+the quota in a system whose first query reads, and write in a system after it. A system that is
+`predicted` and `derived` keeps every row, and has a window as any other.
+
+A family of several passes per step holds in one phase: its
 systems declaring two phases is refused when the step is assembled
 (`frame.family_across_phases`), since its passes follow each other with no point where changes
 are applied between them. In the order of its phase it is one block, placed pass by pass at the
@@ -490,6 +533,8 @@ any of it pays nothing for it.
 | the rank of the block being walked | `ChunkView::block()`, on a view of the first query | the rank of the block among the blocks of the plan, whatever the range of the task: the index of the output to write. The view of another query says the rank in the plan of that query |
 | a call when there is no row | `NeedBuild::call_without_blocks()` | when the first query plans no block, the system still runs once, its task given the blocks `0..0`: the parameter can say what it has to say without a row (that everything was removed, for instance). Refused to a system that changes the structure (`ecs.declaration_refused`): write the structure in another system |
 | a window of rows | `NeedBuild::want_row_window()` at its building, then `NeedPlan::narrow_rows(start, len)` | the first query of the system walks, for this run, only `len` of its rows from the rank `start` in its order (archetypes in their order of creation, then their groups by key, then their rows: the same whatever the size of the blocks). `start` is taken modulo the rows of the query, and the window runs on past the last row to the first, one lap at most: a cursor that moves by `len` at each run serves every row once per lap, as long as the count of rows of the query stays the same (keep the cursor reduced: a large one lands far away when a row is added). A change made out of the window is not seen by a later run through `RowsChanged`, unless the parameter gives the version its lap reads from (`NeedPlan::read_changes_since`). Where a `predicted` system that writes keeps only the predicted entities, the ranks count those archetypes only. The rows are walked in the order of the query even then (those at the start of the query first), so that deferred changes are applied in the same order whatever the size of the blocks. The system plans only the blocks the window touches, each task walks its range of them (`RunCtx::blocks()` then counts the blocks of the window, 0 its first), and no row out of the window is visited. The rows counted are those of the archetypes the query matches, before its filters of rows (`Enabled`, `RowsChanged`), which then apply inside the window. A window of at least every row walks the query whole, in its order; a window of no row plans no block. Other queries of the system, reads by handle and `NeedPlan::blocks()` are not narrowed. Finding the window costs a search by halves in the archetypes of the query and in the groups of two of them, nothing per entity |
+| a window once every parameter is planned | `SystemNeed::plan_rows`, with `NeedPlan::rows()` and `NeedPlan::filters_changes()` | called after the plans of all the parameters, whatever their order: `rows()` gives the count of rows of the first query that the ranks of a window count (`None` for a system that may not be narrowed), to keep a cursor reduced; `filters_changes()` says whether that query keeps its rows by what changed, to give the version of the lap (`NeedPlan::read_changes_since`) |
+| rows served lap by lap | `NeedBuild::want_row_laps()` at its building | the same window, for a parameter that keeps a cursor from one run to the next, as the quota of a family does. A system without a query has nothing to narrow and is accepted; a `predicted` system that is not `derived` runs as one task over every row, and is refused if its first query writes |
 | a run when nothing moved | `SystemNeed::asks_run` | answer `true` and the system runs although nothing it reads changed; a gate that is shut (`SystemNeed::gate`) still wins |
 | the changes since a version of its own | `NeedPlan::read_changes_since(version)` | the filters of changes of the queries and `RowsAdded` read the changes after that version for this run (`RunCtx::since`), 0 for every row; asked by two parameters, the oldest wins. When the system runs is not changed by it |
 | what the graph was built with | `NeedBuild::blocks_claimed()`, `phase()`, `module()`, `host()` | whether a query before it gives the blocks; the phase and the module of its system, to refuse a phase it does not serve or to declare under its module; and the object the one that assembles the graph lent every building (`SystemSetup::with_host`), to convert to the type it knows |
@@ -514,7 +559,7 @@ None of these allocates once the first plan is made, except at a plan where the 
 | `ecs.cosmetic_write_refused` | a `cosmetic` system that writes, touches or destroys with a type that is not `cosmetic`, or writes a `predicted` resource (take `predicted` off the resource, or write it elsewhere), or takes the deferred writer without `touches(…)` and `destroys_with(…)` of `cosmetic` types |
 | `ecs.derived_write_refused` | a `derived` system that writes, touches or destroys with a type that is not `derived`, or takes the deferred writer without `touches(…)` and `destroys_with(…)` of `derived` types |
 | `ecs.ui_type_predicted` | a type of the interface declared `predicted`: refused when your code compiles, and when a declaration written by hand is frozen |
-| `ecs.declaration_refused` | a parameter asks a call without blocks (`NeedBuild::call_without_blocks`) of a system that changes the structure (it takes the deferred writer or an outbox): such a system is called block by block, with the writer of each. Write the structure in another system. Also: a parameter asks a window of rows (`NeedBuild::want_row_window`) of a system without a query, or of one that also reserves an output per block (`NeedBuild::want_block_runs`), when the system is built; a parameter gives a window at its plan (`NeedPlan::narrow_rows`) without having asked it at its building, or a second window at one plan: the run fails |
+| `ecs.declaration_refused` | a parameter asks a call without blocks (`NeedBuild::call_without_blocks`) of a system that changes the structure (it takes the deferred writer or an outbox): such a system is called block by block, with the writer of each. Write the structure in another system. Also: a parameter serves the rows lap by lap (`NeedBuild::want_row_laps`, so `StepQuota`) in a `predicted` system whose first query writes, when the system is built; a parameter asks a window of rows (`NeedBuild::want_row_window`) of a system without a query, or of one that also reserves an output per block (`NeedBuild::want_block_runs`), when the system is built; a parameter gives a window at its plan (`NeedPlan::narrow_rows`) without having asked it at its building, or a second window at one plan: the run fails |
 | `ecs.passes_refused` | a system in `passes` that is exclusive, a member of a family, or whose key is not segments joined by dots: refused when your code compiles, and when a declaration written by hand is built; a setting no setting of the build has, or one that is not an integer with bounds, refused by `SystemDecl::passes_setting` |
 
 ## Trying a system: `TestWorld`

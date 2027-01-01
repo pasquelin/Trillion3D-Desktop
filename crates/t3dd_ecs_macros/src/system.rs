@@ -560,6 +560,15 @@ fn parallel_parts(
                 ::core::result::Result::Ok(())
             }
 
+            fn plan_rows(
+                states: &mut Self::States,
+                plan: &mut #support::NeedPlan<'_>,
+            ) -> ::core::result::Result<(), ::t3dd_ecs::EcsError> {
+                #(<#types as #need>::plan_rows(&mut states.#ranks, plan)?;)*
+                let _ = (states, plan);
+                ::core::result::Result::Ok(())
+            }
+
             fn gate(states: &Self::States, plan: &#support::NeedPlan<'_>) -> bool {
                 let _ = (states, plan);
                 true #(&& <#types as #need>::gate(&states.#ranks, plan))*

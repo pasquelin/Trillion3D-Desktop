@@ -1,7 +1,7 @@
 # 098 — `frame-mondes-pretes`
 
 - **Famille** : P1
-- **État** : PAS FAIT
+- **État** : FAIT
 - **Ce que c'est** : points 2 et 3 de `002-boucle-d-image/001-frame-sommaire-et-validation.md` A40 : les mondes prêtés d'un passage (ServiceLent impl
 
 ## La ligne du plan, telle qu'écrite
@@ -23,4 +23,50 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+**Fait.**
+
+- `ServiceLent` implémente `LentWorlds` : `entity.move` s'exécute au nœud S2 sur les deux mondes, puis les mondes rentrent.
+- Le conducteur tient une piste demandée, prête son lot au lot de service suivant, puis la rend (`conductor/cycle/lend.rs`).
+- Le nœud 1 dit les événements de structure à la frontière. Le lot de service les dit en pause.
+- `frame.status` dit `lend_wanted`, `lend_holds` et `lend_held_ns_max`.
+- L'arrêt du moteur termine l'appel qui attend, avec une erreur. Il n'attend jamais un prêt.
+
+**Choix.**
+
+- L'ordre du nœud S2 reste entre les appels qui partagent un monde. Les autres appels passent devant celui qui attend.
+- Un appel qui attend redemande tous ses mondes à chaque passe. Sinon deux appels qui partagent un monde peuvent s'attendre sans fin.
+- Une piste en cours de retrait n'est jamais prêtée.
+
+**Hors des fichiers possédés.** `t3dd_command` (`boundary.rs`, `registry.rs`, `context.rs`) pour l'attente et l'arrêt ; `conductor/cycle/lend.rs` (neuf) ; `service/mod.rs` ; un essai de `t3dd_ecs`.
+
+**Essais.** `crates/t3dd_frame/tests/lent_worlds.rs`, `crates/t3dd_command/src/tests/lent.rs` et `the_room_of_the_worlds_lent_is_kept`. Aucun banc.
+
+**Relecture complète (2027-01-01).** Elle a trouvé trois défauts réels, tous corrigés :
+
+| Défaut | Correction | Essai |
+|--------|------------|-------|
+| Une piste tenue ne vidait plus sa boîte de réglages. Pleine, la boîte retenait le lot de service, donc le prêt : plus rien ne partait. | La piste tenue joue tant qu'un tampon attend une place (`held_play`). | `a_track_held_with_a_full_mailbox_empties_it` |
+| Des appels que le budget coupe gardaient les pistes tenues d'un prêt au suivant. | Entre deux prêts de suite, chaque piste joue ses pas dus. | `loans_in_a_row_leave_the_tracks_held_their_turn` |
+| `world.track.close` passait devant un déplacement accepté avant lui : les entités à sortir partaient avec la piste. | La façade garde la fermeture derrière l'appel qui attend. | `a_close_goes_behind_a_call_that_waits_for_its_world` |
+
+La correction ajoute aux fichiers hors liste `crates/t3dd_engine/src/run/births.rs` et `source.rs` (essai), et `crates/t3dd_command/src/test_support.rs`.
+
+**Seconde relecture (2027-01-01).** Elle a relu les trois corrections et la réunion avec le lot `frame-noeud-parallele`. Elle n'a trouvé aucun interblocage neuf. Elle corrige quatre points mineurs :
+
+| Défaut | Correction | Essai |
+|--------|------------|-------|
+| Un appel refusé, car une piste n'est jamais prêtée, demandait quand même l'autre piste. | L'appel lit `LentWorlds::may_lend` pour toutes ses pistes, puis demande. | `a_move_never_lent_one_world_asks_for_neither` |
+| L'inscription acceptait `lends_tracks` avec une préparation, que le service des prêts n'appelle jamais. | L'inscription la refuse. | `lends_tracks_out_of_its_rules_is_refused_at_the_registration` |
+| La tenue pendant l'attente d'un service en échec n'avait pas d'essai. | Aucune : le code était juste. | `a_track_held_plays_while_the_service_waits_after_a_failure` |
+| Une piste prêtée pendant cette attente pouvait donner une échéance immédiate : le conducteur tournait à vide jusqu'au retour du lot. | L'échéance ne lit plus une piste dont le lot est prêté. | aucun |
+
+**Contrôles sur GitHub (`tools/check.sh --lot`).** Vert avant la relecture : 53071520109 (`a3d960f`, macOS et Linux). Fautes vues rouges, une par essai du tableau : 53079828367 (Linux, branche jetable supprimée). Essais de la seconde relecture vus rouges : 53091948662 (Linux, de même). Le contrôle d'après la relecture, `develop` et le lot `frame-noeud-parallele` réunis, se lit sur la tête de la branche.
+
+**Limites.**
+
+- Une commande globale qui lit ou écrit le monde principal sans déclarer `lends_tracks` passe devant un déplacement qui attend.
+- La marque d'une paire en marche est posée à la main dans l'essai : `frame-L9` la posera.
+- Aucune durée n'est mesurée par un banc.
+- Sous une surcharge qui dure, des déplacements neufs d'une piste retardent sa fermeture : elle attend une passe qui ne laisse aucun appel en attente de ce monde.
+
+**Conformité** : deux relecteurs ont comparé les specs 098, 002 (A40) et 007 (§3.15) au code. Chaque promesse est tenue, avec les limites écrites ci-dessus. Le contrôle automatique de conformité est vert sur la branche.

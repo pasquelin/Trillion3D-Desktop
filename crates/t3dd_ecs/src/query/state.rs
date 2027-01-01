@@ -373,6 +373,15 @@ impl<D: RowAccess, F: RowFilter> QueryState<D, F> {
         }
     }
 
+    /// Whether a filter of the query keeps rows by what changed since its last run.
+    pub(crate) fn filters_changes(&self) -> bool {
+        self.groups.iter().any(|group| {
+            self.tests_of(group)
+                .iter()
+                .any(|test| test.kind == TermKind::Changed)
+        })
+    }
+
     /// The types that decide which archetypes the query walks, beside those it reads: the types
     /// it requires and those it excludes (`With<T>`, `Without<T>`). Read when a system is built,
     /// to check its classes (`006-systemes-ressources-et-couts.md` precision 24 point 35 (c)); never an access, never on a walk.
