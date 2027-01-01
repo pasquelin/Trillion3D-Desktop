@@ -364,7 +364,8 @@ measure and are never saved.
   (`.gitignore`, `.gitattributes`; `project.vcs.prepare` turns them off). The project then opens. The
   folder proposed is the one of your last project, or `editor.project.new_folder`. A name no system
   takes is refused as you type, with the reason. A folder that holds something is never written: the
-  page comes back, your words kept, and says why. A project is made whole or not at all. Only the
+  page comes back, your words kept, and says why. It comes back too when you cancel a question that
+  follows Create. A project is made whole or not at all. Only the
   template « Empty » makes something today; the others stay in grey. A program uses
   `editor.project.create` with `name`, `folder`, and `tab` or `window`; without an editor,
   `t3dd project create`.

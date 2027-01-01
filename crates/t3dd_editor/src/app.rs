@@ -4692,8 +4692,9 @@ impl Running {
     fn follow_second_ask(&mut self) {
         if let Some((answer, (folder, source))) = answered(&mut self.second_ask) {
             self.woken = true;
-            if let Some(place) = answer {
-                self.open_at(place, folder, source);
+            match answer {
+                Some(place) => self.open_at(place, folder, source),
+                None => self.new_project_stays(&folder),
             }
             return;
         }
@@ -5113,6 +5114,9 @@ impl Running {
         };
         self.woken = true;
         let Some(path) = answer else {
+            if let Some(folder) = after.as_ref().and_then(Leaving::opens) {
+                self.new_project_stays(folder);
+            }
             return;
         };
         let args = command::ScenePathArgs {
@@ -15936,6 +15940,7 @@ mod ways_out;
 use engine_window::{EngineWindow, WindowAsk};
 pub(crate) use hosted::WINDOW;
 use kept_frame::KeptFrame;
+pub(crate) use new_project::Filled;
 use pane_receiver::{Heard, PaneReceiver};
 use system_tip::{SystemTips, TipDrawer, tip_drawer};
 use view_notice::ViewNotice;

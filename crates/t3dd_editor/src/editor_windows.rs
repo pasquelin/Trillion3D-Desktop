@@ -1071,8 +1071,8 @@ impl EditorWindow {
     }
 
     /// Shows the page of a new project, its name typed; given the one that was not made (its name,
-    /// its folder, and why), as it was asked, to be corrected.
-    pub(crate) fn show_new_project(&mut self, again: Option<(String, String, Label)>) {
+    /// its folder, and why, if it was refused), as it was asked.
+    pub(crate) fn show_new_project(&mut self, again: Option<crate::app::Filled>) {
         self.view.show_new_project(again);
         self.pane.stale = true;
     }
@@ -1342,7 +1342,7 @@ impl View {
     }
 
     /// See [`EditorWindow::show_new_project`].
-    fn show_new_project(&mut self, again: Option<(String, String, Label)>) {
+    fn show_new_project(&mut self, again: Option<crate::app::Filled>) {
         if !matches!(self.content, Content::NewDocument { .. }) {
             return;
         }
@@ -1352,7 +1352,7 @@ impl View {
         {
             name.field.set(&asked);
             page.folder = folder;
-            page.refused = Some(why);
+            page.refused = why;
         }
         self.frame.begin_on(FIELD);
         if let Some(field) = self.field() {
@@ -3008,7 +3008,10 @@ mod tests {
             "it places nothing yet"
         );
         let why = Label::RefusedProjectTaken;
-        view.show_new_project(Some(("Castle".to_owned(), "/other".to_owned(), why)));
+        let filled = |why| Some(("Castle".to_owned(), "/other".to_owned(), why));
+        view.show_new_project(filled(None));
+        assert_eq!(view.take(enter, room, &on), asked("Castle", "/other"));
+        view.show_new_project(filled(Some(why)));
         let refused = |view: &View| match &view.content {
             Content::NewDocument { page, .. } => page.refused,
             _ => None,

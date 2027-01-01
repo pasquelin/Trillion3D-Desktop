@@ -283,7 +283,11 @@ impl Running {
                     self.tab_asks.work_stops = true;
                     self.leave_now(leaving, discard, source);
                 }
-                asks::Keep::Stay => {}
+                asks::Keep::Stay => {
+                    if let Some(folder) = leaving.opens() {
+                        self.new_project_stays(folder);
+                    }
+                }
             }
         }
         if let Some((_, _, asked)) = &self.tab_asks.work_waits

@@ -237,6 +237,7 @@ Limite : une scène très grande qui change sans cesse recommence sa lecture. Sa
 | Dossier existant | Vide : il est pris. Sinon : refus (`project.already_exists`), sans accord possible. | Écrire dans un dossier plein n'a pas d'usage sûr |
 | Nom | Refusé sur tous les systèmes selon les règles les plus strictes : caractères et noms réservés de Windows, point au début ou à la fin, signe invisible, longueur | Un projet passe d'un système à l'autre |
 | Refus | La page revient, remplie comme avant, avec la raison. Un nom refusé se dit pendant la frappe. | La personne corrige sans tout refaire |
+| Annuler une question qui suit « Créer » (où ouvrir, travail en cours, changements non enregistrés, nom du fichier) | La page revient, remplie comme avant. Aucun dossier n'est créé. | La saisie n'est jamais perdue |
 | Emplacement proposé | `editor.project.new_folder` ; vide, le dossier du dernier projet ; sinon le dossier de la personne | Un projet neuf va près des autres |
 | Modèles | « Vide » seul. Les autres restent gris, avec la raison. | Leur contenu n'existe pas |
 | Disque | Le fil qui lit les projets écrit aussi le projet neuf | Aucune image n'attend |
@@ -269,6 +270,7 @@ Chaque essai de ce tableau a été vu rouge sous sa faute, sur une branche suppr
 | La copie pendant le travail : tenue, lue par parts, éteinte à 0, un refus dit une fois, un onglet non affiché, la fermeture | `the_work_goes_in_a_copy_held_while_its_editor_lives`, `a_scene_is_read_for_its_copy_a_part_at_a_turn`, `no_copy_is_written_while_working_with_a_time_of_zero`, `a_copy_refused_is_told_once_and_written_when_the_disk_takes_it`, `a_tab_not_shown_has_its_copy_and_leaves_the_document_shown`, `a_copy_under_way_as_the_editor_closes_goes_with_what_is_forgotten` |
 | Un dossier déposé est un projet ; un fichier, une scène ou rien | `a_folder_dropped_is_a_project_and_a_file_a_scene_or_nothing` |
 | Sans question possible, un fichier hors du projet s'ouvre seul ou reste fermé, et le journal le dit | `a_file_out_of_the_project_is_said_where_no_question_shows`, `a_question_the_system_does_not_show_says_so` |
+| Un nouveau projet abandonné à une question rend sa page remplie | `a_new_project_given_up_gives_its_page_back_as_it_was_filled`, `a_new_project_is_named_placed_and_asked_with_the_keys_alone` |
 | La bande des onglets : elle paraît dès deux projets, un clic affiche, le bouton ferme | `the_header_shows_the_tabs_of_the_projects_once_two_are_open`, `a_tab_shows_its_project_and_its_button_closes_it` |
 | L'avertissement vient quand la personne éteint le réglage, pas au lancement | `several_projects_at_once_are_warned_of_when_the_switch_goes_off` |
 | L'éditeur s'ouvre sur le dernier projet, ou sur aucun | `the_editor_opens_on_the_last_project_or_on_none` |
