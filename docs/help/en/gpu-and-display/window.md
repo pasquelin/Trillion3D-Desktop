@@ -35,8 +35,8 @@ The module is written; some of what this page describes waits for other parts of
 - **The safe area is not read yet**: `window.get` says it is absent, and why. The state of the
   surface of each window (`none`, `creating`, `presenting`, `releasing`, `revoked`) and its
   holders are listed.
-- **`window.set` cannot be undone yet.** Its answer says what it asked; `window.get` says what was
-  done, and what was refused.
+- **`window.set` undoes itself.** Its answer gives what it asked and the values before (`before`):
+  give these back to `window.set`. `window.get` says what was done, and what was refused.
 
 ## Choosing the module
 
