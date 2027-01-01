@@ -96,6 +96,8 @@ t3dd_ecs = { path = ".", features = ["test-support"] }
 # a setting (`test_support`).
 t3dd_settings = { path = "../t3dd_settings", features = ["test-support"] }
 allocation-counter = { workspace = true }
+# The way back of an answer, read as a client reads it.
+serde_json = { workspace = true }
 t3dd_topology = { path = "../t3dd_topology", features = ["test-support"] }
 
 # The same fingerprints on every architecture: only the portable maths of `t3dd_math` give

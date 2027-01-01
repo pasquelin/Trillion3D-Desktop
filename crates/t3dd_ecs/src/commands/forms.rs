@@ -644,6 +644,9 @@ pub struct ComponentAddArgs {
     /// The value, a JSON of the type: the starting value of the type when absent, and for each
     /// field it does not name.
     pub value: ValueText,
+    /// For a type with a switch, whether the component is on; absent, as at a birth when it is
+    /// added, as it was when it is replaced.
+    pub enabled: Option<bool>,
 }
 
 /// What `component.add` did.
@@ -658,6 +661,10 @@ pub struct ComponentAddResult {
     /// The value replaced: `component.set` with it puts it back; absent when the component was
     /// added.
     pub value_before: Option<ValueText>,
+    /// Whether the component is switched on now, for a type with a switch.
+    pub enabled: Option<bool>,
+    /// Whether the component replaced was switched on, for a type with a switch.
+    pub enabled_before: Option<bool>,
     /// The number of the archetype of the entity now.
     pub archetype: u32,
 }
@@ -683,8 +690,8 @@ pub struct ComponentRemoveResult {
     /// The value removed: `component.add` with it puts the component back; absent when it has no
     /// JSON (a number that is not finite, a marker without a starting value).
     pub value_before: ValueText,
-    /// Whether it was switched on, for a type with a switch: `component.enable` or
-    /// `component.disable` puts that back, since a component added is as at a birth.
+    /// Whether it was switched on, for a type with a switch: `component.add` with it as
+    /// `enabled` puts that back.
     pub enabled_before: Option<bool>,
     /// The number of the archetype of the entity now.
     pub archetype: u32,

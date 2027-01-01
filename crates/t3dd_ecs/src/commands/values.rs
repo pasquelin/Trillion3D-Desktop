@@ -423,6 +423,9 @@ fn component_added(
     let mut made =
         filled(desc, &args.value).map_err(|error| error.at_field(place_of(args, "value")))?;
     check_identity(cells, &*made, entity)?;
+    if args.enabled.is_some() && !cells.types.decl(key).map_err(refused)?.toggle {
+        return Err(refused(EcsError::NotToggle));
+    }
     let mut before = None;
     let held = cells.with_component(entity, key, &mut |held| {
         let kept = keep_read_only(&mut *made, held).map_err(field_refused);
@@ -441,10 +444,19 @@ pub(crate) fn component_add(
     args: &ComponentAddArgs,
 ) -> Result<ComponentAddResult, CommandError> {
     let (entity, key, made, before) = component_added(&world.cells, args)?;
+    let enabled_before = match before {
+        Some(_) => switch_of(&world.cells, entity, key).map_err(refused)?,
+        None => None,
+    };
     world
         .insert_reflected(entity, key, &*made)
         .map_err(refused)?;
+    if let Some(on) = args.enabled {
+        world.set_enabled_now(entity, key, on).map_err(refused)?;
+    }
     Ok(ComponentAddResult {
+        enabled: switch_of(&world.cells, entity, key).map_err(refused)?,
+        enabled_before,
         replaced: before.is_some(),
         value: read_component(&world.cells, entity, key, |value| Ok(said(value)))?,
         value_before: before,
@@ -886,4 +898,61 @@ pub(crate) fn event_add_plan(
     let (_, made) = event_made(cells, args)?;
     let what = format!("an event `{}`", args.r#type);
     Ok(write_plan(&what, None, &said(&*made)))
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::test_support::{Outcome, allocations_of};
+    use t3dd_reflect::Reflect;
+
+    use super::*;
+    use crate::registry::decl::ComponentSet;
+    use crate::registry::frozen::TypeRegistry;
+    use crate::{ReflectedValues, component_set};
+
+    /// A value kept by entity: no change of archetype when it is written.
+    #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, crate::Component)]
+    #[reflect(name = "held.load", default)]
+    #[component(storage = "keyed")]
+    struct Load {
+        weight: u32,
+        rest: u32,
+    }
+
+    static HELD: ComponentSet = component_set!(held: Load);
+
+    /// The value before costs a write no more than the value it reads back: the two together, at
+    /// most the double of that one alone.
+    #[test]
+    fn way_back_values_allocate_no_more_than_the_effective_value() -> Outcome {
+        let mut types = TypeRegistry::new();
+        types.declare(&HELD);
+        let mut world = crate::test_support::test_world(types)?;
+        let load = Load { weight: 1, rest: 2 };
+        let entity = world.create_now(&mut ReflectedValues(&[(Load::DECL, &load)]))?;
+        let (entity, r#type) = (entity_text(entity), "held.load".to_owned());
+        let get = ComponentGetArgs {
+            entity: entity.clone(),
+            r#type: r#type.clone(),
+            field: None,
+        };
+        let value = component_get(&world.cells, &get)?.value;
+        let set = ComponentSetArgs {
+            entity,
+            r#type,
+            field: None,
+            value,
+        };
+        component_set(&mut world, &set)?;
+        let desc = Load::DECL.desc;
+        let alone = allocations_of!(|| drop(component_get(&world.cells, &get)));
+        let made = allocations_of!(|| drop(filled(desc, &set.value)));
+        let written = allocations_of!(|| drop(component_set(&mut world, &set)));
+        assert!(alone > 0, "the value read back is a text");
+        assert!(
+            written <= made + 2 * alone,
+            "{written} for a write, {made} to read its value, {alone} for one value said"
+        );
+        Ok(())
+    }
 }

@@ -23,5 +23,7 @@ mod support;
 mod track;
 #[path = "l8_commands/values.rs"]
 mod values;
+#[path = "l8_commands/way_back.rs"]
+mod way_back;
 #[path = "l8_commands/world.rs"]
 mod world;

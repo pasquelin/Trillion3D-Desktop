@@ -138,7 +138,7 @@ pub fn fleet_types() -> TypeRegistry {
 }
 
 /// A bench whose world holds the types of the fleet and its wind.
-fn fleet() -> Outcome<Bench> {
+pub fn fleet() -> Outcome<Bench> {
     let mut bench = Bench::holding(fleet_types(), declared())?;
     bench.world.insert_resource(Wind { speed: 5, gust: 1 })?;
     Ok(bench)
@@ -150,7 +150,7 @@ fn json(value: &ValueText) -> Outcome<&str> {
 }
 
 /// The value of `ty` of `entity`, as `component.get` reads it.
-fn held(bench: &mut Bench, entity: &str, ty: &str) -> Outcome<String> {
+pub fn held(bench: &mut Bench, entity: &str, ty: &str) -> Outcome<String> {
     let got: ValueResult = bench.call(
         ComponentGetCommand::NAME,
         &format!(r#"{{"entity":"{entity}","type":"{ty}"}}"#),
@@ -159,7 +159,7 @@ fn held(bench: &mut Bench, entity: &str, ty: &str) -> Outcome<String> {
 }
 
 /// An entity made by `entity.create` with `components`.
-fn made(bench: &mut Bench, components: &str) -> Outcome<String> {
+pub fn made(bench: &mut Bench, components: &str) -> Outcome<String> {
     let created: EntityCreateResult = bench.call(
         EntityCreateCommand::NAME,
         &format!(r#"{{"components":{components}}}"#),
