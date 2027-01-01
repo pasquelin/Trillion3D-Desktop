@@ -234,7 +234,7 @@ fn expected_with(
                             // An object back or kept against its removal: all it says counts.
                             || !remover.contains_key(object)
                             || (kept_ours.contains(object) && leaf.1 == "parent");
-                        *value == name && written && news && at(remover) != at(keeper)
+                        *value == name && written && news
                     })
                 });
                 // An object brought back asks for what holds it alone, not for what it names.

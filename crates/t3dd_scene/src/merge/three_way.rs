@@ -448,16 +448,21 @@ impl<'t> Merging<'t, '_> {
         if everywhere && self.ours_parent.contains(&id) {
             return true;
         }
+        // The same change on both sides, which may name an object that goes.
+        let both = self.removes() && !same(Side::Base, Side::Ours);
         match pick(same) {
-            Pick::Same => self.take_object(Side::Ours, &nodes),
+            Pick::Same => {
+                self.take_object(Side::Ours, &nodes);
+                if both {
+                    let [base, ours, theirs] = self.tables_of(&nodes);
+                    self.scan_taken(Side::Ours, ours, base, theirs);
+                }
+            }
             Pick::Changed(side) => {
                 self.count(side);
                 self.take_object(side, &nodes);
-                if let Some(node) = side.of(&nodes) {
-                    let held = Side::Base.of(&nodes);
-                    let held = held.map_or(&[][..], |base| self.tree(Side::Base).tables(&base));
-                    self.scan_changed(side, self.tree(side).tables(&node), held);
-                }
+                let tables = self.tables_of(&nodes);
+                self.scan_taken(side, side.of(&tables), Side::Base.of(&tables), &[]);
             }
             Pick::Conflict if everywhere => return true,
             Pick::Conflict => {
@@ -468,9 +473,8 @@ impl<'t> Merging<'t, '_> {
                     _ => (ConflictKind::RemovedAndChanged, Side::Ours),
                 };
                 self.take_object(side, &nodes);
-                if let Some(node) = side.of(&nodes) {
-                    self.scan_tables(side, self.tree(side).tables(&node));
-                }
+                let tables = self.tables_of(&nodes);
+                self.scan_taken(side, side.of(&tables), &[], side.other().of(&tables));
                 let texts = self.texts(|merging, side| {
                     let node = side.of(&nodes)?;
                     merging.tables_text(side, merging.tree(side).tables(&node).iter())
@@ -479,6 +483,14 @@ impl<'t> Merging<'t, '_> {
             }
         }
         false
+    }
+
+    /// The tables of an object in each tree; none where it is not.
+    fn tables_of(&self, nodes: &[Option<ObjectNode>; MAX_SIDES]) -> [&'t [Table]; MAX_SIDES] {
+        [Side::Base, Side::Ours, Side::Theirs].map(|side| {
+            side.of(nodes)
+                .map_or(&[][..], |node| self.tree(side).tables(&node))
+        })
     }
 
     /// Takes the object as `side` holds it, when it does.
@@ -631,7 +643,7 @@ impl<'t> Merging<'t, '_> {
 
     /// Looks in `text`, which `side` changed and the result holds, for the identities it names.
     fn scan(&mut self, side: Side, text: &str) {
-        if self.removed_by_ours.is_empty() && self.removed_by_theirs.is_empty() {
+        if !self.removes() {
             return;
         }
         for dash in memchr::memchr_iter(b'-', text.as_bytes()) {
@@ -657,30 +669,40 @@ impl<'t> Merging<'t, '_> {
         }
     }
 
-    /// `scan`, over the values of `tables` that the base, which holds `held` there, does not
-    /// hold: an identity `side` did not write is not one it needs.
-    fn scan_changed(&mut self, side: Side, tables: &[Table], held: &[Table]) {
-        if self.removed_by_ours.is_empty() && self.removed_by_theirs.is_empty() {
+    /// Whether an object goes: what the result names is then to be looked at.
+    fn removes(&self) -> bool {
+        !(self.removed_by_ours.is_empty() && self.removed_by_theirs.is_empty())
+    }
+
+    /// `scan`, over the values of `tables`, which the result takes from `side`, but those the
+    /// base holds there already, in `held`: an identity `side` did not write is not one it
+    /// needs. What the other side holds there too, in `other`, it needs as well.
+    fn scan_taken(&mut self, side: Side, tables: &[Table], held: &[Table], other: &[Table]) {
+        if !self.removes() {
             return;
         }
-        let (tree, base) = (self.tree(side), self.tree(Side::Base));
-        let held: Vec<(TableKind, Named, &Table)> = held
-            .iter()
-            .map(|table| (table.kind(), name_of(base, table, ""), table))
-            .collect();
+        let tree = self.tree(side);
+        let (base, others) = (self.tree(Side::Base), self.tree(side.other()));
         for table in tables {
-            let (kind, name) = (table.kind(), name_of(tree, table, ""));
-            let before = held
-                .iter()
-                .find(|(held, named, _)| *held == kind && *named == name)
-                .map(|(_, _, table)| *table);
+            let name = name_of(tree, table, "");
+            let [before, beside] = [(base, held), (others, other)].map(|(from, tables)| {
+                tables
+                    .iter()
+                    .find(|other| other.kind() == table.kind() && name_of(from, other, "") == name)
+            });
+            let holds = |from: &SourceTree, there: Option<&Table>, key: &str, value: &str| {
+                there
+                    .and_then(|table| from.entry(table, key))
+                    .is_some_and(|entry| from.value(entry) == value)
+            };
             for entry in tree.entries(table) {
-                let value = tree.value(entry);
-                let known = before
-                    .and_then(|table| base.entry(table, tree.key(entry)))
-                    .is_some_and(|entry| base.value(entry) == value);
-                if !known {
-                    self.scan(side, value);
+                let (key, value) = (tree.key(entry), tree.value(entry));
+                if holds(base, before, key, value) {
+                    continue;
+                }
+                self.scan(side, value);
+                if holds(others, beside, key, value) {
+                    self.scan(side.other(), value);
                 }
             }
         }
@@ -790,16 +812,15 @@ impl<'t> Merging<'t, '_> {
             return;
         }
         let side = match pick(|a, b| self.same_rows(unit, a, b, same_table)) {
-            Pick::Same => Side::Ours,
+            Pick::Same => {
+                if self.removes() && !self.same_rows(unit, Side::Base, Side::Ours, same_table) {
+                    self.scan_rows(Side::Ours, unit, true);
+                }
+                Side::Ours
+            }
             Pick::Changed(side) => {
                 self.count(side);
-                for row in unit {
-                    let tables = row.sides.tables;
-                    let held = Side::Base.of(&tables);
-                    if let Some(table) = side.of(&tables) {
-                        self.scan_changed(side, &[table], held.as_slice());
-                    }
-                }
+                self.scan_rows(side, unit, true);
                 side
             }
             Pick::Conflict => {
@@ -817,7 +838,7 @@ impl<'t> Merging<'t, '_> {
                         Side::Theirs
                     };
                     self.unit_conflict(ConflictKind::RemovedAndChanged, object, unit);
-                    self.scan_rows(side, unit);
+                    self.scan_rows(side, unit, false);
                     side
                 }
             }
@@ -902,7 +923,7 @@ impl<'t> Merging<'t, '_> {
             }
         };
         self.unit_conflict(kind, object, unit);
-        self.scan_rows(Side::Ours, unit);
+        self.scan_rows(Side::Ours, unit, false);
         Side::Ours
     }
 
@@ -939,9 +960,18 @@ impl<'t> Merging<'t, '_> {
         )
     }
 
-    fn scan_rows(&mut self, side: Side, unit: &[Row<'t>]) {
-        for table in unit.iter().filter_map(|row| side.of(&row.sides.tables)) {
-            self.scan_tables(side, &[table]);
+    /// `scan_taken`, over the tables of `unit` taken from `side`; `changed`: what the base holds
+    /// there already does not count.
+    fn scan_rows(&mut self, side: Side, unit: &[Row<'t>], changed: bool) {
+        for row in unit {
+            let tables = &row.sides.tables;
+            let held = Side::Base.of(tables).filter(|_| changed);
+            self.scan_taken(
+                side,
+                side.of(tables).as_slice(),
+                held.as_slice(),
+                side.other().of(tables).as_slice(),
+            );
         }
     }
 
@@ -1073,6 +1103,9 @@ impl<'t> Merging<'t, '_> {
         let taken = side.of(&held)?;
         if keeps_ours || value(side) != value(Side::Base) {
             self.scan(side, tree(side).value(&taken));
+            if picked == Pick::Same {
+                self.scan(side.other(), tree(side).value(&taken));
+            }
         }
         Some(side)
     }

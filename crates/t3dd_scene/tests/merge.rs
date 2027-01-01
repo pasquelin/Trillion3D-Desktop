@@ -248,6 +248,13 @@ fn an_object_removed_comes_back_when_the_other_side_needs_it() -> Outcome {
     let (text, report) = merged([&base, &gone, &naming])?;
     assert_eq!(named(&report), vec!["removed_and_changed 1"]);
     assert_eq!(tree_of(&text)?.objects().len(), 2);
+    // Both wrote the same name, and one of them removed the object it names.
+    let cut = scene(&object(4, "order = \"d\"", &link));
+    for texts in [[&base, &cut, &naming], [&base, &naming, &cut]] {
+        let (text, report) = merged(texts.map(String::as_str))?;
+        assert_eq!(named(&report), vec!["removed_and_changed 1"]);
+        assert_eq!(tree_of(&text)?.objects().len(), 2);
+    }
     // A side that removed a parent and kept the child did it knowingly.
     let base = scene(&format!("{root}\n{}", object(2, &under(1, "b"), "")));
     let orphaned = scene(&object(2, "order = \"b\"", ""));
