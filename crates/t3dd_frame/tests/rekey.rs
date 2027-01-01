@@ -413,12 +413,12 @@ impl Bench {
     /// Plays `steps` steps, every lot taken back before the next, the exchange of the types of a
     /// track ended.
     fn play(&mut self, steps: u64) {
-        self.advance(steps, true);
+        self.advance(steps, |bench| bench.facade.lent == 0);
     }
 
-    /// Plays `steps` steps, every lot taken back before the next; with `exchanged`, the exchange of
-    /// the types of a track ended too, else an exchange that waits is left to a later step.
-    fn advance(&mut self, steps: u64, exchanged: bool) {
+    /// Plays `steps` steps, every lot taken back and `settled` before the next: an exchange that
+    /// waits is left to a later step when `settled` says so.
+    fn advance(&mut self, steps: u64, settled: impl Fn(&Self) -> bool) {
         for _ in 0..steps {
             self.now = self.now.saturating_add(NanoDuration(STEP_120));
             let came = until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
@@ -428,7 +428,7 @@ impl Bench {
                     &mut self.facade,
                     self.now,
                 );
-                self.rig.conductor.in_flight() == 0 && !(exchanged && self.facade.lent != 0)
+                self.rig.conductor.in_flight() == 0 && settled(self)
             });
             assert!(came, "the lots never came back");
         }
@@ -443,7 +443,7 @@ impl Bench {
         };
         let call = self.ask(track);
         for _ in 0..A_FEW_STEPS {
-            self.advance(1, false);
+            self.advance(1, |_| true);
             // No lot is out, and the track is: its exchange waits.
             if self.rig.conductor.in_flight_of(track) {
                 return (call, share);
@@ -740,8 +740,11 @@ fn the_rekey_pause_is_one_lot_of_rekey() {
             (launched.unwrap_or(usize::MAX), served)
         };
         for played in 1..=A_FEW_STEPS {
-            // An exchange that takes more than its lot goes on at the next step: counted below.
-            bench.advance(1, false);
+            // Its lot of rekey once out, the next step plays, done or not: one more is counted.
+            bench.advance(1, |bench| {
+                let (launched, served) = service(bench);
+                bench.facade.lent == 0 || launched > served
+            });
             let (launched, served) = service(&bench);
             assert!(launched <= served + 1, "one lot of rekey at most");
             assert_eq!(
@@ -750,11 +753,9 @@ fn the_rekey_pause_is_one_lot_of_rekey() {
                 "the main track plays"
             );
         }
-        // The last step of the track, were its graphs held until then.
-        bench.play(1);
         let events = bench.rig.conductor.status().events;
         assert_eq!(events.rekeys, 1, "the keys are given");
-        assert_eq!(bench.steps(track), from + A_FEW_STEPS + 1, "no step lost");
+        assert_eq!(bench.steps(track), from + A_FEW_STEPS, "no step lost");
         let (launched, served) = service(&bench);
         assert_eq!(launched, served + 1, "one lot past those of service");
         assert!(
@@ -779,7 +780,7 @@ fn an_exchange_that_waits_holds_its_track_alone_and_ends() {
         let stamp = bench.world(track).types().stamp();
         let (call, share) = bench.waiting_exchange(track);
         let (waits_at, main_from) = (bench.steps(track), bench.steps(main));
-        bench.advance(WATCHED, false);
+        bench.advance(WATCHED, |_| true);
         assert_eq!(
             bench.steps(main),
             main_from + WATCHED,
@@ -841,7 +842,7 @@ fn a_panic_of_an_observer_at_its_new_keys_ends_the_reload_all_the_same() {
             .add_structure_observer(Box::new(PanicsOnKeys));
         let failed = bench.rig.conductor.status().stage_failed;
         let call = bench.ask(track);
-        bench.advance(A_FEW_STEPS, false);
+        bench.advance(A_FEW_STEPS, |_| true);
         let done = bench.outcome(track, call);
         assert!(done.is_ok(), "{done:?}");
         assert_eq!(bench.said(), 1, "said once");
