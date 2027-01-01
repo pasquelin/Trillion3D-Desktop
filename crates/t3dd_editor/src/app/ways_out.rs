@@ -159,8 +159,8 @@ mod tests {
             offers_example(session.settings.followed().project.now(), hidden)
         };
         // Whether the editor opens without a project, one being known.
-        let without = |session: &Session| {
-            let project = session.settings.followed().project.now();
+        let without = |settings: &crate::engine_settings::EngineSettings| {
+            let project = settings.followed().project.now();
             let Ok(crate::args::Parsed::Run(mut options)) = crate::args::parse([]) else {
                 panic!("an editor opened alone");
             };
@@ -170,7 +170,7 @@ mod tests {
         assert_eq!(second(&session, false), None, "asked");
         assert_eq!(second(&session, true), Some(OpenSecond::Replace));
         assert!(example(&session, false) && !example(&session, true));
-        assert!(!without(&session), "the last project");
+        assert!(!without(&session.settings), "the last project");
 
         let mut writes = |session: &mut Session, name, words: &str| {
             let written = write_setting(session, &mut link, name, Some(words));
@@ -186,6 +186,15 @@ mod tests {
         assert!(!example(&session, false));
         let window = (AtLaunch::ProjectsWindow as usize).to_string();
         writes(&mut session, ProjectSettings::AT_LAUNCH_NAME, &window);
-        assert!(without(&session), "the window of the projects");
+        // It acts at the next launch, which reads what was written.
+        assert!(!without(&session.settings), "nothing closes under the hand");
+        let next = crate::engine_settings::EngineSettings::without_host_given(
+            String::new(),
+            &[(
+                ProjectSettings::AT_LAUNCH_NAME,
+                "projects_window".to_owned(),
+            )],
+        );
+        assert!(without(&next), "the window of the projects");
     }
 }

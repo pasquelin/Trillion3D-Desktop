@@ -247,7 +247,7 @@ Restent à leur spec : le manifeste Rust du projet, qui attend du code de jeu ; 
 
 ### Preuves
 
-Chaque essai de ce tableau a été vu rouge sous sa faute, sur une branche supprimée depuis (macOS, et Linux pour les deux derniers).
+Chaque essai de ce tableau a été vu rouge sous sa faute, sur une branche supprimée depuis (macOS ou Linux).
 
 | Règle | Essai |
 |---|---|
@@ -272,7 +272,7 @@ Chaque essai de ce tableau a été vu rouge sous sa faute, sur une branche suppr
 | Un dossier déposé est un projet ; un fichier, une scène ou rien | `a_folder_dropped_is_a_project_and_a_file_a_scene_or_nothing` |
 | Sans question possible, un fichier hors du projet s'ouvre seul ou reste fermé, et le journal le dit | `a_file_out_of_the_project_is_said_where_no_question_shows`, `a_question_the_system_does_not_show_says_so` |
 | Un nouveau projet abandonné à une question rend sa page remplie | `a_new_project_given_up_gives_its_page_back_as_it_was_filled`, `a_new_project_is_named_placed_and_asked_with_the_keys_alone` |
-| Chaque réglage de #2, écrit comme la fenêtre des réglages l'écrit, change ce que fait l'éditeur : un second projet, l'exemple, le lancement ; un fichier hors du projet ; la pause, la cadence, un seul projet actif. La fermeture du dernier projet et la question avant de quitter : tableau suivant. | `the_settings_of_what_opens_change_what_the_editor_opens`, `the_setting_of_a_file_out_of_the_project_changes_how_it_opens`, `the_settings_of_the_turns_change_how_a_project_runs` |
+| Chaque réglage de #2, écrit comme la fenêtre des réglages l'écrit, change ce que fait l'éditeur : un second projet, l'exemple, le lancement ; un fichier hors du projet ; la pause, la cadence, un seul projet actif. La fermeture du dernier projet et la question avant de quitter ont leur ligne plus bas. | `the_settings_of_what_opens_change_what_the_editor_opens`, `the_setting_of_a_file_out_of_the_project_changes_how_it_opens`, `the_settings_of_the_turns_change_how_a_project_runs` |
 | Un journal qui enregistre garde la pleine cadence | `a_journal_that_records_keeps_the_whole_rate_and_no_pause_ends_for_it` |
 | `--tab` ouvre les projets dans leur ordre, `--returns` y revient en tour, un refus se dit | `the_tabs_of_the_command_line_open_then_are_shown_again_in_turn`, `a_tab_of_the_command_line_that_does_not_open_is_said`, `the_tabs_to_open_are_kept_in_order_and_returns_need_one` |
 | La bande des onglets : elle paraît dès deux projets, un clic affiche, le bouton ferme | `the_header_shows_the_tabs_of_the_projects_once_two_are_open`, `a_tab_shows_its_project_and_its_button_closes_it` |
@@ -297,11 +297,6 @@ Chaque essai de ce tableau a été vu rouge sous sa faute, sur une branche suppr
 | Un dossier disparu reste en gris | `a_project_whose_folder_is_gone_stays_greyed_and_can_only_leave_the_list` |
 | Le menu de l'en-tête change de projet | `the_menu_of_the_project_lists_the_projects_then_closing_then_making_opening_and_managing` |
 | Une ligne grisée se voit et ne montre pas la main | `a_table_greys_a_row_and_draws_the_glyph_of_another`, `a_line_of_a_list_greyed_shows_no_hand` |
-
-Les essais du tableau suivant n'ont pas encore été vus rouges sous leur faute.
-
-| Règle | Essai |
-|---|---|
 | Fermer la fenêtre principale ferme le projet et montre la fenêtre des projets ; fermer celle-ci quitte | `the_main_window_closed_leads_to_the_projects_and_these_closed_quit` |
 | `editor.project.after_last_close` et `editor.project.confirm_quit` agissent comme ils sont écrits | `the_settings_of_the_way_out_quit_or_ask_as_they_are_written` |
 | Un fichier hors du projet s'ouvre seul, ou avec son dossier, selon le bouton pressé | `the_person_opens_a_file_out_of_the_project_alone_or_with_its_folder` |

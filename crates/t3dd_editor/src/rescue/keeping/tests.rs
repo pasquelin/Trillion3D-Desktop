@@ -57,7 +57,11 @@ fn turns(session: &mut Session, files: &mut SceneThread, at: Instant) -> (Vec<Ke
 
 /// The copies due are written, their time come.
 fn written(session: &mut Session, files: &mut SceneThread) -> Vec<Kept> {
-    let now = Instant::now();
+    written_from(session, files, Instant::now())
+}
+
+/// As [`written`], the changes seen at `now`.
+fn written_from(session: &mut Session, files: &mut SceneThread, now: Instant) -> Vec<Kept> {
     let (none, _) = turns(session, files, now);
     assert!(none.is_empty(), "not before their time");
     let later = now + every(session);
@@ -196,8 +200,11 @@ fn a_copy_refused_is_told_once_and_written_when_the_disk_takes_it() {
     assert!(std::fs::write(&copies, "a file where the folder goes").is_ok());
     let (mut host, mut session, mut files) = on(&project, &copies);
     let _made = box_made(&mut host, &mut session);
+    // Each time begins where the one before ended.
+    let mut now = Instant::now();
     for told in [true, false] {
-        let kept = written(&mut session, &mut files);
+        let kept = written_from(&mut session, &mut files, now);
+        now += every(&session);
         assert!(
             matches!(kept[..], [Kept { told: said, .. }] if said == told),
             "{kept:?}"
@@ -205,7 +212,8 @@ fn a_copy_refused_is_told_once_and_written_when_the_disk_takes_it() {
     }
     assert!(session.editor.rescue.restored.is_none());
     assert!(std::fs::remove_file(&copies).is_ok());
-    assert_eq!(written(&mut session, &mut files).len(), 1);
+    let kept = written_from(&mut session, &mut files, now);
+    assert_eq!(kept.len(), 1);
     assert!(session.editor.rescue.restored.is_some());
 }
 
