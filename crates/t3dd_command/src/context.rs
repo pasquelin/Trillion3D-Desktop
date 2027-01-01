@@ -69,16 +69,19 @@ pub enum LendRefusal {
 pub trait LentWorlds {
     /// Whether the world of `track` is lent now.
     fn has(&self, track: TrackId) -> bool;
-    /// Asks the world of `track` for a next pass: the call that needs it waits until then, apart
-    /// from the calls that need none of its worlds. A waiting call asks again at each pass: the
-    /// value keeps a track once, its list bounded by the tracks open.
+    /// Whether the world of `track` may be lent to a next pass, what a call reads of each of its
+    /// tracks before it asks for any (`want`).
     ///
     /// # Errors
     ///
     /// The world of `track` will never be lent here (the host stops, the track leaves): the call
     /// ends with that refusal said, instead of a wait without end. A track that is only away, in
     /// a lot that comes back, is never refused.
-    fn want(&mut self, track: TrackId) -> Result<(), LendRefusal>;
+    fn may_lend(&self, track: TrackId) -> Result<(), LendRefusal>;
+    /// Asks the world of `track`, which may be lent (`may_lend`), for a next pass: the call that
+    /// needs it waits until then, apart from the calls that need none of its worlds. A waiting call
+    /// asks again at each pass: the value keeps a track once, its list bounded by the tracks open.
+    fn want(&mut self, track: TrackId);
     /// The world of `track`, to write.
     fn world(&mut self, track: TrackId) -> Result<&mut dyn WorldAccess, LendRefusal>;
     /// The worlds of `a` and of `b`, two distinct tracks, to write together.

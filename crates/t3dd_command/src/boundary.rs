@@ -5181,7 +5181,9 @@ impl<'w> ServicePass<'w> {
 
     /// Asks the worlds of `tracks` for the next pass, those lent to this one included: they go
     /// home with it, and a call that asked only for the one it lacks would find the other away,
-    /// from a pass to the next without end. Never the world of the main track, always lent.
+    /// from a pass to the next without end. Never the world of the main track, always lent. None is
+    /// asked for when one of them will never be lent: the call ends, and would hold the others for
+    /// nothing.
     fn ask_worlds(
         &mut self,
         tracks: &[Option<TrackId>; crate::decl::LENT_TRACKS_MOST],
@@ -5189,11 +5191,19 @@ impl<'w> ServicePass<'w> {
         let Some(lent) = self.lent.lent_worlds() else {
             return Ok(());
         };
-        for &track in tracks.iter().flatten() {
-            if track != TrackId::MAIN {
-                lent.want(track)
-                    .map_err(|refusal| never_lent(track, refusal))?;
-            }
+        let others = || {
+            tracks
+                .iter()
+                .flatten()
+                .copied()
+                .filter(|&track| track != TrackId::MAIN)
+        };
+        for track in others() {
+            lent.may_lend(track)
+                .map_err(|refusal| never_lent(track, refusal))?;
+        }
+        for track in others() {
+            lent.want(track);
         }
         Ok(())
     }
