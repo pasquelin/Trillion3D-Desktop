@@ -753,7 +753,9 @@ target = "dddd000000000000-00000000000000ff"
             reader: &mut reader,
             report: &mut report,
         };
-        assert!(!slices.take_into(0, &mut to)?, "read apart, then moved");
+        let held = |slice: &Slice| slice.state.locked().read.is_some();
+        assert!(!slices.slices.iter().any(held), "read apart, then moved");
+        assert!(!slices.take_into(0, &mut to)?);
         let mut next = 0;
         while slices.read_in_place(0, next, &mut to)? {
             next += 1;
