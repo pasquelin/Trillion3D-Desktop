@@ -642,6 +642,29 @@ impl TrackBoundary {
         ))
     }
 
+    /// Node 1 of a step played again: the commands the systems `predicted` sent at the step before,
+    /// then the game actions the journal kept for the step `tick`. Nothing is said nor recorded.
+    #[cfg(feature = "rollback")]
+    pub(crate) fn play_again(
+        &mut self,
+        registry: &Registry,
+        world: &mut World,
+        (tick, track): (TickIndex, TrackId),
+    ) -> Result<(), EcsError> {
+        if let Some(open) = self.open.as_mut() {
+            world.drain_sent_commands(&mut open.commands.replayed_calls(
+                registry,
+                tick,
+                track,
+                &mut NoDocuments,
+            ))?;
+        }
+        if let Some(journal) = self.journal.as_deref_mut() {
+            journal.play_again(world, tick);
+        }
+        Ok(())
+    }
+
     /// Node 1 of a lot without a step, or node S6: the end of a call of control the conductor
     /// posted, given back at the rank of an end of work applied at the boundary (`TrackCommands::answer_held`).
     /// A receipt its table no longer holds (the table opened again, which answered it) is

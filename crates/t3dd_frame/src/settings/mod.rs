@@ -15,6 +15,8 @@ mod idle;
 #[cfg(feature = "paired-tracks")]
 mod pairing;
 mod publish;
+#[cfg(feature = "rollback")]
+mod rewind;
 mod service;
 
 pub use conductor::{
@@ -37,6 +39,10 @@ pub use publish::{
     COPY_SATURATION_FACT, FrameCadenceSettings, FrameInterpolationSettings,
     FrameOutputRateSettings, FramePublishProbeSettings, FramePublishSettings, OUTPUT_RATE_LOWEST,
     PUBLISH_SETS, PUBLISH_THREADS_MOST, publish_threads,
+};
+#[cfg(feature = "rollback")]
+pub use rewind::{
+    FrameEffectsSettings, FrameResimSettings, FrameRewindSettings, FrameRollbackSettings,
 };
 pub use service::{
     FrameFamilyBudgets, FrameFamilySettings, FrameReloadSettings, FrameServiceSettings,

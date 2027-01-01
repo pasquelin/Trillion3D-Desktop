@@ -5,17 +5,89 @@
 
 pub use set::markers::*;
 pub use set::{
-    REWOUND, ResimDisableResult, ResimEnableArgs, ResimEnableResult, ResimScope,
-    RollbackRestoreArgs, RollbackRestoreResult, SET,
+    RESIMULATED, REWOUND, ResimDisableResult, ResimEnableArgs, ResimEnableResult, ResimRunArgs,
+    ResimRunResult, ResimScope, ResimStatusResult, RollbackRestoreArgs, RollbackRestoreResult, SET,
 };
+
+use t3dd_base::{TickIndex, TrackId};
+use t3dd_command::{EVENT_PAYLOAD_WORDS, InvocationId, Registry};
+use t3dd_reflect::{Reflect, value_as_mut};
+
+use super::PlayedAgain;
+use crate::conductor::TrackLot;
+use crate::settings::{FrameRewindSettings, read_copy};
+
+/// The first boundary of the track of `lot`: the main track keeps its steps from now on when
+/// `frame.rewind.from_start` says so, in the scope of every entity. Whether it does; a refusal is
+/// said in the journal, and the game goes on.
+#[cold]
+pub(crate) fn keep_from_start(lot: &mut TrackLot) -> bool {
+    let track = lot.track();
+    let asked = track == TrackId::MAIN
+        && lot.plan.first == TickIndex(0)
+        && lot.control.rewind.is_none()
+        && !lot.control.ordered()
+        && !lot.control.view().grouped
+        && read_copy(&lot.world, FrameRewindSettings::DECL, |copy| {
+            copy.read(FrameRewindSettings::FROM_START.field).as_bool()
+        })
+        .unwrap_or(FrameRewindSettings::FROM_START_DEFAULT);
+    if !asked {
+        return false;
+    }
+    match set::open_window(&mut lot.world, &mut lot.control, track) {
+        Ok(_) => true,
+        Err(error) => {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "the game cannot be rewound from its start ({error}): call frame.resim.enable once this is mended"
+            );
+            false
+        }
+    }
+}
+
+/// Writes `played` in the result the handler left, at the boundary that answers.
+pub(crate) fn write_played_again(played: &PlayedAgain, out: &mut dyn Reflect) {
+    if let Some(result) = value_as_mut::<ResimRunResult>(out) {
+        *result = ResimRunResult {
+            from: played.from.0,
+            to: played.to.0,
+            steps: played.steps(),
+            duration_us: played.duration_us,
+        };
+    }
+}
+
+/// Says `frame.resimulated` at the boundary of `tick`, when the topic has a reader.
+pub(crate) fn tell_played_again(
+    played: &PlayedAgain,
+    registry: &Registry,
+    tick: TickIndex,
+    by: InvocationId,
+) {
+    let Some(topic) = registry.topic(RESIMULATED.name) else {
+        return;
+    };
+    let mut words = [0; EVENT_PAYLOAD_WORDS];
+    let said = [
+        u64::from(played.track.to_raw()),
+        played.from.0,
+        played.to.0,
+        played.steps(),
+    ];
+    words[..said.len()].copy_from_slice(&said);
+    let _said = registry.emit(topic, played.track, tick, by, words);
+}
 
 #[t3dd_command::command_set(markers)]
 mod set {
     use t3dd_base::{TickIndex, TrackId};
     use t3dd_command::settings::bounds::{PLAY_MAX_LEAD_MS_LEAST, PLAY_MAX_LEAD_MS_MOST};
     use t3dd_command::{
-        Applied, CommandError, ControlCtx, DestroyCtx, EVENT_PAYLOAD_WORDS, HandlerResult, NoArgs,
-        ObserveCtx, Plan, WorldAccess,
+        Applied, CommandError, ControlCtx, DestroyCtx, EVENT_PAYLOAD_WORDS, HandlerResult,
+        InvocationId, NoArgs, ObserveCtx, Plan, Registry, WorldAccess,
     };
     use t3dd_ecs::World;
     use t3dd_ecs::codes::{ROLLBACK_BEFORE_LOAD, ROLLBACK_TOO_OLD};
@@ -24,13 +96,15 @@ mod set {
 
     use super::super::codes::{
         NO_ROLLBACK_WINDOW, RESIM_IN_GROUP, RESIM_NOTHING_TO_TRACK, RESIM_UNPREDICTED_WRITER,
+        ROLLBACK_BRANCH_EXPIRED, ROLLBACK_NO_BRANCH,
     };
-    use super::super::{Rewind, Turn, errors};
+    use super::super::{Again, Lead, ReplayGraphs, Rewind, Turn, errors};
     use crate::commands::control_codes::CONTROL_IN_PROGRESS;
     use crate::commands::{
         ControlState, HoldWord, ORDER_AT_BOUNDARY, TrackControl, cell_in, control_errors,
     };
     use crate::family::FamilySteps;
+    use crate::settings::{FrameRollbackSettings, read_copy};
 
     /// The entities a track that predicts follows.
     #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect)]
@@ -151,6 +225,71 @@ mod set {
         }
     }
 
+    /// `frame.rollback.keep_abandoned` in the copies of `world`, its default where it holds none.
+    fn keeps_abandoned(world: &World) -> bool {
+        read_copy(world, FrameRollbackSettings::DECL, |copy| {
+            copy.read(FrameRollbackSettings::KEEP_ABANDONED.field)
+                .as_bool()
+        })
+        .unwrap_or(FrameRollbackSettings::KEEP_ABANDONED_DEFAULT)
+    }
+
+    /// The world of the track goes back to the end of the step `again.from`, and the track plays its
+    /// steps again from its next lots. Refused, nothing changed.
+    fn play_again(
+        ctx: &mut dyn PlaysAgain,
+        track: TrackId,
+        again: Again,
+        scope: RollbackScope,
+    ) -> Result<(), CommandError> {
+        let world = world_of(ctx.world()?)?;
+        let graph = ReplayGraphs::bind(world, scope).map_err(CommandError)?;
+        if graph.is_none() && !ReplayGraphs::is_bound(world, scope) {
+            return Err(errors::no_graph(track));
+        }
+        let gone_back = world
+            .rollback_to(again.from)
+            .and_then(|_| world.mark_rollback_jumps())
+            .map_err(|error| errors::of_world(&error));
+        if gone_back.is_ok()
+            && let Ok(mut families) = world.resource_mut::<FamilySteps>()
+        {
+            families.go_back(TickIndex(again.from.0 + 1));
+        }
+        let cell = cell_in(ctx.owner_state())?;
+        // Bound, the graph takes its place whatever the world said.
+        cell.replay_graph.place(graph);
+        gone_back?;
+        cell.place_turn(Turn::Again(again));
+        Ok(())
+    }
+
+    /// What `play_again` reads of the two kinds of calls that ask it.
+    trait PlaysAgain {
+        fn world(&mut self) -> Result<&mut dyn WorldAccess, CommandError>;
+        fn owner_state(&mut self) -> Option<&mut (dyn core::any::Any + Send)>;
+    }
+
+    impl PlaysAgain for ControlCtx<'_> {
+        fn world(&mut self) -> Result<&mut dyn WorldAccess, CommandError> {
+            ControlCtx::world(self)
+        }
+
+        fn owner_state(&mut self) -> Option<&mut (dyn core::any::Any + Send)> {
+            ControlCtx::owner_state(self)
+        }
+    }
+
+    impl PlaysAgain for DestroyCtx<'_> {
+        fn world(&mut self) -> Result<&mut dyn WorldAccess, CommandError> {
+            DestroyCtx::world(self)
+        }
+
+        fn owner_state(&mut self) -> Option<&mut (dyn core::any::Any + Send)> {
+            DestroyCtx::owner_state(self)
+        }
+    }
+
     /// Let a track go back in time: from now on it keeps its last steps.
     ///
     /// The track becomes `predicting`. It keeps, for each of its last steps, what its components
@@ -192,6 +331,49 @@ mod set {
             result.floor = world.rollback_status().floor.0;
             return Ok(Applied::Unchanged);
         }
+        let opened = window_opened(world, track, (scope, asked), lead)?;
+        result.window = opened.window;
+        result.floor = next.0.saturating_sub(1);
+        opened.into_cell(cell_in(ctx.owner_state())?, scope);
+        Ok(Applied::Done)
+    }
+
+    /// A window opened in a world, on its way to the cell of its track.
+    struct Opening {
+        window: u32,
+        graph: Option<t3dd_tasks::BoundGraph>,
+        keeps_branch: bool,
+    }
+
+    impl Opening {
+        /// The track of `cell` predicts once its lot is home.
+        fn into_cell(self, cell: &mut TrackControl, scope: RollbackScope) {
+            cell.replay_graph.place(self.graph);
+            cell.rewind = Some(Box::new(Rewind::new(scope, self.window, self.keeps_branch)));
+            cell.place_turn(Turn::Predict(true));
+        }
+    }
+
+    /// Opens, at its first boundary, the window of `track` in the scope of every entity, as long as
+    /// the settings of its world say.
+    pub(super) fn open_window(
+        world: &mut World,
+        cell: &mut TrackControl,
+        track: TrackId,
+    ) -> Result<(), CommandError> {
+        let scope = RollbackScope::All;
+        window_opened(world, track, (scope, None), cell.lead)?.into_cell(cell, scope);
+        Ok(())
+    }
+
+    /// Opens in `world` the window of `track` in `scope`, of `asked` steps, or of those its settings
+    /// say; its graph that plays steps again bound. Refused, nothing changed.
+    fn window_opened(
+        world: &mut World,
+        track: TrackId,
+        (scope, asked): (RollbackScope, Option<u32>),
+        lead: Lead,
+    ) -> Result<Opening, CommandError> {
         let types = world.types();
         if !types
             .keys()
@@ -213,13 +395,23 @@ mod set {
         world
             .set_rollback_window(scope, window)
             .map_err(|error| errors::of_world(&error))?;
+        // Bound now, off any correction: the first steps played again leave without a wait.
+        let graph = match ReplayGraphs::bind(world, scope) {
+            Ok(graph) => graph,
+            Err(error) => {
+                world
+                    .set_rollback_window(scope, 0)
+                    .map_err(|error| errors::of_world(&error))?;
+                return Err(CommandError(error));
+            }
+        };
+        let keeps_branch = keeps_abandoned(world);
         keep_laps(world, window);
-        result.window = window;
-        result.floor = next.0.saturating_sub(1);
-        let cell = cell_in(ctx.owner_state())?;
-        cell.rewind = Some(Box::new(Rewind::new(scope, window)));
-        cell.place_turn(Turn::Predict(true));
-        Ok(Applied::Done)
+        Ok(Opening {
+            window,
+            graph,
+            keeps_branch,
+        })
     }
 
     /// What `frame.resim.enable` would do.
@@ -328,12 +520,7 @@ mod set {
         }
         let _told = world.tell_rolled_back(registry, track, next);
         cell_in(ctx.owner_state())?.place_turn(Turn::Back { next, start });
-        if let Some(topic) = registry.topic(REWOUND.name) {
-            let mut words = [0; EVENT_PAYLOAD_WORDS];
-            let said = [u64::from(track.to_raw()), to.0];
-            words[..said.len()].copy_from_slice(&said);
-            let _said = registry.emit(topic, track, next, by, words);
-        }
+        tell_rewound(registry, (track, to, next), by);
         Ok(RollbackRestoreResult {
             next_tick: next.0,
             restored: report.changes(),
@@ -358,6 +545,249 @@ mod set {
             ..Plan::default()
         })
     }
+
+    /// The arguments of `frame.resim.run`.
+    #[t3dd_command::command_args]
+    #[reflect(name = "frame.resim_run_args", default)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct ResimRunArgs {
+        /// The step whose end the track goes back to; the steps after it are played again.
+        #[reflect(range(0..=u64::MAX))]
+        pub from_tick: u64,
+    }
+
+    /// What `frame.resim.run` and `frame.rollback.replay` answer.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.resim_run_result", default)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct ResimRunResult {
+        /// The step the track went back to the end of.
+        pub from: u64,
+        /// The last step played again.
+        pub to: u64,
+        /// The steps played again; 0 when there was none.
+        pub steps: u64,
+        /// From the going back to the last of them, in microseconds.
+        #[reflect(unit = "us")]
+        pub duration_us: u64,
+    }
+
+    /// Take a track back to a step it keeps, then play again at once every step since.
+    ///
+    /// The track ends where it was. Its steps read the same game actions, and only its systems
+    /// `predicted` play them: with nothing changed meanwhile, the world is the same. Neither the
+    /// calls nor the topics of those steps are said again. The steps leave before every other work
+    /// of the track, in several parts past `frame.resim.budget_permille`. Answers once they are
+    /// played. Refused for a track that keeps no step, and for a step older than those it keeps.
+    #[command(
+        name = "frame.resim.run",
+        effect = control,
+        errors(
+            CONTROL_IN_PROGRESS,
+            NO_ROLLBACK_WINDOW,
+            RESIM_IN_GROUP,
+            ROLLBACK_BEFORE_LOAD,
+            ROLLBACK_TOO_OLD,
+            t3dd_command::codes::INVALID_ARGUMENTS,
+        ),
+        example(args = "{\"from_tick\":120}"),
+    )]
+    fn frame_resim_run(
+        args: &ResimRunArgs,
+        result: &mut ResimRunResult,
+        ctx: &mut ControlCtx<'_>,
+    ) -> HandlerResult {
+        let (track, next) = (ctx.site().track(), ctx.site().tick());
+        let retry_after_ms = ctx.registry().retry_after_ms(track);
+        let cell = judged(cell_in(ctx.owner_state()), (track, retry_after_ms))?;
+        let Some(rewind) = cell.rewind.as_deref() else {
+            return Err(errors::no_window(track));
+        };
+        if args.from_tick >= next.0 {
+            return Err(errors::not_behind(next));
+        }
+        let (from, last) = (
+            TickIndex(args.from_tick),
+            TickIndex(next.0.saturating_sub(1)),
+        );
+        if from == last {
+            (result.from, result.to) = (from.0, last.0);
+            return Ok(Applied::Unchanged);
+        }
+        if !rewind.journal.whole_after(from) {
+            return Err(errors::actions_gone(track, rewind.journal.whole_from()));
+        }
+        let scope = rewind.scope();
+        let again = Again {
+            from,
+            last,
+            before: next,
+            branch: false,
+            held: ctx.site().hold_answer()?,
+        };
+        play_again(ctx, track, again, scope)?;
+        Ok(Applied::Pending)
+    }
+
+    /// What `frame.resim.run` would do.
+    #[plan]
+    fn frame_resim_run_plan(
+        args: &ResimRunArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        Ok(Plan {
+            summary: format!(
+                "the track would go back to the end of its step {}, as judged at its boundary, then play again every step since",
+                args.from_tick
+            ),
+            ..Plan::default()
+        })
+    }
+
+    /// Play again what the last going back of a track left.
+    ///
+    /// The track goes back to the step `frame.rollback.restore` took it to, then plays the game
+    /// actions it had left there, up to where it was: its world is again the one it had. What it
+    /// played since is left in turn: asked again, the two change places. Answers once the steps are
+    /// played. Refused when nothing was left, or once that step is older than those the track keeps.
+    #[command(
+        name = "frame.rollback.replay",
+        effect = destroy,
+        errors(
+            CONTROL_IN_PROGRESS,
+            NO_ROLLBACK_WINDOW,
+            RESIM_IN_GROUP,
+            ROLLBACK_BEFORE_LOAD,
+            ROLLBACK_BRANCH_EXPIRED,
+            ROLLBACK_NO_BRANCH,
+            ROLLBACK_TOO_OLD,
+        ),
+        example(args = "{}"),
+    )]
+    fn frame_rollback_replay(
+        _args: &NoArgs,
+        _result: &mut ResimRunResult,
+        ctx: &mut DestroyCtx<'_>,
+    ) -> HandlerResult {
+        let (track, next) = (ctx.site().track(), ctx.site().tick());
+        let (registry, by) = (ctx.site().registry(), ctx.site().invocation());
+        let retry_after_ms = registry.retry_after_ms(track);
+        let cell = judged(cell_in(ctx.owner_state()), (track, retry_after_ms))?;
+        let Some(rewind) = cell.rewind.as_deref() else {
+            return Err(errors::no_window(track));
+        };
+        let (scope, expired) = (rewind.scope(), rewind.branch_expired());
+        let branch = rewind.journal.branch.filter(|(from, last)| last > from);
+        let Some((from, last)) = branch else {
+            let floor = world_of(ctx.world()?)?.rollback_status().floor;
+            return Err(errors::no_branch(track, expired.then_some(floor)));
+        };
+        let again = Again {
+            from,
+            last,
+            before: next,
+            branch: true,
+            held: ctx.site().hold_answer()?,
+        };
+        play_again(ctx, track, again, scope)?;
+        let _told = world_of(ctx.world()?)?.tell_rolled_back(registry, track, next);
+        tell_rewound(registry, (track, from, next), by);
+        Ok(Applied::Pending)
+    }
+
+    /// What `frame.rollback.replay` would do.
+    #[plan]
+    fn frame_rollback_replay_plan(
+        _args: &NoArgs,
+        _ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        Ok(Plan {
+            summary: String::from(
+                "the track would play again what its last going back left, as judged at its boundary, and leave what it played since",
+            ),
+            ..Plan::default()
+        })
+    }
+
+    /// What `frame.resim.status` answers.
+    #[t3dd_command::command_result]
+    #[reflect(name = "frame.resim_status_result", default)]
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct ResimStatusResult {
+        /// Whether the track keeps its steps.
+        pub predicting: bool,
+        /// The steps it keeps.
+        pub window: u32,
+        /// The oldest step it goes back to.
+        pub floor: u64,
+        /// The last step it keeps.
+        pub newest: u64,
+        /// The times it played steps again.
+        pub bursts: u64,
+        /// The times they left in several parts, past `frame.resim.budget_permille`.
+        pub spread: u64,
+        /// The steps played again the last time.
+        pub last_steps: u64,
+        /// What they took, from the going back to the last of them, in microseconds.
+        #[reflect(unit = "us")]
+        pub last_duration_us: u64,
+        /// The effects dropped since it keeps its steps: too many in a step
+        /// (`frame.effects.max_per_step`), or made to appear too late (`frame.effects.late_max_ms`).
+        pub effects_dropped: u64,
+    }
+
+    /// Read what a track keeps to go back, and what the steps it played again took.
+    ///
+    /// Everything is 0 for a track that never kept its steps.
+    #[command(
+        name = "frame.resim.status",
+        effect = observe,
+        example(args = "{}"),
+    )]
+    fn frame_resim_status(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<ResimStatusResult, CommandError> {
+        let world = ctx
+            .world()
+            .and_then(|world| world.as_any().downcast_ref::<World>())
+            .ok_or_else(control_errors::no_loop)?;
+        let (kept, tally) = (world.rollback_status(), ReplayGraphs::tally(world));
+        Ok(ResimStatusResult {
+            predicting: kept.window > 0,
+            window: kept.window,
+            floor: kept.floor.0,
+            newest: kept.newest.0,
+            bursts: tally.bursts,
+            spread: tally.spread,
+            last_steps: tally.last.map_or(0, |last| last.steps()),
+            last_duration_us: tally.last.map_or(0, |last| last.duration_us),
+            effects_dropped: world
+                .resource::<crate::effects::EffectBook>()
+                .map_or(0, |book| book.counts().dropped),
+        })
+    }
+
+    /// Says `frame.rewound`: `track` is at the end of `to`, at the boundary of `next`.
+    fn tell_rewound(
+        registry: &Registry,
+        (track, to, next): (TrackId, TickIndex, TickIndex),
+        by: InvocationId,
+    ) {
+        if let Some(topic) = registry.topic(REWOUND.name) {
+            let mut words = [0; EVENT_PAYLOAD_WORDS];
+            let said = [u64::from(track.to_raw()), to.0];
+            words[..said.len()].copy_from_slice(&said);
+            let _said = registry.emit(topic, track, next, by, words);
+        }
+    }
+
+    /// A track played its last steps again.
+    ///
+    /// Its words: `{track, from, to, steps}`: the step it went back to the end of, the last step
+    /// played again, and how many they were.
+    #[event_topic(name = "frame.resimulated")]
+    pub type Resimulated;
 
     /// A track went back to an earlier step.
     ///

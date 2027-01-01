@@ -124,6 +124,10 @@ pub static STEP_RESOURCES: ResourceSet = ResourceSet {
         <BoundaryDeadline as Resource>::DECL,
         <ReplayedValues as Resource>::DECL,
         <StepSystems as Resource>::DECL,
+        #[cfg(feature = "rollback")]
+        <crate::resim::ReplayGraphs as Resource>::DECL,
+        #[cfg(feature = "rollback")]
+        <crate::effects::EffectBook as Resource>::DECL,
     ],
     events: &[],
 };

@@ -2,13 +2,13 @@
 
 use std::sync::Arc;
 
-use t3dd_base::{Rate, TickIndex};
+use t3dd_base::{MonotonicClock, Nanos, Rate, TickIndex};
 use t3dd_command::{
-    BoundaryHook, ChangeRoute, CommandError, CommandId, InvocationId, PlayArgs, PlayLog, PlayStamp,
-    PlayerChange, Registry, SourceLeft,
+    BoundaryHook, ChangeRoute, CommandError, CommandId, HeldCall, InvocationId, PlayArgs, PlayLog,
+    PlayStamp, PlayerChange, Registry, SourceLeft, WorldAccess, replay_logged_inputs,
 };
 use t3dd_ecs::rollback::{RollbackScope, WINDOW_TICKS_MOST};
-use t3dd_ecs::{EcsError, World};
+use t3dd_ecs::{EcsError, StepTime, World};
 
 use crate::clock::{SimClock, SimInstant};
 use crate::conductor::TrackLot;
@@ -26,6 +26,23 @@ pub(crate) enum Turn {
         /// The instant that step began at when it was first played, if it is kept.
         start: Option<SimInstant>,
     },
+    /// The world of the track went back, and the track plays its steps again.
+    Again(Again),
+}
+
+/// The steps a track plays again.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Again {
+    /// The step whose end its world went back to.
+    pub(crate) from: TickIndex,
+    /// The last step it plays again.
+    pub(crate) last: TickIndex,
+    /// The step it played next before.
+    pub(crate) before: TickIndex,
+    /// Whether the steps are those of its branch: it then goes on from their end.
+    pub(crate) branch: bool,
+    /// The receipt of the call, answered once they are played.
+    pub(crate) held: HeldCall,
 }
 
 /// How far ahead a game action may be dated, as the last boundary of the track read it.
@@ -63,6 +80,40 @@ impl Lead {
     }
 }
 
+/// How a step was opened, to open it again the same.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Opened {
+    pub(crate) clock: SimClock,
+    pub(crate) time: StepTime,
+    /// The duration its systems integrate by.
+    pub(crate) step_ns: u64,
+}
+
+/// What the journal of a track holds, as its last boundary found it: where its calls are judged,
+/// the journal is lent.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct JournalFacts {
+    /// The oldest step whose actions are all kept.
+    pub(super) floor: Option<TickIndex>,
+    /// The last step that lost some.
+    pub(super) lost: Option<TickIndex>,
+    /// The step the branch parted at, and the last one it had played.
+    pub(super) branch: Option<(TickIndex, TickIndex)>,
+}
+
+impl JournalFacts {
+    /// The oldest step whose end the steps are played again from the same.
+    pub(super) fn whole_from(&self) -> Option<TickIndex> {
+        let before_floor = self.floor.map(|floor| TickIndex(floor.0.saturating_sub(1)));
+        self.lost.max(before_floor)
+    }
+
+    /// Whether the steps after `tick` may be played again from the journal.
+    pub(super) fn whole_after(&self, tick: TickIndex) -> bool {
+        self.whole_from().is_none_or(|from| from <= tick)
+    }
+}
+
 /// What a track that predicts keeps in its cell of control: every place reserved when its window
 /// opens.
 #[derive(Debug)]
@@ -70,22 +121,52 @@ pub(crate) struct Rewind {
     scope: RollbackScope,
     /// The steps it keeps.
     window: u32,
-    /// The clock of each of the last steps, at the place of its step.
-    clocks: Box<[Option<SimClock>]>,
+    /// How each of the last steps was opened, at the place of its step.
+    steps: Box<[Option<Opened>]>,
+    /// Those of the branch; no place without `frame.rollback.keep_abandoned`.
+    branch: Box<[Option<Opened>]>,
+    pub(super) journal: JournalFacts,
+    /// The last step played again, until the graph of the steps plays on.
+    played_again: Option<TickIndex>,
+    /// The step whose actions were applied before its world went back: they are applied again
+    /// where it opens.
+    owed: Option<TickIndex>,
+    /// What times the steps played again.
+    timer: MonotonicClock,
+    /// The step played again last in this lot, and when it began.
+    began: Option<(TickIndex, Nanos)>,
+    /// What a step played again costs, in nanoseconds, learnt from those before; 0 before any.
+    cost_ns: u64,
     /// The tracks that predict and the bound of their memory, as the part of this one was computed
     /// last.
     shared: Option<(u32, u64)>,
+    /// Whether the last branch left the window.
+    expired: bool,
 }
 
 impl Rewind {
-    /// For a window of `window` steps.
-    pub(super) fn new(scope: RollbackScope, window: u32) -> Self {
+    /// For a window of `window` steps, with the places of a branch when `keeps_branch`.
+    pub(super) fn new(scope: RollbackScope, window: u32, keeps_branch: bool) -> Self {
+        let places = usize::try_from(window).unwrap_or(0);
         Self {
             scope,
             window,
-            clocks: vec![None; usize::try_from(window).unwrap_or(0)].into(),
+            steps: vec![None; places].into(),
+            branch: vec![None; if keeps_branch { places } else { 0 }].into(),
+            journal: JournalFacts::default(),
+            played_again: None,
+            owed: None,
+            timer: MonotonicClock::start(),
+            began: None,
+            cost_ns: 0,
             shared: None,
+            expired: false,
         }
+    }
+
+    /// Whether what a going back abandons is kept.
+    fn keeps_branch(&self) -> bool {
+        !self.branch.is_empty()
     }
 
     /// The entities its world follows, and the steps it keeps.
@@ -93,26 +174,110 @@ impl Rewind {
         (self.scope, self.window)
     }
 
+    /// The entities its world follows.
+    pub(crate) fn scope(&self) -> RollbackScope {
+        self.scope
+    }
+
     /// The place of the step `tick`.
     fn place(&self, tick: TickIndex) -> Option<usize> {
         usize::try_from(tick.0.checked_rem(u64::from(self.window))?).ok()
     }
 
-    /// Node 1 opened the step of `clock`. No allocation.
+    /// Node 1 opened the step `opened`. No allocation.
     #[inline]
-    pub(crate) fn note_clock(&mut self, clock: SimClock) {
+    pub(crate) fn note_step(&mut self, opened: Opened) {
         if let Some(place) = self
-            .place(clock.tick)
-            .and_then(|at| self.clocks.get_mut(at))
+            .place(opened.clock.tick)
+            .and_then(|at| self.steps.get_mut(at))
         {
-            *place = Some(clock);
+            *place = Some(opened);
         }
     }
 
-    /// The instant the step `tick` began at; none when it is not kept.
-    pub(super) fn start_of(&self, tick: TickIndex) -> Option<SimInstant> {
-        let clock = (*self.clocks.get(self.place(tick)?)?)?;
-        (clock.tick == tick).then_some(clock.start)
+    /// How the step `tick` was opened; none when it is not kept.
+    fn opened(&self, tick: TickIndex) -> Option<Opened> {
+        (*self.steps.get(self.place(tick)?)?).filter(|opened| opened.clock.tick == tick)
+    }
+
+    /// The instant the step `tick` began at, or the one before ended at; none when neither is kept.
+    pub(crate) fn start_of(&self, tick: TickIndex) -> Option<SimInstant> {
+        let before = || self.opened(TickIndex(tick.0.checked_sub(1)?));
+        self.opened(tick)
+            .map(|opened| opened.clock.start)
+            .or_else(|| before().map(|opened| opened.clock.end))
+    }
+
+    /// Node 1 plays the step `tick` again: how it was opened, and what the one before it in this lot
+    /// cost, learnt. No allocation.
+    pub(super) fn play_again(&mut self, tick: TickIndex) -> Option<Opened> {
+        let now = self.timer.now();
+        if let Some((before, began)) = self.began
+            && before.0 + 1 == tick.0
+        {
+            let cost = now.0.saturating_sub(began.0).max(1);
+            self.cost_ns = if self.cost_ns == 0 {
+                cost
+            } else {
+                self.cost_ns.midpoint(cost)
+            };
+        }
+        self.began = Some((tick, now));
+        self.opened(tick)
+    }
+
+    /// The steps one lot plays again to take `budget_ns`; at least one, and as many as asked while
+    /// what one costs is not known. A lot begins: no step is timed across two lots.
+    pub(crate) fn steps_in(&mut self, budget_ns: u64) -> u32 {
+        self.began = None;
+        budget_ns
+            .checked_div(self.cost_ns)
+            .map_or(u32::MAX, |steps| t3dd_base::saturated_u32_of(steps).max(1))
+    }
+
+    /// The steps were played again up to `last`.
+    pub(crate) fn note_played_again(&mut self, last: TickIndex) {
+        self.played_again = Some(last);
+    }
+
+    /// What the going back left to the node 1 that opens the step `tick`: the last step played again,
+    /// whose events the systems do not read twice, and whether the actions of `tick` are owed.
+    /// Two tests of an empty field at rest.
+    #[inline]
+    pub(crate) fn settle(&mut self, tick: TickIndex) -> (Option<TickIndex>, bool) {
+        (
+            self.played_again.take(),
+            self.owed.take().is_some_and(|owed| owed == tick),
+        )
+    }
+
+    /// The journal `log`, read at the boundary. A branch whose step left the window `floor` begins
+    /// is given back.
+    #[inline]
+    pub(crate) fn follow_journal(&mut self, journal: &mut ActionJournal, floor: TickIndex) {
+        let log = &mut journal.log;
+        if log.branch().is_some_and(|(parted, _)| parted < floor) {
+            log.forget_branch();
+            self.expired = true;
+        }
+        self.journal = JournalFacts {
+            floor: log.floor(),
+            lost: log.lost_at(),
+            branch: log.branch(),
+        };
+    }
+
+    /// Whether the last branch left the window.
+    pub(super) fn branch_expired(&self) -> bool {
+        self.expired
+    }
+
+    /// The steps opened so far are those of the branch: the track went back.
+    fn part(&mut self) {
+        if self.keeps_branch() {
+            self.branch.copy_from_slice(&self.steps);
+        }
+        self.expired = false;
     }
 
     /// Gives `world`, out of a step, its part of the bound of the memory: the same for each of the
@@ -152,6 +317,17 @@ impl ActionJournal {
     /// The actions kept.
     pub(crate) fn log(&self) -> &PlayLog {
         &self.log
+    }
+
+    /// Applies again to `world` the actions kept for the step `tick`. No allocation.
+    pub(crate) fn play_again(&mut self, world: &mut dyn WorldAccess, tick: TickIndex) {
+        // An action that fails again failed then: the world is the same.
+        let _report = replay_logged_inputs(&self.registry, &mut self.log, tick, world);
+    }
+
+    /// The steps after `tick` were not played again: a lot failed there.
+    pub(crate) fn stop_at(&mut self, tick: TickIndex, until: TickIndex) {
+        self.log.abandon_after(tick, until);
     }
 }
 
@@ -199,11 +375,12 @@ pub(crate) fn settle_turn(lot: &mut TrackLot, acted: bool) -> Result<(), EcsErro
     let tick = lot.plan.first;
     match lot.control.turn() {
         Some(Turn::Predict(true)) => {
-            let window = lot
+            let (window, keeps_branch) = lot
                 .control
                 .rewind
                 .as_deref()
-                .map_or(0, |rewind| rewind.rules().1);
+                .map_or((0, false), |rewind| (rewind.window, rewind.keeps_branch()));
+            crate::effects::open(&mut lot.world, tick, window)?;
             let limits = lot.boundary.play_limits();
             lot.boundary.journal = lot
                 .boundary
@@ -211,7 +388,11 @@ pub(crate) fn settle_turn(lot: &mut TrackLot, acted: bool) -> Result<(), EcsErro
                 .zip(limits)
                 .map(|(registry, limits)| {
                     let capacity = limits.log_capacity_of(window);
-                    let mut log = PlayLog::keeping_branch(&registry, capacity);
+                    let mut log = if keeps_branch {
+                        PlayLog::keeping_branch(&registry, capacity)
+                    } else {
+                        PlayLog::new(&registry, capacity)
+                    };
                     if acted {
                         log.lose(tick);
                     }
@@ -222,17 +403,45 @@ pub(crate) fn settle_turn(lot: &mut TrackLot, acted: bool) -> Result<(), EcsErro
                     })
                 });
         }
-        Some(Turn::Predict(false)) => lot.boundary.journal = None,
+        Some(Turn::Predict(false)) => {
+            lot.boundary.journal = None;
+            crate::effects::close(&mut lot.world, tick);
+        }
         Some(Turn::Back { next, .. }) => {
             let to = TickIndex(next.0.saturating_sub(1));
             if acted {
                 lot.world.rollback_to(to)?;
                 lot.world.mark_rollback_jumps()?;
             }
+            crate::effects::forget_after(&mut lot.world, to);
             if let Some(journal) = lot.boundary.journal.as_deref_mut() {
                 let until = TickIndex(tick.0.saturating_sub(1));
                 journal.log.abandon_after(to, until);
             }
+            if let Some(rewind) = lot.control.rewind.as_deref_mut() {
+                rewind.part();
+            }
+        }
+        Some(Turn::Again(again)) => {
+            if acted {
+                lot.world.rollback_to(again.from)?;
+                lot.world.mark_rollback_jumps()?;
+            }
+            let Some(rewind) = lot.control.rewind.as_deref_mut() else {
+                return Ok(());
+            };
+            if again.branch {
+                if let Some(journal) = lot.boundary.journal.as_deref_mut() {
+                    journal.log.swap_branch(TickIndex(tick.0.saturating_sub(1)));
+                }
+                core::mem::swap(&mut rewind.steps, &mut rewind.branch);
+            } else if acted {
+                // The actions of this boundary are in the journal, and come after the steps played
+                // again.
+                rewind.owed = Some(tick);
+            }
+            let graph = super::graph::replay_slot(rewind.scope);
+            lot.world.replay_begins(graph);
         }
         None => {}
     }

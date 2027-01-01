@@ -82,6 +82,8 @@ use crate::track::{FrameError, GroupId, SimTrack, TrackGroup, TrackSpec, TrackSt
 use hold::{GroupHold, MemberHold, take_group_lent};
 use lend::Lending;
 
+#[cfg(feature = "rollback")]
+mod burst;
 mod hold;
 mod lend;
 mod limit;
@@ -107,14 +109,22 @@ pub struct TrackSlots {
     pub service: GraphSlot,
     /// Its other graphs, in the order they were given.
     pub more: Vec<GraphSlot>,
+    /// The graphs that play its steps again, once it predicted in the scope of each.
+    #[cfg(feature = "rollback")]
+    pub replay: burst::ReplaySlots,
 }
 
 impl TrackSlots {
     /// Every slot: the step's, the service's, then the others.
     fn all(&self) -> impl Iterator<Item = GraphSlot> {
+        #[cfg(feature = "rollback")]
+        let replay = self.replay.all();
+        #[cfg(not(feature = "rollback"))]
+        let replay = core::iter::empty();
         [self.step, self.service]
             .into_iter()
             .chain(self.more.iter().copied())
+            .chain(replay)
     }
 }
 
@@ -172,6 +182,9 @@ struct TrackEntry {
     version_base: VersionBase,
     flight: Option<Flight>,
     hook: Option<Box<dyn TrackHook>>,
+    /// The steps it plays again, once it went back (`burst`).
+    #[cfg(feature = "rollback")]
+    burst: Option<burst::Burst>,
     waits_on: Option<TrackId>,
     fell_back: bool,
     lockstep_done: bool,
@@ -1632,10 +1645,22 @@ fn post_apart(scheduler: &Scheduler, body: FreeTask) -> Result<(), TaskError> {
         .map(drop)
 }
 
-/// The graph of steps of `world` is installed in `slot`: its systems take the place of those of
+/// The places of the graphs of a track that play its steps again: one per scope.
+#[cfg(feature = "rollback")]
+const REPLAY_PLACES: usize = burst::ReplaySlots::LEN;
+/// None in a build where no track goes back.
+#[cfg(not(feature = "rollback"))]
+const REPLAY_PLACES: usize = 0;
+
+/// The graph `graph` of `world` is installed in `slot`: its systems take the place of those of
 /// the graph before in the table `system.*` reads (`StepSystems::installed`), which fall apart.
-fn step_systems_installed(scheduler: &Scheduler, world: &mut World, slot: GraphSlot) {
-    if let Some(before) = StepSystems::installed(world, scheduler, slot)
+fn step_systems_installed(
+    scheduler: &Scheduler,
+    world: &mut World,
+    graph: t3dd_ecs::GraphSlot,
+    slot: GraphSlot,
+) {
+    if let Some(before) = StepSystems::installed(world, scheduler, graph, slot)
         && let Err(refused) = drop_apart(scheduler, before)
     {
         // Said, never hidden.
@@ -2407,13 +2432,30 @@ impl FrameConductor {
         }
     }
 
+    /// The turn a call left in the lot of steps of `track` that just came home, if any: one test of an
+    /// empty field otherwise.
+    #[cfg(feature = "rollback")]
+    fn follow_turn_left(&mut self, scheduler: &Scheduler, track: TrackId) {
+        let turn = entry_in(&mut self.entries, track)
+            .and_then(|entry| track_lot(&mut entry.carrier))
+            .and_then(|lot| lot.control.take_turn());
+        if let Some(turn) = turn {
+            self.follow_turn(scheduler, track, turn);
+        }
+    }
+
     /// The turn a call left in a lot of `track`, back home: the track takes its role, or plays from
     /// the step its world went back to. Rare: never on an ordinary return.
     #[cfg(feature = "rollback")]
     #[cold]
-    fn follow_turn(&mut self, track: TrackId, turn: crate::resim::Turn) {
+    fn follow_turn(&mut self, scheduler: &Scheduler, track: TrackId, turn: crate::resim::Turn) {
         use crate::resim::Turn;
         let now = self.last_now;
+        match turn {
+            Turn::Again(again) => return self.begin_burst(scheduler, track, again),
+            Turn::Predict(true) => self.follow_replay(scheduler, track),
+            Turn::Predict(false) | Turn::Back { .. } => {}
+        }
         let (Some(sim), Some(entry)) = (
             self.tracks.get_mut(track),
             entry_in(&mut self.entries, track),
@@ -2434,6 +2476,8 @@ impl FrameConductor {
                     lot.boundary.planned_up_to(track, next);
                 }
             }
+            // Followed above.
+            Turn::Again(_) => {}
         }
         self.touched.track(track);
     }
@@ -3280,7 +3324,7 @@ impl FrameConductor {
                 return Err(error);
             }
         };
-        step_systems_installed(scheduler, &mut world, slots.step);
+        step_systems_installed(scheduler, &mut world, crate::step::STEP_GRAPH, slots.step);
         let (history, history_steps) = self.step_history(id, &world, spec_rate).unzip();
         let mut lot = TrackLot::new(id, world, boundary, anchor, step, mailbox_slots);
         lot.reserve_writers(writer_nodes);
@@ -3303,6 +3347,8 @@ impl FrameConductor {
             version_base: VersionBase::default(),
             flight: None,
             hook: None,
+            #[cfg(feature = "rollback")]
+            burst: None,
             waits_on: None,
             fell_back,
             lockstep_done: false,
@@ -3355,7 +3401,7 @@ impl FrameConductor {
             completes: vec![0; self.stages.len()],
             run_read: None,
             removing: false,
-            leaving: Vec::with_capacity(slots_more),
+            leaving: Vec::with_capacity(slots_more + REPLAY_PLACES),
             hold: None,
             finish_due: false,
             group: MemberHold::default(),
@@ -3483,6 +3529,8 @@ impl FrameConductor {
                 .into_iter()
                 .map(install)
                 .collect::<Result<_, _>>()?,
+            #[cfg(feature = "rollback")]
+            replay: burst::ReplaySlots::default(),
         })
     }
 
@@ -6085,7 +6133,13 @@ impl FrameConductor {
             }
             match lot.kind() {
                 LotKind::Step => {
+                    #[cfg(feature = "rollback")]
+                    let Err(back) = self.burst_back(track, back) else {
+                        return;
+                    };
                     self.step_back(track, back);
+                    #[cfg(feature = "rollback")]
+                    self.follow_turn_left(scheduler, track);
                     if core::mem::take(&mut self.master_named_anew) {
                         self.phase_master_moved(scheduler);
                     }
@@ -6141,12 +6195,6 @@ impl FrameConductor {
         // fault, never kept for a later lot.
         let mut control_order = if ended || failed {
             lot.control.take_order()
-        } else {
-            None
-        };
-        #[cfg(feature = "rollback")]
-        let turn = if ended || failed {
-            lot.control.take_turn()
         } else {
             None
         };
@@ -6313,10 +6361,6 @@ impl FrameConductor {
         entry.carrier = Some(back.input);
         if let Some(hook) = entry.hook.as_deref_mut() {
             hook.lot_back(track, sim.clock.next_tick());
-        }
-        #[cfg(feature = "rollback")]
-        if let Some(turn) = turn {
-            self.follow_turn(track, turn);
         }
         // Every track that waited on this one is asked again.
         release_waiting_on(&mut self.entries, &mut self.waiting, track);
@@ -6496,6 +6540,10 @@ impl FrameConductor {
                 // A21.4 (c)).
                 None => {
                     installed = true;
+                    // The one that plays its steps again was made of the systems before: the world
+                    // holds the new one, bound when it is asked.
+                    #[cfg(feature = "rollback")]
+                    burst::let_replay_go(scheduler, &entry.slots.replay, &mut lot.world);
                     if entry.resume.is_none() && !lot.resume_waits() {
                         entry.resume = entry.through;
                     }
@@ -6686,7 +6734,7 @@ impl FrameConductor {
         entry.carrier = Some(back.input);
         #[cfg(feature = "rollback")]
         if let Some(turn) = turn {
-            self.follow_turn(track, turn);
+            self.follow_turn(scheduler, track, turn);
         }
         #[cfg(feature = "rollback")]
         let Some(entry) = entry_in(&mut self.entries, track) else {
@@ -7046,7 +7094,7 @@ impl FrameConductor {
     ) -> Option<FrameError> {
         let refused = match scheduler.install_graph(entry.slots.step, graph) {
             Ok(()) => {
-                step_systems_installed(scheduler, world, entry.slots.step);
+                step_systems_installed(scheduler, world, crate::step::STEP_GRAPH, entry.slots.step);
                 entry.step_retired = false;
                 entry.mode_wait_said = false;
                 return None;
@@ -7891,6 +7939,11 @@ impl FrameConductor {
             else {
                 continue;
             };
+            // The steps it plays again leave before any other lot of it: one test otherwise.
+            #[cfg(feature = "rollback")]
+            if self.launch_burst(track, now, report) {
+                continue;
+            }
             let mut demand = services.pending(track);
             if global {
                 demand = demand.with(ServiceDemand::COMMANDS);
@@ -8186,6 +8239,8 @@ impl FrameConductor {
             return;
         };
         if entry.step_retired && !emptied {
+            #[cfg(feature = "rollback")]
+            burst::let_replay_go(scheduler, &entry.slots.replay, &mut lot.world);
             StepSystems::emptied(&mut lot.world);
         }
         let over_half = lot.returns.over_half();

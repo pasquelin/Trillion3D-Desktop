@@ -155,27 +155,28 @@ impl StepSystems {
         let _ = world.insert_resource(table);
     }
 
-    /// The graph of steps of `world` is installed in `slot`: its systems switched off are so
+    /// The graph `graph` of `world` is installed in `slot`: its systems switched off are so
     /// there too, before its first run. The systems of the graph before come back, for the caller
     /// to let go. Allocates nothing.
     pub(crate) fn installed(
         world: &mut World,
         scheduler: &Scheduler,
+        graph: t3dd_ecs::GraphSlot,
         slot: GraphSlot,
     ) -> Option<impl Send + use<>> {
         // A world that does not declare the resources of the step has no table.
         let mut table = world.resource_mut::<Self>().ok()?;
         let table = &mut *table;
-        let waits = table.waiting_steps()?;
+        let waits = table.waiting(graph)?;
         table.graphs[waits].installed = Some(slot);
         let before = table
             .graphs
             .iter()
             .enumerate()
-            .position(|(at, of)| at != waits && of.graph == STEP_GRAPH)
+            .position(|(at, of)| at != waits && of.graph == graph)
             .map(|before| table.graphs.remove(before));
         table.forget_names_gone();
-        let of = table.graphs.iter().find(|of| of.graph == STEP_GRAPH)?;
+        let of = table.graphs.iter().find(|of| of.graph == graph)?;
         for system in of.systems.systems() {
             if !table.switched_off.contains(&system.name()) {
                 continue;
@@ -184,7 +185,7 @@ impl StepSystems {
                 t3dd_journal::journal!(
                     warn,
                     crate::CHANNEL,
-                    "the system {} runs again in the new graph of steps: the scheduler refused to switch it off ({})",
+                    "the system {} runs again in the new graph: the scheduler refused to switch it off ({})",
                     system.name(),
                     error.code().as_str()
                 );
@@ -211,7 +212,7 @@ impl StepSystems {
     /// stays: its systems are again the only ones.
     pub(crate) fn refused(world: &mut World) {
         if let Ok(mut table) = world.resource_mut::<Self>()
-            && let Some(waits) = table.waiting_steps()
+            && let Some(waits) = table.waiting(STEP_GRAPH)
         {
             table.graphs.remove(waits);
             table.forget_names_gone();
@@ -228,11 +229,20 @@ impl StepSystems {
         }
     }
 
-    /// The place of the graph of steps that waits for its installation: the last bound.
-    fn waiting_steps(&self) -> Option<usize> {
+    /// The systems of the graphs that play steps again leave the table: the graphs leave their
+    /// places.
+    #[cfg(feature = "rollback")]
+    pub(crate) fn forget_replay(world: &mut World) {
+        if let Ok(mut table) = world.resource_mut::<Self>() {
+            table.graphs.retain(|of| of.graph == STEP_GRAPH);
+        }
+    }
+
+    /// The place of the graph `graph` that waits for its installation: the last bound.
+    fn waiting(&self, graph: t3dd_ecs::GraphSlot) -> Option<usize> {
         self.graphs
             .iter()
-            .rposition(|of| of.graph == STEP_GRAPH && of.installed.is_none())
+            .rposition(|of| of.graph == graph && of.installed.is_none())
     }
 
     /// Takes out of the names switched off those no graph has any more; the others are kept as

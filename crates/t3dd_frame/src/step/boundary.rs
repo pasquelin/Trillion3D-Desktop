@@ -133,9 +133,22 @@ impl ExclusiveTask for BoundaryNode {
         let predicting = lot.control.view().predicting;
         #[cfg(feature = "rollback")]
         if let Some(rewind) = lot.control.rewind.as_deref_mut() {
+            crate::effects::judge(&mut lot.world, lot.plan.anchor.rate).map_err(fault)?;
             rewind
                 .follow_share(&mut lot.world, predicting)
                 .map_err(fault)?;
+            if let Some(journal) = lot.boundary.journal.as_deref_mut() {
+                rewind.follow_journal(journal, lot.world.rollback_status().floor);
+            }
+            if opens_step {
+                let (played_again, owed) = rewind.settle(tick);
+                if let Some(last) = played_again {
+                    lot.world.replay_ends(crate::step::STEP_GRAPH, last);
+                }
+                if owed && let Some(journal) = lot.boundary.journal.as_deref_mut() {
+                    journal.play_again(&mut lot.world, tick);
+                }
+            }
         }
         // The history notes the hour the step opens, when it notes hours.
         if opens_step && let Some(history) = lot.history.as_mut() {
@@ -203,6 +216,11 @@ impl ExclusiveTask for BoundaryNode {
             {
                 reads_here = Some((keys, report.reads_deadline));
             }
+        }
+        // The first boundary of a track: the main one may keep its steps from now on.
+        #[cfg(feature = "rollback")]
+        if !core::mem::replace(&mut lot.control.start_read, true) {
+            played |= crate::resim::commands::keep_from_start(lot);
         }
         // An order of control left at this boundary cuts the lot at its step, whatever the
         // order (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md`
@@ -387,7 +405,12 @@ impl ExclusiveTask for BoundaryNode {
         // A track that predicts keeps where each step began, to open it there again.
         #[cfg(feature = "rollback")]
         if let Some(rewind) = lot.control.rewind.as_deref_mut() {
-            rewind.note_clock(clock);
+            rewind.note_step(crate::resim::Opened {
+                clock,
+                time,
+                step_ns: lot.plan.step.duration_ns,
+            });
+            crate::effects::opened(&mut lot.world, tick, false);
         }
         if let Some(families) = &self.families {
             // The quota of each family, written in the history only when it changes.
@@ -560,8 +583,14 @@ fn give_end(
                 result.cut_short = *cut_short;
             }
         }
+        #[cfg(feature = "rollback")]
+        ControlEnd::PlayedAgain(steps) => crate::resim::commands::write_played_again(steps, out),
         ControlEnd::Failed(_) | ControlEnd::FailedWith(_) => {}
     };
+    #[cfg(feature = "rollback")]
+    if let (ControlEnd::PlayedAgain(steps), Some(registry)) = (end, boundary.registry()) {
+        crate::resim::commands::tell_played_again(steps, &registry, tick, held.call());
+    }
     boundary.answer_held(
         tick,
         held,

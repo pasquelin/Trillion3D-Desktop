@@ -24,6 +24,10 @@ use t3dd_frame::settings::{
     FrameTracksSettings, FrameVariableStepSettings, FrameWaitHelperSettings, FrameWaitSettings,
     OutputBoardSettings, SETS_TO_RUN, SETTING_SETS, declare_sets_to_show,
 };
+#[cfg(feature = "rollback")]
+use t3dd_frame::settings::{
+    FrameEffectsSettings, FrameResimSettings, FrameRewindSettings, FrameRollbackSettings,
+};
 use t3dd_settings::SettingSetDecl;
 use t3dd_settings::{Address, Lookup, Scope, SettingValue, SettingsBuilder, SettingsRegistry};
 
@@ -263,13 +267,19 @@ const COMMANDS_LATER: [(&str, &str); 10] = [
         "frame.resim.disable",
         "this crate, under the option `rollback`",
     ),
-    ("frame.resim.run", "frame-L9"),
-    ("frame.resim.status", "frame-L9"),
+    ("frame.resim.run", "this crate, under the option `rollback`"),
+    (
+        "frame.resim.status",
+        "this crate, under the option `rollback`",
+    ),
     (
         "frame.rollback.restore",
         "this crate, under the option `rollback`",
     ),
-    ("frame.rollback.replay", "frame-L9"),
+    (
+        "frame.rollback.replay",
+        "this crate, under the option `rollback`",
+    ),
 ];
 
 /// The topics of the surface this crate declares.
@@ -307,7 +317,10 @@ const TOPICS_LATER: [(&str, &str); 6] = [
         "frame.ui_over_budget",
         "the work of P3b that counts the time of the interface",
     ),
-    ("frame.resimulated", "frame-L9"),
+    (
+        "frame.resimulated",
+        "this crate, under the option `rollback`",
+    ),
     ("frame.rewound", "this crate, under the option `rollback`"),
     ("frame.pairing.created", "frame-L9"),
     ("frame.pairing.destroyed", "frame-L9"),
@@ -399,7 +412,25 @@ const SETTINGS_HERE: &[&str] = &[
     "frame.wait.precision_window",
     #[cfg(feature = "paired-tracks")]
     "frame.pairing.compare",
+    #[cfg(feature = "rollback")]
+    "frame.effects.cancel_fade_ms",
+    #[cfg(feature = "rollback")]
+    "frame.effects.late_max_ms",
+    #[cfg(feature = "rollback")]
+    "frame.effects.max_per_step",
+    #[cfg(feature = "rollback")]
+    "frame.effects.ledger_capacity",
+    #[cfg(feature = "rollback")]
+    "frame.resim.budget_permille",
+    #[cfg(feature = "rollback")]
+    "frame.rollback.keep_abandoned",
+    #[cfg(feature = "rollback")]
+    "frame.rewind.from_start",
 ];
+
+/// What declares the names of the option `rollback` in a build without it.
+#[cfg(not(feature = "rollback"))]
+const ROLLBACK_BUILD: &str = "a build of the option rollback";
 
 /// Its other settings, each with the work that declares it.
 const SETTINGS_LATER: &[(&str, &str)] = &[
@@ -427,18 +458,25 @@ const SETTINGS_LATER: &[(&str, &str)] = &[
         "frame.effects.follow_game_pause",
         "the work of P6b on the effects",
     ),
-    ("frame.effects.cancel_fade_ms", "frame-L9"),
-    ("frame.effects.late_max_ms", "frame-L9"),
-    ("frame.effects.max_per_step", "frame-L9"),
-    ("frame.effects.ledger_capacity", "frame-L9"),
-    ("frame.resim.budget_permille", "frame-L9"),
-    ("frame.rollback.keep_abandoned", "frame-L9"),
-    ("frame.rewind.from_start", "frame-L9"),
     #[cfg(not(feature = "paired-tracks"))]
     (
         "frame.pairing.compare",
         "a build of the option paired-tracks",
     ),
+    #[cfg(not(feature = "rollback"))]
+    ("frame.effects.cancel_fade_ms", ROLLBACK_BUILD),
+    #[cfg(not(feature = "rollback"))]
+    ("frame.effects.late_max_ms", ROLLBACK_BUILD),
+    #[cfg(not(feature = "rollback"))]
+    ("frame.effects.max_per_step", ROLLBACK_BUILD),
+    #[cfg(not(feature = "rollback"))]
+    ("frame.effects.ledger_capacity", ROLLBACK_BUILD),
+    #[cfg(not(feature = "rollback"))]
+    ("frame.resim.budget_permille", ROLLBACK_BUILD),
+    #[cfg(not(feature = "rollback"))]
+    ("frame.rollback.keep_abandoned", ROLLBACK_BUILD),
+    #[cfg(not(feature = "rollback"))]
+    ("frame.rewind.from_start", ROLLBACK_BUILD),
 ];
 
 /// Every name of the surface of command of the loop is declared by this crate, or sent to the
@@ -524,6 +562,14 @@ const TYPED: &[(&SettingSetDecl, &str)] = typed!(
     FrameRunSettings,
     #[cfg(feature = "paired-tracks")]
     FramePairingSettings,
+    #[cfg(feature = "rollback")]
+    FrameEffectsSettings,
+    #[cfg(feature = "rollback")]
+    FrameResimSettings,
+    #[cfg(feature = "rollback")]
+    FrameRewindSettings,
+    #[cfg(feature = "rollback")]
+    FrameRollbackSettings,
 );
 
 /// The sets that stay in `SETS_TO_RUN` before code reads them, each with the work that will

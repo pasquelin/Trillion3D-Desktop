@@ -64,6 +64,14 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
     FrameRunSettings::DECL,
     #[cfg(feature = "paired-tracks")]
     super::FramePairingSettings::DECL,
+    #[cfg(feature = "rollback")]
+    super::FrameEffectsSettings::DECL,
+    #[cfg(feature = "rollback")]
+    super::FrameResimSettings::DECL,
+    #[cfg(feature = "rollback")]
+    super::FrameRewindSettings::DECL,
+    #[cfg(feature = "rollback")]
+    super::FrameRollbackSettings::DECL,
 ];
 
 /// Declares every set of `SETTING_SETS` in `builder`, under the module `frame`, and nothing

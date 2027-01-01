@@ -50,6 +50,8 @@ mod template;
 pub(crate) mod tests;
 mod variant;
 
+#[cfg(feature = "rollback")]
+pub(crate) use boundary::fault;
 pub(crate) use boundary::{give_ends, play_calls};
 pub(crate) use clock::{
     CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, Waiting, read_clock, whole,

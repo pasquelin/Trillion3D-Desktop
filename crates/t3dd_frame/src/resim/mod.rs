@@ -7,17 +7,35 @@
 //! cell of control where each step began (`Rewind`), its families their laps.
 //! `frame.rollback.restore` takes the world back to the end of a step of that window. The handler
 //! leaves a `Turn` in the cell, which cuts the lot as an order of control does; the conductor
-//! then takes the clock and the ring back (`FrameConductor::follow_turn`). Without the option, the
+//! then takes the clock and the ring back (`FrameConductor::follow_turn`). `frame.resim.run` goes back
+//! then plays the steps again, in lots of a third graph (`graph`, `burst`), up to where the track was;
+//! `frame.rollback.replay` does so with the steps the last going back left. Without the option, the
 //! codes alone are compiled, for the table of the codes of the host; with it, a track that does not
 //! predict pays the test of an empty field.
 
 #[cfg(feature = "rollback")]
+pub(crate) use errors::of_world as refused_by_world;
+
+#[cfg(feature = "rollback")]
+mod burst;
+#[cfg(feature = "rollback")]
 pub mod commands;
+#[cfg(feature = "rollback")]
+mod graph;
 #[cfg(feature = "rollback")]
 mod turn;
 
 #[cfg(feature = "rollback")]
-pub(crate) use turn::{ActionJournal, Lead, Rewind, Turn, settle_turn};
+pub(crate) use burst::ReplayBoundary;
+#[cfg(feature = "rollback")]
+pub use graph::PlayedAgain;
+#[cfg(feature = "rollback")]
+pub(crate) use graph::{
+    AbsentNode, BoundReplay, ReplayGraph, ReplayGraphs, budget_permille, replay_slot,
+    replayed_scopes,
+};
+#[cfg(feature = "rollback")]
+pub(crate) use turn::{ActionJournal, Again, Lead, Opened, Rewind, Turn, settle_turn};
 
 /// The codes of the domain `frame` that the going back gives: in every build, as the table of the
 /// host lists each code its foundation declares.
@@ -32,6 +50,10 @@ pub mod codes {
         pub RESIM_UNPREDICTED_WRITER = "frame.resim_unpredicted_writer";
         /// The track keeps no step to go back to.
         pub NO_ROLLBACK_WINDOW = "frame.no_rollback_window";
+        /// The track went back and left nothing, or keeps nothing of what it left.
+        pub ROLLBACK_NO_BRANCH = "frame.rollback_no_branch";
+        /// What the track left is past the steps it keeps.
+        pub ROLLBACK_BRANCH_EXPIRED = "frame.rollback_branch_expired";
     }
 }
 
@@ -72,6 +94,40 @@ mod errors {
         )
     }
 
+    /// The world of `track` holds no graph that plays its steps again.
+    pub(super) fn no_graph(track: TrackId) -> CommandError {
+        CommandError::new(
+            codes::NO_ROLLBACK_WINDOW,
+            message!("track {track} has no graph to play its steps again yet", track = track;
+                     hint = "ask again once its graph of steps is installed"),
+        )
+    }
+
+    /// The journal of `track` holds the actions of every step from `floor` on alone.
+    pub(super) fn actions_gone(track: TrackId, floor: Option<TickIndex>) -> CommandError {
+        CommandError::new(
+            t3dd_ecs::codes::ROLLBACK_TOO_OLD,
+            message!("track {track} no longer keeps every game action played since: the oldest step it plays again the same is {floor}", track = track, floor = floor.map_or(0, |floor| floor.0);
+                     hint = "raise `command.play.log_capacity`, or play again from a later step"),
+        )
+    }
+
+    /// `track` left nothing behind, or its branch left the window that begins at `floor`.
+    pub(super) fn no_branch(track: TrackId, expired: Option<TickIndex>) -> CommandError {
+        match expired {
+            Some(floor) => CommandError::new(
+                codes::ROLLBACK_BRANCH_EXPIRED,
+                message!("the step track {track} went back to is older than {floor}, the oldest it keeps: what it left is gone", track = track, floor = floor.0;
+                         hint = "play it again sooner, or keep more steps (`frame.resim.enable`)"),
+            ),
+            None => CommandError::new(
+                codes::ROLLBACK_NO_BRANCH,
+                message!("track {track} left no step behind to play again", track = track;
+                         hint = "go back first (`frame.rollback.restore`), with `frame.rollback.keep_abandoned` on"),
+            ),
+        }
+    }
+
     /// The step asked is not behind `next`, the next step of the track.
     pub(super) fn not_behind(next: TickIndex) -> CommandError {
         // Fixed (format): `tick` is the first field of the arguments of `frame.rollback.restore`.
@@ -88,7 +144,7 @@ mod errors {
 
     /// What the world refused: the rule of the scope `all` under the code of the loop, every other
     /// refusal under its own.
-    pub(super) fn of_world(error: &EcsError) -> CommandError {
+    pub(crate) fn of_world(error: &EcsError) -> CommandError {
         let code = match error {
             EcsError::RollbackScopeRefused(_) => codes::RESIM_UNPREDICTED_WRITER,
             _ => error.code(),

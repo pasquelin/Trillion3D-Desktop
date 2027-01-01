@@ -805,6 +805,16 @@ impl PublishFeed {
         self.rounds.resume(resume, fresh);
     }
 
+    /// Node 1 of a step played again: the next walk keeps the rows changed after `resume`, whatever
+    /// this feed published before, which the graph of the steps went on from.
+    #[cfg(feature = "rollback")]
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn start_from(&self, resume: PublishCursor) {
+        self.fresh.store(true, Ordering::Relaxed);
+        self.resume(resume);
+    }
+
     /// Node 1, at one of the last steps of a lot that leaves while a view is late
     /// (`TrackLot::set_rejoin`): the next walk keeps the rows changed after `since`, what the steps
     /// that wait for the view were published after, so that it says all they said

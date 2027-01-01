@@ -233,6 +233,9 @@ pub struct StepTemplate {
     publish_cases: NonZeroU32,
     channels: Option<OutputBoard>,
     simulation_alone: bool,
+    /// The scope of the steps the graph plays again; none for the graph of the step.
+    #[cfg(feature = "rollback")]
+    replay: Option<t3dd_ecs::rollback::RollbackScope>,
 }
 
 impl StepTemplate {
@@ -245,7 +248,38 @@ impl StepTemplate {
             publish_cases: NonZeroU32::MIN,
             channels: None,
             simulation_alone: false,
+            #[cfg(feature = "rollback")]
+            replay: None,
         }
+    }
+
+    /// The templates of the graphs that play again the steps of this one in a world of `types`, one
+    /// for each scope a track may go back in (`crate::resim`): none for a template that plays no
+    /// command, whose steps no journal keeps.
+    #[cfg(feature = "rollback")]
+    fn replays(&self, types: &FrozenTypes) -> Vec<(t3dd_ecs::rollback::RollbackScope, Self)> {
+        let Some(commands) = &self.commands else {
+            return Vec::new();
+        };
+        crate::resim::replayed_scopes(types)
+            .into_iter()
+            .map(|scope| {
+                let template = Self {
+                    variant: StepVariant {
+                        sleep_decided: false,
+                        publish: super::PublishPolicy::LastOfLot,
+                        ..StepVariant::default()
+                    },
+                    families: self.families.clone(),
+                    commands: Some(commands.share()),
+                    publish_cases: self.publish_cases,
+                    channels: self.channels.clone(),
+                    simulation_alone: self.simulation_alone,
+                    replay: Some(scope),
+                };
+                (scope, template)
+            })
+            .collect()
     }
 
     /// The same template, whose systems write the channels of their modules (`ChannelOut`,
@@ -334,6 +368,32 @@ impl StepTemplate {
         target: &StepTarget<'_>,
         systems: &[StepSystem],
     ) -> Result<StepGraph, FrameError> {
+        #[cfg(feature = "rollback")]
+        let replays = self.replays(target.types);
+        let graph = self.assemble_one(target, systems)?;
+        #[cfg(feature = "rollback")]
+        let graph = StepGraph {
+            replays: replays
+                .into_iter()
+                .map(|(scope, template)| Ok((scope, template.assemble_one(target, systems)?)))
+                .collect::<Result<_, FrameError>>()?,
+            ..graph
+        };
+        Ok(graph)
+    }
+
+    /// The graph of the template alone, without those that play its steps again.
+    fn assemble_one(
+        self,
+        target: &StepTarget<'_>,
+        systems: &[StepSystem],
+    ) -> Result<StepGraph, FrameError> {
+        #[cfg(feature = "rollback")]
+        let replay = self.replay;
+        #[cfg(feature = "rollback")]
+        let graph_slot = replay.map_or(STEP_GRAPH, crate::resim::replay_slot);
+        #[cfg(not(feature = "rollback"))]
+        let graph_slot = STEP_GRAPH;
         // The systems every world brings itself come first, with no flag of presence, then
         // those of the modules.
         let systems: Vec<StepSystem> = foundation_systems()
@@ -412,16 +472,21 @@ impl StepTemplate {
         let reads_keys = commands.as_ref().and_then(|_| ReadsKeys::of(target.types));
         let reads_node = commands.as_ref().zip(reads_keys).map(|(on, keys)| {
             let at = spec.nodes.len();
-            spec.nodes.push(template_parallel(
-                READS_NODE,
-                Box::new(BoundaryReadsNode {
-                    registry: Arc::clone(&on.registry),
-                    world: id,
-                    stamp: target.types.stamp(),
-                    keys,
-                    share: None,
-                }),
-            ));
+            let reads = Box::new(BoundaryReadsNode {
+                registry: Arc::clone(&on.registry),
+                world: id,
+                stamp: target.types.stamp(),
+                keys,
+                share: None,
+            });
+            // Steps played again serve no read: the node keeps its place alone.
+            #[cfg(feature = "rollback")]
+            let reads: Box<dyn FrameTask> = if replay.is_some() {
+                Box::new(crate::resim::AbsentNode)
+            } else {
+                reads
+            };
+            spec.nodes.push(template_parallel(READS_NODE, reads));
             foreign.push(at);
             at
         });
@@ -437,6 +502,8 @@ impl StepTemplate {
                 awake: &mut awake,
                 target,
                 simulation_alone,
+                #[cfg(feature = "rollback")]
+                replay,
                 index: &index,
                 families: &families,
                 layout: &mut layout,
@@ -496,7 +563,7 @@ impl StepTemplate {
         // but the later passes of a family of sub-steps, which write the types of their first
         // pass. Node 1, node 10 and the points of application are seen
         // by the log of the structure, or write what does not count.
-        let mut executed = NodeSet::for_graph(STEP_GRAPH, count);
+        let mut executed = NodeSet::for_graph(graph_slot, count);
         for &rank in &written_ranks {
             executed.insert(NodeRank(rank));
         }
@@ -519,26 +586,37 @@ impl StepTemplate {
                 publication: publication.as_ref().map(Publication::feed),
             }),
         ));
+        #[cfg(feature = "rollback")]
+        let replaying = replay.map(|_| crate::resim::ReplayBoundary {
+            world: id,
+            registry: commands.as_ref().map(|on| Arc::clone(&on.registry)),
+            clock: target.types.resources().key_of::<SimClock>(),
+            families: family_reads(&layout, &families, target.types),
+            publication: publication.as_ref().map(Publication::feed),
+            nodes: count,
+        });
+        let boundary: Box<dyn ExclusiveTask> = Box::new(BoundaryNode {
+            world: id,
+            commands,
+            actions,
+            reads: reads_keys,
+            clock: target.types.resources().key_of::<SimClock>(),
+            replayed: target.types.resources().key_of::<ReplayedValues>(),
+            families: family_reads(&layout, &families, target.types),
+            publication: publication.as_ref().map(Publication::feed),
+            nodes: count,
+        });
+        #[cfg(feature = "rollback")]
+        let boundary = match replaying {
+            Some(replaying) => Box::new(replaying),
+            None => boundary,
+        };
         if let Some(first) = spec.nodes.first_mut() {
-            *first = template_node(
-                BOUNDARY_NODE,
-                Box::new(BoundaryNode {
-                    world: id,
-                    commands,
-                    actions,
-                    reads: reads_keys,
-                    clock: target.types.resources().key_of::<SimClock>(),
-                    replayed: target.types.resources().key_of::<ReplayedValues>(),
-                    families: has_members(&layout)
-                        .then(|| target.types.resources().key_of::<FamilySteps>())
-                        .flatten()
-                        .map(|key| FamilyReads::of(&families, key)),
-                    publication: publication.as_ref().map(Publication::feed),
-                    nodes: count,
-                }),
-            );
+            *first = template_node(BOUNDARY_NODE, boundary);
         }
         Ok(StepGraph {
+            #[cfg(feature = "rollback")]
+            replays: Vec::new(),
             spec,
             commands: source,
             systems: gathered,
@@ -568,6 +646,17 @@ fn template_parallel(name: &'static str, task: Box<dyn FrameTask>) -> NodeSpec {
     node
 }
 
+/// The node that keeps the place of the system `decl` in a graph that does not play it.
+#[cfg(feature = "rollback")]
+fn absent_node(decl: &'static SystemDecl) -> NodeSpec {
+    let task: Box<dyn FrameTask> = Box::new(crate::resim::AbsentNode);
+    NodeSpec::new(
+        decl.name,
+        t3dd_base::ModuleName(decl.module),
+        NodeKind::Parallel(task),
+    )
+}
+
 /// The rank of the node at `place`: refused past the ranks of a graph, never brought back.
 fn rank_of(place: usize) -> Result<u32, FrameError> {
     u32::try_from(place).map_err(|_| {
@@ -576,6 +665,16 @@ fn rank_of(place: usize) -> Result<u32, FrameError> {
             "the count of the nodes",
         )
     })
+}
+
+/// What node 1 reads of the settings of the families, in a graph that holds a system of one.
+fn family_reads(
+    layout: &[FamilyNodes],
+    families: &Families,
+    types: &FrozenTypes,
+) -> Option<FamilyReads> {
+    let key = has_members(layout).then(|| types.resources().key_of::<FamilySteps>())??;
+    Some(FamilyReads::of(families, key))
 }
 
 /// Whether the graph holds a system of a family, by where the nodes of the families are.
@@ -893,6 +992,10 @@ struct Placing<'p, 't> {
     target: &'p StepTarget<'t>,
     /// Whether the graph leaves out the systems that do not simulate.
     simulation_alone: bool,
+    /// The scope of the steps the graph plays again: every system not `predicted` then leaves the
+    /// node of an absent system in its place.
+    #[cfg(feature = "rollback")]
+    replay: Option<t3dd_ecs::rollback::RollbackScope>,
     index: &'p OrderIndex<'p>,
     families: &'p Families,
     layout: &'p mut [FamilyNodes],
@@ -999,6 +1102,13 @@ impl Placing<'_, '_> {
             .with_authority(self.target.authority)
             .with_simulation_alone(self.simulation_alone)
             .with_host(host);
+        #[cfg(feature = "rollback")]
+        let setup =
+            setup.with_resim(self.replay == Some(t3dd_ecs::rollback::RollbackScope::Marked));
+        #[cfg(feature = "rollback")]
+        let absent = self.replay.is_some() && !system.decl.classes.predicted;
+        #[cfg(not(feature = "rollback"))]
+        let absent = false;
         let mark = self.host.mark();
         let built = system
             .decl
@@ -1013,10 +1123,12 @@ impl Placing<'_, '_> {
         if exclusive && PhaseName::of_system(system.decl.phase) == Some(PhaseName::Publish) {
             return Err(errors::structure_in_publish(system.decl.name));
         }
-        self.gathered
-            .add(rank, system.decl, &built)
-            .map_err(|error| errors::of_system(error, system.decl.name))?;
-        self.awake.note(&built, rank, system.presence.as_ref());
+        if !absent {
+            self.gathered
+                .add(rank, system.decl, &built)
+                .map_err(|error| errors::of_system(error, system.decl.name))?;
+            self.awake.note(&built, rank, system.presence.as_ref());
+        }
         let followed = self.followed_by(place, after);
         if built.left_out() {
             // No node, so no rank: the writers of its parameters never run. What follows it
@@ -1027,8 +1139,17 @@ impl Placing<'_, '_> {
             }
             return Ok(None);
         }
+        #[cfg(feature = "rollback")]
+        let mut node = if absent {
+            // The writers of its parameters never run.
+            self.host.take_back(mark);
+            absent_node(system.decl)
+        } else {
+            built.into_node_spec()
+        };
+        #[cfg(not(feature = "rollback"))]
         let mut node = built.into_node_spec();
-        if exclusive {
+        if exclusive && !absent {
             on_world(&mut node);
         }
         node.presence.clone_from(&system.presence);
@@ -1066,7 +1187,7 @@ impl Placing<'_, '_> {
                 nodes.members = nodes.members.saturating_add(1);
             }
         }
-        if pass == 0 {
+        if pass == 0 && !absent {
             self.written_ranks.push(rank.0);
         }
         self.spec.nodes.push(node);
@@ -1236,6 +1357,9 @@ fn order_of(
 /// the nodes of each family are.
 pub struct StepGraph {
     spec: GraphSpec,
+    /// The graphs that play its steps again, by their scope.
+    #[cfg(feature = "rollback")]
+    replays: Vec<(t3dd_ecs::rollback::RollbackScope, StepGraph)>,
     /// The commands it plays, which its binding places in the world.
     commands: Option<BoundaryCommands>,
     systems: GraphSystems,
@@ -1326,8 +1450,26 @@ impl StepGraph {
         let graph = compiler
             .compile_graph(self.spec)
             .map_err(|error| errors::of_code(error.code(), "the scheduler"))?;
+        #[cfg(feature = "rollback")]
+        let replays = self
+            .replays
+            .into_iter()
+            .map(|(scope, replay)| {
+                let graph = compiler
+                    .compile_graph(replay.spec)
+                    .map_err(|error| errors::of_code(error.code(), "the scheduler"))?;
+                Ok(crate::resim::ReplayGraph {
+                    scope,
+                    graph,
+                    systems: replay.systems,
+                    awake: replay.awake,
+                })
+            })
+            .collect::<Result<_, FrameError>>()?;
         Ok(CompiledStep {
             graph,
+            #[cfg(feature = "rollback")]
+            replays,
             commands: self.commands,
             systems: self.systems,
             awake: self.awake,
@@ -1343,6 +1485,9 @@ impl StepGraph {
 /// its track (node S6, or S2 for a track being born), out of a step.
 pub struct CompiledStep {
     graph: CompiledGraph,
+    /// The graphs that play its steps again: placed in the world once it is bound.
+    #[cfg(feature = "rollback")]
+    replays: Vec<crate::resim::ReplayGraph>,
     commands: Option<BoundaryCommands>,
     systems: GraphSystems,
     /// Those that keep the track awake, shared with node 10.
@@ -1381,6 +1526,14 @@ impl CompiledStep {
             return Err(self.refused_by_world(error.code()));
         }
         if let Err(error) = world.prepare_systems(STEP_GRAPH, &self.systems) {
+            // The rule of the scope of a track that predicts, said with the systems that break it.
+            #[cfg(feature = "rollback")]
+            if matches!(error, t3dd_ecs::EcsError::RollbackScopeRefused(_)) {
+                return Err(Box::new(StepBindRefused {
+                    error: crate::resim::refused_by_world(&error).0,
+                    step: self,
+                }));
+            }
             return Err(self.refused_by_world(error.code()));
         }
         if world.types().resources().key_of::<SimClock>().is_some()
@@ -1414,6 +1567,8 @@ impl CompiledStep {
         };
         let Self {
             graph,
+            #[cfg(feature = "rollback")]
+            replays,
             commands,
             systems,
             awake,
@@ -1426,6 +1581,8 @@ impl CompiledStep {
             Ok(bound) => {
                 place_commands(world, commands);
                 StepSystems::place(world, STEP_GRAPH, systems, awake);
+                #[cfg(feature = "rollback")]
+                crate::resim::ReplayGraphs::place(world, replays);
                 Ok(bound)
             }
             Err(refused) => Err(Box::new(StepBindRefused {
@@ -1436,6 +1593,8 @@ impl CompiledStep {
                 ),
                 step: CompiledStep {
                     graph: refused.graph,
+                    #[cfg(feature = "rollback")]
+                    replays,
                     commands,
                     systems,
                     awake,

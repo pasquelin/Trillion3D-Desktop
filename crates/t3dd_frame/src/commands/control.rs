@@ -158,6 +158,9 @@ pub enum ControlEnd {
         /// Whether a pause or a resume stopped it first.
         cut_short: bool,
     },
+    /// A `frame.resim.run` or a `frame.rollback.replay` ended: the steps it played again.
+    #[cfg(feature = "rollback")]
+    PlayedAgain(crate::resim::PlayedAgain),
     /// The control failed: its error.
     Failed(CommandError),
     /// The control failed, with what node 1 says in the details of its error, built there, on
@@ -213,7 +216,7 @@ pub(crate) struct MemberFact {
 pub(crate) type MemberFacts = PerMember<MemberFact>;
 
 /// The facts of a control of one track: `member` alone.
-fn alone(member: MemberFact) -> MemberFacts {
+pub(crate) fn alone(member: MemberFact) -> MemberFacts {
     let mut members = MemberFacts::default();
     // One track: always room.
     let _ = members.push(member);
@@ -463,12 +466,19 @@ pub struct TrackControl {
     finish: InlineVec<ControlFinish, LOOP_HELD_PLACES>,
     /// What the steps of a `frame.idle.check` found.
     pub(crate) idle: IdleRecord,
+    /// Whether its first boundary read `frame.rewind.from_start`.
+    #[cfg(feature = "rollback")]
+    pub(crate) start_read: bool,
     /// What a track that predicts keeps beside its world to go back.
     #[cfg(feature = "rollback")]
     pub(crate) rewind: Option<Box<crate::resim::Rewind>>,
     /// The turn a handler left at this boundary; never beside an order.
     #[cfg(feature = "rollback")]
     turn: Option<crate::resim::Turn>,
+    /// The graph that plays steps again a handler bound at this boundary, for the conductor to
+    /// install.
+    #[cfg(feature = "rollback")]
+    pub(crate) replay_graph: crate::resim::BoundReplay,
     /// The steps an action may be dated ahead (`command.play.max_lead_ms`), as the last boundary
     /// of the track read them: the window of a track that predicts, by default.
     #[cfg(feature = "rollback")]

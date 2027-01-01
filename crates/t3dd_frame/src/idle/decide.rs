@@ -406,6 +406,10 @@ impl SleepRule {
         lot: &mut TrackLot,
         graph: GraphSlot,
     ) {
+        // A burst leaves them to the next step the track plays.
+        if !self.decides {
+            return;
+        }
         let now = ctx.suspensions();
         if lot.suspensions == now {
             return;

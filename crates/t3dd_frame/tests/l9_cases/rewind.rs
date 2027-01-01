@@ -29,29 +29,29 @@ use crate::l2_common::{within, world_of};
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
 #[reflect(name = "rewind.speed")]
 #[component(predicted)]
-struct Speed(i64);
+pub(super) struct Speed(pub(super) i64);
 
 /// A tag, not predicted.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Component)]
 #[reflect(name = "rewind.tag")]
 struct Tag(u32);
 
-static TYPES: ComponentSet = component_set!(rewind: Speed, Tag);
+pub(super) static TYPES: ComponentSet = component_set!(rewind: Speed, Tag);
 
 /// What the steps and the game actions of the tests write, predicted.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
 #[reflect(name = "rewind.marks")]
 #[resource(predicted)]
-struct Marks {
+pub(super) struct Marks {
     /// The steps played.
-    steps: u64,
+    pub(super) steps: u64,
     /// The digits of the game actions, folded in their order with the step each was applied at.
-    order: u64,
+    pub(super) order: u64,
     /// The entity the steps made last, and have not destroyed.
     last: Option<EntityHandle>,
 }
 
-static RESOURCES: ResourceSet = ResourceSet {
+pub(super) static RESOURCES: ResourceSet = ResourceSet {
     module: "rewind",
     resources: &[Marks::DECL],
     events: &[],
@@ -61,7 +61,7 @@ static RESOURCES: ResourceSet = ResourceSet {
 #[command_args]
 #[reflect(name = "rewind.mark_args", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct MarkArgs {
+pub(super) struct MarkArgs {
     /// The digit.
     #[reflect(range(0..=9))]
     digit: u32,
@@ -69,7 +69,7 @@ struct MarkArgs {
 
 /// The game action of the tests.
 #[command_set(module = "rewind")]
-mod actions {
+pub(super) mod actions {
     use t3dd_command::{CommandError, NoResult, ObserveCtx, Plan, PlayCtx, with_resource_mut};
 
     use super::{MarkArgs, Marks};
@@ -77,7 +77,7 @@ mod actions {
     /// Fold a digit in the marks of the world.
     #[command(name = "rewind.mark.run", play = input, alloc_free,
               example(args = r#"{"digit": 1}"#))]
-    pub(super) fn mark(args: &MarkArgs, ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
+    pub fn mark(args: &MarkArgs, ctx: &mut PlayCtx<'_>) -> Result<NoResult, CommandError> {
         with_resource_mut::<Marks, _>(ctx.world(), |marks| {
             let said = marks
                 .steps
@@ -93,7 +93,7 @@ mod actions {
 
     /// What `rewind.mark.run` would change.
     #[plan]
-    pub(super) fn mark_plan(_args: &MarkArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
+    pub fn mark_plan(_args: &MarkArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
         Ok(Plan::default())
     }
 }
@@ -106,7 +106,7 @@ mod actions {
     touches(Speed),
     destroys_with(Speed)
 )]
-fn march(world: &mut World) -> Result<(), EcsError> {
+pub(super) fn march(world: &mut World) -> Result<(), EcsError> {
     let mut marks = world.resource_mut::<Marks>()?;
     marks.steps += 1;
     let steps = marks.steps;
@@ -129,7 +129,7 @@ fn march(world: &mut World) -> Result<(), EcsError> {
 
 /// Moves every speed.
 #[system(module = "rewind", always, predicted)]
-fn hasten(mut speeds: Query<'_, &mut Speed>) -> Result<(), EcsError> {
+pub(super) fn hasten(mut speeds: Query<'_, &mut Speed>) -> Result<(), EcsError> {
     speeds.for_each(|mut speed| speed.0 = speed.0.wrapping_mul(3).wrapping_add(1))
 }
 
@@ -141,12 +141,12 @@ fn leak(mut tags: Query<'_, &mut Tag>) -> Result<(), EcsError> {
 
 /// Writes a type predicted, though not predicted itself.
 #[system(module = "rewind", always)]
-fn meddle(mut speeds: Query<'_, &mut Speed>) -> Result<(), EcsError> {
+pub(super) fn meddle(mut speeds: Query<'_, &mut Speed>) -> Result<(), EcsError> {
     speeds.for_each(|mut speed| speed.0 = speed.0.wrapping_add(1))
 }
 
 /// The modules the registry of these tests knows.
-static DIRECTORY: &[KnownModule] = &[
+pub(super) static DIRECTORY: &[KnownModule] = &[
     KnownModule {
         name: ModuleName("rewind"),
         extra_domains: &[],
@@ -162,13 +162,13 @@ static DIRECTORY: &[KnownModule] = &[
 /// Fixed (test): the digits of the actions of a test.
 const DIGITS: u32 = 6;
 
-fn bench() -> Bench {
+pub(super) fn bench() -> Bench {
     let registry = commands_on(None, DIRECTORY, &[&actions::SET, &FRAME_SET, &SET]);
     Bench::played_by(WORKERS, &FrameSettings::default(), registry)
 }
 
 /// A world of the types of the tests, of three entities.
-fn world() -> World {
+pub(super) fn world() -> World {
     let mut types = TypeRegistry::new();
     types.declare(&TYPES);
     types.declare_resources(&STEP_RESOURCES);
@@ -190,14 +190,14 @@ fn world() -> World {
 }
 
 /// A paused track `name` of `systems`.
-fn track_of(bench: &mut Bench, name: &str, systems: &[StepSystem]) -> TrackId {
+pub(super) fn track_of(bench: &mut Bench, name: &str, systems: &[StepSystem]) -> TrackId {
     bench
         .track_in(name, true, Service::Idle, systems, world())
         .0
 }
 
 /// A paused track `name` whose every system is predicted but the one that keeps it awake.
-fn track(bench: &mut Bench, name: &str) -> TrackId {
+pub(super) fn track(bench: &mut Bench, name: &str) -> TrackId {
     let systems = [
         StepSystem::core(&AWAKE),
         StepSystem::core(&MARCH),
@@ -208,7 +208,7 @@ fn track(bench: &mut Bench, name: &str) -> TrackId {
 
 /// Calls `name` and gives its answer, which succeeded.
 #[track_caller]
-fn done(bench: &mut Bench, track: TrackId, name: &str, args: &str) -> Box<Envelope> {
+pub(super) fn done(bench: &mut Bench, track: TrackId, name: &str, args: &str) -> Box<Envelope> {
     let call = bench.call(track, name, args);
     let answer = bench.final_answer(call);
     assert_eq!(answer.status, Status::Done, "{answer:?}");
@@ -216,24 +216,24 @@ fn done(bench: &mut Bench, track: TrackId, name: &str, args: &str) -> Box<Envelo
 }
 
 /// Calls `name` and gives its answer, whatever it says.
-fn asked(bench: &mut Bench, track: TrackId, name: &str, args: &str) -> Box<Envelope> {
+pub(super) fn asked(bench: &mut Bench, track: TrackId, name: &str, args: &str) -> Box<Envelope> {
     let call = bench.call(track, name, args);
     bench.final_answer(call)
 }
 
 /// Opens the window of `track`, by the rule of its settings.
-fn enable(bench: &mut Bench, track: TrackId) -> ResimEnableResult {
+pub(super) fn enable(bench: &mut Bench, track: TrackId) -> ResimEnableResult {
     result_of(&done(bench, track, FrameResimEnableCommand::NAME, "{}"))
 }
 
 /// Plays `steps` steps of a paused track.
-fn play(bench: &mut Bench, track: TrackId, steps: u64) {
+pub(super) fn play(bench: &mut Bench, track: TrackId, steps: u64) {
     let args = format!("{{\"steps\":{steps}}}");
     done(bench, track, FrameStepCommand::NAME, &args);
 }
 
 /// Takes `track` back to the end of `tick`.
-fn restore(bench: &mut Bench, track: TrackId, tick: u64) -> RollbackRestoreResult {
+pub(super) fn restore(bench: &mut Bench, track: TrackId, tick: u64) -> RollbackRestoreResult {
     let args = format!("{{\"tick\":{tick}}}");
     result_of(&done(
         bench,
@@ -244,12 +244,12 @@ fn restore(bench: &mut Bench, track: TrackId, tick: u64) -> RollbackRestoreResul
 }
 
 /// Gives `track` the game action `digit`, at its next step.
-fn mark(bench: &mut Bench, track: TrackId, digit: u32) {
+pub(super) fn mark(bench: &mut Bench, track: TrackId, digit: u32) {
     let _ = bench.call(track, "rewind.mark.run", &format!("{{\"digit\":{digit}}}"));
 }
 
 /// What the world of `track` holds of predicted: its marks and the print of its speeds.
-fn held(bench: &mut Bench, track: TrackId) -> (Marks, ContentHash) {
+pub(super) fn held(bench: &mut Bench, track: TrackId) -> (Marks, ContentHash) {
     let world = &bench.rig.home_lot(track).world;
     let marks = match world.resource::<Marks>() {
         Ok(marks) => *marks,
@@ -266,7 +266,7 @@ fn held(bench: &mut Bench, track: TrackId) -> (Marks, ContentHash) {
 }
 
 /// The next step of `track`, and whether it is paused there.
-fn at(bench: &Bench, track: TrackId) -> (u64, bool) {
+pub(super) fn at(bench: &Bench, track: TrackId) -> (u64, bool) {
     let next = bench.rig.sim(track).clock.next_tick();
     (
         next.0,

@@ -39,6 +39,10 @@ mod bench;
 #[path = "../l6b_cases/holder.rs"]
 mod holder;
 
+#[cfg(feature = "rollback")]
+mod effects;
 mod pair;
+#[cfg(feature = "rollback")]
+mod resim;
 #[cfg(feature = "rollback")]
 mod rewind;
