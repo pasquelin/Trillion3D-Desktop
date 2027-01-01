@@ -18,10 +18,14 @@
 //!   units for the step, by the mean duration of one unit over the steps before
 //!   (`frame.family.quota_weight`), and shares it, at the opening of the step, among the nodes
 //!   of the family in the step (systems × passes), pass by pass, in the order of the members
-//!   in a pass, one task each: never by an
+//!   in a pass: never by an
 //!   atomic take of the parallel nodes, whose order of arrival would change the world. What
 //!   does not fit waits for the next step: the step never slows down. The quota of a step is
 //!   what the history records.
+//! - **The share is a window of rows.** The share of a node whose system has a query is a window
+//!   of the rows of its first query, from the cursor of its member: node 1 alone moves the cursor,
+//!   the plan of the node narrows the query, and the node is cut among the workers. The same rows
+//!   are served on every machine, and no other is visited.
 
 mod quota;
 

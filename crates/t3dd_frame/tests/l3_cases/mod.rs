@@ -2,6 +2,7 @@
 
 mod commands;
 mod family;
+mod family_window;
 mod order;
 mod service;
 mod step;

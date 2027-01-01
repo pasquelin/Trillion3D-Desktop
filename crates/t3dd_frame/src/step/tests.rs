@@ -474,6 +474,48 @@ fn families_and_versions_applied_allocate_nothing() -> Outcome {
     Ok(())
 }
 
+/// Writes the rows of its window that changed, in a family of every step.
+#[system(module = "frame_test", family = "frame_test_window")]
+fn window(
+    quota: StepQuota<'_>,
+    mut marks: Query<'_, &mut Mark, t3dd_ecs::query::RowsChanged<Mark>>,
+) -> Result<(), EcsError> {
+    let mut served = 0;
+    marks.for_each(|mut mark| {
+        mark.value += 1;
+        served += 1;
+    })?;
+    quota.served(served);
+    Ok(())
+}
+
+#[test]
+fn the_window_of_a_family_allocates_nothing() -> Outcome {
+    let mut families = Families::new();
+    declare_test_family(
+        &mut families,
+        ModuleName("frame_test"),
+        name_key("frame_test_window"),
+        FamilyCadence::EveryStep,
+        None,
+    )?;
+    let mut input = counted_lots(
+        world(1_000)?,
+        StepTemplate::ordinary().with_families(families),
+        &[&WINDOW].map(StepSystem::core),
+        &mut nothing,
+        &mut nothing,
+    )?;
+    // Rows were served, so windows were planned in the count.
+    let lot = lot_in(&mut *input)?;
+    let mean = lot
+        .world
+        .resource::<FamilySteps>()?
+        .mean_ns("frame_test_window");
+    assert!(mean.is_some_and(|mean| mean > 0.0));
+    Ok(())
+}
+
 /// The rows of the world of the tally of the tests of the boundary.
 const TALLY_ROWS: u32 = 1_000;
 

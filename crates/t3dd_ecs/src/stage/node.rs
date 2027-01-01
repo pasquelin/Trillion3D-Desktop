@@ -67,6 +67,18 @@ pub trait SystemBody: Send + Sync + 'static {
     /// A parameter cannot be planned.
     fn plan(states: &mut Self::States, plan: &mut NeedPlan<'_>) -> Result<(), EcsError>;
 
+    /// Plans the rows the node walks, once every parameter is planned (`SystemNeed::plan_rows`):
+    /// nothing by default, so that a body written by hand has nothing to write; `#[system]`
+    /// writes the call of its parameters.
+    ///
+    /// # Errors
+    ///
+    /// A parameter cannot plan its window.
+    fn plan_rows(states: &mut Self::States, plan: &mut NeedPlan<'_>) -> Result<(), EcsError> {
+        let _ = (states, plan);
+        Ok(())
+    }
+
     /// Whether every parameter lets the system run at this plan (`SystemNeed::gate`).
     fn gate(states: &Self::States, plan: &NeedPlan<'_>) -> bool;
 
@@ -435,7 +447,9 @@ impl<B: SystemBody> StageTask for SystemNode<B> {
         if !B::asks_run(&state.states, &plan) && !self.due(share, state.seen.last, state.held) {
             return WorkPlan::default();
         }
-        if let Err(error) = B::plan(&mut state.states, &mut plan) {
+        let planned = B::plan(&mut state.states, &mut plan)
+            .and_then(|()| B::plan_rows(&mut state.states, &mut plan));
+        if let Err(error) = planned {
             state.failure = Some(error);
             return unbound;
         }
@@ -639,13 +653,18 @@ const WINDOW_WITHOUT_QUERY: &str = "a window of rows narrows the first query of 
 /// (`NeedBuild::want_block_runs`) is refused a window of rows, with what to do instead.
 const WINDOW_WITH_BLOCK_RUNS: &str = "a window of rows is refused to a system that reserves an output per block of its query: the blocks of its tasks would be those of the window; write the output in another system";
 
+/// Why a system `predicted` whose first query writes is refused rows served lap by lap
+/// (`NeedBuild::want_row_laps`), with what to do instead.
+const LAPS_OF_PREDICTED_ROWS: &str = "a system `predicted` whose first query writes does not serve its rows by a quota: where the authority is elsewhere that query keeps the entities predicted only, and a rank there names another row; take the quota in a system whose first query reads, and write in a system after it, or do not declare the system `predicted`";
+
 /// Builds the system of body `B` for `setup`: what `#[system]` writes as its `build`.
 ///
 /// # Errors
 ///
 /// A parameter cannot be built, two contradict each other (`ecs.access_contradiction`), a
-/// parameter asks a call without blocks of a system that changes the structure, or a window of
-/// rows of a system without a query or that reserves an output per block
+/// parameter asks a call without blocks of a system that changes the structure, a window of
+/// rows of a system without a query or that reserves an output per block, or rows served lap by
+/// lap of a system `predicted` whose first query writes
 /// (`ecs.declaration_refused`), or
 /// its accesses, the shape of its queries or what it touches break the rules of its classes
 /// (`ecs.cosmetic_read_by_predicted`, `ecs.cosmetic_write_refused`,
@@ -655,16 +674,19 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
     let decl = B::decl();
     let mut need = NeedBuild::new(*setup, decl);
     let states = B::build(&mut need)?;
+    let predicted = decl.classes.predicted && !decl.classes.derived;
     let NeedBuild {
         mut accesses,
         shape,
         readers,
         deadline,
-        single_task,
+        mut single_task,
         driven,
+        driver_writes,
         block_runs,
         without_blocks,
-        row_window,
+        mut row_window,
+        row_laps,
         ..
     } = need;
     accesses.check(decl.name, setup.types)?;
@@ -675,6 +697,21 @@ pub fn build_system<B: SystemBody>(setup: &SystemSetup<'_>) -> Result<BuiltSyste
             ty: decl.name,
             reason: WITHOUT_BLOCKS_REFUSED,
         });
+    }
+    // Rows served lap by lap: decided here, where the first query is known whatever the order of
+    // the parameters, by the classes declared alone, so that a project is taken or refused the
+    // same on a client and on the authority.
+    if row_laps && driven {
+        if !predicted {
+            row_window = true;
+        } else if driver_writes {
+            return Err(EcsError::DeclarationRefused {
+                ty: decl.name,
+                reason: LAPS_OF_PREDICTED_ROWS,
+            });
+        } else {
+            single_task = true;
+        }
     }
     // A window of rows narrows the query that gives the blocks: a system without one has
     // nothing to narrow.
