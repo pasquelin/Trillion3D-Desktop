@@ -912,6 +912,53 @@ While no call needs a second world, nothing is held.
 `frame.status` tells the tracks waited for (`lend_wanted`), the calls served (`lend_holds`) and the
 longest time a track was held (`lend_held_ns_max`).
 
+### Two worlds of one game
+
+A program built with the option `paired-tracks` can play one game in two worlds at once: an
+**authority**, which holds the truth, and its **mirror**, the world of the main track, which the
+player plays. Both play the same steps with the same actions, so they stay equal. Use it to find, on
+one machine, what would part two players on a network.
+
+Start the program so, or form the pair by a command while the main track is paused before its first
+step:
+
+```sh
+my-game --set=engine.role=local_pair
+t3dd call frame.pairing.create
+t3dd call frame.resume
+t3dd call frame.pairing.status
+t3dd call frame.pairing.destroy --args '{"pair":0}'
+```
+
+| Command | What it does |
+|---|---|
+| `frame.pairing.create` | asks a second world of the same seed and the same settings. Answers at once with the number of the birth (`ticket`). The event `frame.pairing.created` says that the pair formed, paused, or gives the head of the hash of the code of the refusal; the journal says the refusal in clear |
+| `frame.pairing.status` | reads the pairs: the two tracks, the step each plays next, the steps the mirror leads by (`advance`, at most `lead`), the actions the authority applied from it (`copied`, `late`), and the actions refused or lost on one side (`differing`) |
+| `frame.pairing.destroy` | removes the world of the authority; the main track plays on alone. It cannot be undone. Nothing is lost while the two worlds are equal. The event `frame.pairing.destroyed` says the end |
+
+**Nothing is copied from one world to the other, and no module is installed twice.** Each world makes
+its resources of the simulation itself: see [Systems](../world/systems.md). A module places its other
+resources in the main world only.
+
+**To find what parts the worlds**, set `frame.pairing.compare` to true for the session. The two worlds
+are then compared at each step both began. `frame.pairing.status` gives the step (`compared.tick`) and
+what differs (`compared.parted`: the name, and its fingerprint in each world). With `{"equal":true}` it
+also gives what they share. It walks both worlds at each step: keep it for development. Off, it costs
+nothing.
+
+A pause stops both worlds at one step. `frame.resume` compares them first, and refuses two that
+differ (`frame.pairing_out_of_step`), with their names. Form the pair again then: the world of the
+authority is lost.
+
+Rules:
+
+- The pair waits until every module of the start is on.
+- Send the game actions to the main track. The authority refuses them
+  (`frame.pairing_input_to_authority`).
+- Do not switch a module while the pair plays: the two worlds may take the change at two steps.
+- If the pair is refused at the start, the main track stays paused. Read the journal, correct, then
+  call `frame.pairing.create`, or call `frame.resume` to play alone.
+
 ### Changing the most tracks while running
 
 `frame.tracks.limit` (256 by default, from 1 to 65 535) is the most tracks that may live at
@@ -1224,6 +1271,12 @@ them, and answers `command.not_found`. Before the first cycle of the loop they a
 | `world.track_name_taken` | `world.track.open` asked a name a living track holds: said by `world.track.opened` |
 | `world.track_names_full` | `world.track.open` asked a name new to the process, past `engine.track_names` of them: take a name already given, or raise the setting and start the host again; said by `world.track.opened`, and the first time by a warning of the journal |
 | `world.track_asks_full` | as many births wait as `frame.tracks.limit`: ask again once `world.track.opened` said the births before |
+| `frame.pairing_exists` | the main track is of a pair already: end it first with `frame.pairing.destroy` |
+| `frame.pairing_needs_fresh_track` | a pair forms before the first step of the main track, paused: start the program paused, or with the role `local_pair` |
+| `frame.pairing_unknown` | the track is of no pair: `frame.pairing.status` lists them |
+| `frame.pairing_settings_differ` | the two tracks need one rate, a fixed step and the same bounds of game actions |
+| `frame.pairing_out_of_step` | the two worlds of the pair differ: the message names what parts them; the pair stays paused |
+| `frame.pairing_input_to_authority` | a game action sent to the authority of a pair: send it to its mirror, the main track |
 | `frame.main_track_removed` | `world.track.close` named the main track: it carries the service of the settings and the global commands, and is never removed |
 | `frame.variable_step_in_lockstep` | said in the journal, never an error of a call: a track asks a variable step in `lockstep`, which runs at a fixed step; it plays fixed steps until it leaves `lockstep` |
 | `frame.main_service_missing` | a track was made the main track, but its graph of service is not the main one: the main track carries the service of the settings, so it needs that graph |

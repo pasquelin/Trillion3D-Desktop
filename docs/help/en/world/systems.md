@@ -99,6 +99,27 @@ a resource a client advances and corrects, like a predicted component: it is `Co
 capacity fixed when it is made and copied without allocating (implement `RollbackCopy`); never
 of the module `ui`.
 
+A program may play two worlds at once (see [Two worlds of one game](../frame/frame.md#two-worlds-of-one-game)).
+Say whose each resource is:
+
+| Declaration | Whose it is |
+|---|---|
+| nothing | the session's: your module places it at its installation, in the world of the main track alone. No system of the simulation reads it in a pair |
+| `#[resource(simulation = make)]` | the simulation's: each world makes its own, and the two worlds of a pair are compared on it |
+| `#[resource(per_world = make)]` | each world's own, never compared: a look at the settings, a room of work |
+
+`make` is a pure function `fn(&ResourceFacts<'_>) -> Box<dyn Any + Send + Sync>`. It reads the seed of
+the world (`seed()`) and its settings of simulation (`settings::<S>(S::DECL)`), nothing else. Each
+world calls it at its birth, before its first step, in the order of the modules. Your module does not
+insert such a resource. A module switched on again gets a new one.
+
+In the second world of a pair, only the systems of the simulation run. A system is one of them when
+it is `predicted` or exclusive, when it changes the structure, or when it writes a component that is
+not `cosmetic`, a resource of the simulation or of each world, or an event that is not
+`presentation`. One of them that uses a resource of the session refuses the pair
+(`ecs.session_resource_in_simulation`). The engine cannot see what an exclusive system reads: read a
+resource of the session there only if you accept that it is absent.
+
 `#[event(presentation)]` declares an event of presentation: a fact a predicted system may send
 (an effect starts, a sound plays), which tells the module that plays it. With the option
 `rollback`, it has a key that lets that module play it once across a replay (see
@@ -554,6 +575,7 @@ None of these allocates once the first plan is made, except at a plan where the 
 | `ecs.system_name_taken` | two different systems of one stable name in a graph: give one of them another name. The passes of one system are one system |
 | `ecs.batch_outside_touches` | an exclusive system applies a batch of the world that holds a type it does not name in `touches(…)`, in a world whose authority is elsewhere or in the scope `all` of the going back: nothing is created |
 | `ecs.rollback_scope_refused` | in the scope `all` of the going back, a system not `predicted` writes what is `predicted`, a `predicted` system writes what is not, or one changes the structure without `touches(…)`: the graph is not prepared, or the scope not opened |
+| `ecs.session_resource_in_simulation` | in a pair of worlds, a system of the simulation uses a resource of the session: the message names the system, the resource and its module. Declare the resource `#[resource(simulation = make)]` or `#[resource(per_world = make)]`, or read it in a system that writes nothing of the simulation |
 | `ecs.family_on_exclusive` | an exclusive system declared in a family; refused when your code compiles, and when a declaration written by hand is built |
 | `ecs.cosmetic_read_by_predicted` | a `predicted` system that reads a `cosmetic` type or filters on one (when it is built), or an event a `cosmetic` system of its graph sends or a resource it writes (when the graph is checked, and when a world is prepared for it): the advice is to read it elsewhere, or to send or write it from a system that is not `cosmetic` |
 | `ecs.cosmetic_write_refused` | a `cosmetic` system that writes, touches or destroys with a type that is not `cosmetic`, or writes a `predicted` resource (take `predicted` off the resource, or write it elsewhere), or takes the deferred writer without `touches(…)` and `destroys_with(…)` of `cosmetic` types |

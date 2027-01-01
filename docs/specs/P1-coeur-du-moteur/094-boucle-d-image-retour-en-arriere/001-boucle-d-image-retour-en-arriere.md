@@ -23,7 +23,7 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 **Ce que le premier temps livre.** Un hôte forme une paire de pistes par `FrameConductor::pair_tracks`. Il la
 défait par `unpair_tracks`, lit son état par `pair_status` et compare ses mondes par `pair_differs`. Il
-change ses bornes par `set_pair_max_ticks` et `resize_pair`. Aucune commande ne l'appelle encore.
+change ses bornes par `set_pair_max_ticks` et `resize_pair`.
 
 1. **Le graphe.** Les deux pistes jouent le graphe ordinaire du pas. Rien ne se compile de nouveau quand la
    paire se forme. `BoundaryHook::open_inputs` (neuf, vide par défaut) ouvre les entrées d'un pas au nœud 1,
@@ -43,9 +43,8 @@ change ses bornes par `set_pair_max_ticks` et `resize_pair`. Aucune commande ne 
    séparerait les mondes.
 8. **Deux pistes de réglages différents** (cadence, bornes des actions, pas variable) sont refusées
    (`frame.pairing_settings_differ`).
-9. **La reprise** compare les empreintes des composants et les issues des changements de joueurs. Elle ne
-   compare pas les ressources : `World::fingerprint_components` ne les lit pas. Deux mondes dont une
-   ressource diffère reprennent donc sans refus. La documentation de `pair_tracks` le dit à l'appelant.
+9. **La reprise** compare les empreintes des composants et les issues des changements de joueurs. Le second temps
+   y ajoute les ressources de simulation (ci-dessous, point 8).
 10. **La fin d'une paire.** L'autorité joue encore, à leur pas, les actions des pas qu'elle n'avait pas joués.
     D'un lot du miroir encore sorti, elle reçoit les actions déjà copiées. Une paire mise en pause d'abord
     n'en perd aucune. Le retrait d'une des deux pistes finit la paire ; le miroir resté seul est une vue.
@@ -67,11 +66,51 @@ la comparaison d'empreintes d'un pas (https://gafferongames.com/post/determinist
 paresseuse, qui compare les sorties rejouées avant d'annuler (West,
 https://eecs.ceas.uc.edu/~paw/classes/ece975/sp2011/papers/west-88.pdf), principe du registre des effets à venir.
 
+## Précisions (second temps, 2027-01-01) : la naissance d'une paire
+
+Ce texte répond à la question ouverte de la ligne. Le choix vient de la consigne du lot.
+
+1. **Rien n'est copié, aucun module n'est installé deux fois.** Chaque monde fabrique ses ressources de
+   simulation à sa naissance, avant le pas 0, dans l'ordre des modules. Ce que `install` place reste de session,
+   dans le seul monde de la piste principale.
+2. **Trois portées** (`ResourceDecl::scope`) :
+
+   | Portée | Écriture | Qui la place | Comparée |
+   |--------|----------|--------------|----------|
+   | session | rien (défaut) | `install`, monde principal seul | non |
+   | de chaque monde | `#[resource(per_world = f)]` | le monde, par `f`, ou le moteur | non |
+   | simulation | `#[resource(simulation = f)]` | le monde, par `f` | oui |
+
+   `f` est une fonction pure de la graine du monde et de ses réglages (`ResourceFacts`). Une ressource de
+   simulation est lisible par la réflexion : la déclaration le vérifie à la compilation.
+3. **Les systèmes du second monde.** Un système simule s'il est `predicted` ou exclusif, s'il change la structure,
+   ou s'il écrit un composant non `cosmetic`, une ressource qui n'est pas de session, ou un événement qui n'est pas
+   de présentation. Les autres ne sont pas dans le graphe du second monde.
+4. **Une ressource de session dans un système qui simule refuse la paire** (`ecs.session_resource_in_simulation`).
+   L'erreur nomme le système, la ressource et son module. Ce que lit un système exclusif n'est pas vérifiable : la
+   page d'aide le dit.
+5. **Qui naît.** La piste principale devient le miroir, et la piste née est l'autorité, de même graine et de mêmes
+   réglages. La spec dit « le miroir devient la piste principale » : le rôle est le même, aucun monde ne change de
+   place, et la session reste où les modules l'ont installée. À la fin de la paire, la piste née part et la piste
+   principale redevient `authority`. Conséquence : quand les mondes ont divergé, c'est le monde de l'autorité qui est
+   perdu, et non celui du miroir. L'essai à blanc le dit.
+6. **Le chemin de naissance** est celui de `world.track.open` : demande, graphes compilés hors de la boucle
+   (`ModuleHost::twin_recipe`), monde fait au nœud S2, paire formée quand ce lot revient. La paire attend que les
+   modules du démarrage soient en service.
+7. **Le rôle `local_pair`** dépose la même demande au démarrage. La piste principale naît en pause et joue dès que la
+   paire est formée. Une paire refusée la laisse en pause, et le journal dit la cause.
+8. **La reprise compare** les composants non `cosmetic`, les ressources de simulation et les issues des changements de
+   joueurs. Ceci remplace le point 9 du premier temps.
+9. **`frame.pairing.compare`** : chaque piste écrit au nœud 1 les empreintes de son monde, avant toute action du pas,
+   dans un anneau à elle, sans verrou. `frame.pairing.status` compare le dernier pas que les deux ont ouvert. Il donne
+   ce qui diffère ; avec `equal`, aussi ce qui est égal. L'anneau naît au premier pas qui le demande.
+10. **Un module basculé pendant une paire en marche** peut séparer les mondes : ses deux graphes changent à deux pas
+    différents. La reprise le dit. La page d'aide le déconseille.
+11. **`frame.pairing.create` ne prend pas `authority`** : une seule piste peut porter la session, la piste principale.
+    L'argument viendra avec une seconde piste de modules.
+
 **Reste à faire.**
 
-- **Bloqué par la question ouverte de la ligne** : un module ne s'installe que dans le monde de la piste
-  principale. Tant qu'un architecte n'a pas dit comment un miroir reçoit ses ressources,
-  `frame.pairing.create`, le rôle `local_pair` et l'exemple ne peuvent pas naître.
 - **Réglages au même pas.** La paire compare les réglages de simulation à sa naissance seulement. Ensuite, un
   changement de `frame.sim.rate_hz` ou de `command.play.*` atteint chaque piste à un pas différent et sépare
   les mondes. Restent à écrire : les versions datées à leur propre pas, la même `command.play.max_players`
@@ -80,10 +119,9 @@ https://eecs.ceas.uc.edu/~paw/classes/ece975/sp2011/papers/west-88.pdf), princip
   (A24.1). Une première écriture, sans appelant, est dans l'historique au commit `2f592b4`. La relecture l'a
   sortie du lot : rien ne l'appelle avant le retour d'une piste. Sa branche du journal oubliait qu'un pas
   avait perdu des actions (`broken`) ; le second temps corrige ce défaut en la reprenant.
-- Comparaison des ressources à la reprise d'une paire.
 - Essais de la paire qui manquent : `pair_queue_holds_a_catchup_lot` et `world_batch_same_cuts_solo_pair_burst`.
-- Commandes, sujets et réglages : `frame.pairing.*`, `frame.resim.*`, `frame.rollback.*`, `frame.effects.*`,
-  `frame.rewind.from_start` ; rôle `local_pair` ; naissance du miroir au nœud S2.
+- Commandes, sujets et réglages : `frame.resim.*`, `frame.rollback.*`, `frame.effects.*`,
+  `frame.rewind.from_start`.
 - Tenue du journal par une piste `predicting`, nœuds de photo dans son graphe, part de mémoire (A62.1).
 - Retour d'une piste : monde, horloge, journal, curseurs des familles. L'anneau des publications garde ses
   places dans l'ordre des pas (`FrameRing::place_of`) : il faut d'abord dire ce qu'il fait d'un pas qui recule.
