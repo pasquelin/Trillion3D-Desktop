@@ -10,7 +10,7 @@ use t3dd_base::{NanoDuration, Nanos};
 
 use super::post::{Placed, Poster, post};
 use super::worker::run_inline;
-use super::{ParticipantIndex, Shared, TaskError};
+use super::{Family, Occupant, ParticipantIndex, Shared, TaskError};
 use crate::fixed::{PooledTask, TaskKind, TaskPayload, TaskTraits};
 use crate::graph::SuspensionMark;
 use crate::queue::Band;
@@ -170,6 +170,15 @@ impl<'t> TaskContext<'t> {
             let budget = NanoDuration(self.shared.tunables.step_budget_ns.load(Ordering::Relaxed));
             budget.0 > 0 && self.shared.clock.now().saturating_since(started) > budget
         })
+    }
+
+    /// Whether a piece of work too long for one step is left to the workers of service
+    /// (`JobTraits::indivisible`): a frame worker runs this one, and the scheduler has workers of
+    /// service. Anyone else plays it here: a job that waited for it on the shelf such a worker
+    /// empties first would hold back the very step it waits for.
+    pub fn leaves_long_steps(&self) -> bool {
+        self.shared.slots[self.participant].occupant() == Occupant::FrameWorker
+            && self.shared.family_size(Family::Service) > 0
     }
 
     /// Posts a task of fixed payload as this participant (§3.6): a task of a frame band goes

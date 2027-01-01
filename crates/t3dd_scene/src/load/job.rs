@@ -107,6 +107,9 @@ pub struct LoadJob {
     slices: Option<Arc<Slices>>,
     /// Whether the slice due is read by another job now: the step ends.
     waits: bool,
+    /// Whether the step under way leaves the large blocks to their jobs
+    /// (`TaskContext::leaves_long_steps`).
+    leaves_large: bool,
     /// What the steps after the reading carry.
     key: Option<DocumentKey>,
     /// The documents read, while their sources are read.
@@ -155,6 +158,7 @@ impl LoadJob {
             source_read: ReadReport::new(),
             slices: None,
             waits: false,
+            leaves_large: false,
             key,
             building: None,
             sources,
@@ -170,6 +174,7 @@ impl LoadJob {
     /// Moves the loading on one stage at a time, giving way between two stages and between
     /// two blocks. Whether it is done.
     fn advance(&mut self, ctx: &TaskContext<'_>) -> Result<bool, ProjectionError> {
+        self.leaves_large = ctx.leaves_long_steps();
         let mut yields = || ctx.should_yield() || ctx.is_cancelled();
         loop {
             self.waits = false;
@@ -312,7 +317,7 @@ impl LoadJob {
             report,
         };
         match self.stage {
-            Stage::Slice { at, .. } => match slices.carry_on(at, yields) {
+            Stage::Slice { at, .. } => match slices.carry_on(at, self.leaves_large, yields) {
                 Decoded::Past => Ok(Stage::Ended { rank }),
                 Decoded::Yielded => Ok(self.stage),
                 Decoded::Elsewhere => {
@@ -336,7 +341,11 @@ impl LoadJob {
             _ => {
                 to.document
                     .finish_reading(to.reading, &context, to.report)?;
-                self.slices = None;
+                // Nobody needs its helpers any more: those still queued end at once, and the text
+                // goes with the last of them.
+                if let Some(slices) = self.slices.take() {
+                    slices.stop();
+                }
                 if rank == 0 {
                     self.key = Some(self.document.key().ok_or(ProjectionError::Unidentified)?);
                     // A document played that fails is refused before its sources are read.

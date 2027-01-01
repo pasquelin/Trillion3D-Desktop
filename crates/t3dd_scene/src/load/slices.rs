@@ -7,8 +7,9 @@
 //! One job per slice, each posting the next as it starts: the jobs held at once are those the
 //! workers run and one more, never one per slice of a large file. A block longer than
 //! `scene.load.large_block_bytes` is a slice alone, read by a job the workers of service alone
-//! take (`JobTraits::indivisible`): no frame worker holds a step that long. Without helpers, or
-//! once a post is refused, the loading reads every slice itself.
+//! take (`JobTraits::indivisible`): no frame worker holds a step that long. Once a post is
+//! refused, the loading reads every slice itself. Without helpers at all, it reads the blocks
+//! straight into its document, in their order.
 
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -155,6 +156,13 @@ impl Slices {
             )
         });
         let this = Arc::new(Self::cut(inputs, bytes, helpers));
+        if how.is_none() {
+            // Nobody reads ahead: each slice is read in its place, once, and nothing is moved
+            // from one document to another.
+            for slice in &this.slices {
+                slice.state.locked().done = true;
+            }
+        }
         this.post_next(false);
         this.post_next(true);
         this
@@ -218,16 +226,21 @@ impl Slices {
     }
 
     /// Carries on the slice `at` for the loading, which takes the slices in their order: read
-    /// here when no other job reads it, looking at `yields` after each block. A large block is
-    /// left to its job while it has one.
-    pub(crate) fn carry_on(&self, at: usize, yields: &mut dyn FnMut() -> bool) -> Decoded {
+    /// here when no other job reads it, looking at `yields` after each block. With `leaves_large`
+    /// (`TaskContext::leaves_long_steps`), a large block is left to its job while it has one.
+    pub(crate) fn carry_on(
+        &self,
+        at: usize,
+        leaves_large: bool,
+        yields: &mut dyn FnMut() -> bool,
+    ) -> Decoded {
         let Some(slice) = self.slices.get(at) else {
             return Decoded::Past;
         };
         let Some(mut state) = slice.state.try_locked() else {
             return Decoded::Elsewhere;
         };
-        if slice.large && !state.done && !self.large_left.load(Ordering::Acquire) {
+        if slice.large && leaves_large && !state.done && !self.large_left.load(Ordering::Acquire) {
             return Decoded::Elsewhere;
         }
         self.read(slice, &mut state, yields)
@@ -470,38 +483,42 @@ mod tests {
     /// Fixed (structure): no block of the tests is that long.
     const NONE_LARGE: u32 = u32::MAX;
 
+    /// What the slices of `text` read, its blocks cut.
+    fn inputs_of(text: SceneText) -> Outcome<SliceInputs> {
+        let mut blocks = Blocks::new();
+        cut_scene_text(&text, &mut blocks);
+        Ok(SliceInputs {
+            text: Arc::new(text),
+            blocks,
+            format: DocumentFormat::parse("t3dd.scene.v1").ok_or("the format")?,
+            types: Arc::new(things()?),
+            migrations: Arc::new(MigrationRegistry::new()),
+            limits: DocumentLimits::default(),
+        })
+    }
+
     /// A document read by slices of `bytes`, the large blocks left to the loading: its text
     /// written back, its report, and how many of its slices were read in their place.
     fn sliced(text: &SceneText, bytes: (u32, u32)) -> Outcome<(String, String, usize)> {
-        let (types, migrations) = (Arc::new(things()?), Arc::new(MigrationRegistry::new()));
-        let mut blocks = Blocks::new();
-        cut_scene_text(text, &mut blocks);
+        let inputs = inputs_of(text.clone())?;
+        let (types, migrations) = (Arc::clone(&inputs.types), Arc::clone(&inputs.migrations));
         let (mut document, mut reading) = (Document::new(), DocumentReading::new());
         let (mut reader, mut report) = (RecordReader::new(), ReadReport::new());
-        let limits = DocumentLimits::default();
         let context = DocumentRead {
             types: &types,
             migrations: &migrations,
-            limits,
+            limits: DocumentLimits::default(),
         };
-        let format = document.begin_reading(
-            (text, &blocks),
+        document.begin_reading(
+            (text, &inputs.blocks),
             &mut reading,
             &context,
             (&mut reader, &mut report),
         )?;
-        let inputs = SliceInputs {
-            text: Arc::new(text.clone()),
-            blocks,
-            format,
-            types: Arc::clone(&types),
-            migrations: Arc::clone(&migrations),
-            limits,
-        };
         let slices = Slices::cut(inputs, bytes, None);
         // Every slice read before the first is taken, the last one first: as helpers could.
         for at in (0..slices.slices.len()).rev() {
-            assert_eq!(slices.carry_on(at, &mut || false), Decoded::Done);
+            assert_eq!(slices.carry_on(at, true, &mut || false), Decoded::Done);
         }
         let mut in_place = 0;
         for at in 0..slices.slices.len() {
@@ -676,18 +693,8 @@ target = "dddd000000000000-00000000000000ff"
             object(4, &long),
             object(5, "d"),
         ));
-        let mut blocks = Blocks::new();
-        cut_scene_text(&text, &mut blocks);
-        let inputs = SliceInputs {
-            text: Arc::new(text),
-            blocks,
-            format: crate::format::syntax::DocumentFormat::parse("t3dd.scene.v1")
-                .ok_or("the format")?,
-            types: Arc::new(things()?),
-            migrations: Arc::new(MigrationRegistry::new()),
-            limits: DocumentLimits::default(),
-        };
-        let slices = Slices::cut(inputs, (u32::MAX, 200), None);
+        let inputs = || inputs_of(text.clone());
+        let slices = Slices::cut(inputs()?, (u32::MAX, 200), None);
         let cut: Vec<_> = slices
             .slices
             .iter()
@@ -697,7 +704,7 @@ target = "dddd000000000000-00000000000000ff"
         let mut asked = 0;
         let steps: Vec<Decoded> = (0..3)
             .map(|_| {
-                slices.carry_on(0, &mut || {
+                slices.carry_on(0, true, &mut || {
                     asked += 1;
                     true
                 })
@@ -705,12 +712,56 @@ target = "dddd000000000000-00000000000000ff"
             .collect();
         assert_eq!(steps, [Decoded::Yielded, Decoded::Yielded, Decoded::Done]);
         assert_eq!(asked, 2, "asked between two blocks, once");
-        // Its job lives: the loading waits for it; then the job is gone: it reads it itself.
+        // Its job lives: a frame worker waits for it; then the job is gone: it reads it itself.
         slices.large_left.store(false, Ordering::Release);
-        assert_eq!(slices.carry_on(1, &mut || false), Decoded::Elsewhere);
+        assert_eq!(slices.carry_on(1, true, &mut || false), Decoded::Elsewhere);
         slices.large_left.store(true, Ordering::Release);
-        assert_eq!(slices.carry_on(1, &mut || false), Decoded::Done);
-        assert_eq!(slices.carry_on(3, &mut || false), Decoded::Past);
+        assert_eq!(slices.carry_on(1, true, &mut || false), Decoded::Done);
+        assert_eq!(slices.carry_on(3, true, &mut || false), Decoded::Past);
+        // A worker of service never waits for it, its job alive or not: it would take the loading
+        // again and again before the step the loading waits for.
+        let slices = Slices::cut(inputs()?, (u32::MAX, 200), None);
+        slices.large_left.store(false, Ordering::Release);
+        assert_eq!(slices.carry_on(1, false, &mut || false), Decoded::Done);
+        Ok(())
+    }
+
+    /// A loading without helpers reads nothing ahead: each slice is given as done, and read in
+    /// its place, straight into the document.
+    #[test]
+    fn a_loading_without_helpers_reads_each_block_once_in_its_place() -> Outcome {
+        let inputs = inputs_of(SceneText::from(EVERYTHING.to_owned()))?;
+        let (types, migrations) = (Arc::clone(&inputs.types), Arc::clone(&inputs.migrations));
+        let (mut document, mut reading) = (Document::new(), DocumentReading::new());
+        let (mut reader, mut report) = (RecordReader::new(), ReadReport::new());
+        let context = DocumentRead {
+            types: &types,
+            migrations: &migrations,
+            limits: DocumentLimits::default(),
+        };
+        document.begin_reading(
+            (&inputs.text, &inputs.blocks),
+            &mut reading,
+            &context,
+            (&mut reader, &mut report),
+        )?;
+        let slices = Slices::start(inputs, None);
+        assert_eq!(slices.carry_on(0, true, &mut || false), Decoded::Done);
+        let mut to = ReadingTo {
+            document: &mut document,
+            reading: &mut reading,
+            reader: &mut reader,
+            report: &mut report,
+        };
+        assert!(!slices.take_into(0, &mut to)?, "read apart, then moved");
+        let mut next = 0;
+        while slices.read_in_place(0, next, &mut to)? {
+            next += 1;
+        }
+        assert_eq!(slices.carry_on(1, true, &mut || false), Decoded::Past);
+        document.finish_reading(&mut reading, &context, &mut report)?;
+        let whole = in_one_piece(&SceneText::from(EVERYTHING.to_owned()))?;
+        assert_eq!(written(&document, &report)?, whole);
         Ok(())
     }
 }
