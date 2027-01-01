@@ -955,6 +955,11 @@ Rules:
 - The pair waits until every module of the start is on.
 - Send the game actions to the main track. The authority refuses them
   (`frame.pairing_input_to_authority`).
+- The two worlds have one value of each setting of the simulation, that of the authority, and one
+  `frame.time_scale`, that of the mirror. A change reaches both worlds at the same step. A write
+  aimed at the other world is refused (`setting.imposed_by_authority`): write the common value.
+- A new `frame.sim.rate_hz` waits while the pair plays. Pause the pair, then resume it: both worlds take
+  the new rate at the step they paused at.
 - Do not switch a module while the pair plays: the two worlds may take the change at two steps.
 - If the pair is refused at the start, the main track stays paused. Read the journal, correct, then
   call `frame.pairing.create`, or call `frame.resume` to play alone.
