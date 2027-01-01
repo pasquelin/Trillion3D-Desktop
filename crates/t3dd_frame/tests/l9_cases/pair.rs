@@ -1,0 +1,431 @@
+//! A pair of tracks: its bound march, its copied actions, its dated changes of players, its check
+//! before it plays again, its end.
+
+use t3dd_base::{PlayerId, TickIndex, TrackId};
+use t3dd_command::{PlayerTable, Status};
+use t3dd_ecs::{Component, ReflectedValues, ResourceRead, ResourceWrite, system};
+use t3dd_frame::clock::SimSpeed;
+use t3dd_frame::commands::{FramePauseCommand, FrameResumeCommand, FrameStepCommand};
+use t3dd_frame::pairing::{PairParts, PairSpec, PairStatus, TrackPair, codes};
+use t3dd_frame::step::StepSystem;
+use t3dd_frame::track::{TrackRole, TrackState};
+
+use super::bench::{AWAKE, Bench, Service, assert_failed, paused_at};
+use super::tally::{Row, Tally};
+use crate::l2_common::within;
+
+/// Fixed (test): the most steps of a lot of the pairs of the tests, and the places of the queue of
+/// each command.
+const SPEC: PairSpec = PairSpec {
+    max_ticks: 4,
+    queue_capacity: 64,
+};
+
+/// Fixed (test): the steps of time that bring the authority level with its paused mirror.
+const TO_LEVEL: u32 = 8;
+
+/// The parts of a pair bounded by `spec`, its actions those of the bench.
+fn parts(bench: &Bench, spec: PairSpec) -> PairParts {
+    PairParts::new(bench.registry(), spec)
+}
+
+/// An authority and its mirror, paired and paused; the mirror added first, so that it is the main
+/// track.
+fn paired(bench: &mut Bench, name: &str, spec: PairSpec) -> TrackPair {
+    let mirror = bench.track(&format!("{name}.mirror"), true);
+    let authority = bench.track_served(&format!("{name}.authority"), true, Service::Checked);
+    let pair = TrackPair { authority, mirror };
+    let parts = parts(bench, spec);
+    if let Err(error) = bench.rig.conductor.pair_tracks(pair, parts) {
+        panic!("the pair forms: {error}");
+    }
+    pair
+}
+
+/// Resumes the pair of `track`, which passes its check.
+fn resume(bench: &mut Bench, track: TrackId) {
+    let resume = bench.call(track, FrameResumeCommand::NAME, "{}");
+    let answer = bench.final_answer(resume);
+    assert_eq!(answer.status, Status::Done, "{answer:?}");
+}
+
+/// Pauses the pair of `track`: the common step both stop at.
+fn pause(bench: &mut Bench, track: TrackId) -> u64 {
+    let pause = bench.call(track, FramePauseCommand::NAME, "{}");
+    let answer = bench.final_answer(pause);
+    assert_eq!(answer.status, Status::Done, "{answer:?}");
+    paused_at(&answer)
+}
+
+/// The tally of the world of `track`, at home.
+fn tally(bench: &mut Bench, track: TrackId) -> Tally {
+    match bench.rig.home_lot(track).world.resource::<Tally>() {
+        Ok(tally) => *tally,
+        Err(error) => panic!("the tally: {error}"),
+    }
+}
+
+/// The players of the world of `track`, at home, each with the last number of its actions.
+fn players(bench: &mut Bench, track: TrackId) -> Vec<PlayerId> {
+    match bench.rig.home_lot(track).world.resource::<PlayerTable>() {
+        Ok(players) => players.rows().iter().map(|row| row.id).collect(),
+        Err(error) => panic!("the players: {error}"),
+    }
+}
+
+/// The state of the pair of `track`.
+fn status(bench: &Bench, track: TrackId) -> PairStatus {
+    match bench.rig.conductor.pair_status(track) {
+        Some(status) => status,
+        None => panic!("the track {track} is of no pair"),
+    }
+}
+
+/// Checks that the two worlds of `pair` are equal: their types, their tallies, their players.
+#[track_caller]
+fn assert_equal(bench: &mut Bench, pair: TrackPair) {
+    assert_eq!(
+        bench.rig.conductor.pair_differs(pair.mirror).ok(),
+        Some(Vec::new())
+    );
+    assert_eq!(tally(bench, pair.authority), tally(bench, pair.mirror));
+    assert_eq!(players(bench, pair.authority), players(bench, pair.mirror));
+    let status = status(bench, pair.mirror);
+    assert_eq!((status.late, status.differing), (0, 0), "{status:?}");
+}
+
+/// Plays `digit` as a game action of the mirror.
+fn press(bench: &mut Bench, track: TrackId, digit: u32) {
+    let _ = bench.call(track, "tally.action.run", &format!("{{\"digit\":{digit}}}"));
+}
+
+/// The digit of the players of a world, appended to its tally at each step: an action, a player or
+/// a change applied at another step changes the order of the digits.
+#[system(module = "tally", always)]
+fn count_players(players: ResourceRead<'_, PlayerTable>, mut tally: ResourceWrite<'_, Tally>) {
+    tally.append(t3dd_base::saturated_u32(players.rows().len()));
+}
+
+/// `paired`, each of whose steps writes the number of its players in its tally.
+fn paired_counting(bench: &mut Bench, name: &str) -> TrackPair {
+    let systems = [StepSystem::core(&AWAKE), StepSystem::core(&COUNT_PLAYERS)];
+    let mirror = bench
+        .track_of(&format!("{name}.mirror"), true, Service::Idle, &systems)
+        .0;
+    let authority = bench
+        .track_of(
+            &format!("{name}.authority"),
+            true,
+            Service::Checked,
+            &systems,
+        )
+        .0;
+    let pair = TrackPair { authority, mirror };
+    let parts = parts(bench, SPEC);
+    if let Err(error) = bench.rig.conductor.pair_tracks(pair, parts) {
+        panic!("the pair forms: {error}");
+    }
+    pair
+}
+
+/// The actions given to the mirror play in the authority at the same step, in the same order: both
+/// worlds end equal. Fault caught: an action applied one step late, lost, or played twice.
+#[test]
+fn the_authority_plays_the_actions_of_its_mirror() {
+    within(|| {
+        let mut bench = Bench::new();
+        let pair = paired_counting(&mut bench, "l9.copies");
+        resume(&mut bench, pair.mirror);
+        for digit in 1..=9 {
+            press(&mut bench, pair.mirror, digit);
+            bench.step();
+        }
+        let at = pause(&mut bench, pair.mirror);
+        for track in [pair.authority, pair.mirror] {
+            assert_eq!(bench.state(track), TrackState::Paused { at: TickIndex(at) });
+            assert_eq!(bench.steps(track), at);
+        }
+        assert_eq!(status(&bench, pair.mirror).copied, 9);
+        assert_equal(&mut bench, pair);
+        // One of them dropped in one world alone: the test of the equality sees it.
+        assert!(tally(&mut bench, pair.mirror).digits > 0);
+    });
+}
+
+/// A game action sent to the authority is refused: applied there alone, it would part the worlds.
+#[test]
+fn the_authority_refuses_the_actions_sent_to_it() {
+    within(|| {
+        let mut bench = Bench::new();
+        let pair = paired(&mut bench, "l9.refused", SPEC);
+        resume(&mut bench, pair.mirror);
+        let sent = bench.call(pair.authority, "tally.action.run", "{\"digit\":1}");
+        assert_failed(&bench.final_answer(sent), codes::PAIRING_INPUT_TO_AUTHORITY);
+        pause(&mut bench, pair.mirror);
+        assert_equal(&mut bench, pair);
+        assert_eq!(tally(&mut bench, pair.mirror), Tally::default());
+    });
+}
+
+/// A player added then removed, asked on either track, changes both worlds at the same step, one
+/// answer each.
+#[test]
+fn pair_player_changes_apply_same_step() {
+    within(|| {
+        let mut bench = Bench::new();
+        let pair = paired_counting(&mut bench, "l9.players");
+        resume(&mut bench, pair.mirror);
+        for asked_on in [pair.mirror, pair.authority] {
+            let add = bench.call(asked_on, "play.player.add", "{}");
+            let answer = bench.final_answer(add);
+            assert_eq!(answer.status, Status::Done, "{answer:?}");
+            bench.steps_of_time(3);
+            let remove = bench.call(asked_on, "play.player.remove", "{\"player\":1}");
+            let answer = bench.final_answer(remove);
+            assert_eq!(answer.status, Status::Done, "{answer:?}");
+            bench.steps_of_time(3);
+        }
+        pause(&mut bench, pair.mirror);
+        // Each step wrote the number of its players: one step apart, the tallies differ.
+        assert_equal(&mut bench, pair);
+        assert!(tally(&mut bench, pair.mirror).order > 0);
+    });
+}
+
+/// A pair whose worlds differ stays paused, the types that differ said.
+#[test]
+fn pair_resumes_only_when_worlds_match() {
+    within(|| {
+        let mut bench = Bench::new();
+        let pair = paired(&mut bench, "l9.match", SPEC);
+        let alone = bench
+            .rig
+            .home_lot(pair.mirror)
+            .world
+            .create_now(&mut ReflectedValues(&[(Row::DECL, &Row { value: 7 })]));
+        let Ok(alone) = alone else {
+            panic!("the row is born");
+        };
+        let refused = bench.call(pair.mirror, FrameResumeCommand::NAME, "{}");
+        let answer = bench.final_answer(refused);
+        assert_failed(&answer, codes::PAIRING_OUT_OF_STEP);
+        let said = format!("{answer:?}");
+        assert!(said.contains("tally.row"), "{said}");
+        assert_eq!(bench.steps(pair.mirror), 0, "nothing played");
+        assert!(
+            bench
+                .rig
+                .home_lot(pair.mirror)
+                .world
+                .destroy_now(alone)
+                .is_ok()
+        );
+        resume(&mut bench, pair.mirror);
+        bench.steps_of_time(TO_LEVEL);
+        assert!(bench.steps(pair.authority) > 0);
+    });
+}
+
+/// Paused, advanced step by step, resumed: the two tracks stay at the same step, their worlds
+/// equal.
+#[test]
+fn pair_pause_step_resume_stays_matched() {
+    within(|| {
+        let mut bench = Bench::new();
+        let pair = paired_counting(&mut bench, "l9.control");
+        for turn in 1..=3 {
+            resume(&mut bench, pair.mirror);
+            press(&mut bench, pair.mirror, turn);
+            bench.steps_of_time(5);
+            let at = pause(&mut bench, pair.authority);
+            press(&mut bench, pair.mirror, 9);
+            let step = bench.call(pair.mirror, FrameStepCommand::NAME, "{\"steps\":3}");
+            let answer = bench.final_answer(step);
+            assert_eq!(answer.status, Status::Done, "{answer:?}");
+            for track in [pair.authority, pair.mirror] {
+                let paused = TrackState::Paused {
+                    at: TickIndex(at + 3),
+                };
+                assert_eq!(bench.state(track), paused);
+            }
+            assert_equal(&mut bench, pair);
+        }
+    });
+}
+
+/// At every length of a lot and with one or several workers, time leaping or not, neither track
+/// ever waits for the other at once, and the mirror never leads by more than the lead.
+#[test]
+fn pair_lockstep_never_deadlocks() {
+    within(|| {
+        for workers in [1, 2, 4] {
+            for max_ticks in 1..=5 {
+                let mut bench = Bench::with_workers(workers);
+                let spec = PairSpec { max_ticks, ..SPEC };
+                let pair = paired(&mut bench, "l9.march", spec);
+                resume(&mut bench, pair.mirror);
+                for turn in 0..12 {
+                    bench.leap(turn % 4);
+                    let before = bench.steps(pair.authority) + bench.steps(pair.mirror);
+                    bench.step();
+                    bench.step();
+                    let status = status(&bench, pair.mirror);
+                    assert!(status.advance <= u64::from(status.lead), "{status:?}");
+                    let after = bench.steps(pair.authority) + bench.steps(pair.mirror);
+                    assert!(after > before, "{workers} {max_ticks}: both wait");
+                }
+                let at = pause(&mut bench, pair.mirror);
+                assert_eq!(bench.steps(pair.authority), at);
+                assert_eq!(bench.steps(pair.mirror), at);
+            }
+        }
+    });
+}
+
+/// The speed of the mirror is that of the pair: the authority plays as many steps as it.
+#[test]
+fn pair_follows_mirror_clock() {
+    within(|| {
+        let mut bench = Bench::new();
+        let pair = paired(&mut bench, "l9.clock", SPEC);
+        resume(&mut bench, pair.mirror);
+        bench.steps_of_time(TO_LEVEL);
+        let half = SimSpeed::new(0.5).unwrap_or(SimSpeed::NORMAL);
+        let now = bench.rig.conductor.time();
+        bench.rig.sim_mut(pair.mirror).clock.set_speed(half, now);
+        let before = (bench.steps(pair.authority), bench.steps(pair.mirror));
+        bench.steps_of_time(40);
+        let played = (
+            bench.steps(pair.authority) - before.0,
+            bench.steps(pair.mirror) - before.1,
+        );
+        assert!((18..=23).contains(&played.1), "at half speed: {played:?}");
+        assert!(
+            played.0.abs_diff(played.1) <= u64::from(SPEC.lead()),
+            "{played:?}"
+        );
+        // The speed of the authority alone is without effect.
+        let now = bench.rig.conductor.time();
+        let fast = SimSpeed::new(4.0).unwrap_or(SimSpeed::NORMAL);
+        bench.rig.sim_mut(pair.authority).clock.set_speed(fast, now);
+        bench.steps_of_time(20);
+        let status = status(&bench, pair.mirror);
+        assert!(
+            bench.steps(pair.authority) <= bench.steps(pair.mirror),
+            "{status:?}"
+        );
+    });
+}
+
+/// A pair forms of two fresh tracks alone, once.
+#[test]
+fn a_pair_forms_of_two_fresh_tracks() {
+    within(|| {
+        let mut bench = Bench::new();
+        let pair = paired(&mut bench, "l9.fresh", SPEC);
+        let sim = bench.rig.conductor.tracks().get(pair.mirror);
+        assert_eq!(
+            sim.map(|sim| sim.role),
+            Some(TrackRole::Mirror {
+                authority: pair.authority
+            })
+        );
+        let again = parts(&bench, SPEC);
+        let refused = bench.rig.conductor.pair_tracks(pair, again);
+        assert_eq!(
+            refused.err().map(|error| error.code),
+            Some(codes::PAIRING_EXISTS)
+        );
+        let played = bench.track("l9.played", false);
+        let other = bench.track("l9.other", true);
+        bench.steps_of_time(2);
+        let parts = parts(&bench, SPEC);
+        let refused = bench.rig.conductor.pair_tracks(
+            TrackPair {
+                authority: played,
+                mirror: other,
+            },
+            parts,
+        );
+        assert_eq!(
+            refused.err().map(|error| error.code),
+            Some(codes::PAIRING_NEEDS_FRESH_TRACK)
+        );
+    });
+}
+
+/// A pair ended while its two worlds are equal: the authority goes on alone with everything the
+/// mirror played, and takes its own actions.
+#[test]
+fn pairing_destroy_equal_loses_nothing() {
+    within(|| {
+        let mut bench = Bench::new();
+        let pair = paired_counting(&mut bench, "l9.ended");
+        resume(&mut bench, pair.mirror);
+        press(&mut bench, pair.mirror, 7);
+        bench.steps_of_time(TO_LEVEL);
+        let at = pause(&mut bench, pair.mirror);
+        assert_equal(&mut bench, pair);
+        let before = tally(&mut bench, pair.authority);
+        assert_eq!(
+            bench.rig.conductor.unpair_tracks(pair.authority).ok(),
+            Some(pair)
+        );
+        assert!(bench.rig.conductor.pair_status(pair.mirror).is_none());
+        assert_eq!(tally(&mut bench, pair.authority), before);
+        assert_eq!(bench.steps(pair.authority), at);
+        // Alone: it plays by its own clock, its mirror still paused, and takes its actions.
+        resume(&mut bench, pair.authority);
+        let sent = bench.call(pair.authority, "tally.action.run", "{\"digit\":5}");
+        let answer = bench.final_answer(sent);
+        assert_eq!(answer.status, Status::Done, "{answer:?}");
+        bench.steps_of_time(TO_LEVEL);
+        assert!(bench.steps(pair.authority) > at);
+        assert_eq!(bench.steps(pair.mirror), at);
+    });
+}
+
+/// A call left for the authority while a lot of the mirror is out is played at its next lot of
+/// steps, without waiting for more cycles than that lot takes to leave: the conductor asks each
+/// track again as soon as the lot it waits for is back.
+#[test]
+fn a_call_to_the_other_track_waits_for_no_lot_but_its_own() {
+    within(|| {
+        let mut bench = Bench::new();
+        let pair = paired(&mut bench, "l9.waits", SPEC);
+        resume(&mut bench, pair.mirror);
+        bench.steps_of_time(TO_LEVEL);
+        let call = bench.call(pair.authority, "tally.digit.add", "{\"digit\":4}");
+        bench.cycle();
+        bench.step();
+        bench.step();
+        assert!(bench.answered(call), "answered within two steps of time");
+    });
+}
+
+/// Paused, the pair takes other bounds: its queue is reserved for them, and its march follows.
+#[test]
+fn a_paused_pair_takes_other_bounds() {
+    within(|| {
+        let mut bench = Bench::new();
+        let pair = paired(&mut bench, "l9.bounds", SPEC);
+        let spec = PairSpec {
+            max_ticks: 2,
+            queue_capacity: 16,
+        };
+        resume(&mut bench, pair.mirror);
+        bench.steps_of_time(TO_LEVEL);
+        let other = parts(&bench, spec);
+        assert!(bench.rig.conductor.resize_pair(pair.mirror, other).is_err());
+        pause(&mut bench, pair.mirror);
+        let other = parts(&bench, spec);
+        assert!(bench.rig.conductor.resize_pair(pair.mirror, other).is_ok());
+        assert_eq!(status(&bench, pair.mirror).lead, spec.lead());
+        resume(&mut bench, pair.mirror);
+        press(&mut bench, pair.mirror, 3);
+        bench.steps_of_time(TO_LEVEL);
+        pause(&mut bench, pair.mirror);
+        assert_equal(&mut bench, pair);
+        assert_eq!(tally(&mut bench, pair.authority).digits, 3);
+    });
+}

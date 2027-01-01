@@ -1,0 +1,338 @@
+//! How a pair forms and ends
+//! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/006-multijoueur-par-defaut.md` §3.15): two tracks that
+//! played no step, both paused, take their roles, their hooks, and a group with a check. What a
+//! pair holds is made off the frame (`PairParts::new`), and only moved by the conductor.
+
+use std::sync::Arc;
+
+use t3dd_base::{TickIndex, TrackId};
+use t3dd_collections::InlineVec;
+use t3dd_command::{PairConsumer, PairQueue, Registry};
+
+use super::boundary::{AuthorityBoundary, Member, MirrorBoundary};
+use super::check::PairCheck;
+use super::link::{PairLink, Side};
+use super::march::PairMarch;
+use super::{MARKER, errors};
+use crate::clock::StepMode;
+use crate::conductor::FrameConductor;
+use crate::track::{FrameError, GroupId, TrackGroup, TrackRole, TrackState};
+
+/// Fixed (format): the lots the mirror may lead by, one that the authority plays and one that waits
+/// for it: with one, the authority would wait for each lot of the mirror.
+const LEAD_LOTS: u32 = 2;
+
+/// An authority and its mirror.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct TrackPair {
+    /// The track that holds the truth.
+    pub authority: TrackId,
+    /// Its copy, the track the player plays.
+    pub mirror: TrackId,
+}
+
+/// The bounds of a pair.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct PairSpec {
+    /// The most steps of a lot of either track: `frame.sim.max_ticks_per_job` of the authority.
+    pub max_ticks: u32,
+    /// The places of each command in the queue of the copies: `command.play.pair_queue_capacity`.
+    pub queue_capacity: u32,
+}
+
+impl PairSpec {
+    /// The most steps the mirror leads the authority by.
+    pub fn lead(&self) -> u32 {
+        self.max_ticks.max(1).saturating_mul(LEAD_LOTS)
+    }
+}
+
+/// What a pair holds, reserved off the frame.
+pub struct PairParts {
+    spec: PairSpec,
+    registry: Arc<Registry>,
+    /// None for a registry of no game action: nothing to copy.
+    queue: Option<(PairQueue, PairConsumer)>,
+}
+
+impl PairParts {
+    /// Reserves what a pair bounded by `spec` holds, its actions those of `registry`. It
+    /// allocates: called off the frame.
+    pub fn new(registry: &Arc<Registry>, spec: PairSpec) -> Self {
+        core::hint::black_box(MARKER);
+        Self {
+            spec,
+            registry: Arc::clone(registry),
+            queue: PairQueue::new(registry, spec.queue_capacity),
+        }
+    }
+}
+
+/// The state of a pair.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct PairStatus {
+    /// The pair.
+    pub pair: TrackPair,
+    /// Its group.
+    pub group: GroupId,
+    /// The steps the mirror finished and the authority did not.
+    pub advance: u64,
+    /// The most it leads by.
+    pub lead: u32,
+    /// The actions copied that the authority applied.
+    pub copied: u64,
+    /// Those applied past their step.
+    pub late: u64,
+    /// What may make the worlds differ: copies refused or lost.
+    pub differing: u64,
+}
+
+/// A pair, as the conductor keeps it.
+pub(crate) struct FormedPair {
+    pair: TrackPair,
+    group: GroupId,
+    link: Arc<PairLink>,
+}
+
+impl FrameConductor {
+    /// Pairs `authority` with `mirror`: the mirror becomes its copy, and both play in bound march
+    /// from now on. Both worlds must have been made with the same seed and hold the same things, or
+    /// the first resume of the pair is refused. The graph of service of the authority must have the
+    /// node of the check of a group (`ServiceVariant::CheckedGroup`). Between two cycles; nothing
+    /// allocated but the boxes of the hooks.
+    ///
+    /// # Errors
+    ///
+    /// `frame.unknown_track`; `frame.pairing_exists` for a track of a group, or an authority that is
+    /// none; `frame.pairing_needs_fresh_track` for a track that played or is not paused at home;
+    /// `frame.pairing_settings_differ`; the refusals of `form_group`.
+    pub fn pair_tracks(
+        &mut self,
+        pair: TrackPair,
+        parts: PairParts,
+    ) -> Result<GroupId, FrameError> {
+        let TrackPair { authority, mirror } = pair;
+        for track in [authority, mirror] {
+            let sim = self.tracks().find(track)?;
+            if sim.group().is_some() || (track == authority && sim.role != TrackRole::Authority) {
+                return Err(errors::exists(track));
+            }
+            let fresh = sim.state == TrackState::Paused { at: TickIndex(0) };
+            if !fresh || self.lot_home(track).is_none() {
+                return Err(errors::needs_fresh_track(track));
+            }
+        }
+        // A world of another rate, of other bounds, or of steps measured by its own time never
+        // stays equal to the other.
+        let mut settings = |track| {
+            let limits = self
+                .lot_home(track)
+                .and_then(|lot| lot.boundary.play_limits());
+            let clock = &self.tracks().get(track)?.clock;
+            (clock.step_mode_asked() == StepMode::Fixed).then_some((clock.rate(), limits))
+        };
+        let of_authority = settings(authority);
+        if of_authority.is_none() || of_authority != settings(mirror) {
+            return Err(errors::settings_differ());
+        }
+        let Some(tracks) = InlineVec::from_slice(&[authority, mirror]) else {
+            return Err(errors::exists(mirror));
+        };
+        let PairParts {
+            spec,
+            registry,
+            queue,
+        } = parts;
+        let link = Arc::new(PairLink::new(
+            TickIndex(0),
+            spec.max_ticks.max(1),
+            spec.lead(),
+        ));
+        let group = self.form_group(TrackGroup {
+            tracks,
+            check: Some(Box::new(PairCheck(Arc::clone(&link)))),
+        })?;
+        for (side, track, other) in [
+            (Side::Authority, authority, mirror),
+            (Side::Mirror, mirror, authority),
+        ] {
+            if let Some(slots) = self.track_slots(track) {
+                let march = PairMarch {
+                    side,
+                    link: Arc::clone(&link),
+                    other,
+                    graph: slots.step,
+                };
+                self.set_track_hook(track, Some(Box::new(march)))?;
+            }
+        }
+        self.set_role(mirror, TrackRole::Mirror { authority });
+        self.plug_boundaries(pair, &link, registry, queue, TickIndex(0));
+        self.pairs.push(FormedPair { pair, group, link });
+        Ok(group)
+    }
+
+    /// Plugs the hooks of the boundaries of `pair`, whose tracks are home and both play `next`
+    /// first.
+    fn plug_boundaries(
+        &mut self,
+        pair: TrackPair,
+        link: &Arc<PairLink>,
+        registry: Arc<Registry>,
+        queue: Option<(PairQueue, PairConsumer)>,
+        next: TickIndex,
+    ) {
+        let Some((queue, copies)) = queue else {
+            return;
+        };
+        let member = |side, track| Member {
+            side,
+            track,
+            pair: [pair.authority, pair.mirror],
+            link: Arc::clone(link),
+            registry: Arc::clone(&registry),
+            next,
+        };
+        if let Some(lot) = self.lot_home(pair.mirror) {
+            lot.boundary.hook = Some(Box::new(MirrorBoundary {
+                member: member(Side::Mirror, pair.mirror),
+                queue,
+                held: None,
+            }));
+        }
+        if let Some(lot) = self.lot_home(pair.authority) {
+            lot.boundary.hook = Some(Box::new(AuthorityBoundary {
+                member: member(Side::Authority, pair.authority),
+                copies,
+            }));
+        }
+    }
+
+    /// Gives the pair of `track` the bounds of `parts`, both tracks paused at one step, at home: the
+    /// queue reserved anew for the steps of a lot now in force, nothing left in the one before.
+    ///
+    /// # Errors
+    ///
+    /// `frame.pairing_unknown`; `frame.pairing_needs_fresh_track` while one of the tracks plays, or
+    /// they are paused at two steps.
+    pub fn resize_pair(&mut self, track: TrackId, parts: PairParts) -> Result<(), FrameError> {
+        let (pair, link) = self.formed(track)?;
+        let paused_at = |conductor: &Self, track| match conductor.tracks().get(track)?.state {
+            TrackState::Paused { at } => Some(at),
+            _ => None,
+        };
+        let (Some(next), Some(other)) = (
+            paused_at(self, pair.authority),
+            paused_at(self, pair.mirror),
+        ) else {
+            return Err(errors::needs_fresh_track(track));
+        };
+        let home = [pair.authority, pair.mirror]
+            .into_iter()
+            .all(|track| self.lot_home(track).is_some());
+        if next != other || !home {
+            return Err(errors::needs_fresh_track(track));
+        }
+        link.set_max_ticks(parts.spec.max_ticks.max(1));
+        link.set_lead(parts.spec.lead());
+        self.plug_boundaries(pair, &link, parts.registry, parts.queue, next);
+        Ok(())
+    }
+
+    /// The most steps of a lot of the pair of `track` from now on: its queue keeps the places it
+    /// was reserved with, and the mirror its lead (`resize_pair` changes both).
+    ///
+    /// # Errors
+    ///
+    /// `frame.pairing_unknown`.
+    pub fn set_pair_max_ticks(&mut self, track: TrackId, max_ticks: u32) -> Result<(), FrameError> {
+        let (_, link) = self.formed(track)?;
+        link.set_max_ticks(max_ticks.max(1));
+        Ok(())
+    }
+
+    /// The pair of `track`, and what its sides share.
+    fn formed(&mut self, track: TrackId) -> Result<(TrackPair, Arc<PairLink>), FrameError> {
+        self.pairs
+            .iter()
+            .find(|formed| formed.holds(track))
+            .map(|formed| (formed.pair, Arc::clone(&formed.link)))
+            .ok_or_else(|| errors::unknown(track))
+    }
+
+    /// Ends the pair of `track`: its group and its march go, each track plays alone again at once,
+    /// and the authority takes the actions sent to it. The mirror is left as a view, for the host
+    /// to remove. The authority still applies, at their steps, the actions of the steps it had not
+    /// played. The pair.
+    ///
+    /// # Errors
+    ///
+    /// `frame.pairing_unknown`.
+    pub fn unpair_tracks(&mut self, track: TrackId) -> Result<TrackPair, FrameError> {
+        let (pair, _) = self.formed(track)?;
+        self.forget_pair_of(track);
+        self.set_role(pair.mirror, TrackRole::View);
+        Ok(pair)
+    }
+
+    /// The pair of `track`, if it is of one, ends; `track` may be gone already.
+    pub(crate) fn forget_pair_of(&mut self, track: TrackId) {
+        let Some(at) = self.pairs.iter().position(|formed| formed.holds(track)) else {
+            return;
+        };
+        let FormedPair { pair, group, link } = self.pairs.swap_remove(at);
+        link.end();
+        let _ = self.dissolve_group(group);
+        for side in [pair.authority, pair.mirror] {
+            // A track gone has no hook left.
+            let _ = self.set_track_hook(side, None);
+            // At home with nothing left to apply, nothing of the pair stays; out, what stays is
+            // without effect.
+            if link.advance() == 0
+                && let Some(lot) = self.lot_home(side)
+            {
+                lot.boundary.hook = None;
+            }
+        }
+    }
+
+    /// The state of the pair of `track`; none for a track of no pair.
+    pub fn pair_status(&self, track: TrackId) -> Option<PairStatus> {
+        let formed = self.pairs.iter().find(|formed| formed.holds(track))?;
+        let (copied, late, differing) = formed.link.counts();
+        Some(PairStatus {
+            pair: formed.pair,
+            group: formed.group,
+            advance: formed.link.advance(),
+            lead: formed.link.lead(),
+            copied,
+            late,
+            differing,
+        })
+    }
+
+    /// The names of the types by which the two worlds of the pair of `track` differ, both at home.
+    /// A walk of both worlds: off the frame.
+    ///
+    /// # Errors
+    ///
+    /// `frame.pairing_unknown`; `frame.track_lot_out`; the refusals of the world.
+    pub fn pair_differs(&mut self, track: TrackId) -> Result<Vec<&'static str>, FrameError> {
+        let (pair, _) = self.formed(track)?;
+        let mut of = |side| match self.lot_home(side) {
+            Some(lot) => super::check::fingerprints(&lot.world),
+            None => Err(crate::step::errors::lot_not_home(side)),
+        };
+        Ok(super::check::differing(
+            &of(pair.authority)?,
+            &of(pair.mirror)?,
+        ))
+    }
+}
+
+impl FormedPair {
+    /// Whether `track` is one of the two.
+    fn holds(&self, track: TrackId) -> bool {
+        self.pair.authority == track || self.pair.mirror == track
+    }
+}

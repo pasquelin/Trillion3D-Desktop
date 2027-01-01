@@ -35,7 +35,7 @@ use crate::ids::{CallOrigin, DocumentId, GestureId, InvocationId, SourceId, Step
 use crate::jobs::{HeldStart, ReadyPrepared};
 use crate::play::{
     Admission, BoundaryHook, ChangeRoute, DateKind, LatePolicy, PlayLimits, PlayStamp,
-    PlayerChange, PlayerTable, SourceLeft, StampTarget,
+    PlayerChange, PlayerTable, SourceLeft, StampTarget, StepInputs,
 };
 use crate::record::CallRecordEntry;
 use crate::registry::{
@@ -2504,6 +2504,15 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
                 &mut woke,
             );
         }
+        if let Some(hook) = lend(&mut hook) {
+            hook.open_inputs(&mut StepInputs {
+                registry,
+                world: &mut *world,
+                tick,
+                budget,
+                limits: play_limits,
+            });
+        }
         play_actions(
             registry,
             world,
@@ -3128,7 +3137,7 @@ fn is_due(registry: &Registry, target: &StampTarget, tick: TickIndex) -> bool {
 }
 
 /// Whether a stored date, due at `tick`, is before that step.
-fn is_late(registry: &Registry, target: &StampTarget, tick: TickIndex) -> bool {
+pub(crate) fn is_late(registry: &Registry, target: &StampTarget, tick: TickIndex) -> bool {
     match target.kind {
         DateKind::Tick => target.as_tick().is_some_and(|aimed| aimed < tick),
         _ => registry
@@ -3253,6 +3262,10 @@ impl PlayArgs for AppliedArgs<'_> {
     }
 
     fn as_any(&self) -> &dyn core::any::Any {
+        self.args
+    }
+
+    fn as_reflect(&self) -> &dyn Reflect {
         self.args
     }
 }

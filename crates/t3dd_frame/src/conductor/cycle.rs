@@ -1046,6 +1046,9 @@ pub struct FrameConductor {
     ring_stages: Vec<u16>,
     tracks: TrackTable,
     entries: Vec<Option<TrackEntry>>,
+    /// The pairs formed (`pair_tracks`), few: one per authority.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) pairs: Vec<crate::pairing::FormedPair>,
     main_track: Option<TrackId>,
     main_load: Option<Box<MainServiceLoad>>,
     /// The hook of the service lot placed while the main service state was out in a lot:
@@ -1799,6 +1802,8 @@ impl FrameConductor {
             ring_stages: Vec::new(),
             tracks: TrackTable::new(settings.tracks_initial, settings.tracks_limit),
             entries: Vec::with_capacity(settings.tracks_initial),
+            #[cfg(feature = "paired-tracks")]
+            pairs: Vec::new(),
             main_track: None,
             main_load: Some(Box::new(MainServiceLoad {
                 output: Some(board.clone()),
@@ -2272,6 +2277,8 @@ impl FrameConductor {
         if let Some(entry) = entry_in(&mut self.entries, track) {
             entry.hook = hook;
             wait_on(entry, &mut self.waiting, None);
+            // What the hook says of its clock, taken at its next cycle at home.
+            mark_clock_fresh(entry, &mut self.clock_fresh);
         }
         Ok(())
     }
@@ -2350,6 +2357,15 @@ impl FrameConductor {
         self.period_stale = true;
         self.touched.every_track(&self.tracks);
         self.tracks.get_mut(track)
+    }
+
+    /// Gives `track` the role `role`, when a pair forms or ends; nothing for a track it does not
+    /// have.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) fn set_role(&mut self, track: TrackId, role: crate::track::TrackRole) {
+        if let Some(sim) = self.tracks.get_mut(track) {
+            sim.role = role;
+        }
     }
 
     /// Groups the tracks of `group` (`TrackTable::form_group`), between two cycles. Each track is
@@ -5792,6 +5808,8 @@ impl FrameConductor {
         };
         let track = TrackId::from_raw(raw);
         self.removing = self.removing.saturating_sub(1);
+        #[cfg(feature = "paired-tracks")]
+        self.forget_pair_of(track);
         wait_on(&mut entry, &mut self.waiting, None);
         release_waiting_on(&mut self.entries, &mut self.waiting, track);
         block(&mut entry, &mut self.blocked, Blocked::No);
@@ -6133,6 +6151,8 @@ impl FrameConductor {
             _ if control_order.is_some() || entry.hold.is_some() || entry.group.held => {
                 SleepRequest::Awake
             }
+            // A track whose steps another track counts (`TrackHook::may_sleep`).
+            _ if entry.hook.as_deref().is_some_and(|hook| !hook.may_sleep()) => SleepRequest::Awake,
             // A track asked a complete publication plays until it gives it (`004-point-de-service-et-publication.md` A38.2
             // (h)).
             _ if entry.resume.is_some() => {
@@ -6187,6 +6207,9 @@ impl FrameConductor {
         self.rest.moved(before, sim.state);
         count_change(&mut self.returns_over_half, false, lot.returns.over_half());
         entry.carrier = Some(back.input);
+        if let Some(hook) = entry.hook.as_deref_mut() {
+            hook.lot_back(track, sim.clock.next_tick());
+        }
         // Every track that waited on this one is asked again.
         release_waiting_on(&mut self.entries, &mut self.waiting, track);
         if group_back {
@@ -9863,6 +9886,15 @@ fn take_clock_mode(
     (source_lost, (in_force, before)): (Option<bool>, (bool, Option<ClockMode>)),
     now: Nanos,
 ) -> bool {
+    let driven = entry
+        .hook
+        .as_deref()
+        .is_some_and(|hook| hook.drives_clock());
+    let mode = if driven {
+        ClockMode::AsFastAsPossible
+    } else {
+        mode
+    };
     let refused = mode == ClockMode::Lockstep && !in_force;
     // Still in lockstep from before: the mode asked before the switch.
     let before = before.filter(|_| refused && sim.clock.mode() == ClockMode::Lockstep);
@@ -10007,7 +10039,8 @@ fn follow_clock(
     // The step mode at the boundary; the rate with a reload of the clock, at the service point
     // (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md`
     // A14.134).
-    if let Some(step_mode) = clock.step_mode {
+    let fixed = entry.hook.as_deref().is_some_and(|hook| hook.fixed_steps());
+    if let Some(step_mode) = fixed.then_some(StepMode::Fixed).or(clock.step_mode) {
         take_step_mode(sim, rest, step_mode, now);
     }
     let rate = clock.rate_hz.unwrap_or_else(|| sim.clock.rate());

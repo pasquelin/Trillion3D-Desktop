@@ -73,12 +73,16 @@ static GI_SET: CommandSet = CommandSet {
 /// The value of an action, as a sampler hands it.
 struct Sampled<T>(CommandId, T);
 
-impl<T: Send + 'static> PlayArgs for Sampled<T> {
+impl<T: Reflect> PlayArgs for Sampled<T> {
     fn command(&self) -> CommandId {
         self.0
     }
 
     fn as_any(&self) -> &dyn Any {
+        &self.1
+    }
+
+    fn as_reflect(&self) -> &dyn Reflect {
         &self.1
     }
 }
