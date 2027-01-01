@@ -32,7 +32,7 @@ use t3dd_ecs::AuthorityCheck;
 use t3dd_frame::conductor::{
     LotTrim, OutputBoard, RunOwner, ServiceBundle, ServiceDemand, ServiceSource, WaitChange,
 };
-use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate};
+use t3dd_frame::service::{CompiledService, CompiledTrackGraphs, ServiceTemplate, ServiceVariant};
 use t3dd_frame::step::{OwnedStepTarget, StepSettings, StepTarget, StepTemplate};
 use t3dd_frame::track::FrameError;
 use t3dd_module::{GraphRecipe, ModuleBoard, ModuleDemand, ModuleHost, RecipeId};
@@ -208,28 +208,47 @@ impl RecipeCompiler {
         &self,
         target: &OwnedStepTarget,
     ) -> Result<CompiledTrackGraphs, FrameError> {
-        let counts = |key| target.settings.count(key);
-        let step_target = StepTarget {
-            world: target.world,
-            types: &target.types,
-            authority: target.authority,
-            settings: Some(StepSettings {
-                index: &target.settings.index,
-                count: &counts,
-            }),
-        };
-        let step = self
-            .step_template()
-            .assemble(&step_target, &[])?
-            .compile_with(&self.compiler, None)?;
-        let service = ServiceTemplate::track()
-            .for_world(&step_target)
-            .compile_with(&self.compiler)?;
+        let step = with_step_target(target, |step_target| {
+            self.step_template()
+                .assemble(step_target, &[])?
+                .compile_with(&self.compiler, None)
+        })?;
         Ok(CompiledTrackGraphs {
             step: Some(step),
-            service: Some(service),
+            service: Some(self.compile_service(target, ServiceTemplate::track())?),
             authority: None,
         })
+    }
+
+    /// Compiles the graph of service `template` of a track that is not the main one, for `target`.
+    fn compile_service(
+        &self,
+        target: &OwnedStepTarget,
+        template: ServiceTemplate,
+    ) -> Result<CompiledService, FrameError> {
+        with_step_target(target, |step_target| {
+            template.for_world(step_target).compile_with(&self.compiler)
+        })
+    }
+
+    /// Compiles the two graphs of the authority of a pair by `recipe` (`ModuleHost::twin_recipe`):
+    /// its graph of steps with the systems of simulation of the modules, and a graph of service that
+    /// checks its group before it plays again.
+    pub(crate) fn compile_twin(
+        &self,
+        recipe: &GraphRecipe,
+    ) -> Result<CompiledTrackGraphs, FrameError> {
+        let mut graphs = recipe.compile(
+            &self.compiler,
+            self.step_template(),
+            ServiceTemplate::track(),
+            None,
+        )?;
+        graphs.service = Some(self.compile_service(
+            recipe.target(),
+            ServiceTemplate::track().with_variant(ServiceVariant::CheckedGroup),
+        )?);
+        Ok(graphs)
     }
 
     /// The template of every graph of steps of this host: it plays the commands of its track at
@@ -241,6 +260,20 @@ impl RecipeCompiler {
             .publish_cases(self.cases)
             .with_channels(self.outputs.clone())
     }
+}
+
+/// Calls `f` with `target` as the templates read it: the counts of passes it was given.
+fn with_step_target<R>(target: &OwnedStepTarget, f: impl FnOnce(&StepTarget<'_>) -> R) -> R {
+    let counts = |key| target.settings.count(key);
+    f(&StepTarget {
+        world: target.world,
+        types: &target.types,
+        authority: target.authority,
+        settings: Some(StepSettings {
+            index: &target.settings.index,
+            count: &counts,
+        }),
+    })
 }
 
 /// The compilation of a recipe of the modules, posted as a job of the background: it takes the

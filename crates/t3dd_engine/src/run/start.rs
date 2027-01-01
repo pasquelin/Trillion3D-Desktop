@@ -47,7 +47,7 @@ use super::{ExitCause, LocalEngine, Running};
 use crate::boot::facts::{LevelsGiven, frame_worker_facts};
 use crate::boot::{StartParts, apply_facts, error};
 use crate::engine_commands::StopAsk;
-use crate::engine_commands::tracks::TrackAsks;
+use crate::engine_commands::tracks::{PairAsk, TrackAsks};
 use crate::events::HostSorter;
 use crate::settings::foundation::EngineSettings;
 use crate::settings::resolved;
@@ -534,7 +534,8 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         name,
         rate,
         step_mode: sets.sim.step_mode,
-        paused,
+        // A pair forms before the first step: it plays once it is formed.
+        paused: paused || role == RoleChoice::LocalPair,
         role: TrackRole::Authority,
     };
     let main = conductor.add_track(
@@ -573,6 +574,10 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
     world
         .install_settings(copies, service.registry().decl_index())
         .map_err(|refused| error::part("the copies of the main world", &refused))?;
+    // As at the birth of any other world, its seed and its settings placed.
+    world
+        .make_resources()
+        .map_err(|refused| error::part("the resources of the main world", &refused))?;
     conductor.open_boundary(main)?;
     // The board says the topics of the loop in the registry of the commands.
     let status_board = status_board.map(|mut board| {
@@ -619,6 +624,10 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
             unnamed,
             track_names,
         ));
+        if role == RoleChoice::LocalPair {
+            // The queue is empty at the start.
+            let _ticket = asks.ask_pair(PairAsk { resume: !paused });
+        }
     }
     pump_held.0 = false;
     services.main = Some(main);

@@ -9,6 +9,7 @@ pub(crate) mod codes;
 mod forms;
 mod loading;
 pub(crate) mod memory;
+pub(crate) mod pairing;
 pub(crate) mod tracks;
 
 use std::sync::atomic::{AtomicU8, Ordering};

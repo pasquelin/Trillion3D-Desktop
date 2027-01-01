@@ -13,6 +13,12 @@
 //! the track removed (`ServiceSource::track_removed`), the host lets the world go
 //! (`ModuleHost::release_world_graph`) as soon as it is home, so that the world holds back no
 //! `Reloaded`. The events `world.track.opened` and `world.track.closed` say each end, once.
+//!
+//! The authority of a pair is born by the same circuit, asked by `frame.pairing.create` or by the
+//! role `local_pair`: its graph of steps runs the systems of simulation of the modules
+//! (`ModuleHost::twin_recipe`), its graph of service checks the group, and the conductor makes the
+//! main track its mirror (`PairBirth`). The events `frame.pairing.created` and
+//! `frame.pairing.destroyed` say each end.
 
 use std::sync::Arc;
 
@@ -21,12 +27,13 @@ use t3dd_collections::{BoundedQueue, NameId, NewNameError, NewNames, name_head};
 use t3dd_command::{InvocationId, Registry};
 use t3dd_ecs::{EcsRules, WorldId};
 use t3dd_frame::conductor::{ServiceBundle, TrackRemoval};
-use t3dd_frame::service::TrackBirth;
+use t3dd_frame::service::{PairBirth, TrackBirth};
 use t3dd_frame::step::OwnedStepTarget;
 use t3dd_frame::track::TrackSpec;
-use t3dd_module::{ModuleBoard, ModuleDemand, ModuleHost};
+use t3dd_module::{GraphRecipe, ModuleBoard, ModuleDemand, ModuleHost};
 
 use super::source::RecipeCompiler;
+use crate::engine_commands::pairing::{CREATED, DESTROYED};
 use crate::engine_commands::tracks::codes::{TRACK_NAME_TAKEN, TRACK_NAMES_FULL};
 use crate::engine_commands::tracks::{CLOSED, OPENED, OpenAsk, TrackAsks};
 use crate::settings::foundation::EngineSettings;
@@ -46,11 +53,29 @@ enum Unmade {
     NotRun,
 }
 
+/// What the graphs of a birth are compiled for: what the host holds the world with.
+enum BirthTarget {
+    /// A world of its own, without a system of a module.
+    Alone(OwnedStepTarget),
+    /// The authority of a pair: the twin of the main world.
+    Twin(GraphRecipe),
+}
+
+impl BirthTarget {
+    /// The target of the graphs.
+    fn target(&self) -> &OwnedStepTarget {
+        match self {
+            Self::Alone(target) => target,
+            Self::Twin(recipe) => recipe.target(),
+        }
+    }
+}
+
 /// A birth prepared in the background: the birth asked, and the birth with the target its
 /// graphs were compiled for, or why there is none.
 pub(crate) struct Prepared {
     ask: OpenAsk,
-    made: Result<(TrackBirth, OwnedStepTarget), Unmade>,
+    made: Result<(TrackBirth, BirthTarget), Unmade>,
 }
 
 /// What a preparation holds from its making to its end: at whatever end — its end, a panic that
@@ -61,7 +86,7 @@ struct PrepareHold {
     ran: bool,
     out: Arc<BoundedQueue<Prepared>>,
     board: Arc<ModuleBoard>,
-    made: Option<Result<(TrackBirth, OwnedStepTarget), ErrorCode>>,
+    made: Option<Result<(TrackBirth, BirthTarget), ErrorCode>>,
 }
 
 impl Drop for PrepareHold {
@@ -89,7 +114,7 @@ impl Drop for PrepareHold {
 pub(crate) struct PrepareJob {
     hold: PrepareHold,
     reserved: t3dd_ecs::ReservedWorldId,
-    target: OwnedStepTarget,
+    target: BirthTarget,
     rules: EcsRules,
     spec: TrackSpec,
     recipes: Arc<RecipeCompiler>,
@@ -107,16 +132,36 @@ impl PrepareJob {
             recipes,
         } = self;
         hold.ran = true;
-        let name = hold.ask.name;
-        let made = recipes
-            .compile_birth(&target)
+        let OpenAsk { name, pair, .. } = hold.ask;
+        let compiled = match &target {
+            BirthTarget::Alone(target) => recipes.compile_birth(target),
+            BirthTarget::Twin(recipe) => recipes.compile_twin(recipe),
+        };
+        let made = compiled
             .map(|graphs| {
-                let mut birth =
-                    TrackBirth::new(reserved, (*target.types).clone(), rules, spec, graphs);
+                let types = (*target.target().types).clone();
+                let mut birth = TrackBirth::new(reserved, types, rules, spec, graphs);
                 birth.name = name;
+                birth.pair = pair.map(|pair| PairBirth {
+                    mirror: TrackId::MAIN,
+                    registry: Arc::clone(&recipes.commands),
+                    resume: pair.resume,
+                    seed: None,
+                });
                 (birth, target)
             })
-            .map_err(|refused| refused.code);
+            .map_err(|refused| {
+                // The event carries a code alone: what a system of the modules broke is said here.
+                if pair.is_some() {
+                    t3dd_journal::journal!(
+                        warn,
+                        crate::CHANNEL,
+                        "the graphs of the authority of a pair are refused: {}",
+                        refused
+                    );
+                }
+                refused.code
+            });
         hold.made = Some(made);
     }
 }
@@ -124,9 +169,8 @@ impl PrepareJob {
 /// A birth in the lot of the main track: its number and the target of its graphs, in the order
 /// of `ServiceBundle::births`.
 struct Carried {
-    ticket: u64,
-    name: Option<NameKey>,
-    target: OwnedStepTarget,
+    ask: OpenAsk,
+    target: BirthTarget,
 }
 
 /// The births and the removals of the tracks of the facade.
@@ -164,6 +208,8 @@ pub(crate) struct WorldBirths {
     again: Vec<(TrackBirth, Carried)>,
     /// The tracks the conductor removed whose world the host has not let go yet: it was lent.
     removed: Vec<TrackId>,
+    /// The authorities of the pairs born here that live.
+    twins: Vec<TrackId>,
     /// The removals asked behind a call that waits for the world of their track
     /// (`Registry::world_awaited`): handed again once that call ended, never before it.
     behind: Vec<TrackId>,
@@ -195,6 +241,7 @@ impl WorldBirths {
             carried: Vec::new(),
             again: Vec::new(),
             removed: Vec::new(),
+            twins: Vec::new(),
             behind: Vec::new(),
         }
     }
@@ -236,13 +283,12 @@ impl WorldBirths {
                 Ok((birth, target)) => {
                     bundle.births.push(birth);
                     self.carried.push(Carried {
-                        ticket: prepared.ask.ticket,
-                        name: prepared.ask.name,
+                        ask: prepared.ask,
                         target,
                     });
                 }
                 Err(Unmade::Refused(code)) => {
-                    opened(commands, prepared.ask.ticket, NO_TRACK, Some(code));
+                    opened(commands, prepared.ask, NO_TRACK, Some(code));
                 }
                 Err(Unmade::NotRun) => self.waiting = Some(prepared.ask),
             }
@@ -273,8 +319,15 @@ impl WorldBirths {
                             place
                         );
                     }
-                    let held = host.hold_world_graph(place, carried.target).err();
-                    if let Some(name) = carried.name {
+                    let held = match carried.target {
+                        BirthTarget::Alone(target) => host.hold_world_graph(place, target),
+                        BirthTarget::Twin(recipe) => host.hold_twin_graph(place, recipe),
+                    }
+                    .err();
+                    if carried.ask.pair.is_some() {
+                        self.twins.push(place);
+                    }
+                    if let Some(name) = carried.ask.name {
                         self.names.push((place, name));
                     }
                     if let Some(refused) = &held {
@@ -288,7 +341,7 @@ impl WorldBirths {
                     }
                     opened(
                         commands,
-                        carried.ticket,
+                        carried.ask,
                         u64::from(place.to_raw()),
                         held.map(|refused| refused.code),
                     );
@@ -297,7 +350,8 @@ impl WorldBirths {
                 // freed its place), the birth untouched. It goes with the next lot.
                 (None, None) => self.again.push((birth, carried)),
                 (Some(refused), _) => {
-                    opened(commands, carried.ticket, NO_TRACK, Some(refused.code));
+                    self.let_unpaired_go(carried.ask, &birth);
+                    opened(commands, carried.ask, NO_TRACK, Some(refused.code));
                 }
             }
         }
@@ -312,12 +366,15 @@ impl WorldBirths {
         for (birth, carried) in bundle.births.drain(..).zip(self.carried.drain(..)) {
             match (&birth.refused, birth.place) {
                 (None, Some(place)) => {
-                    if let Some(name) = carried.name {
+                    if carried.ask.pair.is_some() {
+                        self.twins.push(place);
+                    }
+                    if let Some(name) = carried.ask.name {
                         self.names.push((place, name));
                     }
                     opened(
                         commands,
-                        carried.ticket,
+                        carried.ask,
                         u64::from(place.to_raw()),
                         Some(t3dd_module::codes::WORLD_NOT_HELD),
                     );
@@ -325,7 +382,8 @@ impl WorldBirths {
                 // Neither made nor refused: it goes with the next lot, as in `back`.
                 (None, None) => self.again.push((birth, carried)),
                 (Some(refused), _) => {
-                    opened(commands, carried.ticket, NO_TRACK, Some(refused.code));
+                    self.let_unpaired_go(carried.ask, &birth);
+                    opened(commands, carried.ask, NO_TRACK, Some(refused.code));
                 }
             }
         }
@@ -384,6 +442,31 @@ impl WorldBirths {
     fn close_ended(&mut self, track: TrackId, commands: &Registry, refused: Option<ErrorCode>) {
         self.asks.board().track_close_ended(track);
         closed(commands, track, refused);
+        if let Some(at) = self.twins.iter().position(|twin| *twin == track) {
+            let words = [
+                u64::from(track.to_raw()),
+                u64::from(TrackId::MAIN.to_raw()),
+                code_head(refused),
+                0,
+                0,
+                0,
+            ];
+            tell(commands, DESTROYED.name, words);
+            if refused.is_none() {
+                self.twins.swap_remove(at);
+            }
+        }
+    }
+
+    /// A track born whose pair was refused — the main track played meanwhile — is removed: alone,
+    /// it is of no use. Node S2 took the pair of a birth it made.
+    fn let_unpaired_go(&self, ask: OpenAsk, birth: &TrackBirth) {
+        if ask.pair.is_some()
+            && birth.pair.is_none()
+            && let Some(place) = birth.place
+        {
+            self.asks.board().ask_track_close(place);
+        }
     }
 
     /// Whether a track that lives, or a birth on its way, holds `name`.
@@ -395,7 +478,7 @@ impl WorldBirths {
                 .carried
                 .iter()
                 .chain(self.again.iter().map(|(_, carried)| carried))
-                .any(|carried| carried.name == Some(name))
+                .any(|carried| carried.ask.name == Some(name))
     }
 
     /// The name a track born under `name` shows. A name the process does not know yet is written
@@ -444,19 +527,26 @@ impl WorldBirths {
             if let Some(name) = ask.name
                 && self.name_taken(name)
             {
-                opened(
-                    &recipes.commands,
-                    ask.ticket,
-                    NO_TRACK,
-                    Some(TRACK_NAME_TAKEN),
-                );
+                opened(&recipes.commands, ask, NO_TRACK, Some(TRACK_NAME_TAKEN));
                 continue;
             }
+            // A pair forms once the modules of the start are on: switched on between two steps of
+            // its tracks, a module would part them.
+            if ask.pair.is_some() && host.modules_starting() {
+                self.waiting = Some(ask);
+                return None;
+            }
             let reserved = WorldId::reserve();
-            let Some(target) = host.birth_target(reserved.id(), self.rules.authority_check) else {
+            let (world, authority) = (reserved.id(), self.rules.authority_check);
+            let target = if ask.pair.is_some() {
+                host.twin_recipe(world, authority).map(BirthTarget::Twin)
+            } else {
+                host.birth_target(world, authority).map(BirthTarget::Alone)
+            };
+            let Some(target) = target else {
                 opened(
                     &recipes.commands,
-                    ask.ticket,
+                    ask,
                     NO_TRACK,
                     Some(t3dd_module::codes::WORLD_NOT_HELD),
                 );
@@ -470,9 +560,9 @@ impl WorldBirths {
                     // Said once in the journal, where these refusals may come without end; the
                     // event tells each.
                     if !(full_said && code == TRACK_NAMES_FULL) {
-                        birth_refused(ask.ticket, code);
+                        birth_refused(ask, code);
                     }
-                    tell_opened(&recipes.commands, ask.ticket, NO_TRACK, Some(code));
+                    tell_opened(&recipes.commands, ask, NO_TRACK, Some(code));
                     continue;
                 }
             };
@@ -513,7 +603,7 @@ impl WorldBirths {
         }
         match code {
             None => self.waiting = Some(prepared.ask),
-            Some(code) => opened(commands, prepared.ask.ticket, NO_TRACK, Some(code)),
+            Some(code) => opened(commands, prepared.ask, NO_TRACK, Some(code)),
         }
     }
 }
@@ -523,33 +613,42 @@ pub(super) fn code_head(code: Option<ErrorCode>) -> u64 {
     code.map_or(0, |code| name_head(code.as_str()))
 }
 
-/// Says the end of the birth `ticket`, in the journal when it is refused and by its event: the
+/// Says the end of the birth `ask`, in the journal when it is refused and by its event: the
 /// track born, or `NO_TRACK`, and the code of a refusal.
-fn opened(commands: &Registry, ticket: u64, track: u64, refused: Option<ErrorCode>) {
+fn opened(commands: &Registry, ask: OpenAsk, track: u64, refused: Option<ErrorCode>) {
     if let Some(code) = refused {
-        birth_refused(ticket, code);
+        birth_refused(ask, code);
     }
-    tell_opened(commands, ticket, track, refused);
+    tell_opened(commands, ask, track, refused);
 }
 
-/// Says in the journal that the birth `ticket` was refused, with its code.
-fn birth_refused(ticket: u64, code: ErrorCode) {
+/// Says in the journal that the birth `ask` was refused, with its code.
+fn birth_refused(ask: OpenAsk, code: ErrorCode) {
+    let asked_by = if ask.pair.is_some() {
+        "frame.pairing.create or the role local_pair"
+    } else {
+        "world.track.open"
+    };
     t3dd_journal::journal!(
         warn,
         crate::CHANNEL,
-        "the birth {} asked by world.track.open was refused: {}",
-        ticket,
+        "the birth {} asked by {} was refused: {}",
+        ask.ticket,
+        asked_by,
         code.as_str()
     );
 }
 
-/// Tells by its event the end of the birth `ticket`, as `opened` says it.
-fn tell_opened(commands: &Registry, ticket: u64, track: u64, refused: Option<ErrorCode>) {
-    tell(
-        commands,
-        OPENED.name,
-        [ticket, track, code_head(refused), 0, 0, 0],
-    );
+/// Tells by its event the end of the birth `ask`, as `opened` says it.
+fn tell_opened(commands: &Registry, ask: OpenAsk, track: u64, refused: Option<ErrorCode>) {
+    let code = code_head(refused);
+    let (topic, words) = if ask.pair.is_some() {
+        let mirror = u64::from(TrackId::MAIN.to_raw());
+        (CREATED.name, [ask.ticket, track, mirror, code, 0, 0])
+    } else {
+        (OPENED.name, [ask.ticket, track, code, 0, 0, 0])
+    };
+    tell(commands, topic, words);
 }
 
 /// Says the end of the removal of `track`: removed, or refused with its code.

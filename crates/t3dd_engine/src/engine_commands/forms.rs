@@ -411,3 +411,69 @@ pub struct TrackCloseResult {
     /// taken yet.
     pub asked: bool,
 }
+
+/// The arguments of `frame.pairing.destroy`.
+#[t3dd_command::command_args]
+#[reflect(name = "frame.pairing_destroy_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PairDestroyArgs {
+    /// One of the two tracks of the pair, as `frame.pairing.status` numbers them.
+    pub pair: u16,
+}
+
+/// The result of `frame.pairing.destroy`.
+#[t3dd_command::command_result]
+#[reflect(name = "frame.pairing_destroy_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PairDestroyResult {
+    /// The track whose world is removed.
+    pub authority: u16,
+    /// The track that plays on alone.
+    pub mirror: u16,
+    /// Whether the removal was asked by this call; false when it was asked already and not taken
+    /// yet.
+    pub asked: bool,
+}
+
+/// The arguments of `frame.pairing.status`.
+#[t3dd_command::command_args]
+#[reflect(name = "frame.pairing_status_args", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PairStatusArgs {
+    /// One of the two tracks of the pair to read. When absent, every pair.
+    pub pair: Option<u16>,
+}
+
+/// A pair, as `frame.pairing.status` gives it.
+#[t3dd_command::command_result]
+#[reflect(name = "frame.pairing_entry", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PairEntry {
+    /// The track that holds the truth.
+    pub authority: u16,
+    /// Its copy, the track the player plays.
+    pub mirror: u16,
+    /// The step the authority plays next.
+    pub authority_tick: u64,
+    /// The step the mirror plays next.
+    pub mirror_tick: u64,
+    /// The steps the mirror finished and the authority did not.
+    pub advance: u64,
+    /// The most steps the mirror may lead by.
+    pub lead: u32,
+    /// The game actions the authority applied from its mirror.
+    pub copied: u64,
+    /// Those applied past their step.
+    pub late: u64,
+    /// The actions refused or lost on one side: above 0, the two worlds may have parted.
+    pub differing: u64,
+}
+
+/// The result of `frame.pairing.status`.
+#[t3dd_command::command_result]
+#[reflect(name = "frame.pairing_status_result", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PairStatusResult {
+    /// The pairs, in the order they were formed.
+    pub pairs: Vec<PairEntry>,
+}

@@ -14,6 +14,7 @@ use t3dd_base::{NameKey, Rate};
 use t3dd_collections::BoundedQueue;
 use t3dd_module::{ModuleBoard, ModuleDemand};
 
+pub(super) use set::asks_of;
 pub(crate) use set::{CLOSED, OPENED, SET as TRACK_SET};
 
 /// The codes of the commands of the tracks.
@@ -44,6 +45,15 @@ pub(crate) struct OpenAsk {
     pub(crate) rate: Option<Rate>,
     /// The name its settings are resolved under; none: no name.
     pub(crate) name: Option<NameKey>,
+    /// The pair it forms with the main track; none: a world of its own.
+    pub(crate) pair: Option<PairAsk>,
+}
+
+/// A birth asked by `frame.pairing.create`, or by the role `local_pair` at the start.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PairAsk {
+    /// Whether the pair plays once it is formed.
+    pub(crate) resume: bool,
 }
 
 /// Fixed (structure): the queues of the births waiting, enough for every `frame.tracks.limit`:
@@ -101,6 +111,20 @@ impl TrackAsks {
     /// none either (a strict order would take a lock, and the calls of control play in the lot of
     /// service of the main track).
     pub(crate) fn ask(&self, rate: Option<Rate>, name: Option<NameKey>) -> Option<u64> {
+        self.ask_birth(rate, name, None)
+    }
+
+    /// Asks the birth of the authority the main track becomes the mirror of, as `ask` does.
+    pub(crate) fn ask_pair(&self, pair: PairAsk) -> Option<u64> {
+        self.ask_birth(None, None, Some(pair))
+    }
+
+    fn ask_birth(
+        &self,
+        rate: Option<Rate>,
+        name: Option<NameKey>,
+        pair: Option<PairAsk>,
+    ) -> Option<u64> {
         let ticket = self.tickets.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         let room = self.room.load(Ordering::SeqCst);
         self.waiting
@@ -108,7 +132,13 @@ impl TrackAsks {
                 (waiting < room).then_some(waiting + 1)
             })
             .ok()?;
-        if self.deposit(OpenAsk { ticket, rate, name }).is_err() {
+        let ask = OpenAsk {
+            ticket,
+            rate,
+            name,
+            pair,
+        };
+        if self.deposit(ask).is_err() {
             self.waiting.fetch_sub(1, Ordering::SeqCst);
             return None;
         }
@@ -201,7 +231,9 @@ mod set {
 
     /// The asks of the births a host with a conductor publishes, or the refusal that says the
     /// host has none.
-    fn asks_of(registry: &t3dd_command::Registry) -> Result<&TrackAsks, CommandError> {
+    pub(in crate::engine_commands) fn asks_of(
+        registry: &t3dd_command::Registry,
+    ) -> Result<&TrackAsks, CommandError> {
         published::<Arc<TrackAsks>>(registry)
             .map(|asks| &**asks)
             .ok_or_else(unavailable)

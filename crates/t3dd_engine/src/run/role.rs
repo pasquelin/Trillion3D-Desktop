@@ -19,9 +19,9 @@ error_codes! {
     pub ROLE_NEEDS_HOST = "engine.role_needs_host";
 }
 
-/// Fixed (format): the command that pairs a mirror to the main track, declared by the option
-/// `paired-tracks`; the role `local_pair` makes its tracks through it.
-const PAIRING_COMMAND: &str = "frame.pairing.create";
+/// Fixed (format): the command that pairs the main track, inscribed in a build of the option
+/// `paired-tracks`; the role `local_pair` asks the same at the start.
+const PAIRING_COMMAND: &str = crate::engine_commands::pairing::CREATE;
 
 /// Fixed (format): the option of the build that declares the pairing.
 const PAIRED_TRACKS_OPTION: &str = "paired-tracks";
@@ -57,9 +57,8 @@ impl RoleMeans {
 /// # Errors
 ///
 /// `engine.role_needs_host`, `engine.role_needs_option`, `engine.role_needs_module`; and, for a
-/// role whose needs are all there, the refusal of a part of the host: the tracks of a pair, or of
-/// a role played through the network, are made by the commands of the option or of the module
-/// (`frame-L9`, P9), which no program of this phase carries.
+/// role played through the network whose needs are all there, the refusal of a part of the host: its
+/// tracks are made by the commands of the module (P9), which no program of this phase carries.
 pub(crate) fn judge(role: RoleChoice, means: &RoleMeans) -> Result<(), EngineError> {
     let plays_server = means.kind == HostKind::Server;
     let plays_games = matches!(means.kind, HostKind::Game | HostKind::Editor);
@@ -75,7 +74,8 @@ pub(crate) fn judge(role: RoleChoice, means: &RoleMeans) -> Result<(), EngineErr
             Err(needs_host(HostKind::Game))
         }
         RoleChoice::Solo => Ok(()),
-        RoleChoice::LocalPair if !means.pairing => Err(EngineError::new(
+        RoleChoice::LocalPair if means.pairing => Ok(()),
+        RoleChoice::LocalPair => Err(EngineError::new(
             ROLE_NEEDS_OPTION,
             message!("the role local_pair needs the option {option} of the build", option = PAIRED_TRACKS_OPTION;
                      hint = "build the program with the option {option}, or play another role"),
@@ -89,14 +89,12 @@ pub(crate) fn judge(role: RoleChoice, means: &RoleMeans) -> Result<(), EngineErr
                          hint = "add the module {module} to the project, then build it again"; hint_command = "project.module.add"),
             ))
         }
-        RoleChoice::LocalPair
-        | RoleChoice::Host
-        | RoleChoice::Join
-        | RoleChoice::ScriptedPlayer
-        | RoleChoice::Server => Err(error::part(
-            "the tracks of the role",
-            &"they are made by the commands of the option or of the module the role needs, which this program does not carry yet",
-        )),
+        RoleChoice::Host | RoleChoice::Join | RoleChoice::ScriptedPlayer | RoleChoice::Server => {
+            Err(error::part(
+                "the tracks of the role",
+                &"they are made by the commands of the module the role needs, which this program does not carry yet",
+            ))
+        }
     }
 }
 
@@ -116,8 +114,8 @@ mod tests {
     use t3dd_base::HostKind;
 
     /// Every role, in a program of each host that holds every need: a server plays `server`
-    /// only, a game and an editor every other role, a tool none; the roles that make more than
-    /// one track are refused as a part of the host, never for a need that is there.
+    /// only, a game and an editor every other role, a tool none; the roles played
+    /// through the network are refused as a part of the host, never for a need that is there.
     #[test]
     fn a_role_whose_needs_are_there_is_never_refused_for_them() {
         for kind in HostKind::ALL {
@@ -146,7 +144,7 @@ mod tests {
                 let wanted = match role {
                     RoleChoice::Server if kind == HostKind::Server => Err("engine.part_refused"),
                     RoleChoice::Server => Err("engine.role_needs_host"),
-                    RoleChoice::Solo if game => Ok(()),
+                    RoleChoice::Solo | RoleChoice::LocalPair if game => Ok(()),
                     _ if game => Err("engine.part_refused"),
                     _ => Err("engine.role_needs_host"),
                 };

@@ -1391,6 +1391,10 @@ fn common_start(
                 &crate::engine_commands::tracks::TRACK_SET,
             ]
             .into_iter()
+            .chain(
+                t3dd_frame::PAIRED_TRACKS_BUILT
+                    .then_some(&crate::engine_commands::pairing::PAIRING_SET),
+            )
             .map(|set| (set, NamedSet::Conductor))
             .chain(
                 host.declarations()
