@@ -171,6 +171,17 @@ vert sous Linux et macOS. La relecture a corrigé cinq défauts :
 rougit pas pour une avance sans borne : l'autorité y rattrape son miroir à chaque tour. Le premier de ces essais
 retient un lot de l'autorité, et rougit.
 
+**Second temps (2027-01-01), étapes 1 et 2.** Le code de la naissance d'une paire et de ses réglages est écrit. Le passage
+53134519933 (`10bb5af`) laisse trois essais rouges sous Linux, par faute des essais : `script_and_ui_same_player_in_pair`,
+`a_pair_whose_resources_differ_does_not_resume`, `a_new_rate_waits_for_the_pause_of_its_pair`. Leur correction attend son
+passage, et leur faute rouge aussi. Les étapes 3 à 6 ne sont pas commencées.
+
+**Essais du second temps, verts à ce passage** : `local_pair_role_starts_a_pair`, `solo_matches_paired`,
+`settings_change_at_one_step_in_a_pair`, `a_pair_is_refused_for_a_resource_of_the_session`, `pairing_commands_reachable`,
+`a_pair_has_one_value_of_each_setting`, `a_paused_track_full_of_later_values_starts_no_lot`,
+`pair_queue_holds_a_catchup_lot`, `only_the_resources_of_the_simulation_are_compared`,
+`a_graph_of_the_simulation_alone_refuses_the_session`.
+
 **Fautes vues rouges** (travail Linux du passage 53096955568, branche jetable supprimée ; les dernières lignes disent leur passage) :
 
 | Faute | Essai rouge |
@@ -187,3 +198,11 @@ retient un lot de l'autorité, et rougit.
 | le rôle du miroir gardé au retrait de l'autorité | `a_pair_ends_with_one_of_its_tracks` |
 | les mondes d'une paire sans marque | `the_pair_mark_follows_resume_and_pause`, `a_pair_that_plays_lends_neither_world` |
 | la boîte d'un miroir qui attend une autorité en pause non vidée (passage 53117349755, seul échec de 2804 essais ; vert sans la faute, passage 53117321013) | `a_mirror_that_waits_empties_its_mailbox` |
+| chaque piste date ses réglages à son propre pas (passage 53134519862, comme les six lignes suivantes) | `settings_change_at_one_step_in_a_pair` |
+| la valeur imposée n'est plus comparée | `a_pair_has_one_value_of_each_setting` |
+| une file datée pleine relance un lot | `a_paused_track_full_of_later_values_starts_no_lot` |
+| la file d'une paire à moitié de sa règle | `pair_queue_holds_a_catchup_lot` |
+| une ressource de session laissée à un système qui simule | `a_graph_of_the_simulation_alone_refuses_the_session`, `a_pair_is_refused_for_a_resource_of_the_session` |
+| une ressource hors simulation comparée | `only_the_resources_of_the_simulation_are_compared` |
+| `frame.pairing.create` rend un autre code | `pairing_commands_reachable` |
+| l'autorité née d'une autre graine (passage 53134519883) | `local_pair_role_starts_a_pair`, `solo_matches_paired` |
