@@ -93,24 +93,16 @@ pub(crate) struct Opened {
 /// the journal is lent.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct JournalFacts {
-    /// The oldest step whose actions are all kept.
-    pub(super) floor: Option<TickIndex>,
-    /// The last step that lost some.
+    /// The last step that lost some: the oldest whose end the steps are played again from the same.
     pub(super) lost: Option<TickIndex>,
     /// The step the branch parted at, and the last one it had played.
     pub(super) branch: Option<(TickIndex, TickIndex)>,
 }
 
 impl JournalFacts {
-    /// The oldest step whose end the steps are played again from the same.
-    pub(super) fn whole_from(&self) -> Option<TickIndex> {
-        let before_floor = self.floor.map(|floor| TickIndex(floor.0.saturating_sub(1)));
-        self.lost.max(before_floor)
-    }
-
     /// Whether the steps after `tick` may be played again from the journal.
     pub(super) fn whole_after(&self, tick: TickIndex) -> bool {
-        self.whole_from().is_none_or(|from| from <= tick)
+        self.lost.is_none_or(|lost| lost <= tick)
     }
 }
 
@@ -261,7 +253,6 @@ impl Rewind {
             self.expired = true;
         }
         self.journal = JournalFacts {
-            floor: log.floor(),
             lost: log.lost_at(),
             branch: log.branch(),
         };

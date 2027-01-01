@@ -128,6 +128,8 @@ fade it out. In a track that predicts, an effect is heard one step after its own
 - In the scope `all`, each system that writes a type `predicted` must be declared `predicted`, and a
   system `predicted` writes only such types. `frame.resim.enable` refuses a track that breaks this
   rule and names the system. Declare the system, or use the scope `marked`.
+- A system `predicted` that makes or destroys entities, or that holds the whole world (`exclusive`), says which
+  types it gives and takes: `touches(…)` and `destroys_with(…)`, empty when it does neither.
 - Tracks that predict share `ecs.rollback.max_bytes` in equal parts. A track that reaches its part
   gives its oldest steps back first.
 

@@ -495,6 +495,7 @@ impl<T: Reflected + Copy> PhotoColumn for TypedPhoto<T> {
         self.runs = VecDeque::new();
         self.pending = 0;
         self.since = None;
+        self.archetypes = TypeArchetypes::default();
     }
 
     fn segment_bytes(&self) -> u64 {

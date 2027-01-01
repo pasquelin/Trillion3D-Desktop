@@ -630,7 +630,7 @@ mod set {
             return Ok(Applied::Unchanged);
         }
         if !rewind.journal.whole_after(from) {
-            return Err(errors::actions_gone(track, rewind.journal.whole_from()));
+            return Err(errors::actions_gone(track, rewind.journal.lost));
         }
         let scope = rewind.scope();
         let again = Again {

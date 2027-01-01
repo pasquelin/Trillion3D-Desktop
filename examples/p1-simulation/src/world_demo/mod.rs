@@ -348,13 +348,7 @@ const OUTPUT_LOOK_RESOURCE: &str = <OutputLook as Resource>::DECL.desc.stable_na
 /// read of the version of every copy at each step; the copies borrowed only when it moved, the
 /// copy of `demo.*` read and the resource written only then. At the step a version is applied,
 /// before any system reads the rules.
-#[system(
-    module = "demo",
-    exclusive,
-    predicted,
-    touches(),
-    destroys_with()
-)]
+#[system(module = "demo", exclusive, predicted, touches(), destroys_with())]
 pub fn take_rules(world: &mut World) -> Result<(), EcsError> {
     let looked_at = Some(world.settings_changed_at().0);
     let mut rules = *world.resource::<DemoRules>()?;

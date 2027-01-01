@@ -119,7 +119,9 @@ fn resim_without_change_is_identity() {
             assert_eq!(at(&bench, one), (next, true));
             assert_eq!(held(&mut bench, one), before, "from {from}");
         }
-        assert_eq!(run(&mut bench, one, next - 1).steps, 0, "nothing to play");
+        let args = format!("{{\"from_tick\":\"{}\"}}", next - 1);
+        let nothing = asked(&mut bench, one, FrameResimRunCommand::NAME, &args);
+        assert_eq!(nothing.status, Status::Unchanged, "nothing to play");
         for track in [one, other] {
             play_marked(&mut bench, track);
         }

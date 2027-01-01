@@ -1,7 +1,7 @@
 # 094 — `frame-L9`
 
 - **Famille** : P1
-- **État** : EN COURS (pistes jumelles et file faites ; le reste est dit sous « Reste à faire »)
+- **État** : EN COURS (tout le code est écrit ; le reste est dit sous « Reste à faire »)
 - **Ce que c'est** : frame-L6b ; de tout ecs-L10, ecs-L10a et ecs-L10b seulement (`002-boucle-d-image/001-frame-sommaire-et-validation.md` A62 point 
 
 ## La ligne du plan, telle qu'écrite
@@ -207,6 +207,9 @@ Ce texte répond à la question ouverte de la ligne. Le choix vient de la consig
 8. **`debug_tools_change_nothing`** est dans `examples/p1-simulation/tests/pairing.rs`, et non dans
    `tests/l9_debug_tools.rs` : tous les outils de mise au point existent dans cet exemple, et pas dans la crate.
 9. **Le banc `bench/resimulation`** est écrit, pas encore mesuré. Le lot `frame-L10` le lance et écrit ses chiffres.
+10. **Les deux interrupteurs d'affichage** (`frame.cpu_interpolated`, `frame.late_presented`) sont `predicted`, comme le
+   placement qu'ils accompagnent. Sans cela, un système prédit qui fait naître une entité affichée viole la portée
+   `all`, et aucun jeu de ce genre ne se rembobine.
 
 **Sources** (lues le 2027-01-01) : garder pour chaque pas les sons qu'il veut, puis comparer les deux histoires
 (https://slowrush-com.pages.dev/news/sound-for-rollback-networking/) ; annuler un son que le retour a retiré et
@@ -242,12 +245,23 @@ vert sous Linux et macOS. La relecture a corrigé cinq défauts :
 rougit pas pour une avance sans borne : l'autorité y rattrape son miroir à chaque tour. Le premier de ces essais
 retient un lot de l'autorité, et rougit.
 
-**Second temps (2027-01-01), étapes 1 et 2.** Le code de la naissance d'une paire et de ses réglages est écrit. Le passage
-53134519933 (`10bb5af`) laisse trois essais rouges sous Linux, par faute des essais : `script_and_ui_same_player_in_pair`,
-`a_pair_whose_resources_differ_does_not_resume`, `a_new_rate_waits_for_the_pause_of_its_pair`. Leur correction attend son
-passage, et leur faute rouge aussi. Les étapes 3 à 6 ne sont pas commencées.
+**Second temps (2027-01-01), étapes 1 à 6.** Tout le code est écrit : la naissance d'une paire et ses réglages, le retour
+en arrière, les pas rejoués, le registre des effets, la branche du journal, la partie à rembobiner dès son début et le
+banc `bench/resimulation`. Les étapes 3 à 6 sont parties ensemble : elles tiennent par le même code. Les essais ont
+trouvé quatre défauts, corrigés dans ce lot :
 
-**Essais du second temps, verts à ce passage** : `local_pair_role_starts_a_pair`, `solo_matches_paired`,
+- une fenêtre fermée gardait la place de ses listes et de ses photos : elle la rend (passage 53191427009, rouge dans
+  `resim_enable_changes_nothing`) ;
+- les systèmes de l'exemple `p1-simulation` ne disaient pas leur structure : `frame.rewind.from_start` était refusé
+  (même passage, rouge dans `rewind_from_start_needs_one_command`) ;
+- ses interrupteurs d'affichage n'étaient pas `predicted` : même refus (passage 53196476383, même essai) ;
+- le journal d'une piste disait perdus les pas joués avant sa première action : une rafale partie de l'un d'eux était
+  refusée à tort (passage 53196476383, rouge dans `dated_cell_entry_replays_under_rewind`).
+
+**Sans essai** : `settings_came_late`, qui compte un réglage arrivé trop tard dans une paire ; sa route n'est pas publique.
+**Hors du contrôle d'un lot** : `bench/resimulation` se compile seulement au contrôle complet.
+
+**Essais des étapes 1 et 2, verts** : `local_pair_role_starts_a_pair`, `solo_matches_paired`,
 `settings_change_at_one_step_in_a_pair`, `a_pair_is_refused_for_a_resource_of_the_session`, `pairing_commands_reachable`,
 `a_pair_has_one_value_of_each_setting`, `a_paused_track_full_of_later_values_starts_no_lot`,
 `pair_queue_holds_a_catchup_lot`, `only_the_resources_of_the_simulation_are_compared`,
