@@ -160,22 +160,59 @@ Ce texte répond à la question ouverte de la ligne. Le choix vient de la consig
    encore jouée n'est pas dans la photo. Un réglage changé après le pas repris garde sa nouvelle valeur. Les
    échéances des systèmes non prédits ne reviennent pas. Une piste en pause publie de nouveau à son pas suivant.
 
+## Précisions (second temps, 2027-01-01) : les pas rejoués
+
+1. **Le troisième graphe** naît avec le graphe de pas, un par portée, dans tout monde qui a un type `predicted`. Il
+   attend dans le monde. `frame.resim.enable` le lie, et répond à la frontière. Ceci remplace l'attente du point de
+   service suivant : aucune compilation n'a lieu à ce moment. Après un graphe de pas neuf, le premier rejeu lie le sien.
+2. **Un système absent** garde son nœud, qui ne fait rien. Chaque système a donc le même rang dans les deux graphes :
+   l'état des familles et l'ordre des changements différés servent aux deux.
+3. **Le retour se fait dans l'appel**, à la frontière, et non au premier nœud de la rafale. Un refus ne change donc rien.
+4. **Les lots d'une rafale** partent avant tout autre lot de la piste, dans la bande `Urgent`. Le dernier pas part seul :
+   lui seul publie. Si une vue est en retard, le pas suivant de la piste dit tout.
+5. **Le budget.** Le coût d'un pas rejoué s'apprend en jouant. La première rafale part donc entière. Une rafale est
+   « étalée » quand plus d'un lot précède son dernier pas.
+6. **Les actions de la frontière de l'appel** restent au journal. Elles se jouent à leur pas, après les pas rejoués.
+7. **Un pas rejoué qui échoue** met la piste en pause à ce pas. Le journal est coupé là, et l'appel rend la faute.
+8. **`frame.rollback.replay`** garde aussi l'horloge de chaque pas de la branche. `frame.rollback.keep_abandoned` est
+   lu à `frame.resim.enable`.
+9. **Un graphe de pas qui viole la portée `all`** est refusé à sa liaison au monde (`frame.resim_unpredicted_writer`), et
+   non par `TrackHook::validate_graph` : le monde connaît sa portée, le crochet ne la connaît pas.
+10. **Limites, dites dans la page d'aide.** Les commandes et les événements envoyés au pas de retour ne sont pas relus.
+    Une entité née d'une commande d'un système prend une identité stable neuve. Les lecteurs directs et les systèmes non
+    prédits ne rejouent pas. Une commande de contrôle envoyée par un système ne fait rien dans un pas rejoué.
+
+## Précisions (second temps, 2027-01-01) : les effets et la partie à rembobiner
+
+1. **Qui émet, qui joue.** Un système prédit prend `EffectOutbox<E>` et donne à chaque effet sa clé. `E` est un
+   événement de présentation. Un consommateur lit `EffectBook`, qui dit chaque effet une seule fois : le jouer, ou
+   l'annuler. C'est un système non prédit, joué à chaque pas.
+2. **Le livre et le registre.** `EffectBook` est la ressource de chaque monde. Il tient une liste par type d'effet
+   et un `EffectLedger` borné. Les 16 bits bas de la clé notée disent la liste.
+3. **Sur une piste qui prédit, un effet s'entend un pas après le sien.** Le livre ne le juge qu'une fois le pas fini,
+   quand il sait s'il est neuf, déjà joué ou disparu. Sur toute autre piste, il s'entend à son pas.
+4. **Un pas rejoué** rend son effet sous la même clé : rien n'est dit. Un effet neuf au pas rejoué se joue avec son
+   retard (`late_by`), ou se tait au-delà de `frame.effects.late_max_ms`. Un effet disparu est annulé, avec le fondu
+   de `frame.effects.cancel_fade_ms`.
+5. **Les effets en trop d'un pas** sont abandonnés et comptés (`frame.effects.max_per_step`,
+   `effects_dropped` de `frame.resim.status`).
+6. **La branche abandonnée** du journal garde maintenant qu'un pas a perdu des actions (`broken`). L'écriture du
+   commit `2f592b4` l'oubliait.
+7. **`frame.rewind.from_start`** ouvre la fenêtre de la piste principale au premier nœud 1 de son pas 0, avant toute
+   action. Il n'ouvre rien sur une autre piste, ni sur une piste déjà avancée. Une seule commande suffit ensuite.
+8. **`debug_tools_change_nothing`** est dans `examples/p1-simulation/tests/pairing.rs`, et non dans
+   `tests/l9_debug_tools.rs` : tous les outils de mise au point existent dans cet exemple, et pas dans la crate.
+9. **Le banc `bench/resimulation`** est écrit, pas encore mesuré. Le lot `frame-L10` le lance et écrit ses chiffres.
+
+**Sources** (lues le 2027-01-01) : garder pour chaque pas les sons qu'il veut, puis comparer les deux histoires
+(https://slowrush-com.pages.dev/news/sound-for-rollback-networking/) ; annuler un son que le retour a retiré et
+entrer plus loin dans un son en retard (https://mysteriousj.github.io/rollback_friendly_audio.html).
+
 **Reste à faire.**
 
-- **Registre des effets** (`EffectLedger`, clés d'effet, `EffectOutbox`) et **branche abandonnée** du journal
-  (A24.1). Une première écriture, sans appelant, est dans l'historique au commit `2f592b4`. La relecture l'a
-  sortie du lot : rien ne l'appelle avant le retour d'une piste. Sa branche du journal oubliait qu'un pas
-  avait perdu des actions (`broken`) ; le second temps corrige ce défaut en la reprenant.
-- Essai de la paire qui manque : `world_batch_same_cuts_solo_pair_burst`, qui demande une rafale de resimulation.
-- Commandes, sujets et réglages : `frame.resim.*`, `frame.rollback.*`, `frame.effects.*`,
-  `frame.rewind.from_start`.
-- Tenue du journal par une piste `predicting`, nœuds de photo dans son graphe, part de mémoire (A62.1).
-- Retour d'une piste : monde, horloge, journal, curseurs des familles. L'anneau des publications garde ses
-  places dans l'ordre des pas (`FrameRing::place_of`) : il faut d'abord dire ce qu'il fait d'un pas qui recule.
-- Graphe de resimulation, rafales, étalement, effets branchés dans le pas.
-- Essais de l'exemple et page d'aide `docs/help/en/frame/rewind.md`.
-- La marque `no_way_back` n'existe pas encore dans `t3dd_command`, alors que la ligne la demande.
-  `activity_reset_carries_its_mark` et `resim_commands_carry_their_mark` l'attendent.
+- Mesurer `bench/resimulation` : aucun chiffre n'existe encore.
+- `activity_reset_carries_its_mark` et `resim_commands_carry_their_mark` : la marque `no_way_back` vient de la
+  spec 186, qui n'est pas encore dans `develop`.
 
 ## Rapport
 
@@ -238,3 +275,5 @@ passage, et leur faute rouge aussi. Les étapes 3 à 6 ne sont pas commencées.
 | une ressource hors simulation comparée | `only_the_resources_of_the_simulation_are_compared` |
 | `frame.pairing.create` rend un autre code | `pairing_commands_reachable` |
 | l'autorité née d'une autre graine (passage 53134519883) | `local_pair_role_starts_a_pair`, `solo_matches_paired` |
+| une cadence neuve prise par une paire en marche (passage 53149519656) | `a_new_rate_waits_for_the_pause_of_its_pair` |
+| les actions d'un script non copiées à l'autorité (passage 53153597715) | `script_and_ui_same_player_in_pair` |
