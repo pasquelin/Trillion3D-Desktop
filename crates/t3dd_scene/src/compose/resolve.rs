@@ -19,8 +19,8 @@ use crate::compose::keys::{has_settings, includes, is_projected_occurrence, vari
 use crate::compose::links::LinkKind;
 use crate::compose::overrides::{
     DecodeSink, FieldProbe, Followed, NONE, OrphanReason, OverrideEntry, OverrideKind,
-    OverrideState, Span, TupleText, field_path, migrated_field, read_override, target_id,
-    write_decode_item, written_field,
+    OverrideState, OverrideTexts, Span, TupleText, field_path, migrated_field, read_override,
+    read_removal, target_id, write_decode_item, written_field,
 };
 use crate::compose::resolution::{
     AddedEntry, Compaction, CompositionSources, Decoded, HeldPlace, MissingEntry, NumberedIds,
@@ -28,7 +28,7 @@ use crate::compose::resolution::{
 };
 use crate::document::{Document, DocumentKey, ObjectSlot, OverrideTable};
 use crate::format::syntax::read::{VERSION_SEPARATOR, component_key};
-use crate::format::syntax::{DocumentClass, DocumentFormat, LoadMode};
+use crate::format::syntax::{DocumentClass, DocumentFormat, LoadMode, TableKind};
 use crate::format::{ReadContext, ReadReport, RecordReader, SceneError, SourceSpot};
 use crate::index::codes as index_codes;
 use crate::migrate::MigrationRegistry;
@@ -115,6 +115,10 @@ pub struct ResolveContext<'a> {
     /// The deferred objects to resolve all the same, by final identity: those projected on
     /// demand.
     pub expanded: &'a [StableId],
+    /// The delta of the document resolved, one of the sources: its changes of fields, its
+    /// removals and the objects it adds, all aimed by the identities of that document and
+    /// stronger than every override of its instances (`project_cell`).
+    pub delta: Option<DocumentKey>,
 }
 
 /// A document walked under a chain of instances.
@@ -545,7 +549,7 @@ impl Resolver {
             documents: &mut documents,
             out,
         };
-        let walked = walk.run();
+        let walked = walk.take_delta().and_then(|()| walk.run());
         if walked.is_ok() {
             self.decode(context, out);
             self.settle(context, &documents, out);
@@ -1052,15 +1056,20 @@ impl Resolver {
                 ));
                 end += 1;
             }
-            if let Some(owner) = out.objects.get(first.owner as usize).map(|owner| owner.id) {
+            let owner = out.objects.get(first.owner as usize).map(|owner| owner.id);
+            // No owner: the changes of the delta of the document.
+            if owner.is_some() || first.owner == NONE {
                 for (count, code) in [
                     (orphaned, codes::OVERRIDES_ORPHANED),
                     (unread, codes::OVERRIDES_NOT_APPLIED),
                 ] {
                     if count > 0 {
                         self.text.clear();
-                        let _ = write!(self.text, "{owner}: {count}");
-                        out.remarks.add(code, spot(Some(owner)), &self.text);
+                        let _ = match owner {
+                            Some(owner) => write!(self.text, "{owner}: {count}"),
+                            None => write!(self.text, "{count}"),
+                        };
+                        out.remarks.add(code, spot(owner), &self.text);
                     }
                 }
             }
@@ -1412,6 +1421,9 @@ impl<'a> Walk<'_, 'a> {
                     made = Err(error);
                     break 'work;
                 }
+            }
+            if scope.parent == NONE {
+                self.add_delta_scope(from, scope);
             }
             let end = to_index(self.resolver.scopes.len());
             if let Some(scope) = self.resolver.scopes.get_mut(from as usize) {
@@ -2450,6 +2462,54 @@ impl<'a> Walk<'_, 'a> {
         Ok(())
     }
 
+    /// Aims the changes of the delta of the document resolved at their targets, before any
+    /// object is walked.
+    fn take_delta(&mut self) -> Result<(), ComposeError> {
+        let Some(key) = self.context.delta else {
+            return Ok(());
+        };
+        let delta = self
+            .context
+            .sources
+            .document(key)
+            .ok_or(ComposeError::DocumentNotFound(key))?;
+        let place = OverridePlace {
+            owner: NONE,
+            document: self.document_index(key, delta),
+            chain: (0, 0),
+            variant: false,
+            source_missing: false,
+        };
+        let tree = delta.head();
+        for (index, table) in (0_u32..).zip(tree.head_tables()) {
+            let texts = match table.kind() {
+                TableKind::Override => read_override(OverrideTable { tree, table }),
+                TableKind::Removed => read_removal(OverrideTable { tree, table }),
+                _ => continue,
+            };
+            self.add_override(texts, index, place)?;
+        }
+        Ok(())
+    }
+
+    /// Makes the scope of the objects the delta adds, beside those of the document resolved,
+    /// whose scope is `scope`, at `at`: each goes under its parent once that one is met.
+    fn add_delta_scope(&mut self, at: u32, scope: Scope) {
+        let Some(key) = self.context.delta else {
+            return;
+        };
+        let Some(delta) = self.context.sources.document(key) else {
+            return;
+        };
+        let document = self.document_index(key, delta);
+        self.resolver.scopes.push(Scope {
+            document,
+            parent: at,
+            includes: (0, 0),
+            ..scope
+        });
+    }
+
     /// Opens the scope of the composition of the instance at `object`, after its overrides
     /// and those of the variant it chooses are aimed at their targets.
     fn instance(&mut self, at: u32, object: u32, slot: ObjectSlot) -> Result<(), ComposeError> {
@@ -2490,7 +2550,7 @@ impl<'a> Walk<'_, 'a> {
             source_missing: found.is_none(),
         };
         for (index, table) in document.overrides(slot).enumerate() {
-            self.add_override(table, to_index(index), place)?;
+            self.add_override(read_override(table), to_index(index), place)?;
         }
         match (found, source_index) {
             (Some(found), Some(source_index)) => {
@@ -2503,7 +2563,7 @@ impl<'a> Walk<'_, 'a> {
                                 ..place
                             };
                             for (index, table) in tables.enumerate() {
-                                self.add_override(table, to_index(index), place)?;
+                                self.add_override(read_override(table), to_index(index), place)?;
                             }
                         }
                         None => {
@@ -2541,11 +2601,11 @@ impl<'a> Walk<'_, 'a> {
         Ok(())
     }
 
-    /// Records the override `table`, at `place`: aimed at its target, or kept as it cannot
+    /// Records the override of the texts `texts`, at `place`: aimed at its target, or kept as it cannot
     /// apply.
     fn add_override(
         &mut self,
-        table: OverrideTable<'_>,
+        texts: OverrideTexts<'_>,
         index: u32,
         place: OverridePlace,
     ) -> Result<(), ComposeError> {
@@ -2556,7 +2616,6 @@ impl<'a> Walk<'_, 'a> {
             variant,
             source_missing,
         } = place;
-        let texts = read_override(table);
         let target = texts
             .target
             .and_then(|target| target_id(self.out.chain(chain), target, &mut self.resolver.ids));
@@ -2909,6 +2968,7 @@ mod tests {
                 migrations: &migrations,
                 limits: ResolveLimits::from_settings(settings),
                 expanded: &[],
+                delta: None,
             };
             let mut out = Resolution::new();
             Resolver::new()
@@ -2971,6 +3031,7 @@ mod tests {
             migrations: &migrations,
             limits: ResolveLimits::default(),
             expanded: &[],
+            delta: None,
         };
         let mut out = Resolution::new();
         Resolver::new().resolve(level_key, &context, &mut out)?;
@@ -3035,6 +3096,7 @@ mod tests {
             migrations: &migrations,
             limits: ResolveLimits::default(),
             expanded: &[],
+            delta: None,
         };
         let mut out = Resolution::new();
         Resolver::new().resolve(

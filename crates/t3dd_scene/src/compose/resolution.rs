@@ -784,6 +784,19 @@ impl Resolution {
         &self.remarks
     }
 
+    /// The changes of the delta of the document (`ResolveContext::delta`) that have no effect:
+    /// their target gone, or their table or their value not read.
+    pub(crate) fn delta_left(&self) -> u32 {
+        let left = self.overrides.iter().filter(|entry| {
+            entry.owner == NONE
+                && !matches!(
+                    entry.state,
+                    OverrideState::Applied | OverrideState::Superseded
+                )
+        });
+        t3dd_base::saturated_u32(left.count())
+    }
+
     /// The objects whose final identity another object already had.
     pub fn collisions(&self) -> u32 {
         self.collisions
@@ -1577,6 +1590,7 @@ mod tests {
             migrations: &migrations,
             limits: ResolveLimits::default(),
             expanded: &[],
+            delta: None,
         };
         let mut resolution = Resolution::new();
         Resolver::new().resolve(level_key, &context, &mut resolution)?;

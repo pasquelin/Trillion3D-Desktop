@@ -231,6 +231,7 @@ impl LoadJob {
                         migrations: &request.migrations,
                         limits: request.resolve_limits,
                         expanded: &expanded,
+                        delta: None,
                     },
                     &mut self.resolution,
                 )?;

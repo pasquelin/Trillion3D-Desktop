@@ -17,14 +17,16 @@ use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{HasErrorCode, NanoDuration, RawHandle, StableId, TrackId};
+use t3dd_collections::{CONTENT_HASH_TEXT_BYTES, ContentHash};
 use t3dd_command::JobPriority;
 use t3dd_ecs::spatial::{
     GlobalPlacement, HierarchyDepth, HierarchyLinks, ParentLink, SPATIAL_RESOURCES, SPATIAL_TYPES,
 };
 use t3dd_ecs::test_support::test_rules;
 use t3dd_ecs::{
-    Component, ComponentDecl, ComponentKey, ComponentSet, EntityHandle, FingerprintForm,
-    FrozenTypes, OnTargetDestroyed, RelationDecl, RelationTargets, Role, TypeRegistry, World,
+    BatchOrigin, CellKey, Component, ComponentDecl, ComponentKey, ComponentSet, EntityHandle,
+    FingerprintForm, FrozenTypes, OnTargetDestroyed, RelationDecl, RelationTargets, Role,
+    TypeRegistry, World,
 };
 use t3dd_frame::service::{ServiceNode, ServicePlace, ServiceTemplate};
 use t3dd_reflect::value_as;
@@ -32,7 +34,7 @@ use t3dd_scene::compose::ResolveLimits;
 use t3dd_scene::document::{
     Document, DocumentKey, DocumentLimits, DocumentRead, DocumentReading, DocumentWriter,
 };
-use t3dd_scene::format::syntax::{Blocks, SceneText, cut_scene_text};
+use t3dd_scene::format::syntax::{Blocks, CellBase, CellFingerprint, SceneText, cut_scene_text};
 use t3dd_scene::format::{ReadReport, RecordReader, codes as format_codes};
 use t3dd_scene::load::{
     DecodeSlices, IssueDocument, LoadAdmission, LoadJob, LoadReport, LoadRequest, ModulesNotHosted,
@@ -42,10 +44,10 @@ use t3dd_scene::migrate::{
     BlockValue, MigrationError, MigrationRegistry, MigrationStep, StepAction,
 };
 use t3dd_scene::project::{
-    AddRequest, ApplyProgress, FillJob, FillOrder, ProjectionError, ProjectionFinished,
-    ProjectionMode, ProjectionOptions, SCENE_NODE, SCENE_RESOURCES, SceneNode, SceneService,
-    TrackWork, WorkNumber, WorkReturn, apply_pending, deposit, entity_of, has_work, install,
-    projected_len, with_document,
+    AddRequest, ApplyProgress, CellContext, CellDelta, CellSource, FillJob, FillOrder,
+    ProjectionError, ProjectionFinished, ProjectionMode, ProjectionOptions, SCENE_NODE,
+    SCENE_RESOURCES, SceneNode, SceneService, TrackWork, WorkNumber, WorkReturn, apply_pending,
+    deposit, entity_of, has_work, install, project_cell, projected_len, with_document,
 };
 use t3dd_scene::settings::{
     OnError, Resume, Reveal, SceneLoadSettingSets, SceneLoadSettings, StableIds,
@@ -2057,6 +2059,147 @@ fn load_admitted(
         std::thread::sleep(TEST_PAUSE);
     }
     Err("the loading never ended".into())
+}
+
+/// A delta of the cell of `ROOM`, written against `base`: a field of the box changed, its name
+/// given to no object that is not there, the lamp removed, a plank added under the box.
+fn room_delta(base: CellFingerprint) -> String {
+    let mut hex = [0_u8; CONTENT_HASH_TEXT_BYTES];
+    base.0.write_text(&mut hex);
+    format!(
+        r#"format = "t3dd.cell_delta.v1"
+cell = "L3:12,-4,0"
+base = "{}"
+
+[[override]]
+target = "dddd000000000000-0000000000000011"
+component = "test.crate@1"
+field = "mass"
+value = 7.5
+
+[[override]]
+target = "dddd000000000000-0000000000000099"
+component = "test.crate@1"
+field = "mass"
+value = 1.0
+
+[[removed]]
+target = "dddd000000000000-0000000000000012"
+
+[[object]]
+id = "dddd000000000000-0000000000000050"
+name = "Plank"
+parent = "dddd000000000000-0000000000000011"
+order = "a0"
+
+[object."test.crate@1"]
+label = "plank"
+mass = 0.25
+target = "dddd000000000000-0000000000000010"
+"#,
+        core::str::from_utf8(&hex).unwrap_or_default()
+    )
+}
+
+/// A cell projected twice, by one thread or by several at once, gives the same bytes and the
+/// same version; its batch applied makes the cell with its delta; a delta written against
+/// another content is left aside whole.
+#[test]
+fn cell_projection_is_pure() -> Outcome {
+    let mut world = world()?;
+    let types = world.types().clone();
+    let migrations = MigrationRegistry::new();
+    let (cell, _) = open_document(&(ROOM.to_owned() + &crates(300)), &types, &migrations)?;
+    let source = CellSource {
+        document: &cell,
+        fingerprint: CellFingerprint(ContentHash::of(b"the cooked cell")),
+    };
+    let context = CellContext {
+        types: &types,
+        migrations: &migrations,
+        limits: ResolveLimits::default(),
+    };
+    let read = |base: &[u8]| {
+        CellDelta::read(
+            &room_delta(CellFingerprint(ContentHash::of(base))),
+            &DocumentRead {
+                types: &types,
+                migrations: &migrations,
+                limits: DocumentLimits::default(),
+            },
+            &mut RecordReader::new(),
+            &mut ReadReport::new(),
+        )
+    };
+    let delta = read(b"the cooked cell")?;
+    let mut first = project_cell(source, Some(&delta), context)?;
+    let bytes = first.batch.fingerprint()?;
+    // Made again by this thread, then by several at once.
+    for threads in [1, 4] {
+        std::thread::scope(|scope| -> Outcome {
+            let works: Vec<_> = (0..threads)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let again = project_cell(source, Some(&delta), context)?;
+                        Ok::<_, ProjectionError>((again.batch.fingerprint()?, again.version))
+                    })
+                })
+                .collect();
+            for work in works {
+                let again = work.join().map_err(|_| "a thread of the test")?;
+                assert_eq!(again?, (bytes, first.version));
+            }
+            Ok(())
+        })?;
+    }
+    assert_eq!(first.delta, Some(CellBase::Matches));
+    assert_eq!(
+        first.delta_left, 1,
+        "the change of an object that is not there"
+    );
+    // The box named the lamp, removed.
+    assert_eq!(first.dangling, 1);
+
+    // Another content of the cell: the delta is left aside, the cell comes as it is cooked.
+    let cooked = project_cell(source, None, context)?;
+    assert_ne!(cooked.batch.fingerprint()?, bytes);
+    assert_ne!(cooked.version, first.version);
+    let stale = read(b"the cell before")?;
+    let aside = project_cell(source, Some(&stale), context)?;
+    assert_eq!(aside.delta, Some(CellBase::Changed));
+    assert_eq!(aside.batch.fingerprint()?, cooked.batch.fingerprint()?);
+    assert_eq!(aside.version, cooked.version);
+
+    // The batch applied, by counts as every batch of a cell.
+    let origin = BatchOrigin::Cell {
+        cell: CellKey::new(3, 12, -4, 0)?,
+        version: first.version,
+    };
+    for _ in 0..PASSAGES_MOST {
+        if world.apply_creation_batch(&mut first.batch, origin)?.done() {
+            break;
+        }
+    }
+    let found = |of: u64| world.find_stable(id(of));
+    let crate_box = found(0x11).ok_or("the box")?;
+    let plank = found(0x50).ok_or("the plank")?;
+    assert_eq!(
+        crate_of(&world, crate_box)?.mass.to_bits(),
+        7.5_f32.to_bits()
+    );
+    assert_eq!(
+        crate_of(&world, plank)?.target,
+        found(0x10).map(EntityHandle::raw)
+    );
+    assert_eq!(found(0x12), None, "the lamp is removed");
+    assert_eq!(world.status()?.entities, 303);
+    let parent = world.types().key_of::<ParentLink>().ok_or("the parents")?;
+    let link = world.read_reflected(plank, parent)?;
+    assert_eq!(
+        value_as::<ParentLink>(&*link).map(|link| link.parent),
+        Some(crate_box)
+    );
+    Ok(())
 }
 
 /// The filling begins with the first slice of handles and follows the reservation one slice

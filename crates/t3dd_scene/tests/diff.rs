@@ -1479,6 +1479,7 @@ next = []
                 migrations,
                 limits: ResolveLimits::default(),
                 expanded: &[],
+                delta: None,
             },
             &mut resolution,
         )?;

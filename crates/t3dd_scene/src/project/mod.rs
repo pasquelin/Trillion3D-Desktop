@@ -15,11 +15,15 @@
 //!   group by group, origin `Service { owner: "scene" }`; a cancellation takes back out what
 //!   was made; an unloading destroys by slices the entities of its map, never walking the
 //!   world.
+//! - **The cells of a world** (`project_cell`): a pure function of the cooked content of a cell
+//!   and of its delta, whose batch names its rows by their places, never by a handle of a world;
+//!   it enters by the origin `Cell`, never by the node.
 //! - **The state per world** (`SCENE_RESOURCES`): a private resource; the work for the node is
 //!   deposited by the boundary of the track (`deposit`) and a flag per track tells the conductor
 //!   (`PendingFlags`, `has_pending`).
 
 mod apply;
+mod cell;
 mod error;
 mod expanded;
 mod feed;
@@ -34,6 +38,7 @@ pub(crate) mod resource;
 mod sources;
 
 pub use apply::{ApplyProgress, ProjectionFinished, SCENE_OWNER, SceneService, apply_pending};
+pub use cell::{CellContext, CellDelta, CellSource, ProjectedCell, project_cell};
 pub use error::{ProjectionError, codes};
 pub use feed::{FillOrder, FillStep};
 pub use jobs::{FillJob, WorkReturn};

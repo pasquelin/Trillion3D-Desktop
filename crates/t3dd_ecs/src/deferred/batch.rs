@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::ThreadStopwatch;
-use t3dd_collections::{BitSet, BoundedQueue};
+use t3dd_collections::{BitSet, BoundedQueue, ContentHash, ContentHasher};
 use t3dd_reflect::{Reflect, value_as};
 
 use crate::deferred::lanes::{MOST_SECTIONS, local_handle, local_place};
@@ -35,6 +35,7 @@ use crate::entity::table::Location;
 use crate::entity::world::{
     STORAGE_ACCOUNT, World, WorldCells, WorldTally, arrive_adding, link_records, stage_companion,
 };
+use crate::fingerprint::hash_value;
 use crate::held::room_of;
 use crate::identity::StableIdentity;
 use crate::registry::archetype::EMPTY_ARCHETYPE;
@@ -757,6 +758,66 @@ impl CreationBatch {
         self.section_mut(section)?;
         self.local_references = true;
         local_handle(section.0, row)
+    }
+
+    /// The fingerprint of what the batch holds, before its first application: its sections by
+    /// the stable names of their types, each value by the reflection, its groups and its links,
+    /// in their order; its rows by their places, and a handle only where one was given. Two
+    /// batches of one fingerprint make the same entities in the same order: what a batch of a
+    /// cell promises (`BatchOrigin::Cell`).
+    pub fn fingerprint(&self) -> Result<ContentHash, EcsError> {
+        let mut hasher = ContentHasher::new();
+        let word = |hasher: &mut ContentHasher, value: u32| hasher.update(&value.to_le_bytes());
+        let count = |hasher: &mut ContentHasher, value: usize| {
+            hasher.update(&u64::try_from(value).unwrap_or(u64::MAX).to_le_bytes());
+        };
+        let values = |hasher: &mut ContentHasher, key, column: &dyn DetachedColumn| {
+            let name = self.types.decl(key)?.desc.stable_name;
+            count(hasher, name.len());
+            hasher.update(name.as_bytes());
+            word(hasher, column.len());
+            for value in (0..column.len()).filter_map(|row| column.row(row)) {
+                hash_value(hasher, value);
+            }
+            Ok::<(), EcsError>(())
+        };
+        count(&mut hasher, self.sections.len());
+        for section in &self.sections {
+            count(&mut hasher, section.keys.len());
+            for (&key, column) in section.keys.iter().zip(&section.columns) {
+                values(&mut hasher, key, &**column)?;
+            }
+            word(&mut hasher, section.rows_not_begun(self.prepared));
+            count(&mut hasher, section.handles.len());
+            for handle in &section.handles {
+                hasher.update(&handle.raw().to_word().to_le_bytes());
+            }
+        }
+        count(&mut hasher, self.groups.len());
+        for &(start, spans) in &self.groups {
+            word(&mut hasher, start);
+            word(&mut hasher, spans);
+        }
+        for span in &self.spans {
+            word(&mut hasher, span.section.raw());
+            word(&mut hasher, span.first);
+            word(&mut hasher, span.rows);
+        }
+        count(&mut hasher, self.links.len());
+        for link in &self.links {
+            let name = self.types.decl(link.relation)?.desc.stable_name;
+            count(&mut hasher, name.len());
+            hasher.update(name.as_bytes());
+            for place in [link.source, link.target] {
+                word(&mut hasher, place.0);
+                word(&mut hasher, place.1);
+            }
+            word(&mut hasher, link.payload);
+        }
+        for (key, column) in &self.payloads {
+            values(&mut hasher, *key, &**column)?;
+        }
+        Ok(hasher.finish())
     }
 
     /// The count of sections.

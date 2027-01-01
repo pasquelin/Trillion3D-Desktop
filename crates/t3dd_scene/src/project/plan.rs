@@ -534,6 +534,23 @@ impl BatchFill {
         Ok(batch)
     }
 
+    /// The handle of each object of `plan` as a row of `batch`, begun for it: no handle of a
+    /// world. The application gives each its entity.
+    pub(crate) fn rows_as_handles(
+        &self,
+        plan: &ProjectionPlan,
+        batch: &mut CreationBatch,
+    ) -> Result<Vec<EntityHandle>, ProjectionError> {
+        let of_object = |object: &PlannedObject| -> Result<EntityHandle, ProjectionError> {
+            let section = self
+                .sections
+                .get(object.section as usize)
+                .ok_or(ProjectionError::TypesChanged)?;
+            Ok(batch.local_reference(*section, object.row)?)
+        };
+        plan.objects.iter().map(of_object).collect()
+    }
+
     /// Gives each section of `batch` the handles of its rows, in their order, once all are
     /// reserved: one walk of the objects places each handle at the start of its section plus its
     /// row.
@@ -579,6 +596,25 @@ impl BatchFill {
         Ok(())
     }
 
+    /// Fills the values of the next objects of `plan` into `batch` (`fill_rows`), then gives it
+    /// the handles of its rows, once every object is filled.
+    ///
+    /// # Errors
+    ///
+    /// Those of `fill_rows`.
+    pub fn fill(
+        &mut self,
+        inputs: &FillInputs<'_>,
+        batch: &mut CreationBatch,
+        yield_now: &mut dyn FnMut() -> bool,
+    ) -> Result<FillReach, ProjectionError> {
+        let reach = self.fill_rows(inputs, batch, yield_now)?;
+        if reach == FillReach::Done {
+            self.give_handles(inputs.plan, inputs.handles, batch)?;
+        }
+        Ok(reach)
+    }
+
     /// Fills the values of the next objects of `plan` into `batch`, one object at a time,
     /// until every object is filled, `yield_now` says to stop, or the next one needs a handle —
     /// its own, its parent's or one its values name — that is not reserved yet.
@@ -586,7 +622,7 @@ impl BatchFill {
     /// # Errors
     ///
     /// The resolution refused to write a value; the batch refused a value.
-    pub fn fill(
+    pub(crate) fn fill_rows(
         &mut self,
         inputs: &FillInputs<'_>,
         batch: &mut CreationBatch,
@@ -607,7 +643,6 @@ impl BatchFill {
                 return Ok(FillReach::Yielded);
             }
         }
-        self.give_handles(plan, inputs.handles, batch)?;
         Ok(FillReach::Done)
     }
 

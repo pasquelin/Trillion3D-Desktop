@@ -195,6 +195,17 @@ pub(crate) fn read_override(table: OverrideTable<'_>) -> OverrideTexts<'_> {
     }
 }
 
+/// Reads the texts of the table `table` of an object a delta removes (`[[removed]]`).
+pub(crate) fn read_removal(table: OverrideTable<'_>) -> OverrideTexts<'_> {
+    OverrideTexts {
+        target: table.text(TARGET),
+        component: None,
+        field: None,
+        value: None,
+        kind: Some(OverrideKind::RemoveObject),
+    }
+}
+
 /// The final identity of the target `target` (`"<J>/<origin>"`) of an override whose instance
 /// lies at the end of `chain` (origin identities from the document resolved): `None` for a
 /// text that is no chain of identities. `scratch` is a buffer of the caller.

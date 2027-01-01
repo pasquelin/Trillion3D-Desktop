@@ -332,6 +332,7 @@ impl Open {
                 }
             })?,
             expanded,
+            delta: None,
         };
         resolver.resolve(root, &context, out)
     }
