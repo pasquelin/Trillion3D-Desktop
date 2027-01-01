@@ -67,6 +67,22 @@ impl FrameConductor {
         None
     }
 
+    /// The loop stops with exchanges not done: what the facade lent each of them goes back — the
+    /// modules of the main track, which stop in its world. No lot is out.
+    pub(super) fn give_exchanges_back(&mut self, services: &mut dyn ServiceSource) {
+        if self.rekeying == 0 {
+            return;
+        }
+        for entry in self.entries.iter_mut().flatten() {
+            let bundle = track_lot(&mut entry.carrier)
+                .and_then(|lot| lot.service.rekey.as_deref_mut())
+                .and_then(|load| load.bundle.take());
+            if let Some(bundle) = bundle {
+                services.give_back(bundle);
+            }
+        }
+    }
+
     /// For each track that exchanges its types, its lot home: its slots emptied, then the lot of
     /// rekey launched once no worker holds a graph before. One comparison when none does.
     pub(super) fn launch_rekeys(
@@ -164,8 +180,8 @@ impl FrameConductor {
 
     /// The lot of rekey of `track` came back: the graphs of the new keys take the slots of the
     /// track, its graph of steps last, before any lot of it leaves; the facade takes back what it
-    /// lent. Not done, or a slot refused an instant: the track stays out, and the lot goes again at
-    /// the retry.
+    /// lent. Not done, failed — counted —, or a slot refused an instant: the track stays out, and
+    /// the lot goes again at the retry.
     pub(super) fn rekey_back(
         &mut self,
         scheduler: &Scheduler,
@@ -181,6 +197,10 @@ impl FrameConductor {
         ) else {
             return;
         };
+        if matches!(back.outcome, RunOutcome::Failed { .. }) {
+            self.status.stage_failed[LotKind::Service.rank()] += 1;
+            entry.failed[LotKind::Service.rank()] += 1;
+        }
         entry.version_base = back.report.version_base_end;
         self.touched.track(track);
         count_change(&mut self.returns_over_half, false, lot.returns.over_half());

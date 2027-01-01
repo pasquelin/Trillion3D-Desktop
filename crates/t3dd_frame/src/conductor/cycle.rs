@@ -4665,8 +4665,9 @@ impl FrameConductor {
         Ok(())
     }
 
-    /// Takes back every lot in flight, sleeping until each comes back: what the end of the
-    /// loop and `close` do, off the frame. Without a worker of the frame, it plays them itself.
+    /// Takes back every lot in flight, sleeping until each comes back, then what the facade lent
+    /// the exchanges of types not done: what the end of the loop and `close` do, off the frame.
+    /// Without a worker of the frame, it plays them itself.
     ///
     /// # Errors
     ///
@@ -4684,6 +4685,7 @@ impl FrameConductor {
                 self.sleep(scheduler, services, None)?;
             }
         }
+        self.give_exchanges_back(services);
         Ok(())
     }
 

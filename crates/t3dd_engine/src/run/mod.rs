@@ -699,10 +699,10 @@ impl LocalEngine {
         if let Some(closer) = &self.journal_closed_by {
             closer.store(holds_file, Ordering::Relaxed);
         }
-        // A run that failed left its lots out, the host of the modules lent with the main one:
-        // they are taken back first (the stop asked, the loop runs no cycle and only drains), so
-        // that the modules stop in order in the main world at home.
-        if services.host_mut().is_none() && conductor.in_flight() > 0 {
+        // A run that failed left its lots out, or the main world exchanging its types, the host of
+        // the modules lent with it: they are taken back first (the stop asked, the loop runs no
+        // cycle and only drains), so that the modules stop in order in the main world at home.
+        if services.host_mut().is_none() {
             conductor.stop_handle().request();
             if let Err(refused) = conductor.run(&scheduler, &mut services) {
                 t3dd_journal::journal!(
