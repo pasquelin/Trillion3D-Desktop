@@ -15,7 +15,7 @@ use crate::scene_file::{
     Answer, CopyJob, Job, RescueJob, Rescued, RestoredFrom, Saving, SceneFiles,
 };
 use crate::session::{SaveAsk, SceneDocument, Session};
-use crate::swarm::{GivenNames, Swarm};
+use crate::swarm::{EntityValues, GivenNames, Swarm};
 
 /// Why a job was not given.
 pub(crate) enum NotGiven {
@@ -366,14 +366,22 @@ impl ClosingFiles {
                 }));
         }
         for answer in self.files.end(self.until) {
-            let Answer::Saved {
-                id,
-                path,
-                point,
-                written,
-            } = answer
-            else {
-                continue;
+            let (id, path, point, written) = match answer {
+                Answer::Saved {
+                    id,
+                    path,
+                    point,
+                    written,
+                } => (id, path, point, written),
+                // A copy under way as the close began: held, it ends with its scene.
+                Answer::Rescued(mut rescued) => {
+                    let kept = crate::rescue::keeping::answered(&mut session.editor, &mut rescued);
+                    if let Some(Err(why)) = kept.orphan.map(crate::rescue::Offer::remove) {
+                        t3dd_base::say_error!("t3dd-editor: rescue copy not removed: {why}");
+                    }
+                    continue;
+                }
+                _ => continue,
             };
             let scene = &mut session.editor.scene;
             scene.saving = scene.saving.saturating_sub(1);
@@ -470,42 +478,45 @@ pub(crate) fn begin_rescue(
         }
         Err(why) => ending.ended.push(not_written(copy, why)),
     };
-    let mut removed = None;
+    let mut removed = Vec::new();
     if unsaved && (unasked || !refused.is_empty()) {
         let key = session.ids.next();
-        if let Some(copy) = session.editor.rescue.target(key) {
+        let rescue = &session.editor.rescue;
+        let folder = rescue.folder.as_deref();
+        let copy =
+            folder.map(|folder| crate::rescue::target(folder, rescue.restored.as_ref(), key));
+        if let Some(copy) = copy {
             let job = rescue_job(session, (&copy, key), refused);
             write(copy, job);
         }
     } else {
-        removed = session.editor.rescue.done(unsaved && !forgotten);
+        removed.extend(session.editor.rescue.done(unsaved && !forgotten));
     }
     let mut released = Vec::new();
     for (_, mut place) in session.editor.tabs.take_parked() {
         let (offered, restored) = place.editor.take_offers();
         released.extend(offered);
-        // Quitting, the person agreed to lose what is not saved: nothing asks for its copy.
+        // Quitting, the person agreed to lose what is not saved: its copy goes with it.
         if !(unasked && place.unsaved()) {
-            released.extend(restored);
+            let lost = place.agreed() || !place.unsaved();
+            (if lost { &mut removed } else { &mut released }).extend(restored);
             continue;
         }
         let key = session.ids.next();
-        let rescue = &mut session.editor.rescue;
-        let shown = std::mem::replace(&mut rescue.restored, restored);
-        let copy = rescue.target(key);
-        let restored = std::mem::replace(&mut rescue.restored, shown);
-        if let Some(copy) = copy {
+        let folder = session.editor.rescue.folder.as_deref();
+        if let Some(folder) = folder {
+            let copy = crate::rescue::target(folder, restored.as_ref(), key);
             let of = (&mut place.swarm, &place.names, &place.editor.scene);
             let most_bytes = session.settings.followed().scene_file.now().most_bytes;
             let from = restored_from(restored.as_ref(), most_bytes);
             write(
                 copy.clone(),
-                copy_job(of, (&copy, key), None, (most_bytes, from)),
+                copy_job(of, (&copy, key), (None, true), (most_bytes, from)),
             );
         }
         released.extend(restored);
     }
-    if let Some(done) = removed {
+    for done in removed {
         ending.asked.push(RescueAsked::Remove(done.copy.clone()));
         jobs.push(Job::RescueCopy(CopyJob::Remove(Box::new(done))));
     }
@@ -550,7 +561,7 @@ fn rescue_job(
     let aimed = aimed.map(|refused| refused.path.as_path());
     let from = restored_from(editor.rescue.restored.as_ref(), most_bytes);
     let of = (&mut session.swarm, &session.names, &editor.scene);
-    copy_job(of, copy, aimed, (most_bytes, from))
+    copy_job(of, copy, (aimed, false), (most_bytes, from))
 }
 
 /// The copy `restored` a scene was restored from, `most_bytes` of it read at most.
@@ -563,11 +574,12 @@ fn restored_from(restored: Option<&crate::rescue::Offer>, most_bytes: u64) -> Op
 }
 
 /// The job that writes at `copy` the rescue copy of the `scene` of the world `swarm`, its entities
-/// named by `names`: of the file `aimed`, else of its own, `most_bytes` of it read at most.
+/// named by `names`: of the file `aimed`, else of its own, `most_bytes` of it read at most; `apart`
+/// for a scene the window does not show.
 fn copy_job(
     (swarm, names, scene): (&mut Swarm, &GivenNames, &SceneDocument),
     (copy, key): (&Path, StableId),
-    aimed: Option<&Path>,
+    (aimed, apart): (Option<&Path>, bool),
     (most_bytes, restored): (u64, Option<RestoredFrom>),
 ) -> Result<Job, String> {
     let mut values = Vec::new();
@@ -582,17 +594,39 @@ fn copy_job(
         file: aimed.or(opened).map(Path::to_path_buf),
         opened_from: opened.map(|file| (file.to_path_buf(), most_bytes)),
         restored,
+        apart,
+        hold: None,
     })))
+}
+
+/// The job that writes at `copy` the copy of the `scene` of `values` and `given`, read already, while
+/// the person works: held from then on within `bounds`, unless `restored`, its copy, is written over;
+/// `apart` for a scene the window does not show.
+pub(crate) fn kept_job(
+    (values, given, scene): (Vec<EntityValues>, Vec<String>, &SceneDocument),
+    (copy, key): (&Path, StableId),
+    restored: Option<&crate::rescue::Offer>,
+    (bounds, apart): (crate::rescue::Bounds, bool),
+) -> Job {
+    let held = restored.is_some_and(|offer| offer.copy == copy);
+    let file = scene.file.clone();
+    Job::Rescue(Box::new(RescueJob {
+        copy: copy.to_path_buf(),
+        values,
+        given,
+        key,
+        project: scene.project.clone(),
+        opened_from: file.clone().map(|file| (file, bounds.most_bytes)),
+        file,
+        restored: restored_from(restored, bounds.most_bytes),
+        apart,
+        hold: (!held).then_some(bounds),
+    }))
 }
 
 /// The copy `copy` not written, and why.
 fn not_written(copy: PathBuf, why: String) -> RescueEnd {
-    RescueEnd::Written(Rescued {
-        copy,
-        partial: None,
-        written: Err(why),
-        restored: None,
-    })
+    RescueEnd::Written(Rescued::not_written(copy, why))
 }
 
 impl RescueAsked {

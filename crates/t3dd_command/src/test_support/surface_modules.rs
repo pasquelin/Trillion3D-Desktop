@@ -156,7 +156,7 @@ pub mod archive {
     }
 
     /// Destroy the archive.
-    #[command(name = "archive.destroy", effect = destroy, example(args = "{}"))]
+    #[command(name = "archive.destroy", effect = destroy, no_way_back(reason = "the archive"), example(args = "{}"))]
     fn destroy(_args: &NoArgs, _ctx: &mut DestroyCtx<'_>) -> Result<NoResult, CommandError> {
         Ok(NoResult::default())
     }

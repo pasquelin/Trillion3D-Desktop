@@ -221,6 +221,35 @@ pub(crate) fn choose(
     save_alert(&question, parent)
 }
 
+/// As [`choose`], losing nothing; none where the system shows no such question, so that who asks does
+/// what is safe, and says it.
+pub(crate) fn choose_if_shown(
+    (title, message): (String, String),
+    [save, discard, stay]: [&'static str; KEEPS],
+    parent: &SystemWindow,
+) -> Pending<Option<Keep>> {
+    let question = SaveQuestion {
+        title,
+        message,
+        save,
+        discard: Some(discard),
+        discard_loses: false,
+        stay,
+    };
+    let (asked, unshown) = saying_unshown(save_question_alert(&question));
+    shown_or(asked, parent, unshown)
+}
+
+/// The alert `asked`, its answers said given; and the place past its buttons, answered by none.
+fn saying_unshown<T>((alert, answers): (AlertRequest, Vec<T>)) -> (Alert<Option<T>>, u32) {
+    let unshown = u32::try_from(answers.len()).unwrap_or(u32::MAX);
+    let answers = answers.into_iter().map(Some).chain([None]).collect();
+    ((alert, answers), unshown)
+}
+
+/// An alert, with the answer of each of its buttons.
+type Alert<T> = (AlertRequest, Vec<T>);
+
 /// Fixed (structure): the ways out of a question that keeps, does without, or stays ([`Keep`]).
 const KEEPS: usize = 3;
 
@@ -551,6 +580,31 @@ mod tests {
             "the system shows none"
         );
         assert_eq!(at(None), Some(None), "its answer is forgotten");
+    }
+
+    /// Who asks is told where the system shows no question, apart from every button. Fault this test is
+    /// made to see: the button that keeps played there → a file asked for does not open, and nothing
+    /// says why.
+    #[test]
+    fn a_question_the_system_does_not_show_says_so() {
+        let question = SaveQuestion {
+            title: "Outside".to_owned(),
+            message: String::new(),
+            save: "Alone",
+            discard: Some("Its folder"),
+            discard_loses: false,
+            stay: "Cancel",
+        };
+        let ((alert, answers), unshown) = saying_unshown(save_question_alert(&question));
+        let safe = alert.safe_button();
+        let at = |state| {
+            let button = pressed(state, safe, unshown)?;
+            answers.get(usize::try_from(button).ok()?).copied()
+        };
+        assert_eq!(at(Some(AlertState::Open)), None, "it waits");
+        assert_eq!(at(Some(AlertState::Absent)), Some(None), "shown nowhere");
+        assert_eq!(at(None), Some(Some(Keep::Stay)), "its answer is forgotten");
+        assert_eq!(answers.len(), alert.buttons.len() + 1);
     }
 
     /// An alert never holds the loop: reading its answer while none is given returns at once, turn after

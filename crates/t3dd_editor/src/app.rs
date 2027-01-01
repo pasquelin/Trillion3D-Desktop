@@ -224,6 +224,8 @@ pub(crate) enum Wake {
     FoldersRead,
     /// The folder of a project asked by `editor.project.open` was read.
     ProjectRead,
+    /// What a person dropped on a window was read.
+    DropRead,
     Presentation,
     /// The host of the engine answered, or a value of a set the editor follows moved.
     EngineHost,
@@ -1474,6 +1476,8 @@ struct Running {
     tab_asks: project_tabs::TabAsks,
     /// What the page of a new project waits for, and the project it makes.
     new_project: new_project::NewProjectAsks,
+    /// What the person dropped on a window.
+    dropped: dropped::Dropped,
     /// What says to the person that a folder could not be read, the project before still open,
     /// while it shows.
     change_notice: Option<Pending<()>>,
@@ -3768,6 +3772,16 @@ impl Running {
         for window in &self.windows {
             window.follow_least_size(self.zoom, (&self.text, &self.inputs.look));
         }
+        for detached in &self.detached {
+            let least = self.panel_least(detached.panel);
+            detached.pane.window.set_least_size(least);
+        }
+    }
+
+    /// The least size of the window of `panel` taken out, in points ([`panel_window::least`]).
+    fn panel_least(&self, panel: PanelId) -> (f64, f64) {
+        let setup = (&self.text, &self.inputs.look);
+        panel_window::least(setup, self.zoom, (panel, self.language))
     }
 
     /// The window of the system of the settings: its frame and its title the system's, its
@@ -4639,14 +4653,17 @@ impl Running {
         let second = !change.no_engine()
             && command::commands::changes_project(&self.session.editor, &folder)
             && !command::commands::keeps_place(&self.session.editor, &folder, false);
-        let place = self.session.settings.followed().project.now().open_second;
-        if second && place == OpenSecond::Ask && !self.quiet {
-            self.second_due = Some((folder, source));
-            self.woken = true;
-        } else if second {
-            self.open_at(place, folder, source);
-        } else {
+        if !second {
             self.open_project(folder, source);
+            return;
+        }
+        let settings = self.session.settings.followed().project.now();
+        match ways_out::second_opens(settings, self.quiet) {
+            Some(place) => self.open_at(place, folder, source),
+            None => {
+                self.second_due = Some((folder, source));
+                self.woken = true;
+            }
         }
     }
 
@@ -4688,8 +4705,9 @@ impl Running {
     fn follow_second_ask(&mut self) {
         if let Some((answer, (folder, source))) = answered(&mut self.second_ask) {
             self.woken = true;
-            if let Some(place) = answer {
-                self.open_at(place, folder, source);
+            match answer {
+                Some(place) => self.open_at(place, folder, source),
+                None => self.new_project_stays(&folder),
             }
             return;
         }
@@ -4738,10 +4756,10 @@ impl Running {
         let Some(index) = self.windows.iter().position(at) else {
             return;
         };
-        let example = self.session.settings.followed().project.now().show_example;
+        let settings = self.session.settings.followed().project.now();
         let shown = ProjectsShown {
             folders: self.session.recent_projects_shown().to_vec(),
-            example: example && !self.hide_example_due,
+            example: ways_out::offers_example(settings, self.hide_example_due),
             alone: self.alone,
         };
         let window = &mut self.windows[index];
@@ -5109,6 +5127,9 @@ impl Running {
         };
         self.woken = true;
         let Some(path) = answer else {
+            if let Some(folder) = after.as_ref().and_then(Leaving::opens) {
+                self.new_project_stays(folder);
+            }
             return;
         };
         let args = command::ScenePathArgs {
@@ -5207,13 +5228,12 @@ impl Running {
     /// Does what the commands asked of the rescue copy offered, and looks for one when the project
     /// was opened: on the thread of the files, off the images.
     fn follow_rescue(&mut self) {
-        let rescue = &mut self.session.editor.rescue;
-        let asked = rescue.asked.take();
-        let search = std::mem::take(&mut rescue.search);
-        if asked == Some(crate::rescue::Asked::Restore)
-            && let Some(offer) = &rescue.offered
+        let editor = &mut self.session.editor;
+        let asked = editor.rescue.asked.take();
+        let search = std::mem::take(&mut editor.rescue.search);
+        if let Some(crate::rescue::Asked::Restore { by_person }) = asked
+            && let Some((file, copy)) = editor.restoring(by_person)
         {
-            let (copy, file) = (offer.copy.clone(), offer.file.clone());
             self.open_scene_from(file, false, Some(copy));
         }
         let removed = if asked == Some(crate::rescue::Asked::Remove) {
@@ -5279,6 +5299,39 @@ impl Running {
         let job =
             crate::scene_file::Job::RescueCopy(crate::scene_file::CopyJob::Remove(Box::new(offer)));
         self.give_scene_job(job, Label::RescueRemove);
+    }
+
+    /// Writes the rescue copies due of the scenes with changes not saved, a part of a scene read at a
+    /// turn, its file written off the images ([`crate::rescue::keeping`]): when to look again.
+    fn keep_rescues(&mut self, now: Instant) -> Option<Instant> {
+        let turn = crate::rescue::keeping::follow(&mut self.session, now);
+        if let Some(job) = turn.job
+            && !self.give_scene_job(job, Label::RescueNotKeptLog)
+        {
+            self.session.editor.rescues_lost();
+        }
+        turn.next
+    }
+
+    /// What came of a rescue copy written while the person works: the first of a scene is said in the
+    /// journal of the events, a refusal in the log too, once; the copy of a scene gone is removed.
+    fn rescue_kept(&mut self, mut rescued: crate::scene_file::Rescued) {
+        let kept = crate::rescue::keeping::answered(&mut self.session.editor, &mut rescued);
+        if let Some(offer) = kept.orphan {
+            self.remove_rescue(offer);
+        }
+        if !kept.told {
+            return;
+        }
+        if let Err(why) = &rescued.written {
+            let lies = rescued.copy.display().to_string();
+            self.log.noted(
+                [Label::RescueNotKeptLog.text(self.language), why, &lies],
+                (LogLevel::Warning, LogTopic::Document),
+            );
+            self.woken = true;
+        }
+        tell_rescue(&RescueEnd::Written(rescued), &mut self.events);
     }
 
     /// What the search of a rescue copy found: the one offered, and those damaged, said in the
@@ -5366,11 +5419,21 @@ impl Running {
             return;
         }
         match answer {
-            asks::Keep::Save => self.send(
-                command::commands::RescueRestoreCommand::REF.name,
-                &command::RescueArgs::default(),
-                Source::Window,
-            ),
+            asks::Keep::Save => {
+                let name = command::commands::RescueRestoreCommand::REF.name;
+                let args = command::RescueArgs::default();
+                let (call, refused) = match self.host.lend_queued(name, &args) {
+                    Ok(call) => (Some(call), None),
+                    Err(envelope) => (None, Some(envelope)),
+                };
+                self.session.editor.rescue.persons_call = call;
+                note_sent(
+                    (&mut self.host, &mut self.log),
+                    (name, Source::Window, false),
+                    refused,
+                    self.language,
+                );
+            }
             asks::Keep::Discard => self.send(
                 command::commands::RescueRemoveCommand::REF.name,
                 &t3dd_command::NoArgs::default(),
@@ -5468,6 +5531,7 @@ impl Running {
         if self.making.is_none() {
             self.session.editor.making = None;
         }
+        self.session.editor.rescues_lost();
         self.moved_outside = true;
         t3dd_base::say_error!("t3dd-editor: the thread of the files of the scenes stopped");
         // A saving it held is never written: the log says it, as of a saving refused.
@@ -5517,8 +5581,7 @@ impl Running {
                 crate::scene_file::Answer::RescueRemoved(Err(why)) => {
                     tell_not_removed(&why, &mut self.events);
                 }
-                // Asked by the close alone, which reads it itself.
-                crate::scene_file::Answer::Rescued(_) => {}
+                crate::scene_file::Answer::Rescued(rescued) => self.rescue_kept(rescued),
             }
         }
         let edited = self.session.editor.history.unsaved();
@@ -5577,6 +5640,8 @@ impl Running {
             // That of the scene it took the place of, its changes forgotten, has done its work.
             let before = editor.rescue.restored.take();
             editor.rescue.restored = editor.rescue.offered.take();
+            let point = editor.history.point();
+            editor.rescue.keeping.restored_at(point);
             if let Some(offer) = before {
                 self.remove_rescue(offer);
             }
@@ -5628,6 +5693,9 @@ impl Running {
                 self.session.editor.save_refused();
                 self.save_ended(id);
                 self.log_scene_refused(Label::Save, &why);
+                if self.session.editor.asks_to_save_outside(&path, &why) {
+                    self.ask_saving_outside(path);
+                }
                 return;
             }
         };
@@ -7708,7 +7776,7 @@ impl Running {
         let points = |pixels: i64| pixels as f64 / scale;
         let chart = theme::chart();
         let (least, offset, size) = (
-            chart.panel_window_least,
+            self.panel_least(panel),
             chart.panel_window_offset,
             chart.panel_window,
         );
@@ -7746,9 +7814,10 @@ impl Running {
                         &screens,
                         theme::chart().panel_window_shown,
                     );
+                    let least = self.panel_least(panel);
                     let kind = PaneKind::Window {
                         title: crate::command::panel_title(panel).text(self.language),
-                        least: Some(theme::chart().panel_window_least),
+                        least: Some(least),
                         under: self.system.buttons,
                         over: true,
                     };
@@ -7760,7 +7829,7 @@ impl Running {
                     match opened {
                         Ok(pane) => {
                             // Opened by its outer corner, at the density of the main window.
-                            lay_content(turn, &pane.window, frame);
+                            lay_content(turn, &pane.window, frame, least);
                             let frame = KeptFrame::new(frame, pane.window.scale_factor());
                             // At the main window's density until it is first drawn at its own.
                             self.detached.push(Detached {
@@ -7791,10 +7860,11 @@ impl Running {
                     self.forget_densities();
                 }
                 (Some(index), Some(frame)) => {
+                    let least = self.panel_least(panel);
                     let detached = &mut self.detached[index];
                     if detached.frame.follow(frame) {
                         let window = &detached.pane.window;
-                        lay_content(turn, window, frame);
+                        lay_content(turn, window, frame, least);
                         detached.frame.laid(window.scale_factor());
                     }
                     detached.pane.stale = true;
@@ -7859,10 +7929,7 @@ impl Running {
         pane.begin(&mut self.gpu, main)?;
         ui.begin_under();
         let bounds = pane.bounds();
-        let (setup, frame) = (
-            (&self.text, &self.inputs.look),
-            widgets::WindowFrame::WINDOW,
-        );
+        let setup = (&self.text, &self.inputs.look);
         // Framed as every window other than the main one: the title of the panel centred on the
         // line of the buttons, the rule under the bar. A bar of its own the system draws over it
         // holds that title: the panel has the whole window.
@@ -7870,13 +7937,7 @@ impl Running {
         let said = self.session.editor.windows_said.of(name);
         said.begin(title, "", &[]);
         let rect = if framed {
-            let spec = widgets::FrameSpec {
-                title,
-                ..widgets::FrameSpec::default()
-            };
-            let places = frame.places(setup, bounds, &spec);
-            frame.draw(&mut pane.canvas, setup, bounds, (&places, &spec));
-            places.content
+            panel_window::draw(&mut pane.canvas, setup, bounds, (panel, self.language))
         } else {
             widgets::Ground::window(&mut pane.canvas, setup.1, bounds);
             bounds
@@ -8000,6 +8061,10 @@ impl Running {
         }
         for window in &mut self.windows {
             window.set_language(asked, &self.session.editor.scene.name);
+        }
+        for detached in &self.detached {
+            let title = crate::command::panel_title(detached.panel).text(asked);
+            detached.pane.window.set_title(title);
         }
         self.follow_least_sizes();
         if let Some(config) = self.config.take() {
@@ -11008,6 +11073,8 @@ struct App {
     cadence: Cadence,
     /// The steps `--sweep` made.
     sweep_steps: u64,
+    /// The tabs of the command line, opened then shown again.
+    tab_rounds: tab_rounds::TabRounds,
     deadline: Option<Instant>,
     failure: Option<String>,
     finished: bool,
@@ -11052,6 +11119,7 @@ impl App {
             stats: Stats::default(),
             cadence: Cadence::default(),
             sweep_steps: 0,
+            tab_rounds: tab_rounds::TabRounds::default(),
             deadline: None,
             failure: None,
             finished: false,
@@ -11542,6 +11610,7 @@ impl App {
             second_ask: None,
             tab_asks: project_tabs::TabAsks::default(),
             new_project: new_project::NewProjectAsks::default(),
+            dropped: dropped::Dropped::default(),
             change_notice: None,
             first_scene_due: false,
             save_box_due: None,
@@ -14240,6 +14309,8 @@ impl App {
             }
             // Only the window that reads them draws again: the main one has nothing new.
             Wake::ProjectRead => running.take_project_read(),
+            // Opened by the turn that follows.
+            Wake::DropRead => running.woken = true,
             Wake::FoldersRead => {
                 for window in &mut running.windows {
                     window.take_read();
@@ -14439,8 +14510,17 @@ impl App {
                 PlatformEvent::Key { .. }
                     | PlatformEvent::MouseButton { .. }
                     | PlatformEvent::Wheel { .. }
+                    | PlatformEvent::FileDropped { .. }
             )
         {
+            return;
+        }
+        // On any window of the editor: it opens as by the menu.
+        if let (PlatformEvent::FileDropped { path, .. }, Some(running)) =
+            (event, self.running.as_mut())
+        {
+            running.drop_file(path);
+            running.woken = true;
             return;
         }
         match route {
@@ -14650,6 +14730,14 @@ impl App {
             .flatten()
             .min();
         self.open_named();
+        // `--tab` and `--returns`: a folder that does not open fails a run nobody follows; a person
+        // is told of it by the editor.
+        if let Some(running) = self.running.as_mut()
+            && let Err(message) = running.turn_tabs(&mut self.tab_rounds, &self.options)
+            && self.options.unattended()
+        {
+            self.fail(turn, message);
+        }
         // `--spin`: the camera turns at every image, as a drag would turn it: once the image
         // before is taken by the screen.
         if let (Some(spin), Some(running)) = (self.options.spin, self.running.as_mut())
@@ -14801,6 +14889,7 @@ impl App {
             running.live_turn(now).1,
             running.play_unseen(now),
             running.work_due_at(now),
+            running.keep_rescues(now),
         ]
         .into_iter()
         .flatten()
@@ -15539,7 +15628,10 @@ impl App {
     /// (`~/Library/Application Support/<program>/`); none while the self-test runs or a snapshot
     /// is asked, which want those of the opening.
     fn preferences_file(&self, name: &str) -> Option<std::path::PathBuf> {
-        if self.options.self_testing() || self.options.snapshot.is_some() {
+        let own = self.options.self_testing()
+            || self.options.snapshot.is_some()
+            || self.options.returns.is_some();
+        if own {
             return None;
         }
         let home = std::env::var_os("HOME")?;
@@ -15791,14 +15883,19 @@ fn opener_of<'w>(
     }
 }
 
-/// Lays the content of `window`, a panel in a window of its own, on `frame`, in points of the
-/// screens. The system gives it the density of the screen it goes to, read once it is there: its
+/// Lays the content of `window`, a panel in a window of its own no smaller than `least`, on `frame`, in
+/// points of the screens. The system gives it the density of the screen it goes to, read once it is there: its
 /// size and its least size are asked in those pixels.
-fn lay_content(turn: &LoopTurn<'_>, window: &SystemWindow, frame: t3dd_math::Rect) {
+fn lay_content(
+    turn: &LoopTurn<'_>,
+    window: &SystemWindow,
+    frame: t3dd_math::Rect,
+    least: (f64, f64),
+) {
     turn.read_screens();
     place_content(window, frame);
     turn.settle(window);
-    window.set_least_size(theme::chart().panel_window_least);
+    window.set_least_size(least);
     let size = PixelSize::of_points((frame.width, frame.height), window.scale_factor());
     if window.inner_size() != size {
         window.resize(size);
@@ -15864,17 +15961,21 @@ mod closing_turn;
 mod consent;
 /// The debugging of the engine in the window.
 mod debugging;
+// What a person drops on a window.
+mod dropped;
 mod engine_change;
 mod engine_window;
 pub(crate) mod hosted;
 mod kept_frame;
 mod lent_windows;
 mod new_project;
+pub(crate) mod panel_window;
 // What each window other than the main one does of its events.
 mod pane_receiver;
 mod project_tabs;
 mod system_stop;
 mod system_tip;
+mod tab_rounds;
 mod turns;
 mod view_notice;
 mod ways_out;
@@ -15882,6 +15983,7 @@ mod ways_out;
 use engine_window::{EngineWindow, WindowAsk};
 pub(crate) use hosted::WINDOW;
 use kept_frame::KeptFrame;
+pub(crate) use new_project::Filled;
 use pane_receiver::{Heard, PaneReceiver};
 use system_tip::{SystemTips, TipDrawer, tip_drawer};
 use view_notice::ViewNotice;
@@ -15958,6 +16060,7 @@ mod tests {
                 partial: partial.map(str::to_owned),
                 written,
                 restored: None,
+                held: None,
             });
             let told = said_of_rescue(&end, &mut said);
             (said, told)
@@ -15988,6 +16091,7 @@ mod tests {
             partial: None,
             written,
             restored: None,
+            held: None,
         });
         let mut said = String::new();
         assert!(
@@ -16034,6 +16138,7 @@ mod tests {
                     partial: None,
                     written: Ok(Locking::Held),
                     restored: Some(restored),
+                    held: None,
                 });
                 tell_rescue(&end, events);
             }

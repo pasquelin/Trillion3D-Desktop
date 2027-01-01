@@ -42,6 +42,11 @@ impl Place {
         })
     }
 
+    /// Whether the person agreed to lose its changes, the editor quitting.
+    pub(crate) fn agreed(&self) -> bool {
+        self.agreed
+    }
+
     /// Whether its scene has changes no file holds.
     pub(crate) fn unsaved(&self) -> bool {
         self.editor.history.unsaved()
@@ -202,6 +207,11 @@ impl ProjectTabs {
     /// Takes the places closed, for the window to end them.
     pub(crate) fn take_left(&mut self) -> Vec<Place> {
         std::mem::take(&mut self.left)
+    }
+
+    /// The places of the projects not shown, for the rescue copies written while the person works.
+    pub(crate) fn parked_mut(&mut self) -> impl Iterator<Item = &mut Place> {
+        self.parked.iter_mut().map(|(_, place)| place)
     }
 
     /// The projects not shown, for the rescue of their changes as the editor ends.

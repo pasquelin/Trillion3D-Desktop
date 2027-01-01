@@ -1058,6 +1058,10 @@ pub struct FrameConductor {
     ring_stages: Vec<u16>,
     tracks: TrackTable,
     entries: Vec<Option<TrackEntry>>,
+    /// The pairs formed (`pair_tracks`), few: one per authority; one ended stays until its worlds
+    /// carry its mark no more (`mark_pairs`).
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) pairs: Vec<crate::pairing::FormedPair>,
     main_track: Option<TrackId>,
     main_load: Option<Box<MainServiceLoad>>,
     /// The hook of the service lot placed while the main service state was out in a lot:
@@ -1350,6 +1354,11 @@ fn steps_rule(main_held: bool, home: HomeRead) -> StepsRule {
     } else {
         StepsRule::Hold
     }
+}
+
+/// Whether calls wait in the table of `track`, its lot at home.
+fn calls_at_home(entry: &mut TrackEntry, track: TrackId) -> bool {
+    track_lot(&mut entry.carrier).is_some_and(|lot| lot.boundary.calls_waiting(track))
 }
 
 /// Sets the track whose lot of steps `entry` waits on, `waiting` counting the tracks that wait
@@ -1813,6 +1822,8 @@ impl FrameConductor {
             ring_stages: Vec::new(),
             tracks: TrackTable::new(settings.tracks_initial, settings.tracks_limit),
             entries: Vec::with_capacity(settings.tracks_initial),
+            #[cfg(feature = "paired-tracks")]
+            pairs: Vec::new(),
             main_track: None,
             main_load: Some(Box::new(MainServiceLoad {
                 output: Some(board.clone()),
@@ -2287,6 +2298,9 @@ impl FrameConductor {
         if let Some(entry) = entry_in(&mut self.entries, track) {
             entry.hook = hook;
             wait_on(entry, &mut self.waiting, None);
+            // What the hook says of its clock, taken at its next cycle at home.
+            entry.mode_moved = true;
+            mark_clock_fresh(entry, &mut self.clock_fresh);
         }
         Ok(())
     }
@@ -2365,6 +2379,15 @@ impl FrameConductor {
         self.period_stale = true;
         self.touched.every_track(&self.tracks);
         self.tracks.get_mut(track)
+    }
+
+    /// Gives `track` the role `role`, when a pair forms or ends; nothing for a track it does not
+    /// have.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) fn set_role(&mut self, track: TrackId, role: crate::track::TrackRole) {
+        if let Some(sim) = self.tracks.get_mut(track) {
+            sim.role = role;
+        }
     }
 
     /// Groups the tracks of `group` (`TrackTable::form_group`), between two cycles. Each track is
@@ -5489,6 +5512,9 @@ impl FrameConductor {
         if self.alone_holds != 0 {
             self.sweep_alone_holds(now);
         }
+        // The worlds of the pairs say whether their pair plays, before a lot takes one out.
+        #[cfg(feature = "paired-tracks")]
+        self.mark_pairs();
         self.launch_tracks(scheduler, services, now, &mut report);
         self.launch_images(now, forced, paced, ImagePass::All, &mut report);
         if core::mem::take(&mut self.sim_started) {
@@ -5817,6 +5843,8 @@ impl FrameConductor {
         };
         let track = TrackId::from_raw(raw);
         self.removing = self.removing.saturating_sub(1);
+        #[cfg(feature = "paired-tracks")]
+        self.forget_pair_of(track);
         wait_on(&mut entry, &mut self.waiting, None);
         release_waiting_on(&mut self.entries, &mut self.waiting, track);
         block(&mut entry, &mut self.blocked, Blocked::No);
@@ -6161,6 +6189,8 @@ impl FrameConductor {
             _ if control_order.is_some() || entry.hold.is_some() || entry.group.held => {
                 SleepRequest::Awake
             }
+            // A track whose steps another track counts (`TrackHook::may_sleep`).
+            _ if entry.hook.as_deref().is_some_and(|hook| !hook.may_sleep()) => SleepRequest::Awake,
             // A track asked a complete publication plays until it gives it (`004-point-de-service-et-publication.md` A38.2
             // (h)).
             _ if entry.resume.is_some() => {
@@ -6215,6 +6245,9 @@ impl FrameConductor {
         self.rest.moved(before, sim.state);
         count_change(&mut self.returns_over_half, false, lot.returns.over_half());
         entry.carrier = Some(back.input);
+        if let Some(hook) = entry.hook.as_deref_mut() {
+            hook.lot_back(track, sim.clock.next_tick());
+        }
         // Every track that waited on this one is asked again.
         release_waiting_on(&mut self.entries, &mut self.waiting, track);
         if group_back {
@@ -8333,18 +8366,35 @@ impl FrameConductor {
         let period = self.target_period;
         let markers = self.settings.pacing_markers;
         let cycle = self.status.tally.cycles;
+        // Whether the track it waits for is paused: what it waits for may not come. Read for a track
+        // that waits alone.
+        let waits_paused = entry_in(&mut self.entries, track)
+            .and_then(|entry| entry.waits_on)
+            .and_then(|other| self.tracks.get(other))
+            .is_some_and(|other| matches!(other.state, TrackState::Paused { .. }));
         let Some(sim) = self.tracks.get_mut(track) else {
             return StepsLaunch::Nothing;
         };
         let Some(entry) = entry_in(&mut self.entries, track) else {
             return StepsLaunch::Nothing;
         };
-        if entry.waits_on.is_some() || entry.step_retired {
+        if entry.step_retired {
             return StepsLaunch::Nothing;
         }
         // Ends of calls of control to give back: a lot of no step first, whatever the state of
         // the track; read only while some track has some.
         let finishing = self.finishes_due > 0 && entry.finish_due;
+        // Whether its mailbox holds buffers, as `launch_tracks` read it: nothing here moves the
+        // buffers of the mailbox. A track without its input never reaches here (`steps_rule`).
+        let mail = home.lot.is_some_and(|lot| lot.mail);
+        // Its steps wait for the lot of another track, never the calls in its table: that other may
+        // be paused by a fault, and the call the one that resumes both. Its mailbox waits with its
+        // steps while that other plays; paused, a mailbox left full would hold back the service of
+        // the main track for as long.
+        let waits = entry.waits_on.is_some();
+        if waits && !finishing && !(mail && waits_paused) && !calls_at_home(entry, track) {
+            return StepsLaunch::Nothing;
+        }
         // A ring reserved when a stage was added in lockstep: a move,
         // no allocation.
         if take_raised_ring(sim, entry) {
@@ -8352,19 +8402,16 @@ impl FrameConductor {
             say_reloaded(track, entry, &mut self.reloaded);
             reloaded_due(&self.reloaded, &mut self.service_due, now);
         }
-        // Whether its mailbox holds buffers, as `launch_tracks` read it: nothing here moves the
-        // buffers of the mailbox. A track without its input never reaches here (`steps_rule`).
-        let mail = home.lot.is_some_and(|lot| lot.mail);
         let mut calls = false;
         // In lockstep, a track plays in its turn only, never after the image of the turn left;
         // without a stage it waits, as a paused track, its game time still, until a stage is
         // added (`007-temps-du-film-et-horloges.md`, A42.8).
         let in_turn = lockstep_phase == LockstepPhase::Steps && !entry.lockstep_done && stages_held;
         // What the track would play: steps due, or a lot of no step to apply its settings.
-        let due = match sim.state {
+        let mut due = match sim.state {
             // Its mailbox holds buffers: `steps_rule` says `MailOnly` for no other.
             _ if mail_only => false,
-            _ if finishing => {
+            _ if finishing || waits => {
                 calls = true;
                 false
             }
@@ -8372,8 +8419,7 @@ impl FrameConductor {
             TrackState::Paused { .. } => {
                 // Calls that wait for a track in pause: a lot of no step plays them at once.
                 // Read for a track in pause only.
-                calls = track_lot(&mut entry.carrier)
-                    .is_some_and(|lot| lot.boundary.calls_waiting(track));
+                calls = calls_at_home(entry, track);
                 if !calls {
                     return StepsLaunch::Nothing;
                 }
@@ -8464,7 +8510,11 @@ impl FrameConductor {
                 }
                 LotChoice::NotYet { wake_on } => {
                     wait_on(entry, &mut self.waiting, Some(wake_on));
-                    return StepsLaunch::Nothing;
+                    calls = calls_at_home(entry, track);
+                    if !calls {
+                        return StepsLaunch::Nothing;
+                    }
+                    due = false;
                 }
             }
         }
@@ -8557,9 +8607,7 @@ impl FrameConductor {
                     // plays the steps once the line is given. The calls in its table still go,
                     // in a lot of no step, as for a track paused: a person never waits for the
                     // line of a replay.
-                    calls = calls
-                        || track_lot(&mut entry.carrier)
-                            .is_some_and(|lot| lot.boundary.calls_waiting(track));
+                    calls = calls || calls_at_home(entry, track);
                     sim.clock = clock_before;
                     plan =
                         LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step());
@@ -9968,6 +10016,15 @@ fn take_clock_mode(
     (source_lost, (in_force, before)): (Option<bool>, (bool, Option<ClockMode>)),
     now: Nanos,
 ) -> bool {
+    let driven = entry
+        .hook
+        .as_deref()
+        .is_some_and(|hook| hook.drives_clock());
+    let mode = if driven {
+        ClockMode::AsFastAsPossible
+    } else {
+        mode
+    };
     let refused = mode == ClockMode::Lockstep && !in_force;
     // Still in lockstep from before: the mode asked before the switch.
     let before = before.filter(|_| refused && sim.clock.mode() == ClockMode::Lockstep);
@@ -10112,7 +10169,8 @@ fn follow_clock(
     // The step mode at the boundary; the rate with a reload of the clock, at the service point
     // (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/002-architecture-conducteur-et-lots.md`
     // A14.134).
-    if let Some(step_mode) = clock.step_mode {
+    let fixed = entry.hook.as_deref().is_some_and(|hook| hook.fixed_steps());
+    if let Some(step_mode) = fixed.then_some(StepMode::Fixed).or(clock.step_mode) {
         take_step_mode(sim, rest, step_mode, now);
     }
     let rate = clock.rate_hz.unwrap_or_else(|| sim.clock.rate());

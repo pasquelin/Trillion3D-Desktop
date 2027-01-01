@@ -471,14 +471,24 @@ mod set {
     /// Forget a mesh registered under a name; the entities that name it draw nothing any more.
     ///
     /// It gives what the mesh was: `render.mesh.create` registers it again.
-    #[command(name = "render.mesh.destroy", effect = destroy, scope = global, errors(MESH_INVALID, UNKNOWN_MESH), example(args = "{\"name\":\"rock\"}"))]
+    #[command(name = "render.mesh.destroy", effect = destroy, undone_by = "render.mesh.create", scope = global, errors(MESH_INVALID, UNKNOWN_MESH), example(args = "{\"name\":\"rock\"}"))]
     fn render_mesh_destroy(
         args: &MeshDestroyArgs,
         ctx: &mut DestroyCtx<'_>,
     ) -> Result<NamedMesh, CommandError> {
-        t3dd_command::with_resource_mut::<RenderModule, _>(ctx.world()?, |render| {
+        let held = t3dd_command::with_resource_mut::<RenderModule, _>(ctx.world()?, |render| {
             super::mesh_edit::destroy(render, args)
-        })?
+        })??;
+        ctx.site().undone_by(
+            RenderMeshCreateCommand::NAME,
+            &MeshCreateArgs {
+                name: held.name.clone(),
+                shape: Some(held.shape),
+                generator: None,
+                key: held.key,
+            },
+        );
+        Ok(held)
     }
 
     /// What `render.mesh.destroy` would forget.
@@ -875,6 +885,7 @@ mod set {
     #[command(
         name = "render.helpers.clear",
         effect = control,
+        undone_by = result,
         scope = global,
         errors(UNKNOWN_VIEW, UNKNOWN_HELPERS),
         example(args = "{\"view\":\"0v1\"}"),
@@ -894,6 +905,19 @@ mod set {
             .iter()
             .map(|held| HelperBatchEntry::of(held, view))
             .collect();
+        // One call draws one batch: of several, the result gives each.
+        if let [batch] = result.batches.as_slice() {
+            ctx.site().undone_by(
+                RenderHelpersAddCommand::NAME,
+                &HelpersAddArgs {
+                    view: batch.view.clone(),
+                    kind: batch.kind,
+                    depth: batch.depth,
+                    items: batch.items.clone(),
+                    duration_ms: batch.duration_ms,
+                },
+            );
+        }
         Ok(Applied::Done)
     }
 
@@ -917,7 +941,7 @@ mod set {
     /// Close a view; cannot be undone.
     ///
     /// Its passes leave its output. A window without a view keeps the last image it was given.
-    #[command(name = "render.view.close", effect = destroy, scope = global, errors(UNKNOWN_VIEW), example(args = "{\"view\":\"0v1\"}"))]
+    #[command(name = "render.view.close", effect = destroy, no_way_back(reason = "the view and what was set on it"), scope = global, errors(UNKNOWN_VIEW), example(args = "{\"view\":\"0v1\"}"))]
     fn render_view_close(
         args: &ViewArgs,
         ctx: &mut DestroyCtx<'_>,

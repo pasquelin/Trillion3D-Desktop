@@ -11,10 +11,12 @@ use t3dd_base::{
     TimecodeFormat, TrackId,
 };
 
+use crate::context::WorldAccess;
 use crate::decl::{CommandId, PlayArgs};
 use crate::error::CommandError;
 use crate::ids::{CallOrigin, InvocationId, SourceId};
-use crate::settings::{defaults, names};
+use crate::registry::Registry;
+use crate::settings::{BoundaryBudget, defaults, names};
 
 /// The name a time base registered under: an audio clock, a source of time codes, a
 /// sequence.
@@ -1129,11 +1131,43 @@ pub enum ChangeRoute {
     DatedForGroup(DepositedChange),
 }
 
+/// What node 1 lends its hook at the boundary of a step it opens, before the game actions of that
+/// step: the world, out of the step, and the bounds of the actions.
+pub struct StepInputs<'a> {
+    /// The registry of the commands.
+    pub registry: &'a Registry,
+    /// The world of the track.
+    pub world: &'a mut dyn WorldAccess,
+    /// The step of the boundary.
+    pub tick: TickIndex,
+    /// The budget of the boundary, whose duration of a step a declared rate counts on.
+    pub budget: BoundaryBudget,
+    /// The bounds of the game actions.
+    pub limits: PlayLimits,
+}
+
+#[cfg(feature = "paired-tracks")]
+impl StepInputs<'_> {
+    /// The quota of a player for a step, for an action of the declared rate `rate`.
+    pub(crate) fn quota_of(&self, rate: u32) -> u32 {
+        crate::boundary::play_quota(rate, self.budget.step_ns, self.limits.max_per_tick)
+    }
+
+    /// Whether the date `target` is before this step.
+    pub(crate) fn is_late(&self, target: &StampTarget) -> bool {
+        crate::boundary::is_late(self.registry, target, self.tick)
+    }
+}
+
 /// Called by node 1 around each game action it applies and before each change of the
 /// players of its world (`BoundaryInput::hook`): a pair of tracks copies its actions and
 /// dates its changes of players there, a journal keeps the actions. Without a hook, the
 /// boundary reads one `Option` per game action and per call of a surface, nothing more.
 pub trait BoundaryHook: Send {
+    /// At the boundary of a step the lot opens, after the changes of players dated for it and
+    /// before its game actions: what another source gives this world is applied there (the actions
+    /// a pair copied). Never in a lot without a step.
+    fn open_inputs(&mut self, _step: &mut StepInputs<'_>) {}
     /// Before an admitted action is applied, in the order of the stamps; a refusal fails its
     /// call with the error given, and the action is applied nowhere.
     fn before_input(&mut self, stamp: &PlayStamp, command: CommandId) -> Result<(), CommandError>;

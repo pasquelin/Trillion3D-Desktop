@@ -73,6 +73,7 @@ static GI_REMOVE: CommandDecl = CommandDecl::new(
 )
 .examples(ONE)
 .plan(plan)
+.destructive(VALUE_LOST)
 .global();
 
 static GI_SET_OF: CommandSet = CommandSet {
@@ -551,7 +552,7 @@ fn gi_write_run(
     }
     if written.dry_run {
         // A dry run refuses a write by hand too: nothing reaches the storage.
-        let refused = ctx.files().write(&other_file()?, b"x", false).is_err();
+        let refused = ctx.storage().write(&other_file()?, b"x", false).is_err();
         if !refused {
             return Err(crate::gate::internal());
         }

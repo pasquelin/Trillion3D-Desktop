@@ -214,7 +214,9 @@ number too small to be told from zero (`1e-400`) is refused, as one too great is
 nor written.
 
 Each time a file is written, the previous version is kept: a removed line can always be
-restored. If another program writes the file while a command edits it, the command answers
+restored, by `backup.restore` with the arguments the answer gives in `way_back`
+(see [Undo what a command took away](../commands-and-automation/commands.md#undo-what-a-command-took-away)).
+If another program writes the file while a command edits it, the command answers
 `command.conflict` and the text of that program stays: call the command again. If a file
 cannot be put back, the others still are. The answer is then the error of the storage, and it names
 each file not put back and the kept copy that holds its text. The same rule holds for a file that a

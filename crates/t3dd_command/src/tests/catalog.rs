@@ -482,46 +482,78 @@ fn pair_queue_input_full_and_slot() -> Outcome {
         sampled: false,
         source_left: false,
     };
-    for place in 1..places {
-        queue.reserve(input)?.commit_erased(
-            &stamp,
-            &MoveArgs {
-                dx: i32::try_from(place)?,
-            },
-        )?;
-    }
+    let at = TickIndex(1);
+    // Copied with nothing allocated.
+    let mut copied = Ok(());
+    let allocations = allocations_of!(|| {
+        for _ in 1..places {
+            if copied.is_ok() {
+                copied = queue
+                    .reserve(input)
+                    .and_then(|slot| slot.commit_erased(at, &stamp, &MoveArgs { dx: 1 }));
+            }
+        }
+    });
+    copied?;
+    assert_eq!(allocations, 0);
     // A place dropped after a failure of the action, or refused other arguments than those of
     // its command, is free again.
     drop(queue.reserve(input)?);
     assert_eq!(queue.free(input), 1);
     let refused = queue
         .reserve(input)?
-        .commit_erased(&stamp, &ValueArgs { value: 1 });
+        .commit_erased(at, &stamp, &ValueArgs { value: 1 });
     assert_eq!(
         refused.err().map(|error| error.code()),
         Some(crate::codes::INVALID_ARGUMENTS)
     );
     assert_eq!(queue.free(input), 1);
-    queue.reserve(input)?.commit_erased(
-        &stamp,
-        &MoveArgs {
-            dx: i32::try_from(places)?,
-        },
-    )?;
+    // The last one is of a later step.
+    queue
+        .reserve(input)?
+        .commit_erased(TickIndex(3), &stamp, &MoveArgs { dx: 100 })?;
     assert_eq!(
         queue.reserve(input).err().map(|error| error.code()),
         Some(crate::codes::PAIR_QUEUE_FULL)
     );
-    for place in 1..=places {
-        let (command, copied, args) = consumer.take_next().ok_or("the copy")?;
-        assert_eq!((command, copied), (input, stamp));
-        assert_eq!(
-            t3dd_reflect::value_as::<MoveArgs>(args).map(|args| args.dx),
-            Some(i32::try_from(place)?)
-        );
-    }
-    assert!(consumer.take_next().is_none());
+    // The quota of a step holds every copy of the queue.
+    let limits = PlayLimits {
+        max_per_tick: places,
+        ..PlayLimits::with_rules(STEPS_NONZERO)
+    };
+    let mut world = TestWorld::lent(&limits);
+    let mut play = |tick: u64, report: &mut crate::PairReport| {
+        *report = consumer.play_step(&mut crate::StepInputs {
+            registry: &registry,
+            world: &mut world,
+            tick: TickIndex(tick),
+            budget: crate::BoundaryBudget::with_defaults(8_333_333),
+            limits,
+        });
+    };
+    // Each at its step, in order, and nothing allocated; what comes later waits for its step.
+    let mut report = crate::PairReport::default();
+    let allocations = allocations_of!(|| play(1, &mut report));
+    assert_eq!(allocations, 0);
+    assert_eq!(
+        (report.played, report.differing, report.late),
+        (places - 1, 0, 0)
+    );
+    play(2, &mut report);
+    assert_eq!(report, crate::PairReport::default());
+    play(3, &mut report);
+    assert_eq!(report.played, 1);
+    assert_eq!(world.value, i64::from(places - 1) + 100);
     assert!(queue.reserve(input).is_ok(), "the places came back");
+    // A source that left takes a place of its own.
+    let left = crate::SourceLeft {
+        source: stamp.source,
+        before: None,
+    };
+    for _ in 0..places {
+        assert!(queue.write_left(at, left));
+    }
+    assert!(!queue.write_left(at, left), "no place left for it");
     Ok(())
 }
 

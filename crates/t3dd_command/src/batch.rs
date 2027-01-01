@@ -198,6 +198,10 @@ pub struct BatchStepResult {
     /// Its result, JSON.
     #[reflect(untrusted)]
     pub result: String,
+    /// How what it took away comes back, JSON, as the envelope of its call alone says it; empty when
+    /// it took nothing away.
+    #[reflect(untrusted)]
+    pub way_back: String,
 }
 
 /// What a batch did.
@@ -384,6 +388,17 @@ pub(crate) fn forgets_work(registry: &Registry, args: &dyn Reflect) -> Result<bo
     Ok(args.steps.iter().any(|step| forgets(step) == Some(true)))
 }
 
+/// Whether a step of a batch always loses the work of a person, as its declaration says.
+pub(crate) fn loses_work(registry: &Registry, args: &dyn Reflect) -> Result<bool, CommandError> {
+    let args = value_as::<BatchArgs>(args).ok_or_else(crate::gate::internal)?;
+    Ok(args.steps.iter().any(|step| {
+        registry
+            .find(&step.name)
+            .and_then(|id| registry.decl(id))
+            .is_some_and(crate::decl::CommandDecl::loses_work)
+    }))
+}
+
 /// The check that each step of a batch is available now on `track`, the one it applies on.
 pub(crate) fn check_steps_available(
     registry: &Registry,
@@ -550,7 +565,7 @@ pub(crate) fn run_batch(
             Ok(done)
         });
         match ran {
-            Ok((applied, value)) => {
+            Ok((applied, value, way_back)) => {
                 report.applied += 1;
                 if wanted {
                     report.steps.push(BatchStepResult {
@@ -563,6 +578,7 @@ pub(crate) fn run_batch(
                         }
                         .to_owned(),
                         result: value.to_string(),
+                        way_back,
                         ..BatchStepResult::default()
                     });
                 }
@@ -626,7 +642,7 @@ fn run_step(
     step: &BatchStep,
     results: &[Option<Value>],
     place: StepPlace,
-) -> Result<(Applied, Value), CommandError> {
+) -> Result<(Applied, Value, String), CommandError> {
     let registry = ctx.site.registry;
     let id = registry
         .find(&step.name)
@@ -739,7 +755,16 @@ fn run_step(
     if let Some(places) = registry.result_places(id) {
         places.as_objects(&mut value);
     }
-    Ok((applied, value))
+    // A step of undo it recorded is the one of the batch, which `history.undo` takes back whole.
+    let at = crate::catalog::WayBackAt::Applied {
+        stepped: matches!(decl.entry, Entry::Edit(_)),
+    };
+    let way_back =
+        match crate::catalog::way_back_answered(Some(decl), warnings.way_back.as_deref(), at) {
+            Value::Null => String::new(),
+            said => said.to_string(),
+        };
+    Ok((applied, value, way_back))
 }
 
 /// Runs the edit `handler` of the command `name` as a step of a batch, to its end: an edit said

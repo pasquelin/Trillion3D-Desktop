@@ -1100,7 +1100,7 @@ pub(crate) fn script_path(text: &str) -> Result<StoragePath, CommandError> {
 
 /// The text of the script at `path`, read through `files`.
 pub(crate) fn read_script(
-    mut files: persist::StorageCalls<'_>,
+    mut files: persist::StorageReads<'_>,
     path: &StoragePath,
 ) -> Result<String, CommandError> {
     let bytes = files.read(path).map_err(persist::io)?;

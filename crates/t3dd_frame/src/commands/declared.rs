@@ -811,6 +811,7 @@ mod set {
     #[command(
         name = "frame.output.activity.clear",
         effect = control,
+        no_way_back(reason = "what the holder asked of the output"),
         phase = immediate,
         scope = global,
         errors(UNKNOWN_OUTPUT, UNKNOWN_ACTIVITY_HOLDER),
