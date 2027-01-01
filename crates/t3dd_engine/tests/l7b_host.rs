@@ -5242,7 +5242,9 @@ fn memory_trim_allocator_answers_after_the_nudge() {
     });
 }
 
-/// A dry run of `memory.trim` frees nothing and says so.
+/// A dry run of `memory.trim` frees nothing and says so: the bytes its plan expects back are those of
+/// its arenas, and none is counted as removed. Faults this test is made to see: a plan that frees, and
+/// the bytes given back counted as removed.
 #[test]
 fn memory_trim_dry_run_frees_nothing() {
     with_hoarders(&[], |lent| {
@@ -5256,6 +5258,11 @@ fn memory_trim_dry_run_frees_nothing() {
             assert_eq!(scopes_seen(place), [], "{said}");
             assert_eq!(tag_bytes(lent, tag), hoard_bytes(), "{said}");
         }
+        let plan = |field: &str| said["result"][field].as_str().unwrap_or_default();
+        assert_eq!(plan("bytes_removed"), "0", "{said}");
+        let expected = format!("arenas: about {} bytes", plan("bytes_given_back"));
+        let arenas = said["result"]["changes"][0].as_str().unwrap_or_default();
+        assert!(arenas.starts_with(&expected), "{said}");
         Ok(())
     });
 }
