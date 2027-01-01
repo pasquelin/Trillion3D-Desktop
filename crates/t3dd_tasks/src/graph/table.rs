@@ -1117,7 +1117,7 @@ impl GraphRuntime {
                 // Every cache is clean of it: this is the last reference, here; its place is
                 // free again.
                 let fall = RetiredFall {
-                    shared,
+                    graphs: self,
                     returned: false,
                 };
                 drop(retired.body);
@@ -1143,7 +1143,7 @@ impl GraphRuntime {
     /// wakes it and ends: the task never waits, and past that turn goes round again only for
     /// a body that came to the list while it ran — from an installation, or put back by
     /// another task of retirement. A body whose destructor panics unwinds the task up to the
-    /// frontier of its participant: `RetiredFall` posts another task for the bodies left.
+    /// frontier of its participant: `RetirementTurns` posts another task for the bodies left.
     fn retire_now(&self, shared: &Shared) {
         // Once per task, before the announcements and the list are first read: a rest that
         // found the flag raised by this task's own token counts on this lowering, which must
@@ -1452,7 +1452,7 @@ pub(crate) fn round_again<A: Atomics>(newest: &A::U64, behind: impl FnOnce(u64) 
 /// it gives back what the body held (`retired_unwound`); `returned` once they returned, when it
 /// falls without a write.
 struct RetiredFall<'a> {
-    shared: &'a Shared,
+    graphs: &'a GraphRuntime,
     /// Whether the destructors returned.
     returned: bool,
 }
@@ -1469,24 +1469,48 @@ impl Drop for RetiredFall<'_> {
     #[inline]
     fn drop(&mut self) {
         if !self.returned {
-            retired_unwound(self.shared);
+            retired_unwound(self.graphs);
         }
     }
 }
 
 /// The destructor of a body retired was unwound by a panic: its place among the retired ones is
 /// free again, the panic is counted, and the thread is marked with its number, a panic of the
-/// application (§3.24 « 1 bis »). The bodies left are for another task of retirement, posted
-/// unless one is already: the one unwound had lowered the flag and looks at them no more. Given the
-/// shared state, not the guard, so that the guard is never stored for it. Atomic operations and a
-/// wake only: nothing in it can panic during an unwinding.
+/// application (§3.24 « 1 bis »). Given the graphs, not the guard, so that the guard is never
+/// stored for it. Atomic operations and an access local to the thread: nothing in it can panic.
 #[cold]
 #[inline(never)]
-fn retired_unwound(shared: &Shared) {
-    let graphs = &shared.graphs;
+fn retired_unwound(graphs: &GraphRuntime) {
     graphs.retired_taken.fetch_sub(1, Ordering::AcqRel);
     graphs.retire_panics.fetch_add(1, Ordering::Relaxed);
     crate::diagnostics::mark_application_panic();
+}
+
+/// The turns of a task of retirement: unwound by a panic, they leave the bodies still listed to
+/// another task (`retirement_unwound`); `returned` once they ended, when it falls without a write.
+/// The stop, which goes on by itself, has none.
+struct RetirementTurns<'a> {
+    shared: &'a Shared,
+    /// Whether the turns ended.
+    returned: bool,
+}
+
+impl Drop for RetirementTurns<'_> {
+    #[inline]
+    fn drop(&mut self) {
+        if !self.returned {
+            retirement_unwound(self.shared);
+        }
+    }
+}
+
+/// A task of retirement was unwound by a panic: it had lowered the flag and looks at the list no
+/// more, so another is posted for the bodies left, unless one is already. Atomic operations and a
+/// wake only: nothing in it can panic during an unwinding.
+#[cold]
+#[inline(never)]
+fn retirement_unwound(shared: &Shared) {
+    let graphs = &shared.graphs;
     if raise_posted::<Hardware>(&graphs.retire_posted, || !graphs.retired.is_empty()) {
         graphs.post_retirement(shared, 0);
     }
@@ -1499,7 +1523,14 @@ const RETIREMENT: &str = "task.graph.retire";
 /// and the measure of the probe named after it, as a task of the reserve. No context of a task
 /// is made: the retirement reads none.
 pub(crate) fn run_retirement(shared: &Shared) {
-    in_task_zone(Some(RETIREMENT), || shared.graphs.retire_now(shared));
+    in_task_zone(Some(RETIREMENT), || {
+        let mut turns = RetirementTurns {
+            shared,
+            returned: false,
+        };
+        shared.graphs.retire_now(shared);
+        turns.returned = true;
+    });
 }
 
 #[cfg(test)]

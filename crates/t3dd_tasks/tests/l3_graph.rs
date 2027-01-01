@@ -2427,7 +2427,7 @@ fn the_graphs_behind_one_that_panics_are_freed_without_another_replacement() {
 }
 
 /// R3: more graphs that panic than the list of the retired ones has places: each gives its own
-/// back. Fault posed: the place kept on the unwinding — `task.retired_full` at the third.
+/// back. Fault posed: the place kept on the unwinding — `task.graph_retired_full` at the third.
 #[test]
 fn a_retired_graph_that_panics_gives_its_place_back() {
     const PLACES: u32 = 2;
