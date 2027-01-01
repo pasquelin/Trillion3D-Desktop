@@ -184,11 +184,12 @@ the member `way_back` of its answer:
 |------------|------------|
 | `{"kind": "step"}` | call `history.undo` on the document |
 | `{"kind": "command", "command": …, "args": …}` | call that command with those arguments, as they are |
+| `{"kind": "result"}` | create it again from what `result` gives: a window, several batches of aids |
 | `{"kind": "none", "reason": …, "loses_work": …}` | nothing undoes it; `reason` says what is lost |
 | `null` | nothing was taken away, or the call failed |
 
 `command.describe` and a dry run give `way_back` before the call. They do not know the arguments yet.
-`{"kind": "result"}` there means that the answer will name the command. `while` says when the way back
+`{"kind": "result"}` there means that the answer will name the command, or give what it takes. `while` says when the way back
 holds: `module.disable` is undone by `module.enable` as long as it switched off one module alone. A tool
 of MCP that nothing undoes says « Cannot be undone. » in its description, with what is lost.
 
@@ -213,6 +214,9 @@ t3dd backup restore --path project:scenes/a.toml --copy 1
 - The groups are still there after a restart. `persist.backups_kept` says how many copies of each file
   are kept. When one copy of a group is gone, `backup.list` names its file in `missing`, and
   `backup.restore` puts nothing of that group back (`backup.unknown_copy`).
+- A call that writes one file many times keeps what the file held before the call for the longest. The
+  versions in between go first. The file can then have one copy more than `persist.backups_kept`, until
+  the next call that writes it.
 - A file that did not exist before the call has no copy. Its restore cannot remove it again.
 
 A command marked `loses_work` loses the work of a person, as `editor.rescue.remove` does. It waits for a

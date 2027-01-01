@@ -18,9 +18,9 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 ## Précisions et choix
 
-1. Un appel, ou un travail entier, garde ses copies dans un seul groupe. Quand il garde deux copies d'un fichier, `backup.restore {group}` remet la plus ancienne : ce que le fichier contenait avant l'appel.
+1. Un appel, ou un travail entier, garde ses copies dans un seul groupe. Quand il garde deux copies d'un fichier, `backup.restore {group}` remet la plus ancienne : ce que le fichier contenait avant l'appel. `persist.backups_kept` retire donc d'abord les versions du milieu d'un appel. La première copie de l'appel en cours reste toujours : le fichier peut avoir une copie de plus que la borne, jusqu'à l'écriture suivante.
 2. Une commande qui a remplacé ou retiré un fichier rend d'elle-même `backup.restore` et le groupe. Son code n'écrit rien pour cela.
-3. Avant l'application, `way_back` dit la déclaration, sans arguments. Après un échec, ou quand rien n'a été retiré, `way_back` est `null`.
+3. Avant l'application, `way_back` dit la déclaration, sans arguments. Après un échec, ou quand rien n'a été retiré (`unchanged` compris), `way_back` est `null`.
 4. Deux formes s'ajoutent à la déclaration : `undone_by = result` (la réponse nomme la commande) et `while` (la condition du retour).
 5. `undo = recoverable` rend la commande destructrice : elle dit son retour.
 6. `backup.restore {group}` attend une personne quand l'appelant n'a pas `admin` : ses arguments ne disent pas quels fichiers il touche.
@@ -30,6 +30,7 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 10. `editor.rescue.remove` porte `loses_work` : la copie de secours est le travail d'une personne. `editor.history.clear` ne le porte pas : la scène reste.
 11. L'alerte de l'éditeur annonce une perte pour toute commande marquée « ne peut pas être annulée », `play.player.remove` comprise.
 12. Un maillage nommé vient de ses arguments, pas d'une personne : `render.mesh.destroy` rend l'appel exact de `render.mesh.create`.
+13. Une commande d'un fournisseur qui porte `loses_work` attend une personne à chaque appel, comme une commande du moteur. Le retour que le fournisseur écrit n'est pas relayé : il nomme une commande de son registre, que le moteur n'a pas.
 
 ## Commandes destructrices
 
@@ -48,6 +49,12 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 | `play.player.remove` | ne peut pas être annulée |
 | `engine.stop` | ne peut pas être annulée |
 | `render.view.close` | ne peut pas être annulée |
+| `render.helpers.clear` | `render.helpers.add` pour un lot d'aides ; pour plusieurs, le résultat donne chacun |
+| `window.destroy` | le résultat donne la fenêtre, à refaire par `window.create` |
+| `world.track.close`, `task.counter.clear`, `frame.output.activity.clear` | ne peut pas être annulée |
+| `system_ui.notification.destroy`, `system_ui.notification.clear` | ne peut pas être annulée |
+| `editor.log.clear`, `editor.recent_project.remove`, `editor.shortcut.restore` | ne peut pas être annulée |
+| `dev.setting.set`, `dev.setting.clear`, `dev.setting.save`, `dev.setting.schema.generate` (l'outil du dépôt) | `backup.restore`, le groupe du fichier remplacé |
 | `shader.inventory.clear` | ne peut pas être annulée |
 | `shader_build.job_cache.clear` | ne peut pas être annulée |
 | `editor.history.clear` | ne peut pas être annulée |
@@ -59,11 +66,10 @@ Retirent ou remplacent, et restent à marquer par leur spec :
 |---|---|
 | `setting.*` qui écrivent ou retirent, `setting.fact.simulate`, `setting.fact.clear` | 187 |
 | `engine.stop {discard_unsaved}` qui garde d'abord le travail | 188 |
-| `entity.destroy`, `entity.relation.remove`, `component.remove`, `component.set`, `world.resource.set`, `world.track.close` | 067 |
-| `editor.scene.open`, `editor.project.open` et `close`, `editor.app.close`, `editor.entity.remove`, `editor.swarm.remove`, `editor.recent_project.remove`, `editor.rescue.restore`, `editor.log.clear`, `editor.scene.save`, `editor.shortcut.*` : leur perte de travail attend déjà une personne (`discard`) | l'éditeur |
-| `window.destroy`, `system_ui.*.destroy`, `render.helpers.clear`, `gpu.validate.clear`, `task.counter.clear`, `frame.output.activity.clear`, `shader_build.key.create` | leur module |
+| `entity.destroy`, `entity.relation.remove`, `component.remove`, `component.set`, `world.resource.set`, `entity.move`, `entity.relation.add`, `component.add` | la 007, §52.1, point 7 : la spec 067 le laisse au premier lot qui suit celui-ci ; aucune ligne de l'ordre ne le porte encore |
+| `editor.scene.open`, `editor.project.open` et `close`, `editor.app.close`, `editor.entity.remove`, `editor.swarm.remove`, `editor.rescue.restore`, `editor.scene.save`, `editor.shortcut.set` : leur perte de travail attend déjà une personne (`discard`), et `editor.edit.undo` rend un objet retiré | l'éditeur ; aucune spec ne le porte encore |
 
-Ne retirent rien : `journal.clear` déplace une marque ; `memory.trim`, `gpu.memory.trim`, `render.scene.trim`, `render_graph.memory.trim`, `shader.trim` et `shader_build.job_cache.trim` rendent ce qui se refait.
+Ne retirent rien : `journal.clear` et `gpu.validate.clear` déplacent une marque ; `shader_build.key.create` ne remplace jamais une clé ; `system_ui.alert.destroy`, `system_ui.context_menu.destroy` et `system_ui.file_dialog.destroy` ferment une question sans réponse ; `dev.crate_map.generate`, `dev.notification_bundle.*`, `dev.bench.run` et `dev.build_time.run_series` écrivent ce qui se refait ; `memory.trim`, `gpu.memory.trim`, `render.scene.trim`, `render_graph.memory.trim`, `shader.trim` et `shader_build.job_cache.trim` rendent ce qui se refait.
 
 ## Rapport
 
