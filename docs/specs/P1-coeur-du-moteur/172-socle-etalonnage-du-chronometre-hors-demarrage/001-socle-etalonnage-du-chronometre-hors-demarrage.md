@@ -38,9 +38,9 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 |----------|-------|
 | Quand | au démarrage, si le fait n'est ni donné ni rangé ; de nouveau quand la topologie change |
 | Sur quels fils | une tâche de service prépare et rend les tampons ; les copies tournent sur les workers de frame, ceux dont la publication se sert |
-| Jamais dans une frame | un tour se poste entre deux pas ; il s'arrête dès qu'une frame s'ouvre, et se refait |
+| Jamais dans une frame | un tour se coupe en tranches, postées entre deux pas ; une tranche s'arrête dès qu'une frame s'ouvre, et la suivante reprend au même endroit |
 | Quel chiffre | le meilleur de `rounds` tours par nombre de fils ; la règle est `copy_saturation_threads` |
-| Abandon | au-delà de `rounds` tours perdus, la série s'arrête ; rien n'est rangé ; le fait reste absent jusqu'au démarrage suivant |
+| Abandon | une tranche où un fil n'a rien copié est perdue ; après `rounds` × workers tranches perdues de suite, la série s'arrête ; rien n'est rangé ; le fait reste absent jusqu'au démarrage suivant |
 | Rangement | un fichier par machine, `t3dd/copy-saturation-<empreinte>`, sous `os.user_cache_dir`, écrit à côté puis renommé |
 | Cache abîmé, absent ou d'une autre machine | la mesure se refait, sans erreur |
 | Un réglage de la sonde a changé | le fichier dit ses réglages : il ne sert plus, et la mesure suivante le remplace |
@@ -55,7 +55,8 @@ Le meilleur de plusieurs tours, des tampons plus grands que les caches et la pre
 | `stopwatch_before_calibration` | avant l'étalonnage, l'horloge du système ; un chronomètre en cours ne change pas d'horloge |
 | `thread_stopwatch_never_goes_back_on_one_thread` | aucun recul, sur les deux horloges |
 | `the_start_leaves_the_calibration_to_a_worker_of_service` | le démarrage n'étalonne pas ; un worker de service le fait |
-| `a_round_gives_way_to_an_image` | un tour cède à une frame |
+| `a_round_gives_way_to_an_image` | une tranche cède à une frame |
+| `a_round_goes_on_over_its_slices` | un tour plus long que le temps entre deux pas se mesure quand même |
 | `the_answer_is_kept_per_machine` | le fichier relu, refait s'il est abîmé |
 | `the_loop_of_a_host_measures_and_gives_the_fact` | la boucle d'un hôte mesure et publie |
 | `a_fact_given_wins_over_the_measure` | un fait donné évite la mesure |
@@ -66,7 +67,7 @@ Le meilleur de plusieurs tours, des tampons plus grands que les caches et la pre
 
 ### Limites
 
-- Un jeu très chargé perd ses tours : il reste sans le fait jusqu'au démarrage suivant.
+- Un jeu très chargé perd ses tranches : il reste sans le fait jusqu'au démarrage suivant.
 - Les tampons sont touchés par un seul fil : le cas de plusieurs nœuds de mémoire n'est pas prouvé.
 
 ## Rapport

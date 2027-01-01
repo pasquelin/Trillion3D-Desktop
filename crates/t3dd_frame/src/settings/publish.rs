@@ -263,8 +263,8 @@ pub struct FramePublishProbeSettings {
               takes_effect = reload(resource("copy_saturation_probe"), reason = "the probe reads it when it runs: at start and when the topology of the machine changes"))]
     pub bytes: u64,
 
-    /// The rounds run for each count of threads, the best throughput kept. A round cut by an
-    /// image is run again, at most as many times as this.
+    /// The rounds run for each count of threads, the best throughput kept. A round an image
+    /// cuts goes on after it.
     #[reflect(range(1..=100), unit = "count(rounds)")]
     #[setting(default = 5, machine = none,
               origin = "to_measure: frame-pipeline; the best of several rounds sets a preemption aside",

@@ -22,7 +22,35 @@ fn probe(rounds: u32) -> FramePublishProbeSettings {
 }
 
 fn series(rounds: u32, workers: u32) -> Series {
-    Series::new(probe(rounds), workers, Arc::from(Vec::new()))
+    let block = || {
+        let bytes = || Box::from([0; 1]);
+        Mutex::new(Block {
+            from: bytes(),
+            to: bytes(),
+        })
+    };
+    Series::new(
+        probe(rounds),
+        workers,
+        (0..BLOCKS).map(|_| block()).collect(),
+    )
+}
+
+/// Fixed (test): the blocks of a round of a series that copies nothing.
+const BLOCKS: usize = 4;
+
+/// `blocks` copied at `speed`, in blocks per millisecond.
+fn slice(blocks: usize, speed: u64) -> Option<Slice> {
+    Some(Slice {
+        blocks,
+        time_ns: blocks as u64 * 1_000_000 / speed,
+        furthest: blocks,
+    })
+}
+
+/// The throughput of a round made at `speed`, in blocks per millisecond.
+fn rate(speed: u64) -> u64 {
+    speed * 1_000 * GRAIN_BYTES as u64
 }
 
 /// The series keeps the best round of each number of threads and stops at the first that gains
@@ -33,45 +61,65 @@ fn a_series_stops_at_the_first_thread_that_gains_nothing() {
     let mut series = series(2, 8);
     for (round, verdict) in [
         (100, Verdict::Goes),
-        (90, Verdict::Goes),
-        (150, Verdict::Goes),
+        (80, Verdict::Goes),
+        (160, Verdict::Goes),
         (200, Verdict::Goes),
-        (201, Verdict::Goes),
+        (200, Verdict::Goes),
         (20, Verdict::Over(Some(2))),
     ] {
-        assert_eq!(series.take(Some(round)), verdict, "{round}");
+        assert_eq!(series.take(slice(BLOCKS, round)), verdict, "{round}");
     }
-    assert_eq!(series.throughputs, [100, 200, 201]);
+    assert_eq!(series.throughputs, [rate(100), rate(200), rate(200)]);
 }
 
-/// Each thread gaining, the answer is every worker of the frame; a machine that never gives the
-/// rounds is not measured, and a round lost never counts. Fault seen failing: no bound to the
-/// rounds lost.
+/// A round longer than the time between two steps is the sum of its slices, each going on where
+/// the one before stopped; a slice lost takes nothing from it. Fault seen failing: a round begun
+/// again at each slice.
+#[test]
+fn a_round_goes_on_over_its_slices() {
+    let mut series = series(1, 3);
+    assert_eq!(series.take(slice(1, 100)), Verdict::Goes);
+    assert_eq!(series.take(None), Verdict::Goes);
+    assert_eq!(series.take(slice(2, 100)), Verdict::Goes);
+    assert_eq!((series.counted, series.under_way.furthest), (0, 3));
+    assert_eq!(series.take(slice(1, 100)), Verdict::Goes);
+    assert_eq!(series.throughputs, [rate(100)], "one round of one thread");
+    assert_eq!(series.under_way, Slice::default());
+}
+
+/// Each thread gaining, the answer is every worker of the frame; a machine that loses every slice
+/// is not measured. Fault seen failing: no bound to the slices lost.
 #[test]
 fn a_series_ends_at_the_workers_or_gives_up() {
     let mut gains = series(1, 3);
-    assert_eq!(gains.take(Some(1)), Verdict::Goes);
+    assert_eq!(gains.take(slice(BLOCKS, 100)), Verdict::Goes);
     assert_eq!(gains.take(None), Verdict::Goes);
-    assert_eq!(gains.take(Some(2)), Verdict::Goes);
-    assert_eq!(gains.take(Some(3)), Verdict::Over(Some(3)));
+    assert_eq!(gains.take(slice(BLOCKS, 200)), Verdict::Goes);
+    assert_eq!(gains.take(slice(BLOCKS, 400)), Verdict::Over(Some(3)));
     let mut busy = series(2, 3);
-    assert_eq!(busy.take(None), Verdict::Goes);
-    assert_eq!(busy.take(None), Verdict::Goes);
+    for lost in 0..6 {
+        assert_eq!(busy.take(None), Verdict::Goes, "{lost}");
+    }
     assert_eq!(busy.take(None), Verdict::Over(None));
 }
 
-/// A round counts only when its parts ran together, over the time from the first start to the last
+/// A slice counts only when its parts ran together, over the time from the first start to the last
 /// end.
 #[test]
-fn a_round_is_timed_over_parts_that_ran_together() {
+fn a_slice_is_timed_over_parts_that_ran_together() {
     let mut together = Spans::default();
-    together.add(Nanos(100), Nanos(500));
-    together.add(Nanos(200), Nanos(1_100));
-    assert_eq!(together.throughput(1_000), Some(NS_PER_SECOND));
+    together.add(Nanos(100), Nanos(500), 3);
+    together.add(Nanos(200), Nanos(1_100), 5);
+    let made = Slice {
+        blocks: 8,
+        time_ns: 1_000,
+        furthest: 5,
+    };
+    assert_eq!(together.slice(), Some(made));
     let mut apart = Spans::default();
-    apart.add(Nanos(100), Nanos(200));
-    apart.add(Nanos(200), Nanos(300));
-    assert_eq!(apart.throughput(1_000), None);
+    apart.add(Nanos(100), Nanos(200), 1);
+    apart.add(Nanos(200), Nanos(300), 1);
+    assert_eq!(apart.slice(), None);
 }
 
 /// The parts of a round take every block once.
@@ -79,7 +127,7 @@ fn a_round_is_timed_over_parts_that_ran_together() {
 fn the_parts_of_a_round_take_every_block_once() {
     for parts in 1..=7 {
         let taken: Vec<usize> = (0..parts)
-            .flat_map(|part| Round::blocks_of(16, part, parts))
+            .flat_map(|part| Flight::blocks_of(16, part, parts))
             .collect();
         assert!(taken.iter().copied().eq(0..16), "{parts}: {taken:?}");
     }
@@ -169,8 +217,8 @@ fn threads_of(fact: &FactValue) -> u64 {
     }
 }
 
-/// A round whose parts find a run of the frame open copies nothing and does not count; the same
-/// round counts between two runs. Fault seen failing: the parts never look at the frame.
+/// A slice whose parts find a run of the frame open copies nothing and is lost; the same slice
+/// makes a round between two runs. Fault seen failing: the parts never look at the frame.
 #[test]
 fn a_round_gives_way_to_an_image() {
     let _alone = ONE_AT_A_TIME.locked();
@@ -188,7 +236,7 @@ fn a_round_gives_way_to_an_image() {
     scheduler.close_frame_run();
     assert_eq!(rounds(), (0, 1), "cut by the run");
     piece(&copies, &scheduler);
-    assert_eq!(rounds(), (1, 1), "one thread alone always counts");
+    assert_eq!(rounds(), (1, 0), "one thread alone always counts");
     drop((copies, scheduler));
     let _report = engine.stop();
 }

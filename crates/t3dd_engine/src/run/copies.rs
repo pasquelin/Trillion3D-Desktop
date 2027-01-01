@@ -4,9 +4,11 @@
 //! §3.9 and A13.95 (e)): a short series of copies, run once per machine and again at each change
 //! of the topology the scheduler runs on, shaped by `frame.publish.probe.*`.
 //!
-//! Never in an image: a round of copies is posted at the return of a lot of the main track, on
-//! the workers of the frame, which are the threads that publish; each part of it gives way as
-//! soon as a run of the frame opens, and the round is then not counted. What blocks — the file of
+//! Never in an image: a slice of a round of copies is posted at the return of a lot of the main
+//! track, on the workers of the frame, which are the threads that publish; each part of it gives
+//! way as soon as a run of the frame opens, and the next slice goes on from there. A round is
+//! over once its slices copied its bytes: a round longer than the time between two steps is
+//! measured all the same. What blocks — the file of
 //! the machine, the memory of the copies — is a task of service.
 //!
 //! The answer is kept per machine in the folder of cache of the person (`os.user_cache_dir`),
@@ -117,8 +119,29 @@ struct Series {
     /// The best throughput of the rounds counted for the next number of threads.
     best: u64,
     counted: u32,
-    /// The rounds cut by an image or whose parts did not run together.
+    /// What the slices of the round under way copied, and the time they took.
+    under_way: Slice,
+    /// The slices lost in a row: a part of them copied nothing, or its parts did not run together.
     lost: u32,
+}
+
+/// What a slice of a round copied, or several added.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Slice {
+    blocks: usize,
+    /// From the first start to the last end of its parts, in nanoseconds.
+    time_ns: u64,
+    /// The most blocks one part copied: where each part goes on in the next slice.
+    furthest: usize,
+}
+
+impl Slice {
+    /// Its bytes per second; 0 when no time passed.
+    fn throughput(&self) -> u64 {
+        let bytes = self.blocks as u128 * GRAIN_BYTES as u128;
+        let rate = (bytes * u128::from(NS_PER_SECOND)).checked_div(u128::from(self.time_ns));
+        u64::try_from(rate.unwrap_or_default()).unwrap_or(u64::MAX)
+    }
 }
 
 /// What a round leaves to do.
@@ -139,6 +162,7 @@ impl Series {
             throughputs: Vec::new(),
             best: 0,
             counted: 0,
+            under_way: Slice::default(),
             lost: 0,
         }
     }
@@ -150,26 +174,34 @@ impl Series {
             .saturating_add(1)
     }
 
-    /// Takes the throughput of a round, `None` when it does not count. The series stops at the
-    /// first number of threads whose next gains nothing, and gives up once it lost more rounds
-    /// of one number of threads than it counts: a machine too busy is not measured.
-    fn take(&mut self, throughput: Option<u64>) -> Verdict {
-        let Some(throughput) = throughput else {
+    /// Takes a slice of the round under way, `None` when it is lost. The series stops at the first
+    /// number of threads whose next gains nothing. It gives up once it lost in a row as many
+    /// slices as all its rounds: a machine too busy is not measured.
+    fn take(&mut self, slice: Option<Slice>) -> Verdict {
+        let Some(slice) = slice else {
             self.lost += 1;
-            return if self.lost > self.probe.rounds {
+            return if self.lost > self.probe.rounds.saturating_mul(self.workers) {
                 Verdict::Over(None)
             } else {
                 Verdict::Goes
             };
         };
-        self.best = self.best.max(throughput);
+        self.lost = 0;
+        self.under_way.blocks += slice.blocks;
+        self.under_way.time_ns += slice.time_ns;
+        self.under_way.furthest += slice.furthest;
+        if self.under_way.blocks < self.blocks.len() {
+            return Verdict::Goes;
+        }
+        let round = core::mem::take(&mut self.under_way);
+        self.best = self.best.max(round.throughput());
         self.counted += 1;
         if self.counted < self.probe.rounds {
             return Verdict::Goes;
         }
         let tried = self.threads();
         self.throughputs.push(self.best);
-        (self.best, self.counted, self.lost) = (0, 0, 0);
+        (self.best, self.counted) = (0, 0);
         let answer = copy_saturation_threads(&self.throughputs, self.probe.min_gain_permille);
         if tried >= self.workers || answer != Some(tried) {
             return Verdict::Over(answer);
@@ -178,112 +210,119 @@ impl Series {
     }
 }
 
-/// When the parts of a round ran.
+/// When the parts of a slice ran, and what they copied.
 #[derive(Default)]
 struct Spans {
-    /// The first start and the last end: the time of the round.
+    /// The first start and the last end: the time of the slice.
     whole: Option<(Nanos, Nanos)>,
     /// The last start and the first end: every part ran at once when the first is before.
     shared: Option<(Nanos, Nanos)>,
+    blocks: usize,
+    furthest: usize,
 }
 
 impl Spans {
-    fn add(&mut self, start: Nanos, end: Nanos) {
+    fn add(&mut self, start: Nanos, end: Nanos, blocks: usize) {
         let (first, last) = self.whole.unwrap_or((start, end));
         self.whole = Some((first.min(start), last.max(end)));
         let (latest, earliest) = self.shared.unwrap_or((start, end));
         self.shared = Some((latest.max(start), earliest.min(end)));
+        self.blocks += blocks;
+        self.furthest = self.furthest.max(blocks);
     }
 
-    /// The throughput of `bytes` copied in all, in bytes per second; `None` when the parts did
-    /// not run together, or no time passed.
-    fn throughput(&self, bytes: u64) -> Option<u64> {
+    /// The slice the parts made; `None` when they did not run together, or no time passed.
+    fn slice(&self) -> Option<Slice> {
         let ((first, last), (latest, earliest)) = self.whole.zip(self.shared)?;
-        let time = last.saturating_since(first).0;
-        if latest >= earliest || time == 0 {
-            return None;
-        }
-        let rate = u128::from(bytes) * u128::from(NS_PER_SECOND) / u128::from(time);
-        u64::try_from(rate).ok()
+        let time_ns = last.saturating_since(first).0;
+        (latest < earliest && time_ns > 0).then_some(Slice {
+            blocks: self.blocks,
+            time_ns,
+            furthest: self.furthest,
+        })
     }
 }
 
-/// A round in flight, shared by its parts.
-struct Round {
+/// A slice of a round in flight, shared by its parts.
+struct Flight {
     measure: Arc<CopyMeasure>,
     life: u64,
     blocks: Arc<[Mutex<Block>]>,
     /// The parts not ended.
     left: AtomicU32,
-    /// A part gave way, or never ran.
-    cut: AtomicBool,
+    /// A part copied nothing, or never ran.
+    lost: AtomicBool,
     spans: Mutex<Spans>,
 }
 
-/// One part of a round: its blocks, next to one another as the parts of a publication are. A part
-/// dropped before its end — the frame came, a panic, a scheduler that stops — cuts the round.
+/// One part of a slice: its blocks, next to one another as the parts of a publication are. A part
+/// dropped before it copied one — the frame came, a panic, a scheduler that stops — loses the
+/// slice.
 struct Part {
-    round: Arc<Round>,
+    flight: Arc<Flight>,
     blocks: core::ops::Range<usize>,
+    /// The blocks the slices before copied: it goes on after them, and comes back to its first
+    /// block past its last, so that no slice copies what the caches still hold.
+    skipped: usize,
     done: bool,
 }
 
 impl Part {
     fn copy(mut self, context: &TaskContext<'_>) {
         let _zone = t3dd_profiling::cpu_zone!("engine measure of the copies");
-        let clock = self.round.measure.clock;
+        let clock = self.flight.measure.clock;
+        let mine = self.flight.blocks.get(self.blocks.clone());
+        let mine = mine.unwrap_or_default();
+        let from = self.skipped.checked_rem(mine.len()).unwrap_or_default();
+        let mut copied = 0;
         let start = clock.now();
-        for block in self
-            .round
-            .blocks
-            .get(self.blocks.clone())
-            .unwrap_or_default()
-        {
+        for block in mine.iter().cycle().skip(from).take(mine.len()) {
             if context.frame_run_open() {
-                return;
+                break;
             }
             let mut block = block.locked();
             let Block { from, to } = &mut *block;
             to.copy_from_slice(from);
             black_box(to);
+            copied += 1;
         }
-        self.round.spans.locked().add(start, clock.now());
-        self.done = true;
+        if copied > 0 {
+            self.flight.spans.locked().add(start, clock.now(), copied);
+            self.done = true;
+        }
     }
 }
 
 impl Drop for Part {
     fn drop(&mut self) {
         if !self.done {
-            self.round.cut.store(true, Ordering::Relaxed);
+            self.flight.lost.store(true, Ordering::Relaxed);
         }
         // The last part reads what every other wrote.
-        if self.round.left.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.round.end();
+        if self.flight.left.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.flight.end();
         }
     }
 }
 
-impl Round {
+impl Flight {
     /// The blocks of the part `part` of `parts`.
     fn blocks_of(blocks: usize, part: usize, parts: usize) -> core::ops::Range<usize> {
         blocks * part / parts..blocks * (part + 1) / parts
     }
 
-    /// Its last part ended: the series takes its throughput.
+    /// Its last part ended: the series takes its slice.
     fn end(&self) {
-        let bytes = self.blocks.len().saturating_mul(GRAIN_BYTES);
-        let throughput = if self.cut.load(Ordering::Relaxed) {
+        let slice = if self.lost.load(Ordering::Relaxed) {
             None
         } else {
-            let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
-            self.spans.locked().throughput(bytes)
+            self.spans.locked().slice()
         };
         let flight = InFlight(&self.measure);
         let mut stage = self.measure.stage.locked();
         if stage.life == self.life
             && let Step::Round(series) = &mut stage.step
-            && let Verdict::Over(answer) = series.take(throughput)
+            && let Verdict::Over(answer) = series.take(slice)
             && let Step::Round(series) = core::mem::replace(&mut stage.step, Step::Open)
         {
             stage.step = Step::Close(series, answer);
@@ -442,8 +481,9 @@ impl CopyMeasure {
             Step::Rest(_) => return,
             Step::Round(series) => {
                 let (blocks, parts) = (Arc::clone(&series.blocks), series.threads());
+                let skipped = series.under_way.furthest;
                 drop(stage);
-                self.post_round(scheduler, life, blocks, parts)
+                self.post_slice(scheduler, life, blocks, parts, skipped)
             }
             Step::Open => {
                 let opening = Opening {
@@ -504,29 +544,32 @@ impl CopyMeasure {
         posted.map(drop)
     }
 
-    /// Posts a round of copies of `blocks` in `parts` parts, each a task on the workers of the
-    /// frame. A part refused cuts the round, whose end then asks the next one.
-    fn post_round(
+    /// Posts a slice of a round of copies of `blocks` in `parts` parts, each a task on the workers
+    /// of the frame, `skipped` blocks past its first. A part refused loses the slice, whose end
+    /// then asks the next one.
+    fn post_slice(
         self: &Arc<Self>,
         scheduler: &Scheduler,
         life: u64,
         blocks: Arc<[Mutex<Block>]>,
         parts: u32,
+        skipped: usize,
     ) -> Result<(), TaskError> {
         self.in_flight.store(true, Ordering::SeqCst);
         let count = blocks.len();
-        let round = Arc::new(Round {
+        let flight = Arc::new(Flight {
             measure: Arc::clone(self),
             life,
             blocks,
             left: AtomicU32::new(parts),
-            cut: AtomicBool::new(false),
+            lost: AtomicBool::new(false),
             spans: Mutex::default(),
         });
         for part in 0..parts {
             let part = Part {
-                round: Arc::clone(&round),
-                blocks: Round::blocks_of(count, part as usize, parts as usize),
+                flight: Arc::clone(&flight),
+                blocks: Flight::blocks_of(count, part as usize, parts as usize),
+                skipped,
                 done: false,
             };
             // Refused, its part is dropped with its body.
