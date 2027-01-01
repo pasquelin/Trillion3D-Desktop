@@ -268,6 +268,7 @@ Only a panic of your code is taken up. A panic of the scheduler itself, or one i
 scheduler cannot clean after, is not: the worker gives its place back and leaves, and the scheduler counts one worker less.
 Under `task.panic.on_system = "stop"`, no panic is taken up: every worker that catches one
 leaves. A graph replaced that panics as the stop frees it fails the exit too.
+One freed later, by an attached thread that detaches after the stop, is only counted and written to the journal.
 
 In both cases, when the worker that leaves was the last one of its family, a new worker takes its
 place at once: the work of the family that waits still ends, such as the player's file the stop

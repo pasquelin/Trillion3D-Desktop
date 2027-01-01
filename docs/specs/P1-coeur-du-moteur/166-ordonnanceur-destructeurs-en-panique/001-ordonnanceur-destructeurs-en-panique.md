@@ -23,7 +23,7 @@ Le destructeur d'un corps de graphe retiré peut paniquer : rien ne reste tenu. 
 - **La liste et son drapeau.** La tâche interrompue avait baissé le drapeau. Un second garde, `RetirementTurns`, poste une autre tâche quand des corps restent dans la liste. Elle libère la suite sans nouveau remplacement.
 - **Le worker.** Sa frontière attrape la panique, l'écrit au journal et le reprend. Sous `task.panic.on_system = stop`, le worker part, comme pour toute panique. Sur un fil attaché, la panique sort de l'appel qui a joué la tâche.
 - **L'arrêt.** `free_retired_at_stop` n'a pas de frontière au-dessus de lui. Il attrape chaque panique, l'écrit au journal et continue. Un fil attaché qui part après l'arrêt emploie la même fonction. La charge de la panique tombe par `let_go_caught` : une seconde panique, venue de cette charge, est attrapée aussi.
-- **La sortie en échec.** Sous `task.panic.on_system = stop`, une panique attrapée par l'arrêt compte parmi celles qui arrêtent le moteur (`TaskSignals::stop_caught_panic`). La sortie échoue pour elle, comme pour celle d'un worker.
+- **La sortie en échec.** Sous `task.panic.on_system = stop`, une panique attrapée par l'arrêt compte parmi celles qui arrêtent le moteur (`TaskSignals::stop_caught_panic`). La sortie échoue pour elle, comme pour celle d'un worker. Limite : un fil attaché qui se détache après l'arrêt compte et écrit sa panique, mais la sortie est déjà décidée.
 - **Le compte.** `SchedulerStatus::graph_retire_panics`, rendu par la commande `task.status`.
 - **Essais** (`crates/t3dd_tasks/tests/l3_graph.rs`, R1 à R6). Le texte d'origine des essais R1 à R6 n'est plus dans le dépôt : ces essais suivent le « Contenu » ci-dessus.
 

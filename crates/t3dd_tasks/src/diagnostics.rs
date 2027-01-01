@@ -264,6 +264,9 @@ pub(crate) struct TaskSignals {
     /// stops the engine, whatever panics of other places, or a later one of its own, cross it; a
     /// later panic of its place under `suspend` does not change them.
     stopping_panic_kept: Box<[KeptPanic]>,
+    /// Held by the one writer of the place of the stop: the thread that stops and one that
+    /// detaches after may both catch a panic (`stop_caught_panic`). Never taken without a panic.
+    stop_panic_writer: Mutex<()>,
 }
 
 /// The stack of a panic the frontier of a worker caught, kept for the pump, which resolves and
@@ -295,6 +298,7 @@ impl TaskSignals {
             stopping_panics: CacheAligned(SignalEntry::new()),
             // One more than the places: the last is the stop's own (`stop_caught_panic`).
             stopping_panic_kept: (0..=places).map(|_| KeptPanic::new()).collect(),
+            stop_panic_writer: Mutex::new(()),
         };
         signals.configure(config);
         signals
@@ -410,12 +414,14 @@ impl TaskSignals {
     /// The stop itself caught a panic of the application, whose message is `message`, under
     /// `task.panic.on_system = stop`: counted among the panics that stop the engine, so that the
     /// exit fails for it as for one of a worker. Its place is the one past the participants, its
-    /// family `STOP_FAMILY_WORD`. The host is not woken: it stops already, and looks once the
-    /// stop returned. After a panic only; nothing allocated.
+    /// family `STOP_FAMILY_WORD`. The host is not woken: it stops already, and looks once
+    /// `Scheduler::stop_here` returned; a panic caught later, by a thread that detaches after that
+    /// look, is counted and never read. After a panic only; nothing allocated.
     pub(crate) fn stop_caught_panic(&self, message: &str) {
         let place = self.worker_panic_kept.len();
         let kind = kind_word(STOP_FAMILY_WORD, PanicSource::Application);
         let word = t3dd_base::word_of_pair([t3dd_base::saturated_u32(place), kind]);
+        let _writer = self.stop_panic_writer.locked();
         self.keep_stopping_panic(place, word, name_head(message));
         self.stopping_panics.raise_released(word);
     }
