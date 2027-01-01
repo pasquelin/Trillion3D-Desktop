@@ -52,8 +52,8 @@ use t3dd_frame::conductor::{
 };
 use t3dd_frame::service::ServiceTemplate;
 use t3dd_frame::step::{BoundarySettingsReader, SideNodes, StepSystem, StepTemplate, StepVariant};
+use t3dd_settings::SettingSetDecl;
 use t3dd_settings::commands::{FileSettings, SETTING_MODULE};
-use t3dd_settings::{SettingSetDecl, Settings};
 use t3dd_tasks::ExclusiveOutcome;
 use t3dd_tasks::test_support::exclusive_node;
 

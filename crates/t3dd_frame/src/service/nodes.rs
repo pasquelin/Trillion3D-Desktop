@@ -517,7 +517,7 @@ fn worlds_of<'a>(
 /// The list `worlds` given back empty, its room kept for the next pass: collected in place, which
 /// the test `the_room_of_the_worlds_lent_is_kept` watches.
 pub(super) fn emptied(worlds: Vec<(TrackId, &mut World)>) -> Vec<(TrackId, &'static mut World)> {
-    worlds.into_iter().filter_map(|_| None).collect()
+    worlds.into_iter().map_while(|_| None).collect()
 }
 
 /// The rank of `track` among the worlds lent.
