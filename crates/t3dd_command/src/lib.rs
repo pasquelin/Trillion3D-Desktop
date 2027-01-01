@@ -209,6 +209,8 @@ pub use play::{
     PlayValues, PlayerChange, PlayerChangeOutcome, PlayerRow, PlayerTable, SourceLeft, StampTarget,
     StepInputs, TimeBase, TimeBaseIndex, TimeBaseName,
 };
+#[cfg(feature = "paired-tracks")]
+pub use play::{PLAY_PAIR_QUEUE_CAPACITY_LEAST, PLAY_PAIR_QUEUE_CAPACITY_MOST};
 #[cfg(feature = "rollback")]
 pub use play_log::{PlayLog, ReplayReport, replay_logged_inputs};
 pub use play_sink::{

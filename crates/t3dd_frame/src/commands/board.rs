@@ -20,6 +20,8 @@ use std::sync::{Arc, OnceLock};
 
 use arc_swap::ArcSwap;
 
+#[cfg(feature = "paired-tracks")]
+use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NameKey, Nanos, Rate, TrackId};
 use t3dd_collections::{BitSet, FixedRecord, RingRead, RingReader, SequencedRing};
 
@@ -1074,9 +1076,34 @@ struct BoardShared {
     print_history: OnceLock<Arc<OnceTable<Arc<HistoryPost<PrintRecord>>>>>,
     /// The limits of every read of the history, given with the boxes.
     history_limits: OnceLock<Arc<HistoryLimits>>,
+    /// The pairs formed, each with what its two sides share. Locked as a pair forms or ends and as
+    /// `frame.pairing.status` reads, never by a step.
+    #[cfg(feature = "paired-tracks")]
+    pairs: std::sync::Mutex<Vec<crate::pairing::SharedPair>>,
     /// The records of tracks the board built: what proves a track not touched costs no record.
     #[cfg(test)]
     built: AtomicU64,
+}
+
+/// A pair of tracks, as `frame.pairing.status` reads it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PairRecord {
+    /// The track that holds the truth.
+    pub authority: TrackId,
+    /// Its copy, the track the player plays.
+    pub mirror: TrackId,
+    /// The step the authority plays next.
+    pub authority_tick: TickIndex,
+    /// The step the mirror plays next.
+    pub mirror_tick: TickIndex,
+    /// The most steps the mirror leads by.
+    pub lead: u32,
+    /// The actions copied that the authority applied.
+    pub copied: u64,
+    /// Those applied past their step.
+    pub late: u64,
+    /// What may make the worlds differ: copies refused or lost.
+    pub differing: u64,
 }
 
 /// The reading end of the board, which the host publishes with the registry of the commands:
@@ -1141,6 +1168,27 @@ impl StatusReader {
     /// whatever its place, past `frame.tracks.limit` too. Read without a lock, nothing allocated.
     pub fn lives(&self, track: TrackId) -> bool {
         self.track(track).is_some()
+    }
+
+    /// Whether `track` is paused before its first step, as the last cycle of the conductor wrote it.
+    pub fn waits_for_its_first_step(&self, track: TrackId) -> bool {
+        self.track(track).is_some_and(|record| {
+            record.state == StateWord::Paused && record.progress.next_tick == 0
+        })
+    }
+
+    /// The pairs of tracks formed now, in their order; none without the option `paired-tracks`.
+    pub fn pairs(&self) -> Vec<PairRecord> {
+        #[cfg(feature = "paired-tracks")]
+        return self
+            .shared
+            .pairs
+            .locked()
+            .iter()
+            .map(crate::pairing::SharedPair::record)
+            .collect();
+        #[cfg(not(feature = "paired-tracks"))]
+        Vec::new()
     }
 
     /// The newest record of the run of every view on every track it was seen on.
@@ -1530,6 +1578,8 @@ impl StatusBoard {
             quota_history: OnceLock::new(),
             print_history: OnceLock::new(),
             history_limits: OnceLock::new(),
+            #[cfg(feature = "paired-tracks")]
+            pairs: std::sync::Mutex::default(),
             #[cfg(test)]
             built: AtomicU64::new(0),
         });
@@ -1549,6 +1599,21 @@ impl StatusBoard {
             },
             reader,
         )
+    }
+
+    /// `pair` formed: `StatusReader::pairs` gives it from now on.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) fn pair_formed(&self, pair: crate::pairing::SharedPair) {
+        self.shared.pairs.locked().push(pair);
+    }
+
+    /// The pair of the authority `authority` ended.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) fn pair_ended(&self, authority: TrackId) {
+        self.shared
+            .pairs
+            .locked()
+            .retain(|pair| pair.record().authority != authority);
     }
 
     /// Gives the board the registry the topics of the loop are said in: the host, once, before

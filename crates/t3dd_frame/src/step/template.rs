@@ -232,6 +232,7 @@ pub struct StepTemplate {
     commands: Option<BoundaryCommands>,
     publish_cases: NonZeroU32,
     channels: Option<OutputBoard>,
+    simulation_alone: bool,
 }
 
 impl StepTemplate {
@@ -243,6 +244,7 @@ impl StepTemplate {
             commands: None,
             publish_cases: NonZeroU32::MIN,
             channels: None,
+            simulation_alone: false,
         }
     }
 
@@ -255,6 +257,18 @@ impl StepTemplate {
     pub fn with_channels(self, board: OutputBoard) -> Self {
         Self {
             channels: Some(board),
+            ..self
+        }
+    }
+
+    /// The same template, that leaves out the systems that do not simulate
+    /// (`BuiltSystem::simulates`): the graph of an authority played beside its mirror. A system of
+    /// simulation that uses a resource of the session refuses it
+    /// (`ecs.session_resource_in_simulation`).
+    #[must_use]
+    pub fn simulation_alone(self) -> Self {
+        Self {
+            simulation_alone: true,
             ..self
         }
     }
@@ -339,6 +353,7 @@ impl StepTemplate {
         let commands = self.commands;
         let publish_cases = self.publish_cases;
         let channels = self.channels;
+        let simulation_alone = self.simulation_alone;
         let source = commands.as_ref().map(BoundaryCommands::share);
         // The phases of every system first, then the families, then the constraints: a phase
         // unknown is said as such, never as a cycle.
@@ -421,6 +436,7 @@ impl StepTemplate {
                 gathered: &mut gathered,
                 awake: &mut awake,
                 target,
+                simulation_alone,
                 index: &index,
                 families: &families,
                 layout: &mut layout,
@@ -862,6 +878,8 @@ struct Placing<'p, 't> {
     /// The systems placed that keep the track awake.
     awake: &'p mut AwakeSystems,
     target: &'p StepTarget<'t>,
+    /// Whether the graph leaves out the systems that do not simulate.
+    simulation_alone: bool,
     index: &'p OrderIndex<'p>,
     families: &'p Families,
     layout: &'p mut [FamilyNodes],
@@ -966,6 +984,7 @@ impl Placing<'_, '_> {
             .with_pass(pass)
             .with_passes(passes)
             .with_authority(self.target.authority)
+            .with_simulation_alone(self.simulation_alone)
             .with_host(host);
         let mark = self.host.mark();
         let built = system

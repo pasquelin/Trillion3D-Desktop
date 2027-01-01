@@ -547,6 +547,12 @@ impl TrackBoundary {
         self.open.as_ref().map(|open| open.budget)
     }
 
+    /// The settings of the clock of its track.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) fn clock(&self) -> &TrackClockSettings {
+        &self.clock
+    }
+
     /// The bounds of the game actions node 1 holds, once the table is opened.
     pub fn play_limits(&self) -> Option<PlayLimits> {
         self.open.as_ref().map(|open| open.play_limits)

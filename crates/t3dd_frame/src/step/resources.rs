@@ -70,41 +70,48 @@ static STEP_SYSTEMS_DESC: TypeDesc = TypeDesc::opaque(
 /// The systems of the graphs bound to the world and those switched off: placed at the binding,
 /// written by a switch at the boundary, never in a step.
 impl Resource for StepSystems {
-    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&STEP_SYSTEMS_DESC);
+    const DECL: &'static ResourceDecl =
+        &ResourceDecl::opaque::<Self>(&STEP_SYSTEMS_DESC).of_each_world();
 }
 
 /// The values of steps a replay gives: node 1 applies them at the boundary of their step, in
 /// place of computing them, and drops them; they take no place in the dated queue. No shipped
 /// code fills them yet (spec 343, precision 10); never a write of the game.
 impl Resource for ReplayedValues {
-    const DECL: &'static ResourceDecl =
-        &ResourceDecl::opaque::<Self>(&REPLAYED_VALUES_DESC).every_step();
+    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&REPLAYED_VALUES_DESC)
+        .every_step()
+        .of_each_world();
 }
 
 /// The deadline of the reads of the boundary: written by node 1 when reads wait, read by node 2,
 /// never a write of the game.
 impl Resource for BoundaryDeadline {
-    const DECL: &'static ResourceDecl =
-        &ResourceDecl::opaque::<Self>(&BOUNDARY_DEADLINE_DESC).every_step();
+    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&BOUNDARY_DEADLINE_DESC)
+        .every_step()
+        .of_each_world();
 }
 
 /// The commands the graph of steps bound to the world plays: placed at the binding, read when
 /// the boundary opens, never in a step.
 impl Resource for BoundaryCommands {
-    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&BOUNDARY_COMMANDS_DESC);
+    const DECL: &'static ResourceDecl =
+        &ResourceDecl::opaque::<Self>(&BOUNDARY_COMMANDS_DESC).of_each_world();
 }
 
 /// The clock of the step: it changes at each step, its readers run at each step, and it is
 /// never a write of the game in the step's write summary.
 impl Resource for SimClock {
-    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&SIM_CLOCK_DESC).every_step();
+    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&SIM_CLOCK_DESC)
+        .every_step()
+        .of_each_world();
 }
 
 /// The gates and quotas of the families: written by node 1 at each step, read by the plans of
 /// their systems, never a write of the game.
 impl Resource for FamilySteps {
-    const DECL: &'static ResourceDecl =
-        &ResourceDecl::opaque::<Self>(&FAMILY_STEPS_DESC).every_step();
+    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&FAMILY_STEPS_DESC)
+        .every_step()
+        .of_each_world();
 }
 
 /// The resources of the graph of a step, declared by the host for each world a track plays.

@@ -1,8 +1,9 @@
 //! The check of a pair before it plays again
 //! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/006-multijoueur-par-defaut.md` §3.15, A17.153): the
-//! fingerprints of each type of component of the two worlds, paused at the same step, and what
-//! their changes of players gave, compared in a lot of service. A walk of both worlds, once per
-//! resume. A resource that differs is not seen: a world gives no fingerprint of them.
+//! fingerprints of each type of component and of each resource of the simulation of the two worlds,
+//! paused at the same step, and what their changes of players gave, compared in a lot of service. A
+//! walk of both worlds, once per resume. What is not of the simulation may differ and is not
+//! compared: a type `cosmetic`, a resource of the session or of each world.
 
 use std::sync::Arc;
 
@@ -20,13 +21,25 @@ const PLAYERS: &str = "the players";
 /// The check of a pair.
 pub(super) struct PairCheck(pub(super) Arc<PairLink>);
 
-/// The fingerprint of each type of `world`, by its stable name, in its order.
+/// The fingerprint of each type and of each resource of the simulation of `world`, sorted by stable
+/// name.
 pub(super) fn fingerprints(world: &World) -> Result<Vec<(&'static str, ContentHash)>, FrameError> {
-    let mut out = vec![("", ContentHash::of(&[])); world.types().len()];
+    let types = world.types();
+    let mut out = vec![("", ContentHash::of(&[])); types.len()];
     let written = world
         .fingerprint_components(&ComponentFilter::All, IdentityKeys::Layout, &mut out)
         .map_err(|error| of_world(&error))?;
     out.truncate(written.written);
+    out.retain(|(name, _)| {
+        types
+            .type_by_name(name)
+            .and_then(|key| types.decl(key))
+            .is_ok_and(|decl| !decl.cosmetic)
+    });
+    world
+        .fingerprint_resources(&mut out)
+        .map_err(|error| of_world(&error))?;
+    out.sort_unstable_by_key(|(name, _)| *name);
     Ok(out)
 }
 

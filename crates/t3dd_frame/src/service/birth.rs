@@ -5,9 +5,12 @@
 //! bound, the table of its commands, player 0 — and the conductor adds at their place, paused.
 //! A track never exists without its graphs.
 
+use std::sync::Arc;
+
 use t3dd_base::{NameKey, NanoDuration, TrackId};
+use t3dd_command::Registry;
 use t3dd_ecs::spatial::PropagationCosts;
-use t3dd_ecs::{AuthorityCheck, EcsRules, FrozenTypes, ReservedWorldId, World};
+use t3dd_ecs::{AuthorityCheck, EcsRules, FrozenTypes, ReservedWorldId, World, WorldSeed};
 use t3dd_settings::PreparedSource;
 use t3dd_settings::commands::SettingsService;
 
@@ -41,6 +44,22 @@ impl CompiledTrackGraphs {
     }
 }
 
+/// The pair a track to be born forms with a track that played no step yet
+/// (`docs/specs/P1-coeur-du-moteur/094-boucle-d-image-retour-en-arriere/001-boucle-d-image-retour-en-arriere.md`):
+/// the track born holds the truth, the other becomes its mirror. Nothing of the world of the mirror
+/// is copied but its seed: the world born makes its resources of the simulation itself. Made by a
+/// host built with the option `paired-tracks` alone (`PAIRED_TRACKS_BUILT`).
+pub struct PairBirth {
+    /// The mirror.
+    pub mirror: TrackId,
+    /// The registry of the game actions the mirror copies.
+    pub registry: Arc<Registry>,
+    /// Whether the pair plays as soon as it is formed; else it waits paused.
+    pub resume: bool,
+    /// The seed of the world of the mirror, written by the conductor when the lot leaves.
+    pub seed: Option<WorldSeed>,
+}
+
 /// A track to be born at node S2 of the main track's lot of service, as the work of the
 /// background that prepared it hands it over: the identity of its world, reserved, its types
 /// and rules, its description, its name and the source of its scene, and its two graphs
@@ -66,7 +85,9 @@ pub struct TrackBirth {
     /// The settings of the clock every track reads, written by the conductor: what its copies
     /// do not say.
     pub clock: Option<TrackClockSettings>,
-    /// Why it was not born.
+    /// The pair it forms once it is added.
+    pub pair: Option<PairBirth>,
+    /// Why it was not born; with its place, it was, and its pair was refused.
     pub refused: Option<FrameError>,
 }
 
@@ -90,6 +111,7 @@ impl TrackBirth {
             graphs,
             place: None,
             clock: None,
+            pair: None,
             refused: None,
         }
     }
@@ -110,11 +132,14 @@ pub struct BornTrack {
     pub graphs: TrackGraphs,
     /// The state of its boundary.
     pub boundary: TrackBoundary,
+    /// The pair it forms once it is added, and what that pair holds.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) pair: Option<(PairBirth, crate::pairing::PairParts)>,
 }
 
 /// Makes the track of `birth` at node S2, after the global commands: its world of the identity
-/// reserved, its settings resolved and their copies installed (`track_born`), the facts of its
-/// step given (`World::apply_step_facts`), the costs of the propagation measured, its two
+/// reserved, its settings resolved and their copies installed (`track_born`), the seed of its
+/// mirror given and its resources made (`World::make_resources`), the facts of its step given (`World::apply_step_facts`), the costs of the propagation measured, its two
 /// graphs bound, the table of its commands opened, player 0 added. A refusal undoes what the
 /// registry took. The birth is spent either way, its identity taken: its graphs are never tried
 /// again. Refused before the binding (not prepared, its world, its settings or the facts of its
@@ -146,6 +171,16 @@ pub(crate) fn give_birth(
     );
     match made {
         Ok((graphs, boundary)) => Ok(BornTrack {
+            #[cfg(feature = "paired-tracks")]
+            pair: birth.pair.take().map(|pair| {
+                let parts = crate::pairing::parts_at_birth(
+                    &pair,
+                    boundary.clock(),
+                    birth.spec.rate,
+                    boundary.play_limits(),
+                );
+                (pair, parts)
+            }),
             place,
             spec: birth.spec,
             world,
@@ -174,6 +209,14 @@ fn complete(
     copies.journal_refused();
     world
         .install_settings(copies, index)
+        .map_err(|error| step_errors::of_world(&error))?;
+    if let Some(seed) = birth.pair.as_ref().and_then(|pair| pair.seed) {
+        world
+            .set_world_seed(seed)
+            .map_err(|error| step_errors::of_world(&error))?;
+    }
+    world
+        .make_resources()
         .map_err(|error| step_errors::of_world(&error))?;
     let clock = crate::step::read_clock(world, clock);
     let rate = birth.spec.rate;

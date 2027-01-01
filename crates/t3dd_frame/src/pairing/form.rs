@@ -5,9 +5,13 @@
 
 use std::sync::Arc;
 
-use t3dd_base::{TickIndex, TrackId};
+use t3dd_base::{Nanos, Rate, TickIndex, TrackId};
 use t3dd_collections::InlineVec;
-use t3dd_command::{PairConsumer, PairQueue, Registry};
+use t3dd_command::{
+    PLAY_PAIR_QUEUE_CAPACITY_LEAST, PLAY_PAIR_QUEUE_CAPACITY_MOST, PairConsumer, PairQueue,
+    PlayLimits, Registry,
+};
+use t3dd_ecs::WorldSeed;
 
 use super::boundary::{AuthorityBoundary, Member, MirrorBoundary};
 use super::check::PairCheck;
@@ -15,7 +19,11 @@ use super::link::{PairLink, Side};
 use super::march::PairMarch;
 use super::{MARKER, errors};
 use crate::clock::StepMode;
-use crate::conductor::FrameConductor;
+use crate::commands::PairRecord;
+use crate::conductor::{FrameConductor, TrackClockSettings};
+use crate::service::{PairBirth, TrackBirth};
+use crate::settings::{FrameCommandSettings, read_copy};
+use crate::step::errors::of_world;
 use crate::track::{FrameError, GroupId, TrackGroup, TrackRole, TrackState};
 
 /// Fixed (format): the lots the mirror may lead by, one that the authority plays and one that waits
@@ -68,6 +76,34 @@ impl PairParts {
     }
 }
 
+/// What the pair of a track born beside its mirror holds, reserved by the node that makes it: for
+/// the lots of `clock` at `rate`, under the bounds `limits` of the game actions. The rule `auto` of
+/// `command.play.pair_queue_capacity`: every action a mirror may copy before the authority reads
+/// one, those of the steps it leads by and of the one it plays.
+pub(crate) fn parts_at_birth(
+    pair: &PairBirth,
+    clock: &TrackClockSettings,
+    rate: Rate,
+    limits: Option<PlayLimits>,
+) -> PairParts {
+    let mut spec = PairSpec {
+        max_ticks: clock.catchup_limits(rate).max_ticks_per_job,
+        queue_capacity: 0,
+    };
+    let per_step = limits.map_or(0, |limits| {
+        limits.max_per_tick.saturating_mul(limits.max_players)
+    });
+    spec.queue_capacity = spec
+        .lead()
+        .saturating_add(1)
+        .saturating_mul(per_step)
+        .clamp(
+            PLAY_PAIR_QUEUE_CAPACITY_LEAST,
+            PLAY_PAIR_QUEUE_CAPACITY_MOST,
+        );
+    PairParts::new(&pair.registry, spec)
+}
+
 /// The state of a pair.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PairStatus {
@@ -87,6 +123,31 @@ pub struct PairStatus {
     pub differing: u64,
 }
 
+/// A pair, as the board of the loop gives it to any thread.
+pub(crate) struct SharedPair {
+    pair: TrackPair,
+    link: Arc<PairLink>,
+}
+
+impl SharedPair {
+    /// Where it is now.
+    pub(crate) fn record(&self) -> PairRecord {
+        let TrackPair { authority, mirror } = self.pair;
+        let (copied, late, differing) = self.link.counts();
+        PairRecord {
+            authority,
+            mirror,
+            // The authority first: read before the mirror, it never looks ahead of it.
+            authority_tick: self.link.next(Side::Authority),
+            mirror_tick: self.link.next(Side::Mirror),
+            lead: self.link.lead(),
+            copied,
+            late,
+            differing,
+        }
+    }
+}
+
 /// A pair, as the conductor keeps it.
 pub(crate) struct FormedPair {
     pair: TrackPair,
@@ -101,12 +162,8 @@ impl FrameConductor {
     /// node of the check of a group (`ServiceVariant::CheckedGroup`). Between two cycles; nothing
     /// allocated but the boxes of the hooks.
     ///
-    /// Two things are left to the caller, who is told nothing when they part the worlds:
-    ///
-    /// - the resources: the check reads the components and the changes of players, never a
-    ///   resource. Each module whose resource a step reads must hold the same in both worlds;
-    /// - the settings of simulation: compared here, once. A change of one of them on a pair that
-    ///   plays reaches each track at a step of its own: change it paused, on both tracks.
+    /// The settings of simulation are compared here, once. A change of one of them on a pair that
+    /// plays reaches each track at a step of its own: change it paused, on both tracks.
     ///
     /// # Errors
     ///
@@ -119,15 +176,11 @@ impl FrameConductor {
         parts: PairParts,
     ) -> Result<GroupId, FrameError> {
         let TrackPair { authority, mirror } = pair;
+        if self.tracks().find(authority)?.role != TrackRole::Authority {
+            return Err(errors::exists(authority));
+        }
         for track in [authority, mirror] {
-            let sim = self.tracks().find(track)?;
-            if sim.group().is_some() || (track == authority && sim.role != TrackRole::Authority) {
-                return Err(errors::exists(track));
-            }
-            let fresh = sim.state == TrackState::Paused { at: TickIndex(0) };
-            if !fresh || self.lot_home(track).is_none() {
-                return Err(errors::needs_fresh_track(track));
-            }
+            self.may_pair(track)?;
         }
         // A world of another rate, of other bounds, or of steps measured by its own time never
         // stays equal to the other.
@@ -175,8 +228,79 @@ impl FrameConductor {
         }
         self.set_role(mirror, TrackRole::Mirror { authority });
         self.plug_boundaries(pair, &link, registry, queue, TickIndex(0));
+        if let Some(board) = self.status_board() {
+            board.pair_formed(SharedPair {
+                pair,
+                link: Arc::clone(&link),
+            });
+        }
         self.pairs.push(FormedPair { pair, group, link });
         Ok(group)
+    }
+
+    /// The pair `birth` forms when it is born, prepared as the lot that makes it leaves: its mirror
+    /// must be fresh already, and gives its seed. Nothing for a birth of no pair.
+    ///
+    /// # Errors
+    ///
+    /// Those of `pair_tracks` for the mirror.
+    pub(crate) fn prepare_pair(&mut self, birth: &mut TrackBirth) -> Result<(), FrameError> {
+        let Some(pair) = birth.pair.as_mut() else {
+            return Ok(());
+        };
+        self.may_pair(pair.mirror)?;
+        let lot = self
+            .lot_home(pair.mirror)
+            .ok_or_else(|| errors::needs_fresh_track(pair.mirror))?;
+        let seed = lot
+            .world
+            .resource::<WorldSeed>()
+            .map_err(|error| of_world(&error))?;
+        pair.seed = Some(*seed);
+        Ok(())
+    }
+
+    /// The track `authority`, just born and added, becomes the authority of the mirror of `born`,
+    /// and the pair plays at once when its birth asks it.
+    ///
+    /// # Errors
+    ///
+    /// Those of `pair_tracks`: the mirror may have played since the lot left. The track born stays,
+    /// for the host to remove.
+    pub(crate) fn pair_born(
+        &mut self,
+        authority: TrackId,
+        (pair, parts): (PairBirth, PairParts),
+        now: Nanos,
+    ) -> Result<(), FrameError> {
+        let PairBirth { mirror, resume, .. } = pair;
+        let group = self.pair_tracks(TrackPair { authority, mirror }, parts)?;
+        if resume {
+            let stall_after_ms = self
+                .lot_home(mirror)
+                .and_then(|lot| {
+                    read_copy(&lot.world, FrameCommandSettings::DECL, |copy| {
+                        copy.read(FrameCommandSettings::HOLD_STALL_MS.field)
+                            .as_unsigned()
+                    })
+                })
+                .unwrap_or(FrameCommandSettings::default().hold_stall_ms);
+            self.resume_group(mirror, group, stall_after_ms, now);
+        }
+        Ok(())
+    }
+
+    /// Whether `track` may be paired: of no group, and fresh.
+    fn may_pair(&mut self, track: TrackId) -> Result<(), FrameError> {
+        let sim = self.tracks().find(track)?;
+        if sim.group().is_some() {
+            return Err(errors::exists(track));
+        }
+        let fresh = sim.state == TrackState::Paused { at: TickIndex(0) };
+        if !fresh || self.lot_home(track).is_none() {
+            return Err(errors::needs_fresh_track(track));
+        }
+        Ok(())
     }
 
     /// Plugs the hooks of the boundaries of `pair`, whose tracks are home and both play `next`
@@ -269,7 +393,7 @@ impl FrameConductor {
 
     /// Ends the pair of `track`: its group and its march go, each track plays alone again at once,
     /// and the authority takes the actions sent to it. The mirror is left as a view, for the host
-    /// to remove. The authority still applies, at their steps, the actions of the steps it had not
+    /// to remove; the main track, which nobody removes, is an authority again. The authority still applies, at their steps, the actions of the steps it had not
     /// played. Of a lot of the mirror still out, it gets those copied so far: pause the pair first
     /// to lose none. The pair.
     ///
@@ -290,8 +414,16 @@ impl FrameConductor {
         };
         let (pair, group, link) = (formed.pair, formed.group, Arc::clone(&formed.link));
         link.end();
+        if let Some(board) = self.status_board() {
+            board.pair_ended(pair.authority);
+        }
         let _ = self.dissolve_group(group);
-        self.set_role(pair.mirror, TrackRole::View);
+        let role = if self.main_track() == Some(pair.mirror) {
+            TrackRole::Authority
+        } else {
+            TrackRole::View
+        };
+        self.set_role(pair.mirror, role);
         // A lot of the mirror still out may have copied actions of a step the authority plays next.
         let mirror_out =
             self.track_slots(pair.mirror).is_some() && self.lot_home(pair.mirror).is_none();
@@ -353,8 +485,8 @@ impl FrameConductor {
         })
     }
 
-    /// The names of the types of component by which the two worlds of the pair of `track` differ,
-    /// both at home; their resources are not compared. A walk of both worlds: off the frame.
+    /// The names of the types of component and of the resources of the simulation by which the two
+    /// worlds of the pair of `track` differ, both at home. A walk of both worlds: off the frame.
     ///
     /// # Errors
     ///

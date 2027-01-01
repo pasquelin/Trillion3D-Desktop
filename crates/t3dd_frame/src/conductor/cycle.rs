@@ -72,7 +72,7 @@ use crate::idle::{
 use crate::pacing::{PacingMarker, PacingMarkers, PresentationClock};
 use crate::publish::{ConsumerTracks, FreeTask, GoneLanes, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, RingOrder};
-use crate::service::{BornTrack, ServiceGraph, ServiceHook};
+use crate::service::{BornTrack, ServiceGraph, ServiceHook, TrackBirth};
 use crate::settings::{
     FrameHistorySettings, FrameInterpolationSettings, FrameOutputSettings, FrameRunSettings,
     FrameServiceSettings, FrameSimSettings, FrameTimeSettings, OutputBoardSettings, read_copy,
@@ -1458,6 +1458,14 @@ fn next_track(place: &mut usize, len: usize) -> Option<TrackId> {
     Some(TrackId::from_raw(raw))
 }
 
+/// The birth of the track born at `place` in `bundle`.
+fn birth_at(bundle: Option<&mut ServiceBundle>, place: TrackId) -> Option<&mut TrackBirth> {
+    bundle?
+        .births
+        .iter_mut()
+        .find(|birth| birth.place == Some(place))
+}
+
 /// The entry of `track` among `entries`: a borrow of the entries alone, beside the table of
 /// tracks or the stages.
 #[inline]
@@ -2375,6 +2383,12 @@ impl FrameConductor {
         self.period_stale = true;
         self.touched.every_track(&self.tracks);
         self.tracks.get_mut(track)
+    }
+
+    /// The board of the state of the loop, when the host gave one.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) fn status_board(&self) -> Option<&StatusBoard> {
+        self.status_board.as_deref()
     }
 
     /// Gives `track` the role `role`, when a pair forms or ends; nothing for a track it does not
@@ -7207,11 +7221,22 @@ impl FrameConductor {
             world,
             graphs,
             boundary,
+            #[cfg(feature = "paired-tracks")]
+            pair,
         } = born;
         spec.paused = true;
         match self.insert_track(scheduler, Some(place), spec, world, graphs, boundary) {
             Ok(_) => {
                 self.status.events.births += 1;
+                // Born but not paired: its birth says why and keeps its place, for the facade to
+                // remove it.
+                #[cfg(feature = "paired-tracks")]
+                if let Some(pair) = pair
+                    && let Err(error) = self.pair_born(place, pair, self.last_now)
+                    && let Some(birth) = birth_at(bundle, place)
+                {
+                    birth.refused = Some(error);
+                }
                 // Born with the last measure: no lot of service only to give it again.
                 if self.costs_measure != 0 && costs == self.costs {
                     let measure = self.costs_measure;
@@ -7231,12 +7256,7 @@ impl FrameConductor {
                 // A place filled then refused is free again; one still reserved is released.
                 self.tracks.release(place);
                 self.status.events.births_refused += 1;
-                if let Some(birth) = bundle.and_then(|bundle| {
-                    bundle
-                        .births
-                        .iter_mut()
-                        .find(|birth| birth.place == Some(place))
-                }) {
+                if let Some(birth) = birth_at(bundle, place) {
                     birth.refused = Some(error);
                     birth.place = None;
                 }
@@ -7992,6 +8012,12 @@ impl FrameConductor {
                 .iter_mut()
                 .filter(|birth| birth.refused.is_none())
             {
+                #[cfg(feature = "paired-tracks")]
+                if let Err(error) = self.prepare_pair(birth) {
+                    birth.refused = Some(error);
+                    self.status.events.births_refused += 1;
+                    continue;
+                }
                 match self.tracks.reserve() {
                     Ok(place) => {
                         birth.place = Some(place);

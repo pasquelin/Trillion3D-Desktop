@@ -626,6 +626,26 @@ impl FrameConductor {
         }
     }
 
+    /// The group `group` of `track` plays, checked first, as `frame.resume` asks it, answering
+    /// nobody.
+    #[cfg(feature = "paired-tracks")]
+    pub(crate) fn resume_group(
+        &mut self,
+        track: TrackId,
+        group: GroupId,
+        stall_after_ms: u64,
+        now: Nanos,
+    ) {
+        let order = ControlOrder {
+            ask: ControlAsk::Resume,
+            held: None,
+            retry_after_ms: 0,
+            stall_after_ms,
+            by: InvocationId::NONE,
+        };
+        self.judge(track, group, order, now);
+    }
+
     /// The order `order`, left by a handler on `track` of `group`, judged by the table of
     /// decisions (`006-multijoueur-par-defaut.md` A17.154) against the hold of the group at `now`.
     fn judge(&mut self, track: TrackId, group: GroupId, order: ControlOrder, now: Nanos) {
