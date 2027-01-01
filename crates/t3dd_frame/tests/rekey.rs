@@ -99,7 +99,7 @@ static HELD: ComponentSet = component_set!(held: Spare);
 static ADDED: ComponentSet = component_set!(added: Bonus, Ties);
 
 /// Counts the steps in every mark: it binds the key of the marks.
-#[system(module = "trial")]
+#[system(module = "trial", always)]
 fn count(mut marks: Query<'_, &mut Mark>) -> Result<(), EcsError> {
     marks.for_each(|mut mark| mark.value += 1)
 }

@@ -3596,7 +3596,7 @@ mod tests {
         let board = harness.board();
         harness.hold_other();
         assert!(harness.services.types_wait(OTHER));
-        let _report = harness.serve_main(false);
+        let _report = harness.serve_main(true);
         harness.lot_back();
         assert!(harness.raised(ModuleDemand::COMPILED, MARGIN));
         let main = harness.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
@@ -3608,7 +3608,7 @@ mod tests {
         }));
         harness.services.step_graph_installed(OTHER);
         harness.services.give_back(other);
-        let _report = harness.serve_main(false);
+        let _report = harness.serve_main(true);
         assert!(!board.demand().contains(ModuleDemand::RECIPE_READY));
         let third = TrackId::from_raw(2);
         assert!(harness.services.types_wait(third));
