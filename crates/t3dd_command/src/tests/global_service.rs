@@ -4234,6 +4234,48 @@ fn a_replay_holds_another_track_for_one_version_at_a_time() -> Outcome {
     Ok(())
 }
 
+/// The line of a version waits for a person: the step held dates no version until she approves it, then
+/// that of the line. Fault posed: the line counted as given while it waits → a setting a person writes
+/// meanwhile waits for the step of that line.
+#[test]
+fn a_version_that_waits_for_a_person_dates_no_other() -> Outcome {
+    let mut session = GlobalSession::new()?;
+    let _beside = Track::open(&session.registry, BESIDE)?;
+    let line = r#"{"call":"gi.set","args":{"value":7},"track":0,"tick":0,"applied":{"1":6}}"#;
+    let effect = session
+        .registry
+        .find("gi.set")
+        .and_then(|id| session.registry.decl(id))
+        .ok_or("gi.set")?
+        .effect();
+    let grants = crate::endpoint::Grants::interface().under_confirmation(effect);
+    let mut run = super::replay_of(1, &[line], grants)?.holding_main();
+    let _ = run.track_holds();
+    let held = Some(TickIndex(6));
+    crate::test_support::hold_for_replay(&session.registry, BESIDE, held);
+    let _ = run.submit_due(&session.registry, TickIndex(session.main.tick));
+    let (token, _) = run.waits_for_person().ok_or("the replay waits")?;
+    run.take_approved(&session.registry);
+    assert_eq!(session.registry.version_hold(BESIDE), None, "asked");
+    let approved = super::called_at_once(
+        &session.registry,
+        &mut interface(),
+        "confirmation.approve",
+        &format!("{{\"token\":\"{token:x}\"}}"),
+    )?;
+    assert_eq!(approved.status, Status::Done, "{approved:?}");
+    run.take_approved(&session.registry);
+    assert_eq!(session.registry.version_hold(BESIDE), held, "given");
+    for envelope in session.lot() {
+        run.collect(&session.registry, &envelope);
+    }
+    assert_eq!(session.registry.version_hold(BESIDE), None, "answered");
+    assert_eq!(session.lent.value, 7);
+    assert!(run.is_done(), "{:?}", run.results());
+    run.end(&session.registry);
+    Ok(())
+}
+
 /// The lines a replay counts late for one version, given at the step 0 of the main track and applied
 /// at the step 6 of the track beside in the session: `beside` steps of that track, then `main` steps
 /// of the main one, are played before its answer is read.

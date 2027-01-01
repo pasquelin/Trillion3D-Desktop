@@ -2454,6 +2454,10 @@ impl ScriptRun {
                                     line,
                                     since: tick.0,
                                 });
+                                // Asked, not given: no version comes before the person answers.
+                                if makes_version {
+                                    say_version_given(registry, &mut self.version_given, false);
+                                }
                                 self.pause_begins(registry);
                                 return None;
                             }
@@ -2577,11 +2581,20 @@ impl ScriptRun {
     /// or later, is the result of its line. The pause ends once it is taken. Called by the host
     /// at each step, before `submit_due`; nothing, and no lock, when no line waits.
     pub fn take_approved(&mut self, registry: &Registry) {
-        if self.person.is_none() {
+        let Some(wait) = &self.person else {
             return;
-        }
+        };
+        let makes_version = self.waiting.iter().any(|awaited| {
+            awaited.invocation == wait.invocation && self.version_line == Some(awaited.rank)
+        });
         let mut answered = Vec::new();
-        if registry.service_confirmations(&mut self.source, &mut answered) {
+        let given = &mut self.version_given;
+        let before = || {
+            if makes_version {
+                say_version_given(registry, given, true);
+            }
+        };
+        if registry.take_confirmed(&mut self.source, &mut answered, before) {
             self.end_pause(registry, false);
         }
         for mut envelope in answered {
