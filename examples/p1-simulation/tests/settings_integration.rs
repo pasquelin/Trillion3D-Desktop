@@ -920,14 +920,22 @@ fn no_work_when_nothing_changes() {
             &FILE_CHANGED,
         ]
         .map(|topic| topic.name);
-        let version = caller.write(SPAWN, "7");
-        wait_for("the version in the world", || seen_from(7).is_some());
-        // The events of the write come out with its lot of service, before those that follow.
-        play(10);
         let budget_reads = |caller: &mut Caller| {
             let status = caller.done("frame.status", &json!({}));
             count(&status["conductor"]["budget_reads"])
         };
+        play(10);
+        let at_the_start = budget_reads(caller);
+        assert!(at_the_start > 0, "the first lot of service read it");
+        let version = caller.write(SPAWN, "7");
+        wait_for("the version in the world", || seen_from(7).is_some());
+        // The service reads its budget once more for that version, in a lot after the one that
+        // applied it, and says it in the status of a lot later still.
+        wait_for("the budget read again for the version", || {
+            budget_reads(caller) > at_the_start
+        });
+        // The events of the write come out with its lot of service, before those that follow.
+        play(10);
         let mut heard = Heard::sorted_by_the_host(&caller.registry, &topics)
             .unwrap_or_else(|refused| panic!("the topics are heard: {refused}"));
         let moved = NOTES.locked().moved.clone();
@@ -1029,12 +1037,9 @@ fn the_files_of_the_example_read_and_its_settings_are_complete() {
     );
     let settings = count(&coverage["settings"]);
     assert!(settings > 0, "the settings of the game are covered");
-    // A build without the texts of the reflection says no description: that lack is not its own.
-    let lacks: Vec<&Value> = coverage["incomplete"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|row| t3dd_command::texts_present() || row["lacks"] != json!(["description"]))
-        .collect();
-    assert_eq!(lacks, Vec::<&Value>::new(), "of {settings} settings");
+    assert_eq!(
+        coverage["incomplete"],
+        json!([]),
+        "none of {settings} settings lacks a thing"
+    );
 }
