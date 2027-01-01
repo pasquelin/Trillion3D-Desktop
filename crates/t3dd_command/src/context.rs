@@ -527,9 +527,12 @@ impl<'a> CallSite<'a> {
 
     /// Says that this call took nothing away: of a command whose answer names what undoes it
     /// (`undone_by = result`), which would otherwise tell to look for it in the result. Copies kept
-    /// by the call, or a way back it names, win over it.
+    /// by the call, or a way back it names, win over it. A dry run takes nothing: it says nothing of
+    /// what the call would take, and its answer keeps the way back of the declaration.
     pub fn took_nothing(&mut self) {
-        self.warnings.took_nothing();
+        if !self.dry_run {
+            self.warnings.took_nothing();
+        }
     }
 
     /// Says that nothing puts back what this call took away, `reason` in words: of a command whose

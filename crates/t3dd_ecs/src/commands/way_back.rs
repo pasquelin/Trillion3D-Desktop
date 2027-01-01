@@ -17,6 +17,16 @@ use crate::commands::{
     WorldResourceSetCommand,
 };
 
+/// The value before as an argument, in place of `now`; none when nothing is to be put back (the
+/// same value), or can be (a value without JSON): it is said.
+fn replaced(before: &ValueText, now: &ValueText, site: &mut CallSite<'_>) -> Option<ValueText> {
+    if before.json().is_some() && before == now {
+        site.took_nothing();
+        return None;
+    }
+    given(before, site)
+}
+
 /// The value before as an argument; where it has no JSON, says that nothing puts it back.
 fn given(before: &ValueText, site: &mut CallSite<'_>) -> Option<ValueText> {
     if before.json().is_none() {
@@ -37,7 +47,7 @@ pub(crate) fn component_set(
     result: &ValueSetResult,
     site: &mut CallSite<'_>,
 ) {
-    if let Some(value) = given(&result.value_before, site) {
+    if let Some(value) = replaced(&result.value_before, &result.value, site) {
         let back = ComponentSetArgs {
             value,
             ..args.clone()
@@ -52,7 +62,7 @@ pub(crate) fn resource_set(
     result: &ValueSetResult,
     site: &mut CallSite<'_>,
 ) {
-    if let Some(value) = given(&result.value_before, site) {
+    if let Some(value) = replaced(&result.value_before, &result.value, site) {
         let back = ResourceSetArgs {
             value,
             ..args.clone()
@@ -76,10 +86,16 @@ pub(crate) fn component_add(
         site.undone_by(ComponentRemoveCommand::NAME, &back);
         return;
     };
-    let Some(value) = given(before, site) else {
+    let same_switch = result.enabled == result.enabled_before;
+    let value = if same_switch {
+        replaced(before, &result.value, site)
+    } else {
+        given(before, site)
+    };
+    let Some(value) = value else {
         return;
     };
-    if result.enabled == result.enabled_before {
+    if same_switch {
         let back = ComponentSetArgs {
             entity: args.entity.clone(),
             r#type: args.r#type.clone(),
@@ -184,6 +200,10 @@ fn pair_back(ty: &str, source: &str, target: &str, before: &ValueText, site: &mu
 
 /// `world.random.set`, by itself with the seed before.
 pub(crate) fn random_set(result: &RandomSetResult, site: &mut CallSite<'_>) {
+    if result.seed == result.seed_before {
+        site.took_nothing();
+        return;
+    }
     let back = RandomSetArgs {
         seed: result.seed_before.clone(),
     };

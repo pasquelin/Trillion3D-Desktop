@@ -143,6 +143,36 @@ fn a_call_that_changes_nothing_names_no_way_back() {
     }
 }
 
+/// A dry run says how the call would be undone, as its declaration does: it knows nothing of what it
+/// would take. Fault this test is made to see: nothing taken away said for the dry run itself.
+#[test]
+fn a_dry_run_keeps_the_way_back_of_the_declaration() -> Outcome {
+    let mut host = with_player();
+    done(
+        &mut host,
+        UserSetCommand::NAME,
+        r#"{"name":"calls.detail","value":"5"}"#,
+    );
+    for (name, args) in [
+        (
+            UserSetCommand::NAME,
+            r#"{"name":"calls.count","value":"21"}"#,
+        ),
+        (UserClearCommand::NAME, r#"{"names":["calls.detail"]}"#),
+        (
+            ImportCommand::NAME,
+            r#"{"values":[{"name":"calls.count","value":"21"}]}"#,
+        ),
+    ] {
+        let declared: Value = serde_json::from_slice(&host.commands.describe(name)?)?;
+        let answer = host.run_dry(name, args);
+        assert_eq!(answer.status, Status::Done, "{name}: {answer:?}");
+        assert!(!declared["way_back"].is_null(), "{name}");
+        assert_eq!(way_back(&host, &answer), declared["way_back"], "{name}");
+    }
+    Ok(())
+}
+
 /// An import over values, and where there was none, undone in one call; the values it refuses are
 /// left out. Faults this test is made to see: a value that was absent left in place; `clear`
 /// forgotten by the import.

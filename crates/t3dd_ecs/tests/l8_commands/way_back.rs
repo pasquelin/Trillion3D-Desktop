@@ -185,6 +185,36 @@ fn component_remove_way_back_round_trips() -> Outcome {
     Ok(())
 }
 
+/// A value, a seed or a component written as it was takes nothing away. Fault this test is made to
+/// see: the call named all the same as its own way back.
+#[test]
+fn a_value_written_as_it_was_names_no_way_back() -> Outcome {
+    let mut bench = fleet()?;
+    let craft = made(
+        &mut bench,
+        r#"[{"type":"fleet.craft","value":{"fuel":4,"drift":1.5}}]"#,
+    )?;
+    let wind = r#"{"type":"fleet.wind","field":"/speed","value":12}"#.to_owned();
+    for (command, args) in [
+        (
+            ComponentSetCommand::NAME,
+            format!(r#"{{"entity":"{craft}","type":"fleet.craft","field":"/fuel","value":9}}"#),
+        ),
+        (
+            ComponentAddCommand::NAME,
+            format!(
+                r#"{{"entity":"{craft}","type":"fleet.craft","value":{{"fuel":5,"drift":2.5}}}}"#
+            ),
+        ),
+        (WorldResourceSetCommand::NAME, wind),
+        (WorldRandomSetCommand::NAME, r#"{"seed":"2a"}"#.to_owned()),
+    ] {
+        assert!(!bench.way_back(command, &args)?.is_null(), "{command}");
+        assert!(bench.way_back(command, &args)?.is_null(), "{command}");
+    }
+    Ok(())
+}
+
 /// What nothing puts back says so in its answer: an entity destroyed, a value JSON cannot say. Fault
 /// this test is made to see: the value JSON cannot say passed over in silence.
 #[test]

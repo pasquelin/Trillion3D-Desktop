@@ -216,6 +216,8 @@ t3dd backup restore --path project:scenes/a.toml --copy 1
   for a caller that has the scope `admin`. With `path`, it puts one file back; `copy` is its rank, 1 for
   the newest.
 - A restore keeps a copy of what it writes over. Its own `way_back` undoes it.
+- A restore changes the disk alone. After a restore of a file of settings, call `setting.file.reload`, so
+  that the engine reads it.
 - Without the scope `admin`, a restore of a file of settings or of the user waits for a person too
   (see [Settings marked admin](../settings/settings.md#settings-marked-admin)).
 - The groups are still there after a restart. `persist.backups_kept` says how many copies of each file

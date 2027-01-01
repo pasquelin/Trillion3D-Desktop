@@ -2683,7 +2683,7 @@ mod declared {
         /// The copies put back, each in the place of its file.
         #[reflect(untrusted)]
         pub copies: Vec<String>,
-        /// The files put back.
+        /// The files put back. `setting.file.reload` makes the engine read those of the settings.
         #[reflect(untrusted)]
         pub files: Vec<String>,
     }
@@ -2822,7 +2822,8 @@ mod declared {
     ///
     /// The answer names, in `way_back`, the group of the versions replaced: this command puts them
     /// back in turn. A group, or a file that holds settings, waits for a person, unless the caller
-    /// holds the scope `admin`.
+    /// holds the scope `admin`. A file of settings put back is not read again by itself: call
+    /// `setting.file.reload` next.
     #[command(
         name = "backup.restore",
         effect = persist,
