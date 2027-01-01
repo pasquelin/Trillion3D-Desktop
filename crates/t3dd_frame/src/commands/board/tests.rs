@@ -778,7 +778,8 @@ fn records_read_back_as_written() {
     // failed and three for its cadence, then two for the exchanges of its graph; the conductor, four
     // for the name of the phase master asked, then one for the names of stages not kept, then one
     // for the waits of a track for the line of a replay (spec 379), then five for the graphs that
-    // replace the one of a stage, then three for the tracks held to lend their worlds.
+    // replace the one of a stage, then three for the tracks held to lend their worlds,
+    // then two for the new keys of the types.
     assert_eq!(
         [
             TrackRecord::WORDS,
@@ -786,7 +787,7 @@ fn records_read_back_as_written() {
             ViewRecord::WORDS,
             ConductorRecord::WORDS
         ],
-        [61, 24, 4, 59]
+        [61, 24, 4, 61]
     );
 }
 

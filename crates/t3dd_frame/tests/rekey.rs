@@ -68,7 +68,7 @@ use crate::trial::{Mark, TRIAL, bound_step, install_born, main_settings};
 
 /// A type the worlds of the tests hold beside the marks, which no system reads.
 #[derive(Clone, Copy, Default, Reflect, Component)]
-#[reflect(name = "rekey.spare")]
+#[reflect(name = "held.spare")]
 struct Spare {
     /// The value.
     value: u64,
@@ -76,7 +76,7 @@ struct Spare {
 
 /// A type the reload adds.
 #[derive(Clone, Copy, Default, Reflect, Component)]
-#[reflect(name = "rekey.bonus")]
+#[reflect(name = "added.bonus")]
 struct Bonus {
     /// The value.
     value: u64,
@@ -84,7 +84,7 @@ struct Bonus {
 
 /// A link the reload adds: it declares that a source keeps its link dangling.
 #[derive(Clone, Copy, Default, Reflect, Component)]
-#[reflect(name = "rekey.ties")]
+#[reflect(name = "added.ties")]
 #[component(relation(
     targets = "one",
     on_target_destroyed = "keep_dangling",

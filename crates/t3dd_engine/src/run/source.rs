@@ -3585,6 +3585,42 @@ mod tests {
         );
     }
 
+    /// A reload of the world of another track brings to the lot of that track every graph it needs,
+    /// its graph of service included, which no other recipe builds for it; once installed, nothing
+    /// more is due. A track whose world the host does not hold has its reload refused. Faults
+    /// caught: the graph of service missing, which refuses every reload of such a track; a reload
+    /// of a world not held that waits for ever.
+    #[test]
+    fn a_reload_of_another_world_brings_its_graph_of_service() {
+        let mut harness = harness();
+        let board = harness.board();
+        harness.hold_other();
+        assert!(harness.services.types_wait(OTHER));
+        let _report = harness.serve_main(false);
+        harness.lot_back();
+        assert!(harness.raised(ModuleDemand::COMPILED, MARGIN));
+        let main = harness.services.take(TrackId::MAIN, ServiceDemand::GRAPHS);
+        assert!(main.graphs.is_none(), "no graph of the main world");
+        harness.services.give_back(main);
+        let mut other = harness.services.take(OTHER, ServiceDemand::GRAPHS);
+        assert!(other.graphs.take().is_some_and(|graphs| {
+            graphs.types.is_some() && graphs.step.is_some() && graphs.service.is_some()
+        }));
+        harness.services.step_graph_installed(OTHER);
+        harness.services.give_back(other);
+        let _report = harness.serve_main(false);
+        assert!(!board.demand().contains(ModuleDemand::RECIPE_READY));
+        let third = TrackId::from_raw(2);
+        assert!(harness.services.types_wait(third));
+        let refused = harness.services.take(third, ServiceDemand::GRAPHS);
+        assert_eq!(
+            refused.types_refused,
+            Some(t3dd_ecs::codes::REKEY_REFUSED),
+            "said at the next lot of the track"
+        );
+        harness.services.give_back(refused);
+    }
+
     /// The recipe of a reload whose compilation is refused ends the reload: the next lot of the
     /// track says it to the world, once. Fault caught: a world that waits for ever for graphs that
     /// cannot be.
