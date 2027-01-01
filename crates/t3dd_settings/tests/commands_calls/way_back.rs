@@ -475,6 +475,64 @@ mod files {
         Ok(())
     }
 
+    /// A file of settings put back is in force at once: no call reads it again, and the version the
+    /// registry held, kept as what the restore replaced, is not kept a second time. Faults this test
+    /// is made to see: a file put back and not read; the version replaced kept twice.
+    #[test]
+    fn a_file_of_settings_put_back_is_read_again() -> Outcome {
+        for (name, args) in [
+            (
+                ProjectSetCommand::NAME,
+                r#"{"name":"calls.count","value":"9"}"#,
+            ),
+            (PlatformRemoveCommand::NAME, r#"{"platform":"small"}"#),
+            (
+                AllProjectsSetCommand::NAME,
+                r#"{"name":"calls.count","value":"6"}"#,
+            ),
+        ] {
+            let mut host = with_files();
+            done(&mut host, EVERYWHERE.0, EVERYWHERE.1);
+            let before = values(&mut host)?;
+            let answer = done(&mut host, name, args);
+            let after = values(&mut host)?;
+            assert_ne!(after, before, "{name}: it changes a value");
+            let kept = host.kept_copies();
+            let restored = undo(&mut host, &answer)?;
+            assert_eq!(values(&mut host)?, before, "{name}: in force again");
+            let said = restored.json_value(&host.commands)["result"].clone();
+            assert_eq!(said["read_again"], said["files"], "{name}");
+            assert_ne!(said["changed"], 0, "{name}");
+            let existed = usize::from(name != PlatformRemoveCommand::NAME);
+            assert_eq!(host.kept_copies(), kept + existed, "{name}: kept once");
+        }
+        Ok(())
+    }
+
+    /// A file put back that does not read is back all the same, and the answer says what of it is not
+    /// in force. Fault this test is
+    /// made to see: a restore that fails, its way back lost, for a file that does not read.
+    #[test]
+    fn a_file_put_back_that_does_not_read_says_so() -> Outcome {
+        let mut host = with_files();
+        let (path, _) = FILES.first().ok_or("the file of the platform")?;
+        let path = project_path(path);
+        host.put(&path, "format = [");
+        let removed = done(
+            &mut host,
+            PlatformRemoveCommand::NAME,
+            r#"{"platform":"small"}"#,
+        );
+        let without = value(&mut host, "calls.count")?;
+        let answer = undo(&mut host, &removed)?;
+        let said = answer.json_value(&host.commands)["result"].clone();
+        assert!(files(&host).contains_key(&path.to_text()), "it is back");
+        assert_eq!(said["read_again"], serde_json::json!([]), "{said}");
+        assert_eq!(said["refused"][0]["name"], path.to_text(), "{said}");
+        assert_eq!(value(&mut host, "calls.count")?, without);
+        Ok(())
+    }
+
     /// What is created is removed by its way back, and the values are again those of before. Fault
     /// this test is made to see: a platform left in the order of the project.
     #[test]
@@ -538,7 +596,6 @@ mod files {
             let reload = done(&mut host, FileReloadCommand::NAME, "{}");
             assert_eq!(value(&mut host, "calls.count")?, "12");
             undo(&mut host, &reload)?;
-            done(&mut host, FileReloadCommand::NAME, "{}");
             assert_eq!(value(&mut host, "calls.count")?, before, "{path:?}");
         }
         Ok(())
@@ -565,9 +622,6 @@ mod files {
             assert_ne!(values(&mut host)?, before, "{to}");
             let left = save.json_value(&host.commands)["result"]["left_session"].clone();
             undo(&mut host, &save)?;
-            if to == "project" {
-                done(&mut host, FileReloadCommand::NAME, "{}");
-            }
             done(
                 &mut host,
                 ImportCommand::NAME,

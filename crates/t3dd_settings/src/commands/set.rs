@@ -1744,7 +1744,7 @@ mod handlers {
     /// Read again files of settings, all or one, and apply what changed.
     ///
     /// A file another tool rewrote replaces what the engine held of it: that version is kept first
-    /// as a copy, which `way_back` names. Once it is put back, this command reads it again.
+    /// as a copy, which `way_back` names. `backup.restore` puts it back, and it is read again.
     #[command(name = "setting.file.reload", effect = control, undone_by = result, phase = background,
               scope = global, priority = interactive,
               prepared_at_boundary = file_reload_prepare,

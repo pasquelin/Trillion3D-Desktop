@@ -1472,6 +1472,7 @@ fn common_start(
     let mut published: Vec<Box<dyn core::any::Any + Send + Sync>> = vec![
         Box::new(catalog),
         Box::new(search),
+        Box::new(t3dd_settings::commands::PUT_BACK_READER),
         Box::new(guard),
         Box::new(SchedulerHandle::new(&scheduler)),
         Box::new(HostStateHandle(Arc::clone(&state))),

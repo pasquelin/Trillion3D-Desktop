@@ -96,9 +96,9 @@ mod declared {
     use t3dd_reflect::Reflect;
 
     use crate::codes;
-    use crate::context::{ControlCtx, EditCtx, JobCtx, ObserveCtx, PersistCtx};
+    use crate::context::{ControlCtx, EditCtx, JobCtx, ObserveCtx, PersistCtx, published};
     use crate::copies::{self, CopyGroup};
-    use crate::decl::{Applied, CommandDecl, Effect, HandlerResult, JobStep, Plan};
+    use crate::decl::{Applied, CommandDecl, Effect, HandlerResult, JobStep, Plan, Prepared};
     use crate::envelope::Status;
     use crate::error::{CommandError, built};
     use crate::history::{
@@ -107,6 +107,7 @@ mod declared {
     use crate::ids::{DocumentId, JobId, StepGroup, StepNumber};
     use crate::persist::{self, FileWrite, StoragePath};
     use crate::play::{PlayerKnown, PlayerTable};
+    use crate::put_back::{PutBackRead, PutBackReader, PutBackRefused};
     use crate::registry::Registry;
     use crate::settings::LiveSettings;
 
@@ -2683,9 +2684,16 @@ mod declared {
         /// The copies put back, each in the place of its file.
         #[reflect(untrusted)]
         pub copies: Vec<String>,
-        /// The files put back. `setting.file.reload` makes the engine read those of the settings.
+        /// The files put back.
         #[reflect(untrusted)]
         pub files: Vec<String>,
+        /// Those of them the engine holds and read again: what they say is in force.
+        #[reflect(untrusted)]
+        pub read_again: Vec<String>,
+        /// The entries changed by that reading.
+        pub changed: u32,
+        /// What a file put back holds and is not in force, each with why.
+        pub refused: Vec<PutBackRefused>,
     }
 
     fn path_of(text: &str) -> Result<StoragePath, CommandError> {
@@ -2822,23 +2830,28 @@ mod declared {
     ///
     /// The answer names, in `way_back`, the group of the versions replaced: this command puts them
     /// back in turn. A group, or a file that holds settings, waits for a person, unless the caller
-    /// holds the scope `admin`. A file of settings put back is not read again by itself: call
-    /// `setting.file.reload` next.
+    /// holds the scope `admin`. A file of settings put back is read again at once, as by
+    /// `setting.file.reload`: `refused` says what of it is not in force.
     #[command(
         name = "backup.restore",
         effect = persist,
         undone_by = BACKUP_RESTORE,
         example(args = "{\"path\":\"project:scenes/a.toml\",\"copy\":1}"),
         undo = recoverable,
+        phase = background,
+        scope = global,
+        priority = interactive,
         errors(codes::UNKNOWN_COPY),
         checked_by = check_restore,
+        prepared_at_boundary = backup_restore_prepare,
+        applied_at_boundary = backup_restore_apply,
     )]
     fn backup_restore(
         args: &BackupArgs,
         out: &mut BackupRestored,
-        ctx: &mut PersistCtx<'_>,
-    ) -> HandlerResult {
-        let mut storage = ctx.files()?;
+        ctx: &mut JobCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        let mut storage = ctx.files();
         let held = copies_to_restore(&mut storage, args)?;
         let mut bytes = Vec::with_capacity(held.len());
         for copy in &held {
@@ -2852,11 +2865,61 @@ mod declared {
                 bytes,
             })
             .collect();
-        ctx.replace_files(&files)?;
+        let written = ctx.replace_files(&files)?;
         out.copies = held.iter().map(|copy| copy.copy.to_text()).collect();
         out.files = held.iter().map(|copy| copy.path.to_text()).collect();
-        Ok(Applied::Done)
+        if !ctx.dry_run()
+            && let Some(reader) = published::<PutBackReader>(ctx.registry())
+        {
+            let mut read = PutBackRead::default();
+            (reader.read)(&written, &mut read, ctx)?;
+            out.says(read);
+        }
+        Ok(JobStep::Done)
     }
+
+    impl BackupRestored {
+        /// Takes in what came of reading the files again.
+        fn says(&mut self, read: PutBackRead) {
+            self.read_again = read.files;
+            self.changed = read.changed;
+            self.refused = read.refused;
+        }
+    }
+
+    /// What the reading of the files again needs, taken; nothing on a host that reads none.
+    fn backup_restore_prepare(
+        args: &BackupArgs,
+        _out: &mut BackupRestored,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<Prepared, CommandError> {
+        let path = args.path.as_deref().map(path_of).transpose()?;
+        // A group says its own files: the one named with it only finds it sooner.
+        let named = path.as_ref().filter(|_| args.group.is_none());
+        match published::<PutBackReader>(ctx.registry()) {
+            Some(reader) => (reader.prepare)(named, ctx),
+            None => Ok(Prepared::Job(Box::new(()))),
+        }
+    }
+
+    /// What was read again put in force.
+    fn backup_restore_apply(
+        _args: &BackupArgs,
+        out: &mut BackupRestored,
+        ctx: &mut EditCtx<'_>,
+    ) -> Result<JobStep, CommandError> {
+        if let Some(reader) = published::<PutBackReader>(ctx.site().registry()) {
+            let mut read = PutBackRead {
+                files: core::mem::take(&mut out.read_again),
+                changed: out.changed,
+                refused: core::mem::take(&mut out.refused),
+            };
+            (reader.apply)(&mut read, ctx)?;
+            out.says(read);
+        }
+        Ok(JobStep::Done)
+    }
+
     /// What `backup.restore` would change.
     #[plan]
     fn backup_restore_plan(args: &BackupArgs, _ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {

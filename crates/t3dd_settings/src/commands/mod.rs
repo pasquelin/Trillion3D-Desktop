@@ -65,7 +65,7 @@ pub use edit::{
 pub use edit::{
     AuthorTarget, AuthorWrite, file_write_plan, project_path_fits, written_not_applied,
 };
-pub use files::push_refused_entries;
+pub use files::{PUT_BACK_READER, push_refused_entries};
 pub use observe::{setting_provenance, settings_page};
 #[cfg(feature = "author-files")]
 pub use project::{AuthorClear, author_values_to_clear, author_values_to_set};

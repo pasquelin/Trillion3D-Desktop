@@ -830,6 +830,7 @@ impl Host {
                 Box::new(BoundaryReads::new(&main)),
                 Box::new(players),
                 Box::new(OpenDocuments::default()),
+        commands.publish(Box::new(t3dd_settings::commands::PUT_BACK_READER))?;
             ],
         };
         let compiler = registry.profile_compiler();

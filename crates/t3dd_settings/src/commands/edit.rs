@@ -502,6 +502,32 @@ impl AuthorWork {
         self
     }
 
+    /// The files of the work.
+    pub(crate) fn files(&self) -> &[FileWork] {
+        &self.files
+    }
+
+    /// Leaves out of the work the files `keep` refuses. What was taken for them at S2 is given back
+    /// at the end applied all the same.
+    pub(crate) fn keep_files(&mut self, keep: impl FnMut(&FileWork) -> bool) {
+        self.files.retain(keep);
+    }
+
+    /// What the registry holds of each file is not to be kept as a copy when `replaced`, in the order
+    /// of the files, says the hash of a version kept already that is the same.
+    pub(crate) fn forget_kept(&mut self, replaced: &[Option<ContentHash>]) {
+        for (file, replaced) in self.files.iter_mut().zip(replaced) {
+            if replaced.is_some() && *replaced == file.held && file.pending == 0 {
+                file.in_memory = None;
+            }
+        }
+    }
+
+    /// The registry takes none of the files in: they could not be read.
+    pub(crate) fn takes_nothing_in(&mut self) {
+        self.prepared.clear();
+    }
+
     /// Every file the work may touch: its own, then those its path may name.
     fn every_file(&mut self) -> impl Iterator<Item = &mut FileWork> {
         let known = self.asked.iter_mut().flat_map(|asked| &mut asked.known);
@@ -750,7 +776,7 @@ pub(crate) fn prepare(
 }
 
 /// The work handed to a job.
-fn handed_work(
+pub(crate) fn handed_work(
     handed: Option<&mut (dyn core::any::Any + Send)>,
 ) -> Result<&mut AuthorWork, CommandError> {
     handed

@@ -216,7 +216,7 @@ nor written.
 Each time a file is written, the previous version is kept: a removed line can always be
 restored, by `backup.restore` with the arguments the answer gives in `way_back`
 (see [Undo what a command took away](../commands-and-automation/commands.md#undo-what-a-command-took-away)).
-`backup.restore` puts the file back; then call `setting.file.reload`, so that the engine reads it.
+`backup.restore` puts the file back, and the engine reads it again at once.
 `setting.file.reload` itself keeps a copy of the version it replaces when another tool changed the file.
 
 A value of the session, of the player or of a simulated fact has no file of its own yet. `way_back`

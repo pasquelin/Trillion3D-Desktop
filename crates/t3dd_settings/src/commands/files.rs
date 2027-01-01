@@ -12,8 +12,8 @@
 use t3dd_base::{HostProfile, NO_MODULES, NameKey};
 use t3dd_collections::ContentHash;
 use t3dd_command::{
-    Applied, CommandError, ControlCtx, EditCtx, FileWrite, JobCtx, JobStep, Prepared, StoragePath,
-    WrittenFiles, published,
+    Applied, CommandError, ControlCtx, EditCtx, FileWrite, JobCtx, JobStep, Prepared, PutBackRead,
+    PutBackReader, PutBackRefused, StoragePath, WrittenFiles, published,
 };
 
 use crate::address::Address;
@@ -24,8 +24,8 @@ use crate::commands::answer::{
     settings_file_error,
 };
 use crate::commands::edit::{
-    AbsentSource, AuthorWork, FileChange, FileWork, FileWriter, place_of_same, project_path_fits,
-    replace_unchanged, storage_path, stored,
+    AbsentSource, AuthorWork, FileChange, FileWork, FileWriter, handed_work, place_of_same,
+    project_path_fits, replace_unchanged, storage_path, stored,
 };
 use crate::commands::former::{Former, say_way_back};
 use crate::commands::forms::{
@@ -1508,6 +1508,113 @@ pub(crate) fn migrate_work(
     let layer = layer_of(service.registry(), &path, place);
     let file = FileWork::of(layer, path.clone(), None, FileChange::Migrate).unswapped();
     Ok(AuthorWork::new(service, vec![file]).or_known(path, known, absent))
+}
+
+/// What `backup.restore` plays so that the registry reads again the files of settings it puts back:
+/// the host publishes it with its registry of commands. The same work as `setting.file.reload`, on
+/// the files put back alone.
+pub const PUT_BACK_READER: PutBackReader = PutBackReader {
+    prepare: put_back_prepare,
+    read: put_back_read,
+    apply: put_back_apply,
+};
+
+/// The files the registry holds, prepared at S2: the one put back when the call names it, each of
+/// them for a group, whose job alone knows the files.
+fn put_back_prepare(
+    path: Option<&StoragePath>,
+    ctx: &mut ControlCtx<'_>,
+) -> Result<Prepared, CommandError> {
+    let place = published_place(ctx);
+    let prepared = crate::commands::edit::prepare(ctx, |service| {
+        let files = known_files(service, place.as_ref(), path);
+        Ok(AuthorWork::new(service, files))
+    })?;
+    Ok(match prepared {
+        // No file of settings: the restore is a job all the same.
+        Prepared::Answered(_) => Prepared::Job(Box::new(AuthorWork::default())),
+        prepared => prepared,
+    })
+}
+
+/// The files put back that the registry holds, read as `setting.file.reload` reads them.
+fn put_back_read(
+    written: &WrittenFiles,
+    read: &mut PutBackRead,
+    ctx: &mut JobCtx<'_>,
+) -> Result<(), CommandError> {
+    let work = handed_work(ctx.handed())?;
+    work.keep_files(|file| written.files.iter().any(|put| put.path == file.path));
+    let copies: Vec<Option<StoragePath>> = work
+        .files()
+        .iter()
+        .map(|file| {
+            let put = written.files.iter().find(|put| put.path == file.path);
+            put.and_then(|put| put.backup.clone())
+        })
+        .collect();
+    if copies.is_empty() {
+        return Ok(());
+    }
+    // The version put back took the place of one kept as a copy: when that one is what the registry
+    // holds, it is not kept twice.
+    let mut replaced = Vec::with_capacity(copies.len());
+    for copy in &copies {
+        replaced.push(match copy {
+            Some(copy) => Some(t3dd_collections::ContentHash::of(
+                &ctx.files().read(copy).map_err(stored)?,
+            )),
+            None => None,
+        });
+    }
+    let work = handed_work(ctx.handed())?;
+    work.forget_kept(&replaced);
+    let files: Vec<String> = work
+        .files()
+        .iter()
+        .map(|file| file.path.to_text())
+        .collect();
+    let mut result = FileWritten::default();
+    match crate::commands::edit::run(&mut result, ctx) {
+        Ok(_) => {
+            read.files = files;
+            read.changed = result.changed;
+            read.refused = result.refused.into_iter().map(put_back_refused).collect();
+        }
+        Err(error) if error.code() == t3dd_command::codes::STORAGE_WAITING => return Err(error),
+        // The file is back all the same: the call says it is not in force, and why.
+        Err(error) => {
+            handed_work(ctx.handed())?.takes_nothing_in();
+            read.refused.push(PutBackRefused {
+                name: files.join(", "),
+                code: String::from(error.code().as_str()),
+                message: error.to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The sources read swapped in the pass, as the end applied of `setting.file.reload` does.
+fn put_back_apply(read: &mut PutBackRead, ctx: &mut EditCtx<'_>) -> Result<(), CommandError> {
+    let mut result = FileWritten {
+        changed: read.changed,
+        ..FileWritten::default()
+    };
+    crate::commands::edit::apply(&mut result, ctx)?;
+    read.changed = result.changed;
+    read.refused
+        .extend(result.refused.into_iter().map(put_back_refused));
+    Ok(())
+}
+
+/// An entry refused, as the answer of `backup.restore` says it.
+fn put_back_refused(entry: RefusedEntry) -> PutBackRefused {
+    PutBackRefused {
+        name: entry.name,
+        code: entry.code,
+        message: entry.message,
+    }
 }
 
 /// The place of the files of the player the facade published.

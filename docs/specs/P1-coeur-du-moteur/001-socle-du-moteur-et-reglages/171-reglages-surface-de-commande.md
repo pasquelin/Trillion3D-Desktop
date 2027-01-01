@@ -91,8 +91,8 @@ copie »), et non `destroy` (« écrasement sans copie »).
 une fois `backup.restore` fait sur un fichier que le registre a lu, ce fichier est relu en
 tâche de fond et échangé par la tâche de réglages comme par `setting.file.reload` (§3.10) :
 seuls les réglages dont l'entrée change sont recalculés, `setting.file.changed` et
-`setting.changed` partent. Comment le registre apprend la remise est un point ouvert (§13) ;
-en attendant, le repli de §13 s'applique. `setting.file.migrate` met en plus, dans son rapport, la valeur de chaque ligne
+`setting.changed` partent. Le registre apprend la remise par le lecteur que l'hôte publie (`PutBackReader`) :
+`backup.restore` l'appelle dans son propre travail, et sa réponse dit ce qui a changé. `setting.file.migrate` met en plus, dans son rapport, la valeur de chaque ligne
 abandonnée.
 
 Commandes déclarées par d'autres designs avec ce mécanisme : `scene.setting.set`,

@@ -102,6 +102,7 @@ mod jobs;
 pub mod persist;
 mod play;
 mod play_sink;
+mod put_back;
 mod record;
 mod registry;
 mod schema;
@@ -218,6 +219,7 @@ pub use play_sink::{
     ActionSources, InputMotion, InputPlanar, InputPress, InputScalar, PlayActionSink, PlayRefusal,
     StepActions,
 };
+pub use put_back::{PutBackRead, PutBackReader, PutBackRefused};
 pub use record::{
     CallRecordEntry, CallsPage, ExportScope, ExportedScript, LineResult, SCRIPT_FORMAT, Script,
     ScriptCall, ScriptCheckpoint, ScriptHeader, ScriptJobEnd, ScriptLine, ScriptRun,
