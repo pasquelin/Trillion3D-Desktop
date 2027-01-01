@@ -32,7 +32,7 @@ Les choix et leurs sources sont dans `006-scenes-et-sauvegarde/005-projection-ch
 | Point | État | Essais |
 |---|---|---|
 | (a) paquets vers les autres pistes | **à faire** | — |
-| (b) décodage par tranches | fait | `decode_steps_yield_between_blocks`, `slices_give_the_document_of_a_reading_in_one_piece`, `slices_never_hold_two_shard_files`, `a_loading_without_helpers_reads_each_block_once_in_its_place`, `only_a_frame_worker_leaves_long_steps_to_the_service` |
+| (b) décodage par tranches | fait | `decode_steps_yield_between_blocks`, `slices_give_the_document_of_a_reading_in_one_piece`, `slices_never_hold_two_shard_files`, `a_loading_without_helpers_reads_each_block_once_in_its_place`, `only_a_frame_worker_leaves_long_steps_to_the_service`, `a_waiting_loading_never_turns_the_job_of_a_large_block_away` |
 | (d) une tranche d'écart | fait | `the_filling_follows_the_reservation_one_slice_behind`, `a_filling_that_panics_says_it_ended` |
 | (e) liens d'un type de lien | **à faire** | — |
 | (f) cellule pure | fait | `cell_projection_is_pure` |
@@ -60,6 +60,7 @@ Chaque faute ci-dessous a été posée sur une branche temporaire, supprimée de
 | le remplissage lancé quand toutes les poignées sont réservées | `the_filling_follows_the_reservation_one_slice_behind` |
 | la fin d'un remplissage en panique jamais dite | `a_filling_that_panics_says_it_ended` |
 | un gros bloc laissé aux autres par la famille de service | `only_a_frame_worker_leaves_long_steps_to_the_service`, `decode_steps_yield_between_blocks` |
+| le verrou d'un gros bloc pris par le chargement qui l'attend | `a_waiting_loading_never_turns_the_job_of_a_large_block_away` |
 | les poignées relevées à la place des groupes | `each_slice_is_recorded_with_its_step` |
 | la demande d'un nœud du programme oubliée | `the_work_of_a_node_of_the_program_asks_its_lot` |
 | le nœud S4 absent du graphe de la piste principale | `an_addition_is_projected_by_the_node_the_facade_lays` |

@@ -92,6 +92,9 @@ struct Slice {
     large: bool,
     /// The lines of its file, counted up to its start.
     lines: LineCursor,
+    /// Whether nothing of it is left to read ahead. Out of the lock, so that a loading that leaves
+    /// a block to its job asks without taking the lock from it.
+    done: AtomicBool,
     state: Mutex<SliceState>,
 }
 
@@ -101,7 +104,6 @@ struct SliceState {
     next: usize,
     /// Whether a block was begun and never ended: the step that read it panicked.
     in_block: bool,
-    done: bool,
     /// What was read; `None` before the first block, and once the loading took it.
     read: Option<Box<SliceRead>>,
 }
@@ -160,7 +162,7 @@ impl Slices {
             // Nobody reads ahead: each slice is read in its place, once, and nothing is moved
             // from one document to another.
             for slice in &this.slices {
-                slice.state.locked().done = true;
+                slice.done.store(true, Ordering::Release);
             }
         }
         this.post_next(false);
@@ -237,12 +239,17 @@ impl Slices {
         let Some(slice) = self.slices.get(at) else {
             return Decoded::Past;
         };
+        // Before the lock: its job ends when it finds the lock taken, and nobody would read it.
+        if slice.large
+            && leaves_large
+            && !slice.done.load(Ordering::Acquire)
+            && !self.large_left.load(Ordering::Acquire)
+        {
+            return Decoded::Elsewhere;
+        }
         let Some(mut state) = slice.state.try_locked() else {
             return Decoded::Elsewhere;
         };
-        if slice.large && leaves_large && !state.done && !self.large_left.load(Ordering::Acquire) {
-            return Decoded::Elsewhere;
-        }
         self.read(slice, &mut state, yields)
     }
 
@@ -310,7 +317,7 @@ impl Slices {
         state: &mut SliceState,
         yields: &mut dyn FnMut() -> bool,
     ) -> Decoded {
-        if state.done {
+        if slice.done.load(Ordering::Acquire) {
             return Decoded::Done;
         }
         if state.in_block {
@@ -335,7 +342,7 @@ impl Slices {
             state.next += 1;
             if outcome.is_err() {
                 // The loading meets the fault in its turn, as a reading in one piece does.
-                state.done = true;
+                slice.done.store(true, Ordering::Release);
                 return Decoded::Done;
             }
             if state.next < slice.blocks.end && yields() {
@@ -343,7 +350,7 @@ impl Slices {
             }
         }
         read.alone = read.document.stands_alone(&read.reading) && !read.reader.reads_into_next();
-        state.done = true;
+        slice.done.store(true, Ordering::Release);
         Decoded::Done
     }
 }
@@ -359,7 +366,6 @@ impl SliceState {
         Self {
             next,
             in_block: false,
-            done: false,
             read: None,
         }
     }
@@ -410,6 +416,7 @@ fn cut_slices(inputs: &SliceInputs, chunk: usize, large: usize) -> Vec<Slice> {
             blocks: start..end,
             large: is_large,
             lines,
+            done: AtomicBool::new(false),
             state: Mutex::new(SliceState::at(start)),
         });
     }
@@ -723,6 +730,49 @@ target = "dddd000000000000-00000000000000ff"
         let slices = Slices::cut(inputs()?, (u32::MAX, 200), None);
         slices.large_left.store(false, Ordering::Release);
         assert_eq!(slices.carry_on(1, false, &mut || false), Decoded::Done);
+        Ok(())
+    }
+
+    /// A frame worker that waits for a large block never takes its lock: the job of the block, which
+    /// ends when it finds the lock taken, would leave it unread, and the loading waiting for ever.
+    #[test]
+    fn a_waiting_loading_never_turns_the_job_of_a_large_block_away() -> Outcome {
+        /// Fixed (structure): as many meetings of the job and the loading as blocks.
+        const MEETINGS: u32 = 1_000;
+        let mut text = String::from("format = \"t3dd.scene.v1\"\n");
+        for low in 1..=MEETINGS {
+            text += &format!("\n[[object]]\nid = \"dddd000000000000-{low:016x}\"\n");
+        }
+        let inputs = inputs_of(SceneText::from(text))?;
+        // Every block is a large one, its job alive.
+        let slices = Arc::new(Slices::cut(inputs, (u32::MAX, 1), None));
+        slices.large_left.store(false, Ordering::Release);
+        let (current, over) = (AtomicUsize::new(0), AtomicBool::new(false));
+        let unread = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !over.load(Ordering::Acquire) {
+                    slices.carry_on(current.load(Ordering::Acquire), true, &mut || false);
+                }
+            });
+            let unread = (0..slices.slices.len())
+                .filter(|&at| {
+                    current.store(at, Ordering::Release);
+                    let mut job = SliceJob {
+                        slices: Arc::clone(&slices),
+                        at,
+                        large: true,
+                        started: false,
+                        ended: false,
+                    };
+                    job.advance(&mut || false);
+                    slices.slices[at].state.locked().read.is_none()
+                })
+                .count();
+            over.store(true, Ordering::Release);
+            unread
+        });
+        assert_eq!(slices.slices.len(), MEETINGS as usize);
+        assert_eq!(unread, 0, "blocks left by their job, which nobody reads");
         Ok(())
     }
 
