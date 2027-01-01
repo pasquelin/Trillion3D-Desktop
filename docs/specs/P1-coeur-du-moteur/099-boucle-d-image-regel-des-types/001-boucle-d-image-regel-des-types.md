@@ -60,7 +60,7 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 | `a_reload_whose_graphs_are_never_taken_is_said_to_its_world` (façade) | le refus des graphes non dit au monde |
 | `the_host_follows_the_types_of_a_world_whose_graph_of_steps_is_refused` (façade) | les types en place non dits à l'hôte |
 
-**Contrôles sur GitHub (`tools/check.sh --lot`, Linux).** Vert : 53113368554 (`1be7b23`). Fautes vues rouges : 53114931299 (Linux) (branche jetable supprimée).
+**Contrôles sur GitHub (`tools/check.sh --lot`, Linux).** Vert : 53113368554 (`1be7b23`), 53117610521 (`ce9a410`, Linux et macOS). Fautes vues rouges sur Linux : 53114931299, puis à la relecture 53124273785 et 53130428456 (branches jetables supprimées).
 
 **Limites.**
 
