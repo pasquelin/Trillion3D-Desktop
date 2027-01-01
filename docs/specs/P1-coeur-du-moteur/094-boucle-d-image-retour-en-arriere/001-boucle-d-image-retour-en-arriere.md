@@ -215,8 +215,6 @@ entrer plus loin dans un son en retard (https://mysteriousj.github.io/rollback_f
 **Reste à faire.**
 
 - Mesurer `bench/resimulation` : aucun chiffre n'existe encore.
-- `activity_reset_carries_its_mark` et `resim_commands_carry_their_mark` : la marque `no_way_back` vient de la
-  spec 186, qui n'est pas encore dans `develop`.
 
 ## Rapport
 

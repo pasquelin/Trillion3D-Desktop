@@ -7,7 +7,7 @@ use t3dd_base::test_support::allocations_of;
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_collections::ContentHash;
 use t3dd_command::test_support::listen;
-use t3dd_command::{SourceId, Status};
+use t3dd_command::{SourceId, Status, WayBack};
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::spatial::{GlobalPlacement, ParentLink, Placement};
@@ -27,9 +27,11 @@ use t3dd_frame::resim::commands::{
     ResimStatusResult, SET,
 };
 use t3dd_frame::service::CompiledTrackGraphs;
+use t3dd_frame::settings::FrameRollbackSettings;
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_reflect::Reflect;
+use t3dd_settings::SettingValue;
 
 use super::bench::{AWAKE, Bench, Service, WORKERS, assert_failed, paused_at, result_of};
 use super::commands::commands_on;
@@ -38,6 +40,8 @@ use super::rewind::{
     DIRECTORY, HASTEN, MARCH, MEDDLE, MarkArgs, Marks, RESOURCES, Speed, TYPES, actions, asked, at,
     bench, done, enable, held, mark, play, restore, track, track_of, world,
 };
+use crate::l2_common::facts::named_session_write;
+use crate::l2_common::settings::TrialSettings;
 use crate::l2_common::{within, world_of};
 
 /// Sends a game action at each third step, as a game does.
@@ -523,9 +527,72 @@ fn rollback_restore_and_replay_allocate_nothing() {
             let call = bench.call(track, name, args);
             let count = allocations_of!(|| bench.steps_of_time(20));
             assert_eq!(bench.final_answer(call).status, Status::Done, "{name}");
-            assert_eq!(count, 0, "{name}");
+            // The command that undoes it, named in its answer, holds one place.
+            assert!(count <= 1, "{name}: {count}");
         }
     });
+}
+
+/// A going back names the command that undoes it, and so does the branch played again. In a world that
+/// keeps no branch it says what is lost, and nothing is played again. Fault caught: a way back named
+/// where no branch is kept.
+#[test]
+fn rollback_without_keep_says_no_way_back() {
+    within(|| {
+        let mut bench = bench();
+        let (restore, replay) = (
+            FrameRollbackRestoreCommand::NAME,
+            FrameRollbackReplayCommand::NAME,
+        );
+        let mut settings = TrialSettings::of(&[("frame", FrameRollbackSettings::DECL)]);
+        let _ = settings.applied(|_, _| {
+            named_session_write("frame.rollback.keep_abandoned", SettingValue::Bool(false))
+        });
+        let copies = settings.track_born(TrackId::MAIN, "l9.forgets");
+        let mut forgets = world();
+        let installed = forgets.install_settings(copies, settings.decl_index());
+        assert!(installed.is_ok(), "{installed:?}");
+        let systems = [StepSystem::core(&AWAKE), StepSystem::core(&MARCH)];
+        let keeps = track(&mut bench, "l9.keeps");
+        let forgets = bench
+            .track_in("l9.forgets", true, Service::Idle, &systems, forgets)
+            .0;
+        for (track, kind) in [(keeps, "command"), (forgets, "none")] {
+            enable(&mut bench, track);
+            play(&mut bench, track, 6);
+            let answer = done(&mut bench, track, restore, r#"{"tick":"2"}"#);
+            let said = answer.json_value(bench.registry());
+            assert_eq!(said["way_back"]["kind"], kind, "{said}");
+            if track == keeps {
+                assert_eq!(said["way_back"]["command"], replay, "{said}");
+                done(&mut bench, track, replay, "{}");
+            } else {
+                let answer = asked(&mut bench, track, replay, "{}");
+                assert_failed(&answer, codes::ROLLBACK_NO_BRANCH);
+            }
+        }
+    });
+}
+
+/// Each command of the going back that takes something away says how it comes back, or that nothing
+/// undoes it; the two that take nothing away say neither. Fault caught: a mark left out.
+#[test]
+fn resim_commands_carry_their_mark() {
+    for command in SET.commands {
+        let said = match command.name {
+            "frame.resim.enable" | "frame.resim.status" => command.way_back.is_none(),
+            "frame.resim.run" | "frame.resim.disable" => matches!(
+                command.way_back,
+                Some(WayBack::Never { reason, loses_work: false }) if !reason.is_empty()
+            ),
+            _ => matches!(
+                command.way_back,
+                Some(WayBack::Command { command, when: Some(_) })
+                    if command == FrameRollbackReplayCommand::NAME
+            ),
+        };
+        assert!(said, "{}: {:?}", command.name, command.way_back);
+    }
 }
 
 /// A step not kept, and a track that keeps none, are refused, the world unchanged.

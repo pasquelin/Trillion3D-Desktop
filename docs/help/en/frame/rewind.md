@@ -85,6 +85,9 @@ When a step fails as it is played again, the track pauses there, and the call sa
 starts to keep its steps. It keeps one branch, the last one left, as long as the step gone back to is
 kept.
 
+The answer of `frame.rollback.restore` says in `way_back` what undoes it: `frame.rollback.replay`, or
+nothing when the setting is off. `frame.resim.run` and `frame.resim.disable` cannot be undone.
+
 ## Effects played once
 
 A sound or a burst of particles goes out of the step that sends it. Played again, a step must not send

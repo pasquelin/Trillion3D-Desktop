@@ -165,7 +165,7 @@ impl Rewind {
     }
 
     /// Whether what a going back abandons is kept.
-    fn keeps_branch(&self) -> bool {
+    pub(super) fn keeps_branch(&self) -> bool {
         !self.branch.is_empty()
     }
 

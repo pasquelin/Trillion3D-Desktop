@@ -87,8 +87,8 @@ mod set {
     use t3dd_base::{TickIndex, TrackId};
     use t3dd_command::settings::bounds::{PLAY_MAX_LEAD_MS_LEAST, PLAY_MAX_LEAD_MS_MOST};
     use t3dd_command::{
-        Applied, CommandError, ControlCtx, DestroyCtx, EVENT_PAYLOAD_WORDS, HandlerResult,
-        InvocationId, NoArgs, ObserveCtx, Plan, Registry, WorldAccess,
+        Applied, CallSite, CommandError, ControlCtx, DestroyCtx, EVENT_PAYLOAD_WORDS,
+        HandlerResult, InvocationId, NoArgs, ObserveCtx, Plan, Registry, WorldAccess,
     };
     use t3dd_ecs::World;
     use t3dd_ecs::codes::{ROLLBACK_BEFORE_LOAD, ROLLBACK_TOO_OLD};
@@ -233,6 +233,17 @@ mod set {
                 .as_bool()
         })
         .unwrap_or(FrameRollbackSettings::KEEP_ABANDONED_DEFAULT)
+    }
+
+    /// Names what plays again the steps a call took back, kept as the branch (`kept`) or lost.
+    fn say_way_back(site: &mut CallSite<'_>, kept: bool) {
+        if kept {
+            site.undone_by(FrameRollbackReplayCommand::NAME, &NoArgs {});
+        } else {
+            let lost = "the steps taken back, which the track does not keep \
+                        (`frame.rollback.keep_abandoned`)";
+            site.not_undone(lost.to_owned(), false);
+        }
     }
 
     /// The world of the track goes back to the end of the step `again.from`, and the track plays its
@@ -431,6 +442,7 @@ mod set {
     #[command(
         name = "frame.resim.disable",
         effect = control,
+        no_way_back(reason = "the steps the track kept, and the game actions of them"),
         errors(CONTROL_IN_PROGRESS, RESIM_IN_GROUP),
         example(args = "{}"),
     )]
@@ -481,6 +493,10 @@ mod set {
     #[command(
         name = "frame.rollback.restore",
         effect = destroy,
+        undone_by(
+            command = "frame.rollback.replay",
+            while = "the step gone back to is still in the window and frame.rollback.keep_abandoned is on"
+        ),
         errors(
             CONTROL_IN_PROGRESS,
             NO_ROLLBACK_WINDOW,
@@ -506,7 +522,7 @@ mod set {
             return Err(errors::not_behind(next));
         }
         let (to, next) = (TickIndex(args.tick), TickIndex(args.tick + 1));
-        let start = rewind.start_of(next);
+        let (start, kept) = (rewind.start_of(next), rewind.keeps_branch());
         let world = world_of(ctx.world()?)?;
         let refused = |error| errors::of_world(&error);
         let report = world.rollback_to(to).map_err(refused)?;
@@ -518,6 +534,7 @@ mod set {
         let _told = world.tell_rolled_back(registry, track, next);
         cell_in(ctx.owner_state())?.place_turn(Turn::Back { next, start });
         tell_rewound(registry, (track, to, next), by);
+        say_way_back(ctx.site(), kept);
         Ok(RollbackRestoreResult {
             next_tick: next.0,
             restored: report.changes(),
@@ -579,6 +596,7 @@ mod set {
     #[command(
         name = "frame.resim.run",
         effect = control,
+        no_way_back(reason = "the state of the track, in place of which the one its steps give again comes"),
         errors(
             CONTROL_IN_PROGRESS,
             NO_ROLLBACK_WINDOW,
@@ -650,6 +668,10 @@ mod set {
     #[command(
         name = "frame.rollback.replay",
         effect = destroy,
+        undone_by(
+            command = "frame.rollback.replay",
+            while = "the step gone back to is still in the window and frame.rollback.keep_abandoned is on"
+        ),
         errors(
             CONTROL_IN_PROGRESS,
             NO_ROLLBACK_WINDOW,
@@ -689,6 +711,7 @@ mod set {
         play_again(ctx, track, again, scope)?;
         let _told = world_of(ctx.world()?)?.tell_rolled_back(registry, track, next);
         tell_rewound(registry, (track, from, next), by);
+        say_way_back(ctx.site(), true);
         Ok(Applied::Pending)
     }
 

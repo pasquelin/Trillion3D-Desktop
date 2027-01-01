@@ -20,7 +20,7 @@ use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::test_support::name_key;
 use t3dd_base::{ModuleName, NanoDuration, Nanos, Rate, TickIndex, TrackId};
 use t3dd_command::test_support::{call_now, listen, local_person, result_at_once, test_registry};
-use t3dd_command::{CallRequest, Registry, SourceId};
+use t3dd_command::{CallRequest, Registry, SourceId, WayBack};
 use t3dd_frame::clock::{SimClock, tick_start};
 use t3dd_frame::commands::{ActivityClearResult, FRAME_SET, OutputActivityList};
 use t3dd_frame::conductor::{
@@ -634,6 +634,21 @@ fn forgotten_hold_released_with_its_module() {
         play(&mut rig, start, 120, 10..14);
         assert_eq!(told.count(), drawn + 1, "nothing asked by the late drop");
     });
+}
+
+/// The command that clears the holds of a place says that nothing undoes it: what the holder asked is
+/// lost. Fault caught: a mark left out.
+#[test]
+fn activity_reset_carries_its_mark() {
+    let clear = FRAME_SET
+        .commands
+        .iter()
+        .find(|command| command.name == "frame.output.activity.clear")
+        .and_then(|command| command.way_back);
+    assert!(
+        matches!(clear, Some(WayBack::Never { reason, loses_work: false }) if !reason.is_empty()),
+        "{clear:?}"
+    );
 }
 
 #[test]

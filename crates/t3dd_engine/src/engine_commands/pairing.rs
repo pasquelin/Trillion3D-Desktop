@@ -158,6 +158,7 @@ mod set {
     #[command(
         name = "frame.pairing.destroy",
         effect = destroy,
+        no_way_back(reason = "what the world of the authority alone holds, once actions parted it from its mirror"),
         scope = global,
         errors(t3dd_command::codes::UNAVAILABLE, PAIRING_UNKNOWN),
         example(args = "{\"pair\":0}"),
