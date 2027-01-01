@@ -417,7 +417,9 @@ fn destroy_copy_kept_before_anything_removed() -> Outcome {
         for name in [REMOVE_FILES.name, REPLACE_FILES.name] {
             let mut host = Host::new()?;
             let before = host.files()?;
-            host.storage.fail_writes_after(written);
+            // One write of the test goes first: the storage takes a count of zero for no failure.
+            host.storage.fail_writes_after(written + 1);
+            assert!(host.storage.write(&project("spare.toml")?, b"").is_ok());
             let failed = host.call(name, "{}")?;
             assert_eq!(failed["status"], "failed", "{name}: {failed}");
             assert_eq!(failed["way_back"], serde_json::Value::Null, "{failed}");
@@ -717,6 +719,9 @@ fn loss_never_approved_by_an_agent() -> Outcome {
     );
     host.track.world.value = 3;
     host.done(CONFIRMATION_APPROVE, &args)?;
+    // The source of the call takes it again, approved.
+    let served = host.registry.service_waits(&mut agent);
+    assert!(served.iter().all(|answer| answer.error_code().is_none()));
     host.track.step(&host.registry);
     assert_eq!(host.track.world.value, 0, "forgotten once she agreed");
     Ok(())
