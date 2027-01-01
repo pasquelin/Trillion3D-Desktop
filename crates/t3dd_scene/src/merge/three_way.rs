@@ -584,11 +584,13 @@ impl<'t> Merging<'t, '_> {
     fn undo_loops_left(&mut self) {
         let mut met: FastSet<StableId> = FastSet::default();
         let mut roots: Vec<StableId> = Vec::new();
+        let mut path: Vec<StableId> = Vec::new();
         for object in &self.out.objects {
-            if !met.insert(object.id) {
+            if object.parent.is_none() || !met.insert(object.id) {
                 continue;
             }
-            let mut path = vec![object.id];
+            path.clear();
+            path.push(object.id);
             let mut parent = object.parent;
             while let Some(at) = parent {
                 if met.insert(at) {

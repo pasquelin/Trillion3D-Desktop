@@ -24,13 +24,31 @@ Le code est écrit. La relecture complète et la conformité restent à passer. 
 | Fusion par identité, composant et champ | fait | `merge3_disjoint_fields_clean`, `merge3_same_field_conflict_listed`, `merge3_moved_and_changed_clean`, `merge3_removed_and_changed_listed`, `track_merged_by_target`, `overrides_and_metadata_are_leaves` |
 | Aucune fusion fausse | fait | `merge3_random_against_oracle` (10 000 fusions au hasard, contre un modèle écrit à part) |
 | Résultat canonique, toujours relisible | fait | `merge3_output_is_canonical`, `merge3_random_against_oracle` |
-| Objets qui reviennent, boucles de parents, identités doubles | fait | `an_object_removed_comes_back_when_the_other_side_needs_it`, `two_moves_that_close_a_loop_keep_our_parents`, `two_new_objects_of_one_identity_are_listed` |
+| Objets qui reviennent, boucles de parents, identités doubles | fait | `an_object_removed_comes_back_when_the_other_side_needs_it`, `two_moves_that_close_a_loop_keep_our_parents`, `a_loop_of_a_version_broken_already_is_undone_and_listed`, `two_new_objects_of_one_identity_are_listed` |
 | Tranches | fait | `the_files_of_shards_are_merged_one_by_one`, `a_change_of_shards_is_listed_file_by_file_and_merged_whole`, `a_document_in_shards_is_merged_whole_and_laid_out_again` |
 | Blocs à deux versions, `migrate` | fait | `a_block_at_two_versions_is_taken_or_listed`, `merge3_version_split_migrated_in_host` |
 | Fonction du pilote, repli sur la fusion de texte de git | fait | `the_driver_writes_the_merge_in_our_file`, `merge_driver_falls_back_to_git_text` |
 | `scene.merge` | fait, non inscrit | `the_command_merges_documents`, `a_file_changed_meanwhile_is_never_overwritten` |
 | `scene.conflict.list`, `scene.conflict.set` | fait, non inscrits | `a_conflict_is_listed_then_settled`, `each_sort_of_place_takes_either_side`, `a_value_that_is_not_one_is_refused` |
 | Réglage `scene.merge.max_conflicts` | fait | `the_most_conflicts_follow_the_project`, `too_many_conflicts_give_the_merge_up` |
+
+### Essais vus rouges
+
+Les fautes sont posées dans une branche d'essai, lue puis supprimée. Chaque essai du tableau a échoué avec sa faute, sauf `the_most_conflicts_follow_the_project`. Les essais de `tests/merge.rs` passent avec l'option `engine` et sans elle.
+
+| Faute posée | Essais rouges |
+|---|---|
+| un composant changé des deux côtés ne lit plus sa base | `merge3_disjoint_fields_clean` |
+| le parent changé d'un seul côté devient un conflit | `merge3_moved_and_changed_clean` |
+| un conflit de champ porte une autre sorte | `merge3_same_field_conflict_listed` |
+| le retrait l'emporte sur le changement | `merge3_removed_and_changed_listed` |
+| les blocs ne montent plus à la version du code | `merge3_version_split_migrated_in_host` |
+| le texte s'ajoute à celui d'avant | `merge3_output_is_canonical` |
+| le repli garde notre texte tel quel | `merge_driver_falls_back_to_git_text` |
+| les pistes ne sont plus séparées par leur cible | `track_merged_by_target` |
+| toutes les fautes du premier passage | `merge3_random_against_oracle` |
+
+Le modèle écrit à part a trouvé trois défauts du code ou du modèle avant la livraison : une référence déjà dans la base ramenait un objet ; une boucle venue d'une version déjà cassée restait sans conflit ; une même référence écrite des deux côtés ne ramenait pas l'objet.
 
 ### Ce qui reste à d'autres lots
 
