@@ -254,10 +254,11 @@ impl WindowEntry {
     /// Gives back the case alone, the hold let go first: the window could not be read, the loop
     /// writing it. The next batch, asked by the caller, finds no hold, parks one and wakes the
     /// thread, its write done; a hold parked again would leave it nothing to do, and the thread
-    /// asleep.
+    /// asleep. The holders are written again even when it parks none, the thread ended meanwhile.
     pub(crate) fn give_case_back(&self, hold: WindowKeepAlive) {
         let _parked = self.hold.locked();
         drop(hold);
+        self.holders_changed();
         self.loan.end_home(None);
     }
 

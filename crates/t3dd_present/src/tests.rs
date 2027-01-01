@@ -2485,6 +2485,36 @@ fn off_apple_the_holders_are_written_again_once_the_surface_is_made() {
     );
 }
 
+/// Off Apple, a thread of presentation that gives the case back alone, its window written by the
+/// loop, then ends before a batch parks another hold: the next batch writes the main thread as the
+/// one holder. Fault seen failing: the holders not written again as the case is given back (two for
+/// ever, `window.list` saying a holder that is gone).
+#[test]
+fn off_apple_the_holders_are_written_again_once_the_case_alone_is_given_back() {
+    let rig = Rig::on(crate::handoff::SurfaceThread::Presenter);
+    let window = rig.window();
+    let entry = rig.entry(window);
+    entry.presented_by(thread::current());
+    assert!(
+        rig.until(|| rig.holders(window) == 2),
+        "the main thread and the hold parked"
+    );
+    // The last batch asked ends: none reads the case while it is taken.
+    for _ in 0..LOOKS_WAITING {
+        thread::sleep(TEST_PAUSE);
+    }
+    let crate::handoff::CaseTake::Taken(hold) = entry.take_case_and_hold() else {
+        panic!("the hold parked, taken");
+    };
+    entry.presenter_ended(thread::current().id());
+    entry.give_case_back(hold);
+    assert!(
+        rig.until(|| rig.holders(window) == 1),
+        "the main thread alone: {}",
+        rig.holders(window)
+    );
+}
+
 /// Off Apple, a thread of presentation started after the last batch of the loop, the loop at
 /// rest: the thread wakes the loop itself so that the line parks a hold of the window for it, and
 /// its surface comes, nothing else waking the loop. Fault seen failing: the thread that finds no
