@@ -47,11 +47,13 @@ impl FixedRecord for SliceRecord {
     }
 
     fn from_words(words: &[u64]) -> Self {
-        let word = |at: usize| words.get(at).copied().unwrap_or_default();
-        let [reserved, groups] = pair_of_word(word(1));
-        let [destroyed, finished] = pair_of_word(word(2));
+        let mut words = words.iter().copied();
+        let mut word = || words.next().unwrap_or_default();
+        let tick = TickIndex(word());
+        let [reserved, groups] = pair_of_word(word());
+        let [destroyed, finished] = pair_of_word(word());
         Self {
-            tick: TickIndex(word(0)),
+            tick,
             reserved,
             groups,
             destroyed,

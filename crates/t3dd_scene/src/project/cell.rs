@@ -18,6 +18,7 @@ use crate::format::{ReadReport, RecordReader, SceneError};
 use crate::migrate::MigrationRegistry;
 use crate::project::ProjectionError;
 use crate::project::plan::{BatchFill, FillInputs, PlanOptions, ProjectionPlan};
+use crate::settings::StableIds;
 
 /// Fixed (structure): what names the delta among the sources of its cell. A delta has no
 /// identity of its own: it is the one of its cell.
@@ -163,7 +164,7 @@ pub fn project_cell(
         context.types,
         PlanOptions {
             // The rollback finds again the objects of a cell by them.
-            identities: true,
+            identities: StableIds::Keep,
             roots: None,
             projected: None,
         },

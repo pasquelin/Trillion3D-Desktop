@@ -18,7 +18,7 @@ use t3dd_tasks::{SteppedJob, TaskContext};
 
 use crate::compose::{Resolution, ResolveContext, ResolveLimits, Resolver};
 use crate::document::{Document, DocumentKey, DocumentLimits, DocumentRead, DocumentReading};
-use crate::format::syntax::{Blocks, DocumentFormat, SceneText, cut_scene_text};
+use crate::format::syntax::{Blocks, SceneText, cut_scene_text};
 use crate::format::{ReadReport, RecordReader, SceneError};
 use crate::load::estimate::{LoadAdmission, admit_loading};
 use crate::load::hosts::ModulesNotHosted;

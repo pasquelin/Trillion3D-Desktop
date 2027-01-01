@@ -134,8 +134,10 @@ pub(crate) struct Slices {
     slices: Vec<Slice>,
     /// What starts the helpers; `None` when the loading reads alone.
     helpers: Option<(JobSpawner, JobPriority)>,
-    /// The next slice no helper was posted for: of the blocks of any length, of the large ones.
-    next: [AtomicUsize; 2],
+    /// The next slice to look at for a helper, among those of blocks of any length.
+    next: AtomicUsize,
+    /// The next slice to look at for a helper, among the large blocks.
+    next_large: AtomicUsize,
     /// Whether the large blocks have no job any more: the loading reads them itself.
     large_left: AtomicBool,
     /// Whether the loading ended: the helpers stop at their next block.
@@ -170,7 +172,8 @@ impl Slices {
             inputs,
             slices,
             // The loading begins the first slice itself.
-            next: [AtomicUsize::new(1), AtomicUsize::new(0)],
+            next: AtomicUsize::new(1),
+            next_large: AtomicUsize::new(0),
             large_left: AtomicBool::new(helpers.is_none()),
             stopped: AtomicBool::new(false),
             helpers,
@@ -179,10 +182,10 @@ impl Slices {
 
     /// Starts the helper of the next slice without one, among the `large` ones or the others.
     fn post_next(self: &Arc<Self>, large: bool) {
-        let (Some((spawner, priority)), [others, larges]) = (&self.helpers, &self.next) else {
+        let Some((spawner, priority)) = &self.helpers else {
             return;
         };
-        let next = if large { larges } else { others };
+        let next = if large { &self.next_large } else { &self.next };
         // Relaxed: the number alone is shared, the slice has its own lock.
         let at = loop {
             let at = next.fetch_add(1, Ordering::Relaxed);
