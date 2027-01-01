@@ -1064,6 +1064,40 @@ impl SettingsService {
         self.compiler = Some(compiler);
     }
 
+    /// Whether the pass of the batch is open: something may have changed in it.
+    pub fn pass_open(&self) -> bool {
+        self.open
+    }
+
+    /// Imposes on `track` what `authority` asks now of the settings `which` names, in the version
+    /// of this pass, when it is not imposed already (`SettingsRegistry::impose_from`): the buffers
+    /// of both worlds leave together, dated at `tick` at the earliest. Whether it did.
+    ///
+    /// # Errors
+    ///
+    /// Those of `SettingsRegistry::impose`.
+    pub fn impose_from(
+        &mut self,
+        track: TrackId,
+        authority: TrackId,
+        which: crate::ImposedSettings<'_>,
+        tick: TickIndex,
+    ) -> Result<bool, crate::SettingsError> {
+        if self.registry.imposition_stands(track, authority, which) {
+            return Ok(false);
+        }
+        self.open_pass();
+        self.registry.impose_from(track, authority, which, tick)?;
+        Ok(true)
+    }
+
+    /// `track` follows its own sources again, in the version of this pass
+    /// (`SettingsRegistry::release_imposed`).
+    pub fn release_imposed(&mut self, track: TrackId) {
+        self.open_pass();
+        self.registry.release_imposed(track);
+    }
+
     /// Opens the pass of the batch, once.
     fn open_pass(&mut self) {
         if self.open {

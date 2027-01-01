@@ -26,9 +26,10 @@ use crate::registry::types::{
     SettingsEntry, SettingsReply, SwapOutcome, VersionOut, WriteOutcome, WriteRequest, WriteStatus,
 };
 use crate::registry::{
-    CandidateRef, Context, ContextName, Ctx, ImposedValues, Limit, Pending, RESOLVED_VALUE_FITS,
-    RUNNING_VALUE_FITS, Resolved, SettingsError, SettingsRegistry, WaitingFact, beyond, copies_for,
-    put_at, read_at, release_into, running_of, sorted_get, write_at,
+    CandidateRef, Context, ContextName, Ctx, ImposedSettings, ImposedValues, Limit, Pending,
+    RESOLVED_VALUE_FITS, RUNNING_VALUE_FITS, Resolved, SettingsError, SettingsRegistry,
+    WaitingFact, beyond, copies_for, put_at, read_at, release_into, running_of, sorted_get,
+    write_at,
 };
 use crate::source::{
     ConditionTest, EntryValue, FileError, FileLayer, FilePosition, PreparedSource, SourceEntry,
@@ -2478,7 +2479,6 @@ impl SettingsRegistry {
         }
         if let Some(context) = self.context(ctx)
             && let Some(authority) = context.authority
-            && decl.simulation
             && sorted_get(&context.imposed, key).is_some()
         {
             return Err(Refusal::ImposedByAuthority { authority });
@@ -5111,7 +5111,7 @@ impl SettingsRegistry {
         let mut imposed: Vec<(SettingKey, SettingValue)> = Vec::with_capacity(values.len());
         for (key, value) in values.iter() {
             let info = self.info(key).ok_or(SettingsError::NotSimulation(""))?;
-            if !info.decl.simulation || info.decl.scope != Scope::Track {
+            if !(info.decl.simulation || values.named) || info.decl.scope != Scope::Track {
                 return Err(SettingsError::NotSimulation(info.decl.name));
             }
             if info.kind.check(value).is_err() {
@@ -5150,6 +5150,71 @@ impl SettingsRegistry {
         }
         self.dirty = true;
         Ok(())
+    }
+
+    /// The settings `which` names, in the order of their keys.
+    fn imposed_keys<'a>(
+        &'a self,
+        which: ImposedSettings<'a>,
+    ) -> impl Iterator<Item = SettingKey> + 'a {
+        (0..self.settings.len())
+            .filter_map(crate::registry::key_at)
+            .filter(move |key| match which {
+                ImposedSettings::Simulation => {
+                    self.info(*key).is_some_and(|info| info.decl.simulation)
+                }
+                ImposedSettings::Named(named) => named
+                    .iter()
+                    .any(|reference| self.key_of(*reference) == Some(*key)),
+            })
+    }
+
+    /// Whether `track` is imposed by `authority` just what that world asks now of the settings
+    /// `which` names. The value asked, not the one that runs: a setting that waits for a reload
+    /// then waits in both worlds. Nothing allocated.
+    pub fn imposition_stands(
+        &self,
+        track: TrackId,
+        authority: TrackId,
+        which: ImposedSettings<'_>,
+    ) -> bool {
+        let (Some(ctx), Some(from)) = (self.track_ctx(track), self.track_ctx(authority)) else {
+            return false;
+        };
+        self.context(ctx).is_some_and(|context| {
+            context.authority == Some(authority)
+                && self.imposed_keys(which).all(|key| {
+                    self.resolved_at(key, self.ctx_for(key, from))
+                        .map(|asked| &asked.value)
+                        == sorted_get(&context.imposed, key)
+                })
+        })
+    }
+
+    /// Imposes on `track` what `authority` asks now of the settings `which` names, valid from
+    /// `tick` (`impose`).
+    ///
+    /// # Errors
+    ///
+    /// Those of `impose`.
+    pub fn impose_from(
+        &mut self,
+        track: TrackId,
+        authority: TrackId,
+        which: ImposedSettings<'_>,
+        tick: TickIndex,
+    ) -> Result<(), SettingsError> {
+        let from = self
+            .track_ctx(authority)
+            .ok_or(SettingsError::UnknownTrack(authority))?;
+        let mut values = ImposedValues::new(authority);
+        values.named = matches!(which, ImposedSettings::Named(_));
+        for key in self.imposed_keys(which) {
+            if let Some(asked) = self.resolved_at(key, self.ctx_for(key, from)) {
+                values.push(key, asked.value.clone());
+            }
+        }
+        self.impose(track, &values, tick)
     }
 
     /// The world `track` leaves its pair: its own sources decide again, and it keeps nothing

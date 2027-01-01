@@ -876,7 +876,7 @@ impl SettingsRegistry {
             |source: Source, visit: &mut dyn FnMut(Position, CandidateRef<'_>) -> bool| {
                 self.visit_profile(key, source, group, visit)
             };
-        if let (Some(context), true) = (context, info.decl.simulation)
+        if let (Some(context), Scope::Track) = (context, info.decl.scope)
             && let Some(authority) = context.authority
             && let Some(value) = sorted_get(&context.imposed, key)
             && visit(
@@ -1291,6 +1291,18 @@ impl SettingLookup for LookupAt<'_> {
 pub struct ImposedValues {
     pub(crate) authority: TrackId,
     pub(crate) entries: Vec<(SettingKey, SettingValue)>,
+    /// Whether settings of another class than `simulation` may be among them
+    /// (`ImposedSettings::Named`).
+    pub(crate) named: bool,
+}
+
+/// Which settings of a world are imposed on another.
+#[derive(Clone, Copy, Debug)]
+pub enum ImposedSettings<'a> {
+    /// Every setting of the class `simulation`: an authority on a world that does not decide.
+    Simulation,
+    /// These settings of a track, whatever their class: those of the clock that two worlds share.
+    Named(&'a [SettingRef]),
 }
 
 impl ImposedValues {
@@ -1299,6 +1311,7 @@ impl ImposedValues {
         Self {
             authority,
             entries: Vec::new(),
+            named: false,
         }
     }
 

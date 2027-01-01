@@ -3,12 +3,13 @@
 
 use t3dd_base::{HostProfile, ModuleName, TickIndex, TrackId};
 use t3dd_settings::{
-    Address, ImposedValues, Position, PublishTarget, Refusal, ReloadTarget, Reloaded, SettingValue,
-    SettingsEntry, SettingsRegistry, SettingsVersion, TrackName,
+    Address, ImposedSettings, ImposedValues, Position, PublishTarget, Refusal, ReloadTarget,
+    Reloaded, SettingValue, SettingsEntry, SettingsRegistry, SettingsVersion, TrackName,
 };
 
+use crate::allocation::StrideSettings;
 use crate::{builder, freeze, key, run, set, write};
-use t3dd_base::test_support::name_key;
+use t3dd_base::test_support::{allocations_of, name_key};
 
 const AUTHORITY: TrackId = TrackId::MAIN;
 const MIRROR: TrackId = TrackId::from_raw(1);
@@ -121,6 +122,74 @@ fn mirror_track_simulation_settings_imposed() {
         panic!("both worlds have a fingerprint");
     };
     assert_ne!(mirrored, deciding);
+}
+
+/// Two worlds of a pair: the settings of simulation of one on the other, and one setting of the
+/// clock, of no such class, the other way; to look whether they stand allocates nothing. Faults
+/// caught: a setting of another class that no world may be imposed, a change of the world that gives
+/// it unseen, a write to a value imposed taken.
+#[test]
+fn a_pair_has_one_value_of_each_setting() {
+    let mut building = builder(HostProfile::Development);
+    if let Err(error) = building.add_set(ModuleName("stride"), StrideSettings::DECL) {
+        panic!("the set of the stride: {error}");
+    }
+    let mut registry = freeze(building);
+    registry.track_born(AUTHORITY, Some(name_key("authority")), None);
+    registry.track_born(MIRROR, Some(name_key("mirror")), None);
+    run(
+        &mut registry,
+        vec![
+            set("stride.rate@authority", SettingValue::Unsigned(5)),
+            set("stride.cap@mirror", SettingValue::Unsigned(9)),
+        ],
+        0,
+    );
+    let cap = [StrideSettings::CAP];
+    let ways = [
+        (MIRROR, AUTHORITY, ImposedSettings::Simulation),
+        (AUTHORITY, MIRROR, ImposedSettings::Named(&cap)),
+    ];
+    for (on, from, which) in ways {
+        assert!(!registry.imposition_stands(on, from, which));
+        if let Err(error) = registry.impose_from(on, from, which, TickIndex(7)) {
+            panic!("imposed: {error}");
+        }
+    }
+    run(&mut registry, vec![], 0);
+    for (name, value) in [("stride.rate", 5), ("stride.cap", 9)] {
+        let setting = key(&registry, name);
+        for world in [AUTHORITY, MIRROR] {
+            assert_eq!(
+                registry.running(setting, Address::Track(TrackName::Id(world))),
+                Some(&SettingValue::Unsigned(value)),
+                "{name} of {world}"
+            );
+        }
+    }
+    for (on, from, which) in ways {
+        let mut stands = false;
+        let allocated = allocations_of!(|| stands = registry.imposition_stands(on, from, which));
+        assert!(stands, "{which:?}");
+        assert_eq!(allocated, 0, "{which:?}");
+    }
+    for (target, by) in [
+        ("stride.rate@mirror", AUTHORITY),
+        ("stride.cap@authority", MIRROR),
+    ] {
+        let refused = write(&mut registry, target, SettingValue::Unsigned(2));
+        assert!(
+            matches!(refused, Err(Refusal::ImposedByAuthority { authority }) if authority == by),
+            "{target}"
+        );
+    }
+    run(
+        &mut registry,
+        vec![set("stride.rate@authority", SettingValue::Unsigned(6))],
+        0,
+    );
+    assert!(!registry.imposition_stands(MIRROR, AUTHORITY, ImposedSettings::Simulation));
+    assert!(registry.imposition_stands(AUTHORITY, MIRROR, ImposedSettings::Named(&cap)));
 }
 
 /// The value 77 of `frame.play.max_per_second`, imposed by `authority`.
