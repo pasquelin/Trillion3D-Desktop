@@ -3992,13 +3992,10 @@ impl Registry {
     /// `GlobalInput::record`. Opened again, the reader follows the new ring. At
     /// `session.calls_capacity` 0, no record: no ring, nothing to read, `None`.
     pub fn open_global_record(&self) -> Option<SequencedRing<CallRecordEntry>> {
-        let record =
-            capacity(LiveSettings::get(&self.live.session_calls_capacity)).map(SequencedRing::new);
+        let places = capacity(LiveSettings::get(&self.live.session_calls_capacity));
+        let record = places.map(SequencedRing::new);
         self.publish_record(&self.global_record, record.as_ref());
-        self.versions.reserve(
-            capacity(LiveSettings::get(&self.live.session_calls_capacity))
-                .map_or(0, core::num::NonZeroUsize::get),
-        );
+        self.versions.reserve(places);
         record
     }
 
