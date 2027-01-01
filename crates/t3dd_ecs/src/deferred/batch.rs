@@ -299,6 +299,15 @@ impl BatchProgress {
     }
 }
 
+/// What one slice of the giving back of a batch did (`World::cancel_creation_batch_slice`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BatchGivenBack {
+    /// The handles given back by this slice.
+    pub given_back: u32,
+    /// Whether the batch holds none any more.
+    pub done: bool,
+}
+
 /// Fixed (structure): the lists of handles that wait in an `Abandoned`. A batch dropped past
 /// them joins a list that waits already: nothing is lost, whatever their number.
 const LISTS_ABANDONED_MAX: NonZeroUsize = NonZeroUsize::MIN.saturating_add(63);
@@ -378,6 +387,9 @@ pub struct CreationBatch {
     pub(crate) local_references: bool,
     /// Whether the first application checked and fixed the batch.
     prepared: bool,
+    /// Whether the batch is given up and its reserved handles are on their way back, slice by
+    /// slice (`World::cancel_creation_batch_slice`): those its sections still hold are left.
+    given_up: bool,
     /// The types a world of arrival did not have, removed (`World::extract`).
     pub(crate) absent: Vec<&'static str>,
     /// Where the handles reserved for its rows go back when it is dropped: the world of its
@@ -406,7 +418,12 @@ impl Drop for CreationBatch {
         let left = reserved().map(|section| section.origin.len()).sum();
         let mut handles = Vec::with_capacity(left);
         for section in reserved() {
-            handles.extend(section.origin.iter().map(|&row| section.handle(row)));
+            if self.given_up {
+                // Given up half way: what its sections still hold, the world skipping those live.
+                handles.extend_from_slice(&section.handles);
+            } else {
+                handles.extend(section.origin.iter().map(|&row| section.handle(row)));
+            }
         }
         if !handles.is_empty() {
             world.give(handles);
@@ -431,6 +448,7 @@ impl CreationBatch {
             births: 0,
             local_references: false,
             prepared: false,
+            given_up: false,
             absent: Vec::new(),
             abandoned: None,
         }
@@ -497,7 +515,7 @@ impl CreationBatch {
         if self
             .sections
             .iter()
-            .any(|section| section.holds_reserved(self.prepared))
+            .any(|section| section.holds_reserved(self.prepared && !self.given_up))
         {
             return Err(EcsError::Reserved);
         }
@@ -960,25 +978,75 @@ impl World {
 
     /// Gives back the reserved handles of the rows of `batch` not applied (a loading
     /// cancelled, a cell that left the view): their generation moves on, and the batch is done.
-    /// Returns how many were given back.
+    /// Returns how many were given back. Its work grows with the batch: a node under a budget
+    /// gives a large one back by slices (`cancel_creation_batch_slice`).
     pub fn cancel_creation_batch(&mut self, batch: &mut CreationBatch) -> Result<u32, EcsError> {
+        let mut given_back = 0_u32;
+        loop {
+            let slice = self.cancel_creation_batch_slice(batch, u32::MAX)?;
+            given_back = given_back.saturating_add(slice.given_back);
+            if slice.done {
+                return Ok(given_back);
+            }
+        }
+    }
+
+    /// Gives up `batch` and gives back at most `slice` of its handles (one at the least), so
+    /// that a caller reads its clock between two slices. From the first slice on the batch
+    /// applies nothing more; it is emptied (`CreationBatch::clear`) once the last one is done,
+    /// and dropped before that, its world takes back the rest. A handle whose row was applied,
+    /// or refused, counts in the slice and stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// `Busy` while the entities are held elsewhere: nothing changed. Any other error is the
+    /// fault of one handle, which leaves the batch: the next slice goes on after it.
+    pub fn cancel_creation_batch_slice(
+        &mut self,
+        batch: &mut CreationBatch,
+        slice: u32,
+    ) -> Result<BatchGivenBack, EcsError> {
+        let abandoned = (!batch.given_up).then(|| Arc::clone(&self.cells.abandoned));
+        let mut entities = self.cells.entities_mut()?;
+        if abandoned.is_some() {
+            batch.abandoned = abandoned;
+            batch.given_up = true;
+            batch.next_group = batch.groups.len();
+            batch.links.clear();
+            // Done, even before its first application: called again, it gives an empty progress
+            // and is never prepared, so reserves nothing.
+            batch.prepared = true;
+        }
+        let mut room = slice.max(1);
         let mut given_back = 0_u32;
         for section in &mut batch.sections {
             if !section.reserved {
                 continue;
             }
-            // A row applied holds a live handle, a row refused `DANGLING`: neither is reserved,
-            // and `cancel_reserved` gives back only the reserved ones.
-            given_back = given_back.saturating_add(self.cancel_reserved(&section.handles)?);
-            section.handles.clear();
+            while room > 0
+                && let Some(handle) = section.handles.pop()
+            {
+                room -= 1;
+                // A row applied holds a live handle, a row refused `DANGLING`: neither is
+                // reserved.
+                if entities.locate(handle) == Err(EcsError::Reserved) {
+                    entities.release(handle)?;
+                    given_back += 1;
+                }
+            }
+            if !section.handles.is_empty() {
+                return Ok(BatchGivenBack {
+                    given_back,
+                    done: false,
+                });
+            }
             section.reserved = false;
         }
-        batch.next_group = batch.groups.len();
-        batch.links.clear();
-        // Done, even before its first application: called again, it gives an empty progress
-        // and is never prepared, so reserves nothing.
-        batch.prepared = true;
-        Ok(given_back)
+        batch.given_up = false;
+        Ok(BatchGivenBack {
+            given_back,
+            done: true,
+        })
     }
 
     /// The first application: the batch checked against the world, each section's count of

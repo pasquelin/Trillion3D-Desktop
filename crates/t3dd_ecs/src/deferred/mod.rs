@@ -66,7 +66,7 @@ mod writer;
 #[cfg(test)]
 mod writer_tests;
 
-pub use batch::{BatchProgress, CreationBatch, SectionId};
+pub use batch::{BatchGivenBack, BatchProgress, CreationBatch, SectionId};
 pub use extract::{ExtractMode, ExtractReport, ExtractSelection};
 pub use hooks::{
     AuthorityCheck, DeferredRecord, IndexFate, RecordCheck, RecordKind, RecordVerdict,

@@ -1000,6 +1000,34 @@ fn every_end_is_said() -> Outcome {
     Ok(())
 }
 
+/// A batch filled and then cancelled gives its handles back by slices, one passage of a spent
+/// budget after the other, never all of them in one.
+#[test]
+fn a_cancelled_batch_goes_back_by_slices() -> Outcome {
+    let service = Inline::new()?;
+    let mut world = tight(world()?)?;
+    let mut small = options(ProjectionMode::Edit);
+    small.reserve_chunk = *SceneLoadSettings::RESERVE_CHUNK_RANGE.start();
+    let number = queue(&mut world, &many(200), small)?;
+    // Four slices of 64 reserve the 200 handles; the last passage has the batch filled.
+    for _ in 0..4 {
+        apply_pending(TRACK, &mut world, NONE, &service)?;
+    }
+    assert_eq!(world.status()?.reserved, 200);
+    deposit(&mut world, TrackWork::Cancel(number))?;
+    for work in service.take_back() {
+        deposit(&mut world, work)?;
+    }
+    let mut left = Vec::new();
+    while has_work(&world) && left.len() < PASSAGES_MOST {
+        apply_pending(TRACK, &mut world, NONE, &service)?;
+        left.push(world.status()?.reserved);
+    }
+    left.dedup();
+    assert_eq!(left, [136, 72, 8, 0]);
+    Ok(())
+}
+
 #[test]
 fn add_then_cancel_leaves_nothing() -> Outcome {
     let (mut world, service) = deferred_room_opened()?;

@@ -178,6 +178,8 @@ impl RemovalEnd {
 #[derive(Default)]
 pub(crate) struct GiveBack {
     handles: Vec<EntityHandle>,
+    /// A batch given up: the handles of its rows never applied, which it holds.
+    batch: Option<Box<CreationBatch>>,
     /// The slice they go back by (`scene.load.reserve_chunk` of their projection); without
     /// handles, nothing reads it.
     slice: u32,
@@ -186,7 +188,20 @@ pub(crate) struct GiveBack {
 impl GiveBack {
     /// `handles`, given back by slices of `slice`.
     fn of(handles: Vec<EntityHandle>, slice: u32) -> Self {
-        Self { handles, slice }
+        Self {
+            handles,
+            batch: None,
+            slice,
+        }
+    }
+
+    /// The handles of `batch` never applied, given back by slices of `slice`.
+    fn of_batch(batch: CreationBatch, slice: u32) -> Self {
+        Self {
+            handles: Vec::new(),
+            batch: Some(Box::new(batch)),
+            slice,
+        }
     }
 }
 
@@ -236,6 +251,7 @@ impl Removal {
     /// Whether nothing is left to take out.
     fn is_done(&self) -> bool {
         self.give_back.handles.is_empty()
+            && self.give_back.batch.is_none()
             && self.pending.is_empty()
             && self.unexpanded.is_empty()
             && self.entities.is_empty()
@@ -697,21 +713,18 @@ fn answer(
 ) -> Result<Option<UnderWay>, ProjectionError> {
     let cancel = matches!(work, TrackWork::Cancel(_));
     match (current, work) {
-        (UnderWay::Waiting { cancelled, .. }, TrackWork::Filled(mut filled)) => {
+        (UnderWay::Waiting { cancelled, .. }, TrackWork::Filled(filled)) => {
             if !cancelled {
                 return Ok(Some(applying(filled)));
             }
-            // Nothing of it was applied: its handles go back with its batch, by slices when the
-            // world could not take the batch back.
-            let end = cancelled_end(filled.prepared.document, filled.prepared.options.mode);
+            // Nothing of it was applied: its handles go back with its batch.
+            let FilledProjection {
+                prepared, batch, ..
+            } = *filled;
             Ok(Some(removing(
-                give_back_batch(
-                    world,
-                    &mut filled.batch,
-                    (&filled.handles, filled.prepared.options.reserve_chunk),
-                ),
+                GiveBack::of_batch(batch, prepared.options.reserve_chunk),
                 Vec::new(),
-                end,
+                cancelled_end(prepared.document, prepared.options.mode),
             )))
         }
         (
@@ -803,48 +816,29 @@ fn answer(
         (UnderWay::Applying { filled, .. }, _) if cancel => {
             // What was made is taken back out; nothing was installed yet.
             let end = cancelled_end(filled.prepared.document, filled.prepared.options.mode);
-            Ok(Some(taking_back(world, filled, end)))
+            Ok(Some(taking_back(*filled, end)))
         }
         // Any other pairing: the work under way stays.
         (current, _) => Ok(Some(current)),
     }
 }
 
-/// Gives back to the world the handles of the batch of `filled` never applied, whole (the
-/// creation batch of the world has no giving back by slices: `005-projection-chargement-et-enregistrement.md` A27.10). What is
-/// left to give back: nothing, or, on a fault of the world, said, a copy of `handles`, by
-/// slices of `slice` — the world gives back only those still reserved. The copy is made on a
-/// fault only.
-fn give_back_batch(
-    world: &mut World,
-    batch: &mut CreationBatch,
-    (handles, slice): (&[EntityHandle], u32),
-) -> GiveBack {
-    match world.cancel_creation_batch(batch) {
-        Ok(_) => GiveBack::default(),
-        Err(error) => {
-            said_fault(
-                &error,
-                "the handles of a batch of the scene could not be given back",
-            );
-            GiveBack::of(handles.to_vec(), slice)
-        }
-    }
-}
-
-/// The removal of what the projection `filled` applied, which ends with `end`: its entities
-/// destroyed by slices, and the handles of its rows never applied given back with its batch —
-/// or, when the world could not take the batch back, given back by slices too: the world gives
-/// back only those still reserved, and destroys only those that live.
-fn taking_back(world: &mut World, mut filled: Box<FilledProjection>, end: RemovalEnd) -> UnderWay {
-    // The handles are destroyed (those that live) and, on a fault only, given back too (those
-    // still reserved).
-    let give_back = give_back_batch(
-        world,
-        &mut filled.batch,
-        (&filled.handles, filled.prepared.options.reserve_chunk),
-    );
-    removing(give_back, core::mem::take(&mut filled.handles), end)
+/// The removal of what the projection `filled` applied, which ends with `end`: the handles of
+/// its rows never applied given back with its batch, then its entities destroyed, both by
+/// slices: the world gives back only the handles still reserved, and destroys only those that
+/// live.
+fn taking_back(filled: FilledProjection, end: RemovalEnd) -> UnderWay {
+    let FilledProjection {
+        prepared,
+        handles,
+        batch,
+        ..
+    } = filled;
+    removing(
+        GiveBack::of_batch(batch, prepared.options.reserve_chunk),
+        handles,
+        end,
+    )
 }
 
 /// The version `shared` of the state of the module, to change in place. No job holds it then:
@@ -985,7 +979,7 @@ fn advance(
                 // then the fault said.
                 Err(error) => {
                     let end = RemovalEnd::Failed(finished.document, error);
-                    return Ok(Next::Go(Some(taking_back(world, filled, end))));
+                    return Ok(Next::Go(Some(taking_back(*filled, end))));
                 }
             }
             said_collisions(&finished);
@@ -1026,6 +1020,26 @@ fn remove_slices(
 ) -> Result<(), ProjectionError> {
     const NOT_GIVEN_BACK: &str = "handles of the scene could not be given back";
     let (give_back, said) = (&mut removal.give_back, &mut removal.give_back_fault_said);
+    while let Some(batch) = &mut give_back.batch {
+        match world.cancel_creation_batch_slice(batch, give_back.slice) {
+            Ok(slice) => {
+                if slice.done {
+                    give_back.batch = None;
+                }
+            }
+            Err(error) => {
+                said_once(said, &error, NOT_GIVEN_BACK);
+                // Held elsewhere: tried again at the next passage. A handle's own fault: that
+                // handle has left the batch, the next slice goes on.
+                if error == EcsError::Busy {
+                    return Ok(());
+                }
+            }
+        }
+        if passage.spent() {
+            return Ok(());
+        }
+    }
     while !give_back.handles.is_empty() {
         let keep = give_back
             .handles
