@@ -96,6 +96,9 @@ t3dd_frame = { path = "../t3dd_frame", features = ["test-support"] }
 t3dd_journal = { path = "../t3dd_journal", features = ["test-support"] }
 # A system declared by hand and never built (`t3dd_ecs::test_support::system_by_hand`).
 t3dd_ecs = { path = "../t3dd_ecs", features = ["test-support"] }
+# The node of the scene, laid by the facade in the graph of service (`tests/scene_node.rs`): a
+# node of a real module, which this crate never names out of its tests.
+t3dd_scene = { path = "../t3dd_scene", features = ["test-support"] }
 # The crate's own integration tests reach its test aids (`test_support`) by this dependency on
 # itself, never renamed.
 t3dd_engine = { path = ".", features = ["test-support"] }

@@ -31,6 +31,7 @@ use t3dd_base::{
 use t3dd_collections::BoundedQueue;
 use t3dd_command::Registry;
 use t3dd_frame::conductor::{ConductorStatus, FrameConductor};
+use t3dd_frame::service::ServiceNode;
 use t3dd_frame::track::FrameError;
 use t3dd_journal::IdleWakerHold;
 use t3dd_module::{BuildMark, ChangeCause, PresentModule, ServiceContext};
@@ -151,6 +152,7 @@ fn conductor_without_modules() -> ConductorLaunch {
         mark: NO_MARK,
         seed: None,
         host_offers: Vec::new(),
+        service_nodes: Vec::new(),
     }
 }
 
@@ -258,6 +260,17 @@ impl EngineBuilder {
         self
     }
 
+    /// Lays `node` in the graph of service of every track, the main one and those born later: a
+    /// module that works on the world of a track outside its steps gives it so — the scene, whose
+    /// node projects the documents (`t3dd_scene::project::SceneNode`). Each cycle a track is home
+    /// costs one question to the node (`ServiceNode::pending`), each lot of service one call.
+    /// None by default.
+    #[must_use]
+    pub fn service_node(mut self, node: Arc<dyn ServiceNode>) -> Self {
+        self.conductor.service_nodes.push(node);
+        self
+    }
+
     /// Starts the host: the steps 1 to 8 of the start (§3.7).
     ///
     /// # Errors
@@ -267,6 +280,7 @@ impl EngineBuilder {
     pub fn start(mut self) -> Result<Engine, EngineError> {
         let mut parts = start_parts(&self.launch, &self.conductor, host_storage)?;
         parts.paused = self.paused;
+        parts.service_nodes = core::mem::take(&mut self.conductor.service_nodes);
         // The values the program offers, given the host of the modules before any preparation.
         if let Some(host) = parts.modules.as_mut() {
             for (name, value) in self.conductor.host_offers.drain(..) {

@@ -9,7 +9,8 @@ use t3dd_scene::compose::{Resolution, ResolveContext, ResolveLimits, Resolver};
 use t3dd_scene::load::LoadReport;
 use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::project::{
-    PlanOptions, PreparedProjection, ProjectionOptions, ProjectionPlan, ProjectionSources,
+    BatchFill, FillInputs, FillOrder, FilledProjection, PlanOptions, PreparedProjection,
+    ProjectionOptions, ProjectionPlan, ProjectionSources, TrackWork,
 };
 
 use t3dd_scene::test_support::open_document;
@@ -61,4 +62,38 @@ pub fn prepared(
         revision: None,
         report: LoadReport::default(),
     }))
+}
+
+/// `order` filled at once on the thread of the test, as the job of the filling would: the work
+/// its track receives.
+#[must_use]
+pub fn filled(order: FillOrder) -> TrackWork {
+    let FillOrder { prepared, handles } = order;
+    let mut fill = BatchFill::new();
+    let batch = fill
+        .begin(&prepared.plan, &prepared.types, &handles)
+        .and_then(|mut batch| {
+            let inputs = FillInputs {
+                plan: &prepared.plan,
+                handles: &handles,
+                resolution: &prepared.resolution,
+                sources: &*prepared.sources,
+                projected: prepared.projected.as_deref(),
+            };
+            fill.fill(&inputs, &mut batch, &mut || false).map(|_| batch)
+        });
+    match batch {
+        Ok(batch) => TrackWork::Filled(Box::new(FilledProjection {
+            made: prepared.plan.map_of(&handles),
+            dangling: fill.dangling(),
+            prepared,
+            handles,
+            batch,
+        })),
+        Err(_) => TrackWork::FillFailed {
+            document: prepared.document,
+            slice: prepared.options.reserve_chunk,
+            handles,
+        },
+    }
 }

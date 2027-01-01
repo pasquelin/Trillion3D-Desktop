@@ -32,7 +32,7 @@ use t3dd_ecs::AuthorityCheck;
 use t3dd_frame::conductor::{
     LotTrim, OutputBoard, RunOwner, ServiceBundle, ServiceDemand, ServiceSource, WaitChange,
 };
-use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate};
+use t3dd_frame::service::{CompiledTrackGraphs, ServiceNode, ServiceTemplate};
 use t3dd_frame::step::{OwnedStepTarget, StepSettings, StepTarget, StepTemplate};
 use t3dd_frame::track::FrameError;
 use t3dd_module::{GraphRecipe, ModuleBoard, ModuleDemand, ModuleHost, RecipeId};
@@ -184,6 +184,9 @@ pub(crate) struct RecipeCompiler {
     /// modules write are declared in, and the consumers that take them
     /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` A57.3).
     pub(crate) outputs: OutputBoard,
+    /// The nodes the program lays in the graph of service of every track, each asked whether
+    /// work waits for it (`FacadeServices::pending`).
+    pub(crate) service_nodes: Vec<Arc<dyn ServiceNode>>,
 }
 
 impl RecipeCompiler {
@@ -195,7 +198,7 @@ impl RecipeCompiler {
         recipe.compile(
             &self.compiler,
             self.step_template(),
-            ServiceTemplate::main(Arc::clone(&self.commands)),
+            ServiceTemplate::main(Arc::clone(&self.commands)).with_nodes(&self.service_nodes),
             None,
         )
     }
@@ -223,6 +226,7 @@ impl RecipeCompiler {
             .assemble(&step_target, &[])?
             .compile_with(&self.compiler, None)?;
         let service = ServiceTemplate::track()
+            .with_nodes(&self.service_nodes)
             .for_world(&step_target)
             .compile_with(&self.compiler)?;
         Ok(CompiledTrackGraphs {
@@ -1355,6 +1359,12 @@ impl ServiceSource for FacadeServices {
         } else {
             ServiceDemand::NONE
         };
+        // The work a node of the program has for this track: one atomic load per node.
+        for node in &self.recipes.service_nodes {
+            if node.pending(track) {
+                demand = demand.with(node.demand());
+            }
+        }
         if self.main != Some(track) {
             return demand;
         }
@@ -2064,6 +2074,7 @@ mod tests {
                 0,
                 &t3dd_frame::settings::OutputBoardSettings::default(),
             ),
+            service_nodes: Vec::new(),
         });
         let task_values = Arc::new(TaskValues::new());
         let wait_out = Arc::new(WaitOut::new());

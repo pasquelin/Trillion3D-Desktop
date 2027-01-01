@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use t3dd_base::{HasErrorCode, ModuleName, MonotonicClock};
+use t3dd_base::{HasErrorCode, ModuleName, MonotonicClock, TrackId};
 use t3dd_command::Registry;
 use t3dd_ecs::{World, trim_nodes};
 use t3dd_tasks::{
@@ -21,6 +21,7 @@ use super::nodes::{
     GroupCheckNode, ServiceAnswers, ServiceEnd, ServiceTrim, SettingsIntake, SettingsPublication,
 };
 use super::swap::ServiceHookNode;
+use crate::conductor::ServiceDemand;
 use crate::step::{FRAME_MODULE, StepTarget, errors};
 use crate::track::FrameError;
 
@@ -82,6 +83,31 @@ struct AddedNode {
     name: &'static str,
     owner: ModuleName,
     task: Box<dyn ExclusiveTask>,
+}
+
+/// A node a crate above the frame lays in the graph of service of every track (`with_nodes`),
+/// and the question the conductor asks before it schedules a lot for it. The host holds one,
+/// shared by every graph it compiles: the scene projects its documents this way, without the
+/// host knowing the scene.
+pub trait ServiceNode: Send + Sync {
+    /// Its place in the graph.
+    fn place(&self) -> ServicePlace;
+
+    /// Its name, as `task.graph.list` shows it.
+    fn name(&self) -> &'static str;
+
+    /// The module it belongs to.
+    fn owner(&self) -> ModuleName;
+
+    /// Its task in one graph: each graph holds its own.
+    fn task(&self) -> Box<dyn ExclusiveTask>;
+
+    /// The reason a lot is asked for when work waits (`pending`).
+    fn demand(&self) -> ServiceDemand;
+
+    /// Whether work waits for it on `track`: asked at each cycle the track is home, so an atomic
+    /// load, never more.
+    fn pending(&self, track: TrackId) -> bool;
 }
 
 /// The template of the graph of service of a track.
@@ -177,6 +203,14 @@ impl ServiceTemplate {
             task,
         });
         self
+    }
+
+    /// The same template with each node of `nodes` at its place (`with_node`).
+    #[must_use]
+    pub fn with_nodes(self, nodes: &[Arc<dyn ServiceNode>]) -> Self {
+        nodes.iter().fold(self, |template, node| {
+            template.with_node(node.place(), node.name(), node.owner(), node.task())
+        })
     }
 
     /// The nodes of the graph, in their order.

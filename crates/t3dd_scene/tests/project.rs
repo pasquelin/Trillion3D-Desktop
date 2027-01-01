@@ -26,7 +26,7 @@ use t3dd_ecs::{
     Component, ComponentDecl, ComponentKey, ComponentSet, EntityHandle, FingerprintForm,
     FrozenTypes, OnTargetDestroyed, RelationDecl, RelationTargets, Role, TypeRegistry, World,
 };
-use t3dd_frame::service::{ServicePlace, ServiceTemplate};
+use t3dd_frame::service::{ServiceNode, ServicePlace, ServiceTemplate};
 use t3dd_reflect::value_as;
 use t3dd_scene::compose::ResolveLimits;
 use t3dd_scene::document::{
@@ -41,10 +41,10 @@ use t3dd_scene::migrate::{
     BlockValue, MigrationError, MigrationRegistry, MigrationStep, StepAction,
 };
 use t3dd_scene::project::{
-    AddRequest, ApplyProgress, BatchFill, FillInputs, FillJob, FillOrder, FilledProjection,
-    ProjectionError, ProjectionFinished, ProjectionMode, ProjectionOptions, SCENE_NODE,
-    SCENE_RESOURCES, SceneNode, SceneService, TrackWork, WorkNumber, WorkReturn, apply_pending,
-    deposit, entity_of, has_work, install, projected_len, with_document, with_scene_node,
+    AddRequest, ApplyProgress, FillJob, FillOrder, ProjectionError, ProjectionFinished,
+    ProjectionMode, ProjectionOptions, SCENE_NODE, SCENE_RESOURCES, SceneNode, SceneService,
+    TrackWork, WorkNumber, WorkReturn, apply_pending, deposit, entity_of, has_work, install,
+    projected_len, with_document,
 };
 use t3dd_scene::settings::{
     OnError, Resume, Reveal, SceneLoadSettingSets, SceneLoadSettings, StableIds,
@@ -55,7 +55,7 @@ use t3dd_tasks::{
 };
 use t3dd_topology::CpuTopology;
 
-use prepared::prepared;
+use prepared::{filled, prepared};
 use t3dd_scene::test_support::open_document;
 
 use t3dd_base::test_support::{Lift, Outcome, TEST_PAUSE, TEST_WAIT_LIMIT, held_until};
@@ -369,8 +369,8 @@ impl SceneService for Inline {
     }
 
     fn fill(&self, _track: TrackId, order: FillOrder) {
-        let FillOrder { prepared, handles } = order;
         if self.fail_fill.load(Ordering::Acquire) {
+            let FillOrder { prepared, handles } = order;
             self.kept.back.locked().push(TrackWork::FillFailed {
                 document: prepared.document,
                 handles,
@@ -378,35 +378,7 @@ impl SceneService for Inline {
             });
             return;
         }
-        let mut fill = BatchFill::new();
-        let filled = fill
-            .begin(&prepared.plan, &prepared.types, &handles)
-            .and_then(|mut batch| {
-                let inputs = FillInputs {
-                    plan: &prepared.plan,
-                    handles: &handles,
-                    resolution: &prepared.resolution,
-                    sources: &*prepared.sources,
-                    projected: prepared.projected.as_deref(),
-                };
-                fill.fill(&inputs, &mut batch, &mut || false).map(|_| batch)
-            });
-        let made = prepared.plan.map_of(&handles);
-        let work = match filled {
-            Ok(batch) => TrackWork::Filled(Box::new(FilledProjection {
-                prepared,
-                handles,
-                batch,
-                dangling: fill.dangling(),
-                made,
-            })),
-            Err(_) => TrackWork::FillFailed {
-                document: prepared.document,
-                slice: prepared.options.reserve_chunk,
-                handles,
-            },
-        };
-        self.kept.back.locked().push(work);
+        self.kept.back.locked().push(filled(order));
     }
 
     fn finished(&self, _track: TrackId, finished: &ProjectionFinished, _report: &LoadReport) {
@@ -1797,14 +1769,14 @@ fn a_link_type_is_left_out_and_counted() -> Outcome {
 #[test]
 fn scene_node_follows_the_modules_and_precedes_the_trim() -> Outcome {
     let service: Arc<dyn SceneService> = Arc::new(Inline::new()?);
-    let node = SceneNode::new(
+    let node: Arc<dyn ServiceNode> = Arc::new(SceneNode::new(
         service,
         Arc::new(t3dd_scene::project::PendingFlags::new()),
         Arc::new(AtomicBool::new(true)),
-    );
+    ));
     let modules = t3dd_tasks::test_support::exclusive_task(|_, _| Ok(ExclusiveOutcome::Continue));
     // The node of the modules is placed after the scene's, at rank 0: the ranks order them.
-    let template = with_scene_node(ServiceTemplate::track(), node).with_node(
+    let template = ServiceTemplate::track().with_nodes(&[node]).with_node(
         ServicePlace::BeforeTrim(0),
         "module.service",
         t3dd_base::ModuleName("module"),
