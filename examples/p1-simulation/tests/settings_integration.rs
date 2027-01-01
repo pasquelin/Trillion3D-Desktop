@@ -703,59 +703,58 @@ fn taken_after(paused: u64) -> [u64; 2] {
     })
 }
 
-/// The record of a session whose two writes of the class `simulation` were made while its main
-/// track stood paused, at its steps 30 then 60: the lines that follow a pause carry the step after
-/// it, as those of `frame-replay.jsonl`.
-const RECORD: &str = r#"{"format":"t3dd.script.v1","api_level":0,"catalog":"","modules":["demo"],"seed":"000000000000002a","next":0}
-{"call":"frame.pause","args":{},"track":0,"tick":30}
-{"call":"setting.set","args":{"name":"demo.spawn_per_step","value":"7"},"track":0,"tick":31}
-{"call":"frame.resume","args":{},"track":0,"tick":31}
-{"call":"frame.pause","args":{},"track":0,"tick":60}
-{"call":"setting.set","args":{"name":"demo.spawn_per_step","value":"8"},"track":0,"tick":61}
-{"call":"frame.resume","args":{},"track":0,"tick":61}
-"#;
+/// The steps a session plays between its two writes.
+const BETWEEN_WRITES: u64 = 30;
 
-/// The steps of `RECORD` its two versions are written at, counted from the first pause.
-const RECORDED: [u64; 2] = [0, 30];
+/// Waits until the main track stands paused at the step `at`, or at any when absent: that step. The
+/// answer of a control says it asked; the next one is refused until the conductor took it.
+fn stands_paused(caller: &mut Caller, at: Option<u64>) -> u64 {
+    let mut paused = None;
+    wait_for("the pause of the main track", || {
+        paused = track(caller, "main")
+            .filter(|track| track["state"] == "paused")
+            .map(|track| count(&track["state_tick"]))
+            .filter(|step| at.is_none_or(|at| at == *step));
+        paused.is_some()
+    });
+    paused.unwrap_or_default()
+}
 
-/// Replays `RECORD` in an engine started with `more`, once it played `before` steps: how far after
-/// the first pause the copies of the main world took the seven births, then the eight.
-fn replay(before: u64, more: &[&str]) -> [u64; 2] {
+/// The same session of a person in an engine started with `more`, after `before` steps: the main
+/// track paused, a write, `BETWEEN_WRITES` steps, a write, a step more. How far after the pause
+/// each version reached the world.
+fn session(before: u64, more: &[&str]) -> [u64; 2] {
     *NOTES.locked() = Notes::default();
     STEPS_BEGUN.store(0, Ordering::Release);
     let folder = Folder::new();
     let engine = started(&folder, &PRESENT, more);
     during_run(engine, move |caller| {
         play(before);
-        let report = caller.done(
-            "script.run",
-            &json!({"script": RECORD, "stop_on_error": true}),
-        );
-        assert_eq!(report["status"], "done", "{report}");
-        let lines = report["lines"].as_array().into_iter().flatten();
-        let paused = lines
-            .filter_map(|line| serde_json::from_str::<Value>(line.as_str()?).ok())
-            .map(|line| line["result"]["paused_at"].clone())
-            .find(|tick| !tick.is_null())
-            .map_or_else(
-                || panic!("the pause is replayed: {report}"),
-                |tick| count(&tick),
-            );
-        play(2);
+        caller.done("frame.pause", &json!({}));
+        let paused = stands_paused(caller, None);
+        caller.write(SPAWN, "7");
+        caller.done("frame.step", &json!({"steps": BETWEEN_WRITES}));
+        let between = stands_paused(caller, Some(paused + BETWEEN_WRITES));
+        caller.write(SPAWN, "8");
+        caller.done("frame.step", &json!({"steps": 1}));
+        stands_paused(caller, Some(between + 1));
         taken_after(paused)
     })
 }
 
-/// Each version of a session replayed is applied at the step its record says, in real time on one
-/// worker as well as fast as possible on four. Fault to see failing: a version dated a step later
-/// than the first step not planned.
+/// A session done again applies each version at the same step, in real time on one worker as well
+/// as fast as possible on four: a write made in a pause takes effect at the step the track plays
+/// next. Its replay by `script.run` is not proved here: the engine does not write the step of a
+/// version in the record of a session yet (the report of the spec 107). Fault to see failing: a
+/// version dated a step later than the first step not planned.
 #[test]
-fn version_applied_at_recorded_tick_on_replay() {
+fn a_session_done_again_applies_each_version_at_the_same_step() {
     let _alone = alone();
-    let in_real_time = replay(2, &[SESSION_SEED, "--set=task.frame_workers=1"]);
-    assert_eq!(in_real_time, RECORDED, "in real time");
-    let fastest = replay(300, &[SESSION_SEED, FASTEST, FOUR_WORKERS]);
-    assert_eq!(fastest, RECORDED, "as fast as possible");
+    let expected = [0, BETWEEN_WRITES];
+    let in_real_time = session(2, &[SESSION_SEED, "--set=task.frame_workers=1"]);
+    assert_eq!(in_real_time, expected, "in real time");
+    let fastest = session(300, &[SESSION_SEED, FASTEST, FOUR_WORKERS]);
+    assert_eq!(fastest, expected, "as fast as possible");
 }
 
 /// An image keeps the settings it extracted: a version that reaches the world while the image N is
@@ -846,6 +845,7 @@ fn no_work_when_nothing_changes() {
         let same = caller.done("setting.set", &json!({"name": SPAWN, "value": "7"}));
         assert!(same["version"].is_null(), "an identical write: {same}");
         caller.done("frame.pause", &json!({}));
+        stands_paused(caller, None);
         assert_eq!(heard.since(&caller.registry, 1), [], "no event");
         assert_eq!(NOTES.locked().moved, moved, "none applied");
         assert_eq!(budget_reads(caller), reads, "no copy read again");
@@ -910,12 +910,30 @@ fn the_files_of_the_example_read_and_its_settings_are_complete() {
     let folder = Folder::new();
     let engine = started(&folder, &PRESENT, &[]);
     let (checked, coverage) = during_run(engine, |caller| {
-        (
-            caller.done("setting.file.check", &json!({})),
-            caller.done("setting.coverage.check", &json!({})),
-        )
+        let files = caller.done("setting.file.list", &json!({}));
+        let paths = files["files"].as_array().cloned().unwrap_or_default();
+        // The faults of a file are said to a call that names it.
+        let checked: Vec<(Value, Value)> = paths
+            .iter()
+            .map(|file| &file["path"])
+            .map(|path| {
+                let found = caller.done("setting.file.check", &json!({"path": path}));
+                (path.clone(), found["findings"].clone())
+            })
+            .collect();
+        let coverage = caller.done("setting.coverage.check", &json!({}));
+        (checked, coverage)
     });
-    assert_eq!(checked["findings"], json!([]), "{checked}");
+    let clean = |path: &str| (json!(path), json!([]));
+    assert_eq!(
+        checked,
+        [
+            clean("project:settings/project.toml"),
+            clean("project:settings/platforms/handheld.toml"),
+            clean("project:settings/platforms/phone.toml"),
+        ],
+        "each file of the example, without a finding"
+    );
     let settings = count(&coverage["settings"]);
     assert!(settings > 0, "the settings of the game are covered");
     // A build without the texts of the reflection says no description: that lack is not its own.
