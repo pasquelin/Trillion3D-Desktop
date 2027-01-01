@@ -651,8 +651,8 @@ fn open_second(caller: &mut Caller) {
     resume_second(caller);
 }
 
-/// Lets the track `second`, which is born paused, play, until it began steps.
-fn resume_second(caller: &mut Caller) {
+/// The track `second`, once it is born.
+fn second_born(caller: &mut Caller) -> TrackId {
     let mut second = None;
     wait_for("the birth of the second track", || {
         second = track(caller, "second");
@@ -661,7 +661,12 @@ fn resume_second(caller: &mut Caller) {
     let second = second.unwrap_or_default();
     let number = u16::try_from(count(&second["track"]))
         .unwrap_or_else(|error| panic!("the number of a track: {error}"));
-    let second = TrackId::from_raw(number);
+    TrackId::from_raw(number)
+}
+
+/// Lets the track `second`, which is born paused, play, until it began steps.
+fn resume_second(caller: &mut Caller) {
+    let second = second_born(caller);
     caller.done_by(CallRequest::json("frame.resume", "{}").on(second));
     wait_for("the steps of the second track", || next_step(caller) > 2);
 }
@@ -805,15 +810,19 @@ fn recorded_session() -> (String, Applied) {
 }
 
 /// Replays `script` in an engine started with `more`, once it played `before` steps: the steps the
-/// versions were applied at. The script opens the second track; the person lets it play by hand, at
-/// any step of the main one.
-fn replay(script: &str, before: u64, more: &[&str]) -> Applied {
+/// versions were applied at. The script opens the second track; the person has it play by hand, at any
+/// step of the main one, up to the step after `last`. It stands still from there: left to play as fast
+/// as possible, it would soon write over the records of its history that the test reads.
+fn replay(script: &str, last: u64, before: u64, more: &[&str]) -> Applied {
     let call = json!({"script": script, "stop_on_error": true});
     after_steps(before, more, move |caller| {
         let args = call.to_string();
         let request = CallRequest::json("script.run", &args);
         let running = caller.registry.call(&mut caller.source, request);
-        resume_second(caller);
+        let second = second_born(caller);
+        let steps = json!({"steps": last + 2}).to_string();
+        let request = CallRequest::json("frame.step", &steps).on(second);
+        let stepping = caller.registry.call(&mut caller.source, request);
         let report = caller.ended("script.run", running);
         assert_eq!(report["status"], "done", "{report}");
         let lines = report["lines"].as_array().into_iter().flatten();
@@ -826,6 +835,7 @@ fn replay(script: &str, before: u64, more: &[&str]) -> Applied {
                 |tick| count(&tick),
             );
         play(2);
+        caller.ended("frame.step", stepping);
         (taken_after(paused), taken_by_second(caller))
     })
 }
@@ -841,10 +851,12 @@ fn version_applied_at_recorded_tick_on_replay() {
     let _alone = alone();
     let (script, recorded) = recorded_session();
     let one_worker = [SESSION_SEED, SLEEP_OFF, "--set=task.frame_workers=1"];
-    let in_real_time = replay(&script, 2, &one_worker);
+    let last = recorded.1.last().copied().unwrap_or_default();
+    let in_real_time = replay(&script, last, 2, &one_worker);
     assert_eq!(in_real_time, recorded, "in real time: {script}");
     let fastest = replay(
         &script,
+        last,
         300,
         &[SESSION_SEED, SLEEP_OFF, FASTEST, FOUR_WORKERS],
     );
