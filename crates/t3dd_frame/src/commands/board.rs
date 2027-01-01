@@ -23,7 +23,7 @@ use arc_swap::ArcSwap;
 #[cfg(feature = "paired-tracks")]
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{NameKey, Nanos, Rate, TrackId};
-use t3dd_collections::{BitSet, FixedRecord, RingRead, RingReader, SequencedRing};
+use t3dd_collections::{BitSet, ContentHash, FixedRecord, RingRead, RingReader, SequencedRing};
 
 use words::{Words, WordsIn, WordsOut, fixed_records, in_words};
 
@@ -1106,6 +1106,27 @@ pub struct PairRecord {
     pub differing: u64,
 }
 
+/// What the two worlds of a pair hold under one name: a type of component or a resource of the
+/// simulation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PairPrint {
+    /// The stable name.
+    pub name: &'static str,
+    /// The fingerprint in the authority.
+    pub authority: Option<ContentHash>,
+    /// The fingerprint in the mirror.
+    pub mirror: Option<ContentHash>,
+}
+
+/// The two worlds of a pair, compared under `frame.pairing.compare`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PairPrints {
+    /// The step both opened last: what is compared is the state it starts from.
+    pub tick: TickIndex,
+    /// Each name both worlds know, sorted.
+    pub rows: Vec<PairPrint>,
+}
+
 /// The reading end of the board, which the host publishes with the registry of the commands:
 /// cloned at will, read from any thread, without a lock.
 #[derive(Clone)]
@@ -1189,6 +1210,24 @@ impl StatusReader {
             .collect();
         #[cfg(not(feature = "paired-tracks"))]
         Vec::new()
+    }
+
+    /// The two worlds of the pair of `authority` at the last step both opened; none while
+    /// `frame.pairing.compare` is off, or without the option `paired-tracks`.
+    pub fn pair_prints(&self, authority: TrackId) -> Option<PairPrints> {
+        #[cfg(feature = "paired-tracks")]
+        return self
+            .shared
+            .pairs
+            .locked()
+            .iter()
+            .find(|pair| pair.record().authority == authority)
+            .and_then(crate::pairing::SharedPair::compared);
+        #[cfg(not(feature = "paired-tracks"))]
+        {
+            let _ = authority;
+            None
+        }
     }
 
     /// The newest record of the run of every view on every track it was seen on.

@@ -62,6 +62,8 @@ pub static SETTING_SETS: &[&SettingSetDecl] = &[
     FrameHistorySettings::DECL,
     FrameFingerprintSettings::DECL,
     FrameRunSettings::DECL,
+    #[cfg(feature = "paired-tracks")]
+    super::FramePairingSettings::DECL,
 ];
 
 /// Declares every set of `SETTING_SETS` in `builder`, under the module `frame`, and nothing

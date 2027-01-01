@@ -20,8 +20,9 @@ mod systems;
 pub(crate) use board::words::{Words, WordsIn, WordsOut, in_words};
 pub use board::{
     ConductorCycle, ConductorEvents, ConductorHolds, ConductorRecord, ConductorTallies, CycleTally,
-    HoldWord, MainServiceCounts, OutputImages, OutputPlace, PairRecord, SourceStanding,
-    SourceTally, StatusBoard, StatusReader, TrackAsked, TrackCounts, TrackHold, TrackProgress,
+    HoldWord, MainServiceCounts, OutputImages, OutputPlace, PairPrint, PairPrints, PairRecord,
+    SourceStanding, SourceTally, StatusBoard, StatusReader, TrackAsked, TrackCounts, TrackHold,
+    TrackProgress,
 };
 pub(crate) use board::{OnceTable, TouchedMarks, count_of};
 pub use consumers::{

@@ -17,9 +17,10 @@ use super::boundary::{AuthorityBoundary, Member, MirrorBoundary};
 use super::check::PairCheck;
 use super::link::{PairLink, Side};
 use super::march::PairMarch;
+use super::prints::StepPrints;
 use super::{MARKER, errors};
 use crate::clock::StepMode;
-use crate::commands::PairRecord;
+use crate::commands::{PairPrint, PairPrints, PairRecord};
 use crate::conductor::{FrameConductor, TrackClockSettings};
 use crate::service::{PairBirth, TrackBirth};
 use crate::settings::{FrameCommandSettings, read_copy};
@@ -145,6 +146,30 @@ impl SharedPair {
             late,
             differing,
         }
+    }
+
+    /// Its two worlds at the last step both opened, under `frame.pairing.compare`: each name, what
+    /// the authority and the mirror hold, none for what one of them has not.
+    pub(crate) fn compared(&self) -> Option<PairPrints> {
+        let worlds = self.link.compared()?;
+        let rows = worlds
+            .authority
+            .iter()
+            .map(|(name, authority)| PairPrint {
+                name,
+                authority: Some(*authority),
+                mirror: worlds
+                    .mirror
+                    .binary_search_by_key(name, |(held, _)| *held)
+                    .ok()
+                    .and_then(|at| worlds.mirror.get(at))
+                    .map(|(_, hash)| *hash),
+            })
+            .collect();
+        Some(PairPrints {
+            tick: worlds.tick,
+            rows,
+        })
     }
 }
 
@@ -323,6 +348,7 @@ impl FrameConductor {
             link: Arc::clone(link),
             registry: Arc::clone(&registry),
             next,
+            prints: StepPrints::default(),
         };
         if let Some(lot) = self.lot_home(pair.mirror) {
             lot.boundary.hook = Some(Box::new(MirrorBoundary {

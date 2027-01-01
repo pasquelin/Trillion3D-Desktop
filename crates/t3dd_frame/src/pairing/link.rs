@@ -6,6 +6,8 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use t3dd_base::TickIndex;
 
+use super::prints::{ComparedWorlds, PostedPrints, last_compared};
+
 /// One side of a pair.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Side {
@@ -24,6 +26,8 @@ struct SideWords {
     /// its node 1.
     changes: AtomicU64,
     outcomes: AtomicU64,
+    /// What it writes of its world at each step, under `frame.pairing.compare`.
+    prints: PostedPrints,
 }
 
 /// What the two sides share.
@@ -138,6 +142,16 @@ impl PairLink {
             )
         };
         read(Side::Authority) == read(Side::Mirror)
+    }
+
+    /// Where `side` posts the fingerprints of its world.
+    pub(super) fn prints(&self, side: Side) -> &PostedPrints {
+        &self.side(side).prints
+    }
+
+    /// The two worlds at the last step both opened; none while they are not compared.
+    pub(super) fn compared(&self) -> Option<ComparedWorlds> {
+        last_compared(&self.authority.prints, &self.mirror.prints)
     }
 
     /// `count` things that may make the worlds differ.

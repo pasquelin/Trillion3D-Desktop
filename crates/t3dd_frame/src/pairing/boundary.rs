@@ -12,9 +12,11 @@ use t3dd_command::{
     PairConsumer, PairPlace, PairQueue, PlayArgs, PlayStamp, PlayerChange, PlayerChangeOutcome,
     Registry, SourceLeft, StepInputs,
 };
+use t3dd_ecs::World;
 
 use super::codes;
 use super::link::{PairLink, Side};
+use super::prints::StepPrints;
 use crate::track::GROUP_TRACKS;
 
 /// Fixed (format): a player added, in the digest of the changes of players of a world.
@@ -38,9 +40,26 @@ pub(super) struct Member {
     pub(super) registry: Arc<Registry>,
     /// The first step this track has not begun.
     pub(super) next: TickIndex,
+    /// What it writes of its world at each step, under `frame.pairing.compare`.
+    pub(super) prints: StepPrints,
 }
 
 impl Member {
+    /// The step of `inputs` opens: nothing of it is played yet.
+    fn open(&mut self, inputs: &StepInputs<'_>) {
+        self.next = TickIndex(inputs.tick.0.saturating_add(1));
+        if let Some(world) = inputs.world.as_any().downcast_ref::<World>()
+            && !self.link.ended()
+        {
+            self.prints.open(
+                inputs.tick,
+                world,
+                self.link.lead(),
+                self.link.prints(self.side),
+            );
+        }
+    }
+
     /// The first step neither track may have begun. The mirror leads: its own next step is that
     /// one. The authority does not know where the mirror is, only that it leads by the lead of the
     /// pair at most.
@@ -100,7 +119,7 @@ impl MirrorBoundary {
 
 impl BoundaryHook for MirrorBoundary {
     fn open_inputs(&mut self, step: &mut StepInputs<'_>) {
-        self.member.next = TickIndex(step.tick.0.saturating_add(1));
+        self.member.open(step);
         self.queue.follow(step.registry);
     }
 
@@ -163,7 +182,7 @@ pub(super) struct AuthorityBoundary {
 
 impl BoundaryHook for AuthorityBoundary {
     fn open_inputs(&mut self, step: &mut StepInputs<'_>) {
-        self.member.next = TickIndex(step.tick.0.saturating_add(1));
+        self.member.open(step);
         let report = self.copies.play_step(step);
         self.member.link.note_played(report.played, report.late);
         self.member.link.note_differing(report.differing);
@@ -220,7 +239,7 @@ mod tests {
     };
     use t3dd_reflect::Reflect;
 
-    use super::{AuthorityBoundary, Member, MirrorBoundary};
+    use super::{AuthorityBoundary, Member, MirrorBoundary, StepPrints};
     use crate::pairing::link::{PairLink, Side};
     use crate::step::tests::tally::{DigitArgs, Tally, tally_commands};
 
@@ -260,6 +279,7 @@ mod tests {
             link: Arc::clone(&link),
             registry: Arc::clone(&registry),
             next: TickIndex(0),
+            prints: StepPrints::default(),
         };
         let mut authority = AuthorityBoundary {
             member: member(Side::Authority, pair[0]),

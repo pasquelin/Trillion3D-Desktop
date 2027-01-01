@@ -14,14 +14,14 @@ pub(crate) const CREATE: &str = set::FramePairingCreateCommand::NAME;
 #[t3dd_command::command_set]
 mod set {
     use super::super::forms::{
-        PairDestroyArgs, PairDestroyResult, PairEntry, PairStatusArgs, PairStatusResult,
-        TrackOpenResult,
+        PairCompared, PairDestroyArgs, PairDestroyResult, PairEntry, PairPrintEntry,
+        PairStatusArgs, PairStatusResult, TrackOpenResult,
     };
     use super::super::tracks::codes::TRACK_ASKS_FULL;
     use super::super::tracks::{PairAsk, asks_of};
     use t3dd_base::TrackId;
     use t3dd_command::{CommandError, ControlCtx, DestroyCtx, NoArgs, ObserveCtx, Plan, published};
-    use t3dd_frame::commands::{PairRecord, StatusReader};
+    use t3dd_frame::commands::{PairPrints, PairRecord, StatusReader};
     use t3dd_frame::pairing::codes::{PAIRING_EXISTS, PAIRING_NEEDS_FRESH_TRACK, PAIRING_UNKNOWN};
 
     /// The pairs of the host, in the order they were formed.
@@ -43,6 +43,32 @@ mod set {
                         hint = "read the pairs"; hint_command = FramePairingStatusCommand::NAME),
                 )
             })
+    }
+
+    /// `prints` as the status gives them, what the worlds share with `equal` only.
+    fn compared(prints: &PairPrints, equal: bool) -> PairCompared {
+        let mut compared = PairCompared {
+            tick: prints.tick.0,
+            names: t3dd_base::saturated_u32(prints.rows.len()),
+            ..PairCompared::default()
+        };
+        for row in &prints.rows {
+            let same = row.authority == row.mirror;
+            if same && !equal {
+                continue;
+            }
+            let entry = PairPrintEntry {
+                name: row.name.to_owned(),
+                authority: row.authority.map(|hash| hash.to_string()),
+                mirror: row.mirror.map(|hash| hash.to_string()),
+            };
+            if same {
+                compared.equal.push(entry);
+            } else {
+                compared.parted.push(entry);
+            }
+        }
+        compared
     }
 
     /// Whether the main track may be paired now: of no pair, paused before its first step. The
@@ -172,7 +198,8 @@ mod set {
     ///
     /// For each: its two tracks, the step each plays next, the steps the mirror leads by and the
     /// most it may, the game actions the authority applied from it, those applied late, and what may
-    /// have parted the two worlds.
+    /// have parted the two worlds. While `frame.pairing.compare` is on, also the last step both began
+    /// and the names of what parts them there, each with its two fingerprints.
     #[command(
         name = "frame.pairing.status",
         effect = observe,
@@ -188,10 +215,14 @@ mod set {
             Some(track) => vec![pair_of(ctx.registry(), track)?],
             None => pairs_of(ctx.registry()),
         };
+        let reader = published::<StatusReader>(ctx.registry());
         Ok(PairStatusResult {
             pairs: pairs
                 .iter()
                 .map(|pair| PairEntry {
+                    compared: reader
+                        .and_then(|reader| reader.pair_prints(pair.authority))
+                        .map(|prints| compared(&prints, args.equal)),
                     authority: pair.authority.to_raw(),
                     mirror: pair.mirror.to_raw(),
                     authority_tick: pair.authority_tick.0,

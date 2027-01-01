@@ -25,6 +25,8 @@ mod form;
 mod link;
 #[cfg(feature = "paired-tracks")]
 mod march;
+#[cfg(feature = "paired-tracks")]
+mod prints;
 
 #[cfg(feature = "paired-tracks")]
 pub(crate) use form::{FormedPair, SharedPair, parts_at_birth};

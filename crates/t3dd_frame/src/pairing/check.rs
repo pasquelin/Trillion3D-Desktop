@@ -24,10 +24,21 @@ pub(super) struct PairCheck(pub(super) Arc<PairLink>);
 /// The fingerprint of each type and of each resource of the simulation of `world`, sorted by stable
 /// name.
 pub(super) fn fingerprints(world: &World) -> Result<Vec<(&'static str, ContentHash)>, FrameError> {
+    let mut out = Vec::new();
+    fingerprints_into(world, &mut out)?;
+    Ok(out)
+}
+
+/// `fingerprints`, in the room of `out`, which grows at the first call only.
+pub(super) fn fingerprints_into(
+    world: &World,
+    out: &mut Vec<(&'static str, ContentHash)>,
+) -> Result<(), FrameError> {
     let types = world.types();
-    let mut out = vec![("", ContentHash::of(&[])); types.len()];
+    out.clear();
+    out.resize(types.len(), ("", ContentHash::of(&[])));
     let written = world
-        .fingerprint_components(&ComponentFilter::All, IdentityKeys::Layout, &mut out)
+        .fingerprint_components(&ComponentFilter::All, IdentityKeys::Layout, out)
         .map_err(|error| of_world(&error))?;
     out.truncate(written.written);
     out.retain(|(name, _)| {
@@ -37,10 +48,10 @@ pub(super) fn fingerprints(world: &World) -> Result<Vec<(&'static str, ContentHa
             .is_ok_and(|decl| !decl.cosmetic)
     });
     world
-        .fingerprint_resources(&mut out)
+        .fingerprint_resources(out)
         .map_err(|error| of_world(&error))?;
     out.sort_unstable_by_key(|(name, _)| *name);
-    Ok(out)
+    Ok(())
 }
 
 /// The names of the types whose fingerprints differ, or that one of the two holds alone; both

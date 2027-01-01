@@ -88,6 +88,9 @@ fn play(commands: &Registry) {
     };
     match *phase {
         Phase::Plays if authority >= PLAYED => {
+            let compared = &pair["compared"];
+            assert!(compared["tick"].as_u64().is_some(), "compared: {pair}");
+            assert_eq!(compared["parted"], serde_json::json!([]), "{pair}");
             asked(commands, "frame.pause", "{}");
             *phase = Phase::Pauses;
         }
@@ -119,7 +122,14 @@ static PRESENT: [&PresentModule; 2] = [&GAME, &ENTRY];
 #[test]
 fn local_pair_role_starts_a_pair() {
     let folder = Folder::new();
-    let (engine, commands) = started(&folder, &PRESENT, &["--set=engine.role=local_pair"]);
+    let (engine, commands) = started(
+        &folder,
+        &PRESENT,
+        &[
+            "--set=engine.role=local_pair",
+            "--set=frame.pairing.compare=true",
+        ],
+    );
     drop(commands);
     run_to_its_stop(engine);
     assert_eq!(

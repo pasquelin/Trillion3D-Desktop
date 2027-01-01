@@ -442,6 +442,36 @@ pub struct PairDestroyResult {
 pub struct PairStatusArgs {
     /// One of the two tracks of the pair to read. When absent, every pair.
     pub pair: Option<u16>,
+    /// Also give the fingerprints the two worlds share, when they are compared.
+    pub equal: bool,
+}
+
+/// What the two worlds of a pair hold under one name, as `frame.pairing.status` gives it.
+#[t3dd_command::command_result]
+#[reflect(name = "frame.pairing_print", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PairPrintEntry {
+    /// The stable name of the type of component, or of the resource of the simulation.
+    pub name: String,
+    /// The fingerprint in the authority, in hexadecimal; absent when it has none.
+    pub authority: Option<String>,
+    /// The fingerprint in the mirror, in hexadecimal; absent when it has none.
+    pub mirror: Option<String>,
+}
+
+/// The two worlds of a pair compared, as `frame.pairing.status` gives them.
+#[t3dd_command::command_result]
+#[reflect(name = "frame.pairing_compared", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PairCompared {
+    /// The last step both worlds began: what is compared is the state it starts from.
+    pub tick: u64,
+    /// The names compared: types of component and resources of the simulation.
+    pub names: u32,
+    /// What parts the two worlds: nothing when they are equal.
+    pub parted: Vec<PairPrintEntry>,
+    /// What they share, when `equal` was asked.
+    pub equal: Vec<PairPrintEntry>,
 }
 
 /// A pair, as `frame.pairing.status` gives it.
@@ -467,6 +497,8 @@ pub struct PairEntry {
     pub late: u64,
     /// The actions refused or lost on one side: above 0, the two worlds may have parted.
     pub differing: u64,
+    /// The two worlds compared; absent while `frame.pairing.compare` is off.
+    pub compared: Option<PairCompared>,
 }
 
 /// The result of `frame.pairing.status`.

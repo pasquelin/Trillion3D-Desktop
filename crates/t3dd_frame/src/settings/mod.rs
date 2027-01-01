@@ -12,6 +12,8 @@ mod conductor;
 mod consumers;
 mod history;
 mod idle;
+#[cfg(feature = "paired-tracks")]
+mod pairing;
 mod publish;
 mod service;
 
@@ -29,6 +31,8 @@ pub use history::{
     STEP_MAX_HIGHEST, declare_sets_to_run, declare_sets_to_show,
 };
 pub use idle::FrameIdleSettings;
+#[cfg(feature = "paired-tracks")]
+pub use pairing::FramePairingSettings;
 pub use publish::{
     COPY_SATURATION_FACT, FrameCadenceSettings, FrameInterpolationSettings,
     FrameOutputRateSettings, FramePublishProbeSettings, FramePublishSettings, OUTPUT_RATE_LOWEST,

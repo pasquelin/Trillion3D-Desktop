@@ -11,6 +11,8 @@ use t3dd_base::test_support::{
 };
 use t3dd_base::{HostKind, HostProfile, Rate};
 use t3dd_frame::commands::FRAME_SET;
+#[cfg(feature = "paired-tracks")]
+use t3dd_frame::settings::FramePairingSettings;
 use t3dd_frame::settings::{
     FAMILY_KEYS, FrameCadenceSettings, FrameChannelSettings, FrameClockSourceSettings,
     FrameCommandSettings, FrameConsumerSettings, FrameFamilyBudgets, FrameFamilySettings,
@@ -241,9 +243,18 @@ const COMMANDS_HERE: [&str; 14] = [
 /// Its other commands, each with the work that declares it.
 const COMMANDS_LATER: [(&str, &str); 10] = [
     ("frame.clock_source.list", "xr-L1"),
-    ("frame.pairing.create", "frame-L9"),
-    ("frame.pairing.destroy", "frame-L9"),
-    ("frame.pairing.status", "frame-L9"),
+    (
+        "frame.pairing.create",
+        "t3dd_engine, with the births of the tracks",
+    ),
+    (
+        "frame.pairing.destroy",
+        "t3dd_engine, with the births of the tracks",
+    ),
+    (
+        "frame.pairing.status",
+        "t3dd_engine, with the births of the tracks",
+    ),
     ("frame.resim.enable", "frame-L9"),
     ("frame.resim.disable", "frame-L9"),
     ("frame.resim.run", "frame-L9"),
@@ -294,7 +305,7 @@ const TOPICS_LATER: [(&str, &str); 7] = [
 ];
 
 /// The settings of the surface (`010-reglages.md`) this crate declares, by their names written.
-const SETTINGS_HERE: [&str; 82] = [
+const SETTINGS_HERE: &[&str] = &[
     "frame.sim.rate_hz",
     "frame.sim.step_mode",
     "frame.sim.max_ticks_per_job",
@@ -377,10 +388,12 @@ const SETTINGS_HERE: [&str; 82] = [
     "frame.wait.helper_slice_ms",
     "frame.wait.play_slice_us",
     "frame.wait.precision_window",
+    #[cfg(feature = "paired-tracks")]
+    "frame.pairing.compare",
 ];
 
 /// Its other settings, each with the work that declares it.
-const SETTINGS_LATER: [(&str, &str); 20] = [
+const SETTINGS_LATER: &[(&str, &str)] = &[
     (
         "frame.interpolation.render_path",
         "the work of P3 on the stage of render, which reads it",
@@ -412,7 +425,11 @@ const SETTINGS_LATER: [(&str, &str); 20] = [
     ("frame.resim.budget_permille", "frame-L9"),
     ("frame.rollback.keep_abandoned", "frame-L9"),
     ("frame.rewind.from_start", "frame-L9"),
-    ("frame.pairing.compare", "frame-L9"),
+    #[cfg(not(feature = "paired-tracks"))]
+    (
+        "frame.pairing.compare",
+        "a build of the option paired-tracks",
+    ),
 ];
 
 /// Every name of the surface of command of the loop is declared by this crate, or sent to the
@@ -428,7 +445,7 @@ fn frame_surface_has_a_lot_for_every_name() {
         .map(|setting| setting.name);
     each_name_is_placed("command", commands, &COMMANDS_HERE, &COMMANDS_LATER);
     each_name_is_placed("topic", topics, &TOPICS_HERE, &TOPICS_LATER);
-    each_name_is_placed("setting", settings, &SETTINGS_HERE, &SETTINGS_LATER);
+    each_name_is_placed("setting", settings, SETTINGS_HERE, SETTINGS_LATER);
 }
 
 /// The names `declared` of the loop are those of `here`, and none of `later`, each with its work.
@@ -459,13 +476,13 @@ fn each_name_is_placed(
 /// Each set of the crate with the name of its type, as its readers write it: the name made by
 /// the compiler from the type itself, never typed by hand.
 macro_rules! typed {
-    ($($set:ident),* $(,)?) => {
-        [$(($set::DECL, stringify!($set))),*]
+    ($($(#[$built:meta])? $set:ident),* $(,)?) => {
+        &[$($(#[$built])? ($set::DECL, stringify!($set))),*]
     };
 }
 
 /// Every set the crate declares, with the name of its type.
-const TYPED: [(&SettingSetDecl, &str); 30] = typed!(
+const TYPED: &[(&SettingSetDecl, &str)] = typed!(
     FrameTimeSettings,
     FrameTracksSettings,
     FramePipelineSettings,
@@ -496,6 +513,8 @@ const TYPED: [(&SettingSetDecl, &str); 30] = typed!(
     FrameHistorySettings,
     FrameFingerprintSettings,
     FrameRunSettings,
+    #[cfg(feature = "paired-tracks")]
+    FramePairingSettings,
 );
 
 /// The sets that stay in `SETS_TO_RUN` before code reads them, each with the work that will
