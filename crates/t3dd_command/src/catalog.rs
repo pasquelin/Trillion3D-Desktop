@@ -54,6 +54,8 @@ pub struct CatalogCommand<'a> {
     pub undo: Option<&'a str>,
     /// What is lost by a command that nothing undoes: `None` for any other.
     pub cannot_be_undone: Option<&'a str>,
+    /// Whether it loses the work of a person: she agrees to each call, never in advance.
+    pub loses_work: bool,
     /// Its module: `None` for a command of the foundation or of the tool.
     pub module: Option<&'a str>,
     /// Whether it needs the scope `admin`.
@@ -94,6 +96,7 @@ impl<'a> CatalogCommand<'a> {
                     .as_str()
                     .unwrap_or_default()
             }),
+            loses_work: command[WAY_BACK_KEY][LOSES_WORK_KEY] == true,
             module: text(MODULE_KEY),
             admin: command[ADMIN_KEY] == true,
             deprecated: deprecated[REPLACED_BY_KEY].as_str().map(|replaced_by| {
@@ -406,8 +409,8 @@ pub(crate) enum WayBackAt {
     Before,
     /// Applied; `stepped`, a step of undo was recorded.
     Applied { stepped: bool },
-    /// Refused or failed.
-    Failed,
+    /// Refused, failed or `unchanged`: nothing was taken away.
+    Nothing,
 }
 
 /// The member `way_back` of the answer of a call of `decl` (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md
@@ -422,13 +425,13 @@ pub(crate) fn way_back_answered(
     let said = decl.and_then(|decl| decl.way_back);
     match (said, given) {
         // What the declaration says for every call, whatever files it wrote on the way.
-        (Some(WayBack::Never { reason, loses_work }), _) if at != WayBackAt::Failed => {
+        (Some(WayBack::Never { reason, loses_work }), _) if at != WayBackAt::Nothing => {
             no_way_back(reason, loses_work)
         }
         (Some(WayBack::Step), _) if at == (WayBackAt::Applied { stepped: true }) => {
             json!({(KIND_KEY): "step"})
         }
-        (_, Some(GivenWayBack::Command { command, args })) if at != WayBackAt::Failed => {
+        (_, Some(GivenWayBack::Command { command, args })) if at != WayBackAt::Nothing => {
             json!({(KIND_KEY): "command", (COMMAND_KEY): command, (EXAMPLE_ARGS_KEY): args})
         }
         (_, Some(GivenWayBack::Copies { group, file })) => json!({
@@ -436,10 +439,10 @@ pub(crate) fn way_back_answered(
             (COMMAND_KEY): crate::commands::BACKUP_RESTORE,
             (EXAMPLE_ARGS_KEY): {"path": file, "group": group},
         }),
-        (_, Some(GivenWayBack::Never { reason, loses_work })) if at != WayBackAt::Failed => {
+        (_, Some(GivenWayBack::Never { reason, loses_work })) if at != WayBackAt::Nothing => {
             no_way_back(reason, *loses_work)
         }
-        (Some(WayBack::InResult), None) if at != WayBackAt::Failed => way_back_of(decl),
+        (Some(WayBack::InResult), None) if at != WayBackAt::Nothing => way_back_of(decl),
         (_, None) if at == WayBackAt::Before => way_back_of(decl),
         _ => Value::Null,
     }

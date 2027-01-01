@@ -48,6 +48,21 @@ fn replace_three(
     Ok(JobStep::Done)
 }
 
+/// Writes the first file over and over, each time another version.
+fn replace_often(
+    _raw: &dyn Reflect,
+    _out: &mut dyn Reflect,
+    ctx: &mut JobCtx<'_>,
+) -> Result<JobStep, CommandError> {
+    let path = &project(FILES[0])?;
+    for version in 0..=crate::settings::defaults::PERSIST_BACKUPS_KEPT {
+        let bytes = version.to_string();
+        let bytes = bytes.as_bytes();
+        ctx.replace_files(&[FileWrite { path, bytes }])?;
+    }
+    Ok(JobStep::Done)
+}
+
 fn nothing_to_prepare(
     _raw: &dyn Reflect,
     _out: &mut dyn Reflect,
@@ -126,6 +141,13 @@ static REPLACE_FILES: CommandDecl = bare(
 )
 .job(JobPriority::Background, Resumable::None)
 .destructive(KEPT);
+static REPLACE_OFTEN: CommandDecl = bare(
+    "gi.run",
+    "Write over one file many times.",
+    job_of(Effect::Persist, replace_often),
+)
+.job(JobPriority::Background, Resumable::None)
+.destructive(KEPT);
 static ERASE_DOCUMENT: CommandDecl = bare(
     "gi.clear",
     "Erase a document, in two boundaries.",
@@ -145,7 +167,13 @@ static FORGET: CommandDecl = bare(
 });
 static GI: CommandSet = CommandSet {
     module: Some(ModuleName("gi")),
-    commands: &[&REMOVE_FILES, &REPLACE_FILES, &ERASE_DOCUMENT, &FORGET],
+    commands: &[
+        &REMOVE_FILES,
+        &REPLACE_FILES,
+        &REPLACE_OFTEN,
+        &ERASE_DOCUMENT,
+        &FORGET,
+    ],
     topics: &[],
 };
 
@@ -272,8 +300,9 @@ impl Host {
 }
 
 /// Whatever takes something away with a way back is undone by what its answer names, and done again,
-/// the files and the document as they were each time. Faults this test is made to see: the copy of
-/// one file of the three not put back; the arguments of the way back left out of the answer.
+/// the files and the document as they were each time: a file written more often than copies are kept,
+/// too. Faults this test is made to see: the copy of one file of the three not put back; the arguments
+/// of the way back left out of the answer; the first copy of a call dropped before its others.
 #[test]
 fn destroy_with_way_back_round_trips() -> Outcome {
     let mut played = 0;
@@ -292,7 +321,7 @@ fn destroy_with_way_back_round_trips() -> Outcome {
         assert_eq!(host.print()?, after, "{}: done again", decl.name);
         played += 1;
     }
-    assert_eq!(played, 3);
+    assert_eq!(played, 4);
     Ok(())
 }
 
@@ -312,7 +341,8 @@ fn a_restore_is_undone_by_another() -> Outcome {
 }
 
 /// A destruction that records a step is undone and redone by the history, and each says the other.
-/// Fault this test is made to see: the step of undo that names no way back.
+/// Faults this test is made to see: the step of undo that names no way back; an answer `unchanged` that
+/// names one.
 #[test]
 fn destroy_step_undoes_and_redoes() -> Outcome {
     let mut host = Host::new()?;
@@ -329,7 +359,8 @@ fn destroy_step_undoes_and_redoes() -> Outcome {
     // The history forgotten is itself given back, its step with it.
     let cleared = host.done("history.clear", DOCUMENT)?;
     let empty = host.call("history.undo", DOCUMENT)?;
-    assert_ne!(empty["status"], "done", "nothing is left to undo: {empty}");
+    assert_eq!(empty["status"], "unchanged", "nothing is left: {empty}");
+    assert_eq!(empty["way_back"], serde_json::Value::Null, "{empty}");
     host.undone(&cleared)?;
     host.done("history.undo", DOCUMENT)?;
     assert_eq!(host.print()?, before);

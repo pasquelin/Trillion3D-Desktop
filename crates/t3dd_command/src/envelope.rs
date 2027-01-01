@@ -1578,7 +1578,9 @@ impl EnvelopeJson<'_> {
     fn way_back(&self) -> serde_json::Value {
         let envelope = self.envelope;
         let at = match envelope.status {
-            _ if envelope.error.is_some() => WayBackAt::Failed,
+            _ if envelope.error.is_some() => WayBackAt::Nothing,
+            // Nothing to do: nothing was taken away.
+            Status::Unchanged => WayBackAt::Nothing,
             Status::Done if !envelope.dry_run => WayBackAt::Applied {
                 stepped: envelope.undo.is_some(),
             },

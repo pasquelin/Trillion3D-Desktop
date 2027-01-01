@@ -1190,7 +1190,8 @@ impl Registry {
             .seen_generation
             .get_or_insert_with(|| self.generation());
         let new_tool = federated.generation > seen && !source.approved.contains(&federated.name);
-        let asks_person = (confirm || new_tool) && !request.dry_run;
+        // Work of a person it would lose, as its entry says: she agrees to each call.
+        let asks_person = (confirm || new_tool || federated.loses_work) && !request.dry_run;
         let decl = federated.carrier();
         if let Some(local) = source.local {
             self.reserve_local_places(local, envelope, decl, asks_person)?;
