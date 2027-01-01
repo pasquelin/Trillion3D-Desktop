@@ -202,6 +202,21 @@ est publiée, et une forme plus rapide au-delà du bruit remplace celle en place
 brevets « semantic diff and automerge » se relisent avant une sortie
 commerciale (DEC-154).
 
+**Précision A30.1.** **La fusion, telle qu'écrite** (`scene-L10`). Un doute donne un conflit listé, jamais un choix silencieux.
+
+- **Place d'un conflit** : la table gagne la clé `target` (la cible d'une surcharge ou d'une piste, le document d'une inclusion, la variante). Deux pistes d'un même champ sur deux cibles sont deux places. Ce qui n'est pas un composant a un nom fixe dans `component` : `meta`, `include`, `variant`, `removed`, `settings.<table>`, `file` (champ `schema` ou `end`).
+- **Composant neuf des deux côtés, ou dont la version n'est plus celle de la base** : chaque champ différent est un conflit. La base ne dit plus qui a changé quoi.
+- **Objet retiré que l'autre côté nomme** : si l'autre côté a mis un enfant sous lui, ou a écrit une référence neuve vers lui, l'objet revient, avec les parents qu'il faut. Chaque retour est listé `removed_and_changed`.
+- **Boucle de parents** : deux déplacements, justes chacun seul, peuvent former une boucle. Le parent de notre côté est alors gardé pour l'objet que l'autre côté a déplacé, et la clé `parent` est listée.
+- **Ordre des inclusions et des variantes** : il a un sens. Un seul côté l'a changé : son ordre. Les deux, autrement : le nôtre, et un conflit `key` sur `include` ou `variant`.
+- **Conflits déjà gardés** : ils se fusionnent comme une feuille. Un conflit neuf à la même place remplace l'ancien.
+- **Commentaires** : un conflit `comment` est listé, mais le pilote sort à 0 quand il n'y en a pas d'autre.
+- **Limite d'une fusion par fichier** : git donne les tranches une par une. Un objet retiré dans une tranche et nommé dans une autre, ou une boucle entre deux tranches, ne se voit pas là. L'ouverture du document les signale ; `scene.merge`, qui lit les documents entiers, les voit.
+
+**Précision A30.2.** **`scene.merge`** lit trois documents par leurs chemins, tranches comprises, les fusionne comme un seul, puis les range selon l'en-tête du résultat. Une tranche inchangée n'est pas réécrite ; une tranche qui n'existe plus est retirée, sa copie gardée. Un fichier de `out` changé pendant la fusion donne `command.conflict`, et rien n'est écrit. `migrate` demande à l'hôte de publier `merge::MergeHost` (les types, les pas de migration, les bornes de lecture) ; sinon `command.unavailable`. L'inscription de `merge::commands::SET` et cette publication sont à `scene-L7`. **Un document ouvert n'est pas encore pris comme version** : une commande globale n'atteint pas le monde d'une piste ; `scene-L7`, qui tient le catalogue des documents, l'ajoute.
+
+**Précision A30.3.** **`scene.conflict.list`** rend une page (`offset`, `limit`) et le total ; chaque conflit y a un identifiant, tiré de sa place, stable tant que le document le garde. **`scene.conflict.set`** pose le choix dans le texte du document, le relit, puis applique une seule édition « revenir à » : un pas d'annulation rend la valeur et le conflit. Sa durée suit la taille du document. Un choix qui ne peut pas se poser (un objet à retirer qui a des enfants, une boucle de parents, une valeur qui n'en est pas une, un changement de tranches) donne `scene.conflict_not_applicable`, et rien ne change.
+
 **Le diff sémantique** (`scene.diff`, L8). Le même parcours, à deux
 entrées : chaque différence est une entrée typée — `object_added`, `object_removed`,
 `object_moved` (parent ou rang changés), `object_renamed`, `component_added`,

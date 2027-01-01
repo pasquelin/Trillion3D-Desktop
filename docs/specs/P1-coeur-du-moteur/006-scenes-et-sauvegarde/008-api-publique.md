@@ -129,12 +129,20 @@ pub struct SourceTree { /* header, settings by key, includes, variants, objects 
 pub fn read_source_tree(text: &str, out: &mut SourceTree) -> Result<(), SceneError>;   // syntax only
 pub enum ConflictKind { Field, Key, Override, Track, Meta, Comment, RemovedAndChanged, DuplicateId,
                         VersionSplit, LayoutChanged }
-pub struct MergeConflict { pub kind: ConflictKind, pub object: Option<StableId>, pub component: Option<Text>,
-                           pub field: Option<Text>, pub base: Option<Text>, pub ours: Option<Text>, pub theirs: Option<Text> }
-pub struct MergeReport { pub conflicts: Vec<MergeConflict> /* tool side, out of any frame */ }
+pub struct MergeConflict { pub kind: ConflictKind, pub object: Option<StableId>, pub component: Option<String>,
+                           pub field: Option<String>, pub target: Option<String>,
+                           pub base: Option<String>, pub ours: Option<String>, pub theirs: Option<String> }
+pub struct MergeReport { pub conflicts: Vec<MergeConflict>, pub merged: u64 /* tool side, out of any frame */ }
+pub enum MergeScope { File, Document }   // one file of a document, as git gives them, or the whole of it
+pub struct MergeOptions { pub scope: MergeScope, pub max_conflicts: u32 }
+pub enum MergeError { Unreadable { side, error: SceneError }, FormatsDiffer, TooManyConflicts(u32) }
 /// Three-way merge by identity, component and field; the output is canonical, never with markers.
-pub fn merge3(base: &SourceTree, ours: &SourceTree, theirs: &SourceTree,
-              out: &mut String, report: &mut MergeReport) -> Result<(), SceneError>;
+pub fn merge3(base: &SourceTree, ours: &SourceTree, theirs: &SourceTree, options: &MergeOptions,
+              (out, report): (&mut String, &mut MergeReport)) -> Result<(), MergeError>;
+/// The whole work of `t3dd merge-driver`: the result in `ours`, git's text merge for what cannot be read.
+pub fn merge_files(base: &Path, ours: &Path, theirs: &Path, options: &MergeOptions) -> io::Result<DriverOutcome>;
+/// Puts a side, or a value, where a conflict lies, and takes the conflict out.
+pub fn settle_conflict(tree: &SourceTree, conflict: &MergeConflict, value: Option<&str>, out: &mut SourceTree) -> Settled;
 pub enum DiffEntryKind { ObjectAdded, ObjectRemoved, ObjectMoved, ObjectRenamed, ComponentAdded, ComponentRemoved,
                          ComponentMigrated, FieldChanged, OverrideChanged, TrackChanged, MetaChanged, SettingsChanged }
 pub fn diff_trees(a: &SourceTree, b: &SourceTree, sink: &mut dyn FnMut(&DiffEntry));   // readable paths in each entry
