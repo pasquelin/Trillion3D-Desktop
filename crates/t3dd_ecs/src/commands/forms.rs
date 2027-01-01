@@ -977,7 +977,7 @@ pub struct RandomSetResult {
 pub struct TypesReloadResult {
     /// Whether the types took new keys: false when the freeze is the one the world has.
     pub rekeyed: bool,
-    /// The types of the world, kept at their new keys.
+    /// The types of the world, kept at their new keys; those of now while `scheduled`.
     pub types: u32,
     /// The archetypes kept.
     pub archetypes: u32,
@@ -985,8 +985,7 @@ pub struct TypesReloadResult {
     pub log_records: u64,
     /// Whether the reload was left to the service of a running host, which gives the new keys
     /// out of the frame: `world.status` says it waiting, then its outcome, and the event
-    /// `world.types_reloaded` says it. Always false until the service of the reload
-    /// (`frame-regel`) is written: a running host refuses the reload (`ecs.binding_open`).
+    /// `world.types_reloaded` says it. Nothing of the other fields but `types` is known yet.
     pub scheduled: bool,
 }
 
