@@ -324,7 +324,8 @@ fn a_saving_keeps_the_copies_its_setting_asks() {
             durable: false,
             copies,
         };
-        assert_eq!(write_scene(&path, text.as_bytes(), saving, false), Ok(None));
+        let written = write_scene(&path, text.as_bytes(), saving, false);
+        assert_eq!(written.map(|(note, _)| note), Ok(None));
         assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some(text));
     };
     save("first", 0);
@@ -359,7 +360,7 @@ fn a_scene_is_saved_when_its_copy_cannot_be_kept() {
     for text in ["first", "second", "third"] {
         let written = write_scene(&path, text.as_bytes(), saving, false);
         assert!(
-            matches!(&written, Ok(Some(SavedNote::NoCopy(why))) if !why.is_empty()),
+            matches!(&written, Ok((Some(SavedNote::NoCopy(why)), None)) if !why.is_empty()),
             "{written:?}"
         );
         assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), Some(text));
@@ -372,6 +373,51 @@ fn a_scene_is_saved_when_its_copy_cannot_be_kept() {
         .filter(|name| name.to_string_lossy().contains("t3dd-writing"))
         .collect();
     assert!(left.is_empty(), "no temporary left: {left:?}");
+}
+
+/// The version a saving replaced goes back whole, then the saving comes back in turn, and the next
+/// saving finds its own work there, never another program's; a version not known leaves the file as
+/// it is. Faults this test is made to see: the group of the copy not kept with the number of its
+/// saving; the file put back taken for the work of another program.
+#[test]
+fn the_version_a_saving_replaced_goes_back_and_comes_again() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let path = folder.project().join("Back.scene.toml");
+    let mut keeper = keeper();
+    let mut write = |id: u64, back: Option<u64>| {
+        let job = Job::Save {
+            id,
+            path: path.clone(),
+            values: EntityValues::example(),
+            given: Vec::new(),
+            point: Point::Empty(0),
+            back,
+            saving: Saving {
+                copies: 2,
+                ..Saving::QUICK
+            },
+            key: test_id(902),
+            opened_from: None,
+            project: None,
+        };
+        match run(&mut keeper, job) {
+            Some(Answer::Saved { written, .. }) => written,
+            _ => panic!("a writing is answered"),
+        }
+    };
+    let text = || std::fs::read_to_string(&path).unwrap_or_default();
+    let first = "format = \"t3dd.scene.v1\"\n# first\n";
+    assert!(std::fs::write(&path, first).is_ok());
+    assert_eq!(write(1, None), Ok(None));
+    let saved = text();
+    assert_ne!(saved, first);
+    assert_eq!(write(2, Some(1)), Ok(Some(SavedNote::PutBack)));
+    assert_eq!(text(), first, "as it was before the saving");
+    assert_eq!(write(3, Some(2)), Ok(Some(SavedNote::PutBack)));
+    assert_eq!(text(), saved, "the saving again");
+    assert!(write(4, Some(9)).is_err(), "not known");
+    assert_eq!(text(), saved);
+    assert_eq!(write(5, None), Ok(None), "no other program wrote it");
 }
 
 /// Another program writes the file of a scene open here, the tab of the scene left and come back
@@ -391,6 +437,7 @@ fn a_scene_another_program_wrote_is_never_written_over_without_a_copy() {
             values: EntityValues::example(),
             given: Vec::new(),
             point: Point::Empty(0),
+            back: None,
             saving: Saving::QUICK,
             key: test_id(901),
             opened_from: Some((path.clone(), u64::MAX)),
@@ -484,6 +531,7 @@ fn the_thread_of_the_files_opens_and_saves_off_the_images() {
                 values: EntityValues::example(),
                 given: Vec::new(),
                 point: Point::Edit(4),
+                back: None,
                 saving: Saving::DURABLE,
                 key: KEY,
                 opened_from: None,
@@ -858,6 +906,7 @@ fn save_again(keeper: &mut SceneKeeper, file: &Path) -> super::Written {
             values: EntityValues::example(),
             given: Vec::new(),
             point: Point::Empty(0),
+            back: None,
             saving: Saving::DURABLE,
             key: KEY,
             opened_from: Some((file.to_path_buf(), u64::MAX)),
@@ -1006,6 +1055,7 @@ fn a_file_out_of_the_project_through_a_link_is_refused() {
             values: EntityValues::example(),
             given: Vec::new(),
             point: Point::Empty(0),
+            back: None,
             saving: Saving::DURABLE,
             key: KEY,
             opened_from: None,

@@ -33,6 +33,7 @@ fn saving(id: u64, path: &Path) -> Job {
         values: EntityValues::example(),
         given: Vec::new(),
         point: Point::Empty(0),
+        back: None,
         saving: Saving::QUICK,
         key: test_id(6),
         opened_from: None,
@@ -398,6 +399,7 @@ fn a_close_that_waits_for_none_ends_and_tells_what_is_not_written() {
         values: Vec::new(),
         given: Vec::new(),
         point: Point::Empty(0),
+        back: None,
     });
     session.editor.close = Some(crate::closing::CloseCall {
         by: t3dd_command::InvocationId::NONE,
@@ -492,6 +494,7 @@ fn a_scene_never_shown_is_not_written_over_the_one_shown() {
         values,
         given: Vec::new(),
         point: session.editor.history.point(),
+        back: None,
     };
     let job = thread.save_job(&mut session, ask);
     assert!(thread.give(job, start).is_ok());

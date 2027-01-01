@@ -796,12 +796,21 @@ pub struct ScenePathArgs {
     pub path: String,
 }
 
-/// What `editor.scene.save` and `editor.scene.save_as` answer: the number of the saving asked,
-/// which its writing, off the images, is known by.
+/// What `editor.scene.save`, `editor.scene.save_as` and `editor.scene_file.restore` answer: the
+/// number of the saving asked, which its writing, off the images, is known by.
 #[t3dd_command::command_result]
 #[reflect(name = "editor.scene_saving", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SceneSaving {
+    pub save: u64,
+}
+
+/// The saving whose version replaced is put back, by the number it answered.
+#[t3dd_command::command_args]
+#[reflect(name = "editor.scene_saving_args", default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SceneSavingArgs {
+    #[reflect(range(0..=t3dd_reflect::EXACT_JSON_INTEGER))]
     pub save: u64,
 }
 
@@ -1671,7 +1680,8 @@ pub mod commands {
     use super::{
         ChangeArgs, FieldArgs, FilesViewArgs, FolderArgs, NamedArgs, ProjectArgs,
         ProjectChangeState, ProjectCloseArgs, ProjectCreateArgs, ProjectListArgs, ProjectListed,
-        ProjectNextArgs, ProjectsListed, RankResult, SettingsOpenArgs, ViewToolArgs,
+        ProjectNextArgs, ProjectsListed, RankResult, SceneSavingArgs, SettingsOpenArgs,
+        ViewToolArgs,
     };
     use super::{
         CloseArgs, RescueArgs, RescueKept, RescueOffer, SceneOpenArgs, ScenePathArgs, SceneSaving,
@@ -2842,12 +2852,12 @@ pub mod commands {
     /// Asks the window to write the scene as it stands into `path`: the components of its
     /// entities that stay still (the boxes of the swarm, which move, are never written), read in
     /// one walk of the world, and the names given; their names are written in words by the thread
-    /// of the files, off the images. While the editor closes, it is written before the answer,
-    /// which says why when it could not be (`editor.not_written`).
+    /// of the files, off the images.
     fn save_into(
-        session: &mut Session,
+        ctx: &mut ControlCtx<'_>,
         path: std::path::PathBuf,
     ) -> Result<SceneSaving, CommandError> {
+        let session = session(ctx)?;
         let mut values = Vec::new();
         session.swarm.still_values(&mut values).map_err(|why| {
             refuse(
@@ -2858,22 +2868,55 @@ pub mod commands {
         let given = session.names.all().to_vec();
         let point = session.editor.history.point();
         let scene = &mut session.editor.scene;
-        let id = scene.next_save;
-        scene.next_save += 1;
-        scene.last_save = Some((id, path.clone()));
+        scene.last_save = Some((scene.next_save, path.clone()));
         scene.asked_at = Some(point);
-        scene.save_asked.push(crate::session::SaveAsk {
-            id,
+        let ask = crate::session::SaveAsk {
+            id: scene.next_save,
             path,
             values,
             given,
             point,
-        });
+            back: None,
+        };
+        asked_to_write(ctx, ask)
+    }
+
+    /// Asks the window the writing `ask` of a file of a scene, and says what puts back the version it
+    /// replaces: `editor.scene_file.restore` with its number. None without copies kept, and the answer
+    /// says so. Whether a file is there is known off the images only: for a file the scene did not
+    /// have, the declaration says what the way back stands on. While the editor closes, it is written
+    /// before the answer, which says why when it could not be (`editor.not_written`).
+    fn asked_to_write(
+        ctx: &mut ControlCtx<'_>,
+        ask: crate::session::SaveAsk,
+    ) -> Result<SceneSaving, CommandError> {
+        let session = session(ctx)?;
+        let (id, putting_back) = (ask.id, ask.back.is_some());
+        let copies = session.settings.followed().scene_file.now().copies_kept;
+        let scene = &mut session.editor.scene;
+        scene.next_save += 1;
+        // A version put back always leaves a copy of what it takes the place of.
+        let copies = copies.max(u32::from(putting_back));
+        if copies > 0 {
+            let most = usize::try_from(copies).unwrap_or(usize::MAX);
+            crate::scene_file::keep_last(&mut scene.written, most, |(_, of)| *of == ask.path);
+            scene.written.push((id, ask.path.clone()));
+        }
+        scene.save_asked.push(ask);
         if let Some(why) = crate::scene_thread::ClosingFiles::write_now(session, id) {
             return Err(refuse(
                 &codes::NOT_WRITTEN,
                 t3dd_base::message!("the scene is not written: {why}", why = why),
             ));
+        }
+        if copies > 0 {
+            let back = SceneSavingArgs { save: id };
+            ctx.site().undone_by(SceneFileRestoreCommand::NAME, &back);
+        } else {
+            let lost = t3dd_base::message!(
+                "the version of the file it replaces: `editor.scene_file.copies_kept` keeps none"
+            );
+            ctx.site().not_undone(lost.to_string(), false);
         }
         Ok(SceneSaving { save: id })
     }
@@ -2882,8 +2925,9 @@ pub mod commands {
     ///
     /// The scene is taken as it stands at the call and written off the images, whole or not at
     /// all; once written, the scene shows no change not saved. Refused for a scene that has no
-    /// file yet (`editor.no_file`): `editor.scene.save_as` names one.
-    #[command(name = "editor.scene.save", effect = control,
+    /// file yet (`editor.no_file`): `editor.scene.save_as` names one. The answer names what puts back
+    /// the version of the file it replaces.
+    #[command(name = "editor.scene.save", effect = control, undone_by(command = "editor.scene_file.restore", while = "a file was there and its copy is kept"),
               errors(codes::NO_FILE, codes::MAKING, codes::NOT_WRITTEN),
               example(args = "{}"))]
     pub(crate) fn scene_save(
@@ -2893,7 +2937,7 @@ pub mod commands {
         let session = session(ctx)?;
         not_making(&session.editor)?;
         let path = file_of(&session.editor.scene)?;
-        save_into(session, path)
+        save_into(ctx, path)
     }
     #[plan]
     fn scene_save_plan(_args: &NoArgs, ctx: &ObserveCtx<'_>) -> Result<Plan, CommandError> {
@@ -2926,8 +2970,8 @@ pub mod commands {
     ///
     /// `path` is read in the folder of the project when it is not absolute; the end of a scene
     /// (`.scene.toml`) is added when it lacks. A file already there is replaced, whole or not at
-    /// all.
-    #[command(name = "editor.scene.save_as", effect = control,
+    /// all: the answer names what puts its version back.
+    #[command(name = "editor.scene.save_as", effect = control, undone_by(command = "editor.scene_file.restore", while = "a file was there and its copy is kept"),
               errors(codes::NO_NAME, codes::MAKING, codes::OUTSIDE_PROJECT,
                      codes::NOT_WRITTEN),
               example(args = r#"{"path": "Scenes/Hall.scene.toml"}"#))]
@@ -2935,9 +2979,8 @@ pub mod commands {
         args: &ScenePathArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<SceneSaving, CommandError> {
-        let session = session(ctx)?;
-        let path = save_as_target(&session.editor, args)?;
-        save_into(session, path)
+        let path = save_as_target(&session(ctx)?.editor, args)?;
+        save_into(ctx, path)
     }
     #[plan]
     fn scene_save_as_plan(
@@ -2960,6 +3003,66 @@ pub mod commands {
         not_making(editor)?;
         let path = with_scene_end(&editor.scene, &args.path)?;
         in_project(editor, path)
+    }
+
+    /// Put back the version of a file of a scene that a saving replaced.
+    ///
+    /// `save` is the number the saving answered. The file alone goes back, off the images: the scene
+    /// shown stays as it is, with changes not saved. What it takes the place of is kept, and the
+    /// answer names what puts it back in turn. Refused when the version is not known
+    /// (`backup.unknown_copy`): the copies lie in the folder `.t3dd/backup` beside the scene.
+    #[command(name = "editor.scene_file.restore", effect = control,
+              undone_by(command = "editor.scene_file.restore", while = "its copy is kept"),
+              errors(t3dd_command::codes::UNKNOWN_COPY, codes::NOT_WRITTEN),
+              example(args = r#"{"save": 1}"#))]
+    pub(crate) fn scene_file_restore(
+        args: &SceneSavingArgs,
+        ctx: &mut ControlCtx<'_>,
+    ) -> Result<SceneSaving, CommandError> {
+        let editor = &session(ctx)?.editor;
+        let ask = crate::session::SaveAsk {
+            id: editor.scene.next_save,
+            path: written_by(&editor.scene, args.save)?,
+            values: Vec::new(),
+            given: Vec::new(),
+            point: editor.history.point(),
+            back: Some(args.save),
+        };
+        asked_to_write(ctx, ask)
+    }
+    #[plan]
+    fn scene_file_restore_plan(
+        args: &SceneSavingArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<Plan, CommandError> {
+        let Some(session) = observed(ctx) else {
+            return Ok(Plan::default());
+        };
+        let path = written_by(&session.editor.scene, args.save)?;
+        Ok(plan_of(format!(
+            "the version before is written into {}",
+            path.display()
+        )))
+    }
+
+    /// The file the saving `save` wrote, whose copies are still known.
+    fn written_by(
+        scene: &crate::session::SceneDocument,
+        save: u64,
+    ) -> Result<std::path::PathBuf, CommandError> {
+        (scene.written.iter())
+            .rfind(|(by, _)| *by == save)
+            .map(|(_, path)| path.clone())
+            .ok_or_else(|| {
+                refuse(
+                    &t3dd_command::codes::UNKNOWN_COPY,
+                    t3dd_base::message!(
+                        "no version replaced by the saving {save} is known: the copies kept lie in \
+                         the folder `.t3dd/backup` beside the scene",
+                        save = save
+                    ),
+                )
+            })
     }
 
     /// The scene: its file, its name, whether it has changes not saved.

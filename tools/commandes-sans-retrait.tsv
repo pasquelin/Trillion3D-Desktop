@@ -76,8 +76,6 @@ editor.project.open_next	the project shown stays in its tab, its changes kept
 editor.readout.set	a state of the window, which the same command sets again
 editor.sample.clear	a line of example of the window of settings, kept by no file
 editor.sample.set	a line of example of the window of settings, kept by no file
-editor.scene.save	the version of the file it replaces stays in the folder `.t3dd/backup` beside it, as `editor.scene_file.copies_kept` says
-editor.scene.save_as	the version of the file it replaces stays in the folder `.t3dd/backup` beside it, as `editor.scene_file.copies_kept` says
 editor.scene_part.set	it is always refused: the engine has not it yet
 editor.scene_root.set	a state of the window, which the same command sets again
 editor.scroll.move	a state of the window, which the same command sets again

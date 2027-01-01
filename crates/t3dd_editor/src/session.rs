@@ -439,6 +439,9 @@ pub(crate) struct SceneDocument {
     /// that file the scene's; a saving asked before it, written later, changes no file. Its file
     /// is the one `editor.scene.save` writes into while it waits.
     pub(crate) last_save: Option<(u64, std::path::PathBuf)>,
+    /// The file each saving asked wrote or is to write, by its number, oldest first: what
+    /// `editor.scene_file.restore` puts back. As many of a file as its copies kept.
+    pub(crate) written: Vec<(u64, std::path::PathBuf)>,
     /// The number the next saving asked is given: never twice, whatever was answered meanwhile.
     pub(crate) next_save: u64,
     /// The state of the scene the last saving asked holds: what a close that waited too long for
@@ -459,6 +462,9 @@ pub(crate) struct SaveAsk {
     pub(crate) values: Vec<crate::swarm::EntityValues>,
     pub(crate) given: Vec<String>,
     pub(crate) point: crate::history::Point,
+    /// The saving whose version replaced is put back at `path`, by `editor.scene_file.restore`: no
+    /// entity nor name then; none, a saving of the scene.
+    pub(crate) back: Option<u64>,
 }
 
 /// What the commands asked of the files of the scenes ([`Editor::take_files_asked`]).
@@ -488,6 +494,7 @@ impl SceneDocument {
             save_asked: Vec::new(),
             saving: 0,
             last_save: None,
+            written: Vec::new(),
             next_save: 0,
             asked_at: None,
             at_close: None,
@@ -1061,6 +1068,24 @@ impl Editor {
             "what is kept is given back at the opening only"
         );
         &mut self.kept
+    }
+
+    /// What the writing `id` of a file of a scene leaves: a saving, [`Self::saved`]; a version put
+    /// back (`note`), the scene that shows that file held by none as it stands. Whether the scene
+    /// shows another file.
+    pub(crate) fn written(
+        &mut self,
+        id: u64,
+        (path, point): (&std::path::Path, crate::history::Point),
+        note: Option<&crate::scene_file::SavedNote>,
+    ) -> bool {
+        if !matches!(note, Some(crate::scene_file::SavedNote::PutBack)) {
+            return self.saved(id, path, point);
+        }
+        if self.scene.file.as_deref() == Some(path) {
+            self.history.mark_unsaved();
+        }
+        false
     }
 
     /// The saving `id` is written at `path`, as the scene stood at `point`: the last saving asked

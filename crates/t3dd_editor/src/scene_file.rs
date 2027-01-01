@@ -31,7 +31,7 @@ use t3dd_command::persist::{
 };
 use t3dd_command::{
     CommandError, FileWrite, NativeFiles, PersistSync, StorageBackend, StorageCalls, StoragePath,
-    StorageRoot, codes,
+    StorageRoot, codes, copies,
 };
 use t3dd_ecs::{ComponentKey, ComponentSet, FrozenTypes, TypeRegistry, component_set};
 use t3dd_reflect::{Reflect, Reflected, value_as};
@@ -81,6 +81,8 @@ pub(crate) enum SavedNote {
     NoCopy(String),
     /// Another program wrote it since the scene was read or saved here: the folder of its copy.
     Others(String),
+    /// It is back: this writing put it back in the place of what another had written.
+    PutBack,
 }
 
 impl SavedNote {
@@ -89,6 +91,7 @@ impl SavedNote {
         match self {
             Self::NoCopy(why) => (crate::labels::Label::SceneSavedNoCopyLog, why),
             Self::Others(copies) => (crate::labels::Label::SceneSavedOverLog, copies),
+            Self::PutBack => (crate::labels::Label::SceneFilePutBackLog, ""),
         }
     }
 }
@@ -238,6 +241,11 @@ pub(crate) struct SceneKeeper {
     /// The files of the scenes opened or saved here, each as this editor left it: one found otherwise
     /// was written by another program. Kept as the document is forgotten, for the scene of a tab.
     left: HashMap<PathBuf, Stamp>,
+    /// What each saving replaced, by its number, its file and the group of its copy, oldest first:
+    /// what [`Self::put_back`] puts back. As many of a file as its copies kept.
+    replaced_by: Vec<(u64, PathBuf, copies::CopyGroup)>,
+    /// The group of the copy the last writing kept, not yet known by its saving.
+    kept_last: Option<copies::CopyGroup>,
     /// The objects of the document the world shows: the only ones a saving may take away.
     shown: Vec<StableId>,
     /// The objects read without a name, and the words the world names them by, sorted by object:
@@ -286,6 +294,8 @@ impl SceneKeeper {
             document: None,
             file: None,
             left: HashMap::new(),
+            replaced_by: Vec::new(),
+            kept_last: None,
             shown: Vec::new(),
             unnamed: Vec::new(),
             kept: Vec::new(),
@@ -573,7 +583,8 @@ impl SceneKeeper {
         let others = Stamp::of(path)
             .zip(self.left.get(path))
             .is_some_and(|(there, left)| there != *left);
-        let note = write_scene(path, self.text.as_bytes(), saving, others)?;
+        let (note, group) = write_scene(path, self.text.as_bytes(), saving, others)?;
+        self.kept_last = group;
         self.leaves(path, Stamp::of(path));
         // Written: only now is the copy the document of the scene, and `path` its file.
         if let Some(document) = rekeyed {
@@ -581,6 +592,45 @@ impl SceneKeeper {
         }
         self.file = Some(path.to_path_buf());
         Ok(note)
+    }
+
+    /// The saving `save` wrote the file at `path`: the copy its writing kept is known by it.
+    fn saved_by(&mut self, save: u64, path: &Path, saving: Saving) {
+        if let Some(group) = self.kept_last.take() {
+            let most = usize::try_from(saving.copies.max(1)).unwrap_or(usize::MAX);
+            keep_last(&mut self.replaced_by, most, |(_, of, _)| of == path);
+            self.replaced_by.push((save, path.to_path_buf(), group));
+        }
+    }
+
+    /// Writes again at `path` the version the saving `save` replaced there; what it takes the place of
+    /// is always kept as a copy. The document held stays: the scene shown is not read again.
+    fn put_back(&mut self, path: &Path, save: u64, saving: Saving) -> Written {
+        let failed = |why: &dyn std::fmt::Display| format!("{}: {why}", path.display());
+        let group = self
+            .replaced_by
+            .iter()
+            .rfind(|(by, of, _)| *by == save && of == path)
+            .map(|(_, _, group)| group)
+            .ok_or_else(|| failed(&"the version replaced is not known any more"))?;
+        let (backend, file) = files_with_copies(path).map_err(|why| failed(&why))?;
+        let mut storage = StorageCalls::immediate(&backend);
+        let held = copies::copies_of_group(&mut storage, group, Some(&file))
+            .map_err(|error| failed(&error))?;
+        let copy = held
+            .copies
+            .first()
+            .ok_or_else(|| failed(&"the copy of the version replaced is gone"))?;
+        let bytes = storage
+            .read(&copy.copy)
+            .map_err(|error| failed(&error.cause))?;
+        let saving = Saving {
+            copies: saving.copies.max(1),
+            ..saving
+        };
+        self.kept_last = write_keeping(path, &bytes, saving).map_err(|(_, why)| why)?;
+        self.leaves(path, Stamp::of(path));
+        Ok(Some(SavedNote::PutBack))
     }
 
     /// Gives the text written the identity `key` in its head, and reads it back: the document of
@@ -785,7 +835,12 @@ pub(crate) fn write_whole(path: &Path, bytes: &[u8], durable: bool) -> Result<()
 ///
 /// The version replaced is the work of another program (`others`): it always has its copy, whatever
 /// the copies asked, and is never written over without it.
-fn write_scene(path: &Path, bytes: &[u8], saving: Saving, others: bool) -> Written {
+fn write_scene(
+    path: &Path,
+    bytes: &[u8],
+    saving: Saving,
+    others: bool,
+) -> Result<(Option<SavedNote>, Option<copies::CopyGroup>), String> {
     let saving = Saving {
         copies: saving.copies.max(u32::from(others)),
         ..saving
@@ -794,27 +849,53 @@ fn write_scene(path: &Path, bytes: &[u8], saving: Saving, others: bool) -> Writt
         None
     } else {
         match write_keeping(path, bytes, saving) {
-            Ok(()) if others => {
+            Ok(group) if others => {
                 let copies = path.with_file_name(COPIES_FOLDER);
-                return Ok(Some(SavedNote::Others(copies.display().to_string())));
+                let note = SavedNote::Others(copies.display().to_string());
+                return Ok((Some(note), group));
             }
-            Ok(()) => return Ok(None),
+            Ok(group) => return Ok((None, group)),
             Err((code, why)) if others || code == codes::BUSY => return Err(why),
             Err((_, why)) => Some(SavedNote::NoCopy(why)),
         }
     };
-    write_whole(path, bytes, saving.durable).map(|()| not_kept)
+    write_whole(path, bytes, saving.durable).map(|()| (not_kept, None))
 }
 
-/// Writes `bytes` as the scene at `path`, the version replaced kept in [`COPIES_FOLDER`]; else the
-/// code of the refusal, and why. Its locks are let go as it returns.
-fn write_keeping(path: &Path, bytes: &[u8], saving: Saving) -> Result<(), (ErrorCode, String)> {
-    let failed = |why: &dyn std::fmt::Display| format!("{}: {why}", path.display());
-    let (folder, file) = placed(path).map_err(|why| (codes::INVALID_ARGUMENTS, failed(&why)))?;
+/// The files rooted at the folder of the scene at `path`, its copies in [`COPIES_FOLDER`], and its
+/// file in them; why there is none, without `path`.
+fn files_with_copies(path: &Path) -> Result<(NativeFiles, StoragePath), &'static str> {
+    let (folder, file) = placed(path)?;
     let backend = NativeFiles::new(vec![
         (StorageRoot::Local, folder.to_path_buf()),
         (StorageRoot::Backup, folder.join(COPIES_FOLDER)),
     ]);
+    Ok((backend, file))
+}
+
+/// Takes from `list`, oldest first, what `of` names past the `most` less one last of it: room for
+/// one more.
+pub(crate) fn keep_last<T>(list: &mut Vec<T>, most: usize, of: impl Fn(&T) -> bool) {
+    let held = list.iter().filter(|one| of(one)).count();
+    let mut past = (held + 1).saturating_sub(most);
+    list.retain(|one| {
+        let goes = past > 0 && of(one);
+        past -= usize::from(goes);
+        !goes
+    });
+}
+
+/// Writes `bytes` as the scene at `path`, the version replaced kept in [`COPIES_FOLDER`]: the group of
+/// its copy, if there was one; else the code of the refusal, and why. Its locks are let go as it
+/// returns.
+fn write_keeping(
+    path: &Path,
+    bytes: &[u8],
+    saving: Saving,
+) -> Result<Option<copies::CopyGroup>, (ErrorCode, String)> {
+    let failed = |why: &dyn std::fmt::Display| format!("{}: {why}", path.display());
+    let (backend, file) =
+        files_with_copies(path).map_err(|why| (codes::INVALID_ARGUMENTS, failed(&why)))?;
     let options = PersistOptions {
         backups_kept: saving.copies,
         keeps_copies: true,
@@ -825,7 +906,7 @@ fn write_keeping(path: &Path, bytes: &[u8], saving: Saving) -> Result<(), (Error
         &[FileWrite { path: &file, bytes }],
         &options,
     )
-    .map(drop)
+    .map(|written| written.group)
     .map_err(|error| (error.code(), failed(&error)))
 }
 
@@ -920,6 +1001,9 @@ pub(crate) enum Job {
         values: Vec<EntityValues>,
         given: Vec<String>,
         point: Point,
+        /// The saving whose version replaced is put back, in place of a writing of the scene
+        /// (`values`, `given` and `key` say nothing then); none, a saving.
+        back: Option<u64>,
         saving: Saving,
         key: StableId,
         /// The file the scene was opened from, and the most bytes it is read with: read first by
@@ -1365,6 +1449,7 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Option<Answer> {
             values,
             given,
             point,
+            back,
             saving,
             key,
             opened_from,
@@ -1374,10 +1459,16 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Option<Answer> {
                 .into_iter()
                 .map(|values| SceneObject::named(values, &given))
                 .collect();
-            let written = within_project(&path, project.as_deref())
-                .and_then(|()| keeper.recover_to_save(opened_from.as_ref()))
-                .and_then(|()| keeper.apply(&objects, key))
-                .and_then(|()| keeper.write(&path, saving, key));
+            let written = within_project(&path, project.as_deref()).and_then(|()| match back {
+                Some(save) => keeper.put_back(&path, save, saving),
+                None => keeper
+                    .recover_to_save(opened_from.as_ref())
+                    .and_then(|()| keeper.apply(&objects, key))
+                    .and_then(|()| keeper.write(&path, saving, key)),
+            });
+            if written.is_ok() {
+                keeper.saved_by(id, &path, saving);
+            }
             Answer::Saved {
                 id,
                 path,

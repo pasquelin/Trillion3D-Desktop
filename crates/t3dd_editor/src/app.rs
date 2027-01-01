@@ -5699,7 +5699,8 @@ impl Running {
                 return;
             }
         };
-        if self.session.editor.saved(id, &path, point) {
+        let editor = &mut self.session.editor;
+        if editor.written(id, (&path, point), note.as_ref()) {
             self.texts.scene_tip.clear();
             self.scene_named();
         }
@@ -5713,6 +5714,9 @@ impl Running {
         let file = self.session.editor.scene.words_of(&path);
         let ((heading, said), level) = match &note {
             None => ((Label::SceneSavedLog, ""), LogLevel::Info),
+            Some(crate::scene_file::SavedNote::PutBack) => {
+                ((Label::SceneFilePutBackLog, ""), LogLevel::Info)
+            }
             Some(note) => (note.said(), LogLevel::Warning),
         };
         self.log.noted(

@@ -84,6 +84,7 @@ impl SceneThread {
             values: ask.values,
             given: ask.given,
             point: ask.point,
+            back: ask.back,
             saving,
             key: session.ids.next(),
             opened_from: self.read_first(session),
@@ -393,13 +394,13 @@ impl ClosingFiles {
                     unfinished: false,
                 }),
                 Ok(note) => {
+                    session.editor.written(id, (&path, point), note.as_ref());
                     if let Some(note) = note {
                         // The window closes: its log is read no more.
                         let (heading, said) = note.said();
                         let heading = heading.text(Language::English);
                         t3dd_base::say_error!("t3dd-editor: {}: {heading}: {said}", path.display());
                     }
-                    session.editor.saved(id, &path, point);
                 }
             }
         }

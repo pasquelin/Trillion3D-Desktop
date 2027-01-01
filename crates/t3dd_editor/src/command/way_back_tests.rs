@@ -274,3 +274,42 @@ fn more_boxes_are_taken_back_by_fewer_until_one_is_changed() {
     let code = super::scene_tests::code_of((&mut host, &mut session), "editor.swarm.add", "{}");
     assert_eq!(code, Some(codes::MAKING), "one world at a time");
 }
+
+/// A saving names what puts back the version it replaces, with its number, and that call names its
+/// own; the scene that shows the file put back has changes not saved; without copies kept, the answer
+/// says that nothing undoes it. Faults this test is made to see: a saving said to take nothing away;
+/// the scene said saved though its file holds another version.
+#[test]
+fn a_saving_names_what_puts_back_the_version_it_replaces() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let (mut host, mut session) = crate::test_kit::opened(0);
+    session
+        .editor
+        .scene
+        .in_project(folder.project().to_path_buf());
+    let hall = r#"{"path": "Hall"}"#;
+    let answer = done((&mut host, &mut session), "editor.scene.save_as", hall);
+    let back = &answer["way_back"];
+    assert_eq!(back["command"], "editor.scene_file.restore", "{answer}");
+    assert_eq!(back["args"]["save"], answer["result"]["save"], "{answer}");
+    let Some(ask) = session.editor.scene.save_asked.pop() else {
+        panic!("the saving is asked");
+    };
+    session.editor.written(ask.id, (&ask.path, ask.point), None);
+    assert!(!session.editor.history.unsaved());
+    let restored = undone((&mut host, &mut session), &answer);
+    assert_eq!(
+        restored["way_back"]["args"]["save"], restored["result"]["save"],
+        "{restored}"
+    );
+    let Some(asked) = session.editor.scene.save_asked.pop() else {
+        panic!("the version before is asked");
+    };
+    assert_eq!((asked.back, &asked.path), (Some(ask.id), &ask.path));
+    let note = crate::scene_file::SavedNote::PutBack;
+    session
+        .editor
+        .written(asked.id, (&asked.path, asked.point), Some(&note));
+    assert!(session.editor.history.unsaved(), "its file holds another");
+    assert_eq!(session.editor.scene.file.as_ref(), Some(&ask.path));
+}

@@ -320,6 +320,7 @@ fn saving(session: &mut Session, folder: &Path) -> crate::scene_file::Job {
         values,
         given: session.names.all().to_vec(),
         point: session.editor.history.point(),
+        back: None,
         saving: crate::scene_file::Saving::QUICK,
         key: session.ids.next(),
         opened_from: file.map(|file| (file, u64::MAX)),

@@ -293,6 +293,7 @@ of the host (see « From a terminal » below).
 | `editor.scene.open` | a double click on a scene in the file browser; `--scene` at the launch: the file of a scene, in the folder of the project unless its path is absolute. Refused while the scene shown has changes not saved (`editor.unsaved`) unless `discard` forgets them, for a file that is no scene (`editor.not_a_scene`), when no file is named (`editor.no_name`), and for a file out of the folder of the project (`editor.outside_project`, `..` and links resolved) |
 | `editor.scene.save` | File › Save, Cmd+S: the scene into its file; refused for the scene of example, which has none yet (`editor.no_file`): the window then asks for one. Asked while the editor closes, it answers once the file is written, or why it is not (`editor.not_written`) |
 | `editor.scene.save_as` | File › Save the scene as…, Shift+Cmd+S: the system's box, open on the folder of the project, names the file; refused for a file out of the folder of the project (`editor.outside_project`, `..` and links resolved): nothing is written |
+| `editor.scene_file.restore` | nothing of the window: with the `save` given by `way_back` of a saving, the version this saving replaced goes back into the file. The version it replaces is kept in turn, and its own `way_back` undoes it. The scene shown does not change: open it again to see the version put back |
 | `editor.scene.get` | nothing of the window: its file, its name, whether it has changes not saved, its entities, the savings not yet written |
 | `editor.rescue.get` | nothing of the window: the rescue copy offered, the file of its scene, whether that file changed since, whether it is offered without its lock (`unlocked`, a disk that keeps none); refused when there is none (`editor.no_rescue`) |
 | `editor.rescue.restore` | Restore, in the question of a rescue copy: its scene is shown with changes not saved, its file written only when you save. Refused without a copy (`editor.no_rescue`), and while the scene shown has changes not saved (`editor.unsaved`) unless `discard` forgets them. Called by a program or a terminal, a scene out of the project is not saved in its place until you agree to it: its first saving is refused, and asks you |
@@ -302,10 +303,11 @@ of the host (see « From a terminal » below).
 A command that changes or closes something says in its answer how to undo it (`way_back`, see
 [Undo what a command took away](../commands-and-automation/commands.md#undo-what-a-command-took-away)):
 an edit of an object by `editor.edit.undo`, a scene or a project left by the command that opens it
-again, a shortcut by `editor.shortcut.set` with the keys of before. When changes not saved were
-forgotten (`discard`), the answer says so: nothing brings them back. `editor.scene.save` keeps the
-version it replaces in `.t3dd/backup`, beside the scene (`editor.scene_file.copies_kept` says how
-many); copy that file back by hand.
+again, a shortcut by `editor.shortcut.set` with the keys of before, a saving by
+`editor.scene_file.restore`. When changes not saved were forgotten (`discard`), the answer says so:
+nothing brings them back. A saving keeps the version it replaces in `.t3dd/backup`, beside the scene
+(`editor.scene_file.copies_kept` says how many). `editor.scene_file.restore` knows the savings made
+since the editor started; for an older one, copy the file of `.t3dd/backup` back.
 
 The keys of a command are written once, in `src/command.rs`: the menus of the system, the tooltips
 and the page of the shortcuts read them there; each row, key and button names its command by the

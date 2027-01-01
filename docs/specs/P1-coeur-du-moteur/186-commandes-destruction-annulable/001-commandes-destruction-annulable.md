@@ -83,7 +83,7 @@ Marquées par le lot de la spec 187 :
 | `editor.swarm.add` et `.remove` | l'une par l'autre, tant qu'aucune boîte n'a changé |
 | `editor.layout.restore` | ne peut pas être annulée |
 
-Choix pour l'éditeur : un retour possible ne demande aucune confirmation de plus. Un accord reste demandé seulement là où un travail non enregistré se perd. `editor.scene.save` et `.save_as` ne se disent pas destructrices : la version remplacée reste dans `.t3dd/backup`, à côté de la scène (`editor.scene_file.copies_kept`). `backup.restore` n'atteint pas ce dossier.
+Choix pour l'éditeur : un retour possible ne demande aucune confirmation de plus. Un accord reste demandé seulement là où un travail non enregistré se perd. `editor.scene.save` et `.save_as` gardent la version remplacée dans `.t3dd/backup`, à côté de la scène (`editor.scene_file.copies_kept`). `backup.restore` n'atteint pas ce dossier : leur réponse nomme donc `editor.scene_file.restore`, avec le numéro de l'enregistrement. Sans copie gardée, la réponse dit que la version remplacée est perdue.
 
 **Une commande oubliée est refusée.** `check_decl` ne voit que ce qu'une commande déclare. L'essai `every_command_says_what_it_takes_away` (`xtask/src/ways_back.rs`) lit donc toutes les déclarations du dépôt. Chaque commande qui n'est pas `observe` dit son retour, porte la marque, ou a sa ligne dans `tools/commandes-sans-retrait.tsv`, avec la raison. Une ligne de trop est refusée aussi. L'essai croit la raison écrite : la relecture la vérifie.
 
