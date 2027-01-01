@@ -32,7 +32,7 @@ use core::time::Duration;
 use std::sync::Arc;
 
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, allocations_of, until_within};
-use t3dd_base::{ErrorCode, HostKind, HostProfile, NanoDuration, Nanos, Rate, TrackId};
+use t3dd_base::{ErrorCode, HostKind, HostProfile, ModuleName, NanoDuration, Nanos, Rate, TrackId};
 use t3dd_command::test_support::{KeptAnswers, listen, queued, result_of, test_command_settings};
 use t3dd_command::{
     BoundaryBudget, CORE_SET, CallRequest, CallSource, Envelope, EventSorter, HostFacts,
@@ -511,8 +511,8 @@ fn settings_with_rule(
     let keys = relation_keys(reloaded).unwrap_or_else(|refused| panic!("{refused}"));
     builder.declare_keys(RELATION_KEYS, &keys);
     let sets = [
-        ("trial", TrialTrack::DECL),
-        (SETTING_MODULE.0, FileSettings::DECL),
+        (ModuleName("trial"), TrialTrack::DECL),
+        (SETTING_MODULE, FileSettings::DECL),
     ];
     let relations = RELATION_SETS
         .iter()
