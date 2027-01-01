@@ -223,6 +223,10 @@ impl AppKitMenus {
 }
 
 impl MenusBridge for AppKitMenus {
+    fn bar_open(&self) -> bool {
+        let bar = self.bar.as_ref().and_then(|bar| bar.native.as_ref());
+        bar.is_some_and(|bar| bar.highlightedItem().is_some())
+    }
     fn show_bar(&mut self, rows: Option<&MenuRows>) -> bool {
         let Ok(main) = main_thread() else {
             return false;

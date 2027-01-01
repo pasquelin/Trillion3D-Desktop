@@ -322,6 +322,13 @@ impl<R: Asked> AskedShared<R> {
         self.requests.locked().pending().cloned().collect()
     }
 
+    /// The requests kept once answered, in the order of their answers.
+    pub(crate) fn answers(&self) -> Vec<Kept<R>> {
+        let requests = self.requests.locked();
+        let answered = requests.kept.iter().filter(|kept| !R::waits(&kept.state));
+        answered.cloned().collect()
+    }
+
     /// Asks the main thread to look again.
     pub(crate) fn note_changed(&self) {
         self.changed.store(true, Ordering::Release);
@@ -380,6 +387,18 @@ impl<R: Asked> AskedShared<R> {
         let said = kept.map(|kept| kept.state = state).is_some();
         self.note_holds(&requests);
         said
+    }
+
+    /// Writes that `request` is `state` now, only while it is still `from`: a thread may have said more.
+    pub(crate) fn passes(&self, request: u64, from: &R::State, state: R::State)
+    where
+        R::State: PartialEq,
+    {
+        let mut requests = self.requests.locked();
+        if let Some(kept) = requests.of(request).filter(|kept| kept.state == *from) {
+            kept.state = state;
+        }
+        self.note_holds(&requests);
     }
 
     /// Whether `request` still waits for an answer.

@@ -609,6 +609,10 @@ fn notification_refusal_is_said_never_drawn() {
     assert!(status.contains("\"notification\":\"refused\""), "{status}");
     let none = hosted.call("system_ui.notification.list", "{}");
     assert!(none.contains("\"notifications\":[]"), "{none}");
+    // Windows alone registers a program that notifies.
+    let cleared = hosted.call("system_ui.notification.clear", "{}");
+    let refused = cleared.contains(crate::codes::UNAVAILABLE.as_str());
+    assert_eq!(refused, !cfg!(windows), "{cleared}");
     let unknown = crate::codes::NOTIFICATION_UNKNOWN.as_str();
     for command in [
         "system_ui.notification.wait",
@@ -940,10 +944,8 @@ fn a_bubble_of_help_answers_on_every_system() {
     let asked = |parts: &str, text: &str| {
         format!("{{\"window\":\"{window}\",\"rect_px\":[{parts}],\"text\":\"{text}\"}}")
     };
-    let (path, served, why) = if cfg!(target_os = "macos") {
+    let (path, served, why) = if cfg!(any(target_os = "macos", windows)) {
         ("system", true, "")
-    } else if cfg!(target_os = "windows") {
-        ("blocked", false, "to be written")
     } else {
         ("interface", false, "this system has no bubble of help")
     };

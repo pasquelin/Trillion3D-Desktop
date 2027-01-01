@@ -63,6 +63,9 @@ impl NotificationBridge for Double {
     fn withdraw(&mut self, request: u64) {
         self.called(format!("withdraw {request}"));
     }
+    fn clear(&mut self) {
+        self.called("clear".to_owned());
+    }
     fn finish(&mut self, _: Nanos) -> bool {
         !self.0.borrow().late
     }
@@ -231,6 +234,16 @@ fn a_stop_leaves_no_notification_behind() {
     tried.notifications.asked.begin_end();
     assert_eq!(tried.turn(), ["withdraw 1", "withdraw 2"]);
     assert!(tried.line.ended());
+}
+
+/// What the system keeps of the program goes once, and before a notification asked in the same turn, which
+/// registers the program again.
+#[test]
+fn a_clear_goes_before_the_next_notification() {
+    let mut tried = Tried::new();
+    tried.notifications.ask_clear();
+    assert_eq!(tried.turn(), ["open", "clear"]);
+    assert_eq!(tried.turn(), [""; 0], "once");
 }
 
 /// The loop of the windows leaves before the module stops: none stays on the screen. Fault seen failing:

@@ -10,7 +10,7 @@ use arc_swap::ArcSwap;
 use t3dd_math::PAIR_PARTS;
 use t3dd_platform::ButtonLayout;
 
-use crate::settings::{HeaderDoubleClick, HeaderSecondClick, Values};
+use crate::settings::{HeaderClick, Values};
 use crate::sleeper::Sleeper;
 
 /// Where the choices of the desktop come from.
@@ -46,11 +46,15 @@ pub struct DesktopChoices {
     /// The buttons, by the older key of one family of desktops: read where the first is absent.
     pub older_layout: Option<ButtonLayout>,
     /// What a double click on a header does.
-    pub double_click: Option<HeaderDoubleClick>,
+    pub double_click: Option<HeaderClick>,
     /// What the second button on a header does.
-    pub second_click: Option<HeaderSecondClick>,
+    pub second_click: Option<HeaderClick>,
+    /// What the middle button on a header does.
+    pub middle_click: Option<HeaderClick>,
     /// Whether the person prefers a dark interface.
     pub dark: Option<bool>,
+    /// Whether the bars of scrolling hide while nothing scrolls.
+    pub bars_hide: Option<bool>,
 }
 
 impl DesktopChoices {
@@ -70,17 +74,25 @@ impl DesktopChoices {
     }
 
     /// What a double click on a header does: the setting, else the desktop, else it maximises.
-    pub(crate) fn double_click_used(&self, values: &Values) -> HeaderDoubleClick {
+    pub(crate) fn double_click_used(&self, values: &Values) -> HeaderClick {
         match values.header.double_click {
-            HeaderDoubleClick::System => self.double_click.unwrap_or(HeaderDoubleClick::Maximize),
+            HeaderClick::System => self.double_click.unwrap_or(HeaderClick::Maximize),
             chosen => chosen,
         }
     }
 
     /// What the second button on a header does: the setting, else the desktop, else the menu.
-    pub(crate) fn second_click_used(&self, values: &Values) -> HeaderSecondClick {
+    pub(crate) fn second_click_used(&self, values: &Values) -> HeaderClick {
         match values.header.second_click {
-            HeaderSecondClick::System => self.second_click.unwrap_or(HeaderSecondClick::WindowMenu),
+            HeaderClick::System => self.second_click.unwrap_or(HeaderClick::WindowMenu),
+            chosen => chosen,
+        }
+    }
+
+    /// What the middle button on a header does: the setting, else the desktop, else nothing.
+    pub(crate) fn middle_click_used(&self, values: &Values) -> HeaderClick {
+        match values.header.middle_click {
+            HeaderClick::System => self.middle_click.unwrap_or(HeaderClick::None),
             chosen => chosen,
         }
     }
@@ -118,6 +130,8 @@ pub(crate) enum DesktopValue {
     Text(String),
     /// A number.
     Number(u32),
+    /// Yes or no.
+    Flag(bool),
     /// The names of the two ends of a header.
     Ends(Vec<String>, Vec<String>),
 }
@@ -134,8 +148,12 @@ pub(crate) enum DesktopKey {
     DoubleClick,
     /// The second button on a header.
     SecondClick,
+    /// The middle button on a header.
+    MiddleClick,
     /// Light or dark.
     Scheme,
+    /// The bars of scrolling over what they scroll, hidden at rest.
+    OverlayBars,
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -146,7 +164,9 @@ impl DesktopKey {
         Self::OlderLayout,
         Self::DoubleClick,
         Self::SecondClick,
+        Self::MiddleClick,
         Self::Scheme,
+        Self::OverlayBars,
     ];
 
     /// Fixed (format): the group and the name the desktop knows it by.
@@ -158,7 +178,9 @@ impl DesktopKey {
             Self::OlderLayout => [HEADERS, "button-layout"],
             Self::DoubleClick => [HEADERS, "action-double-click-titlebar"],
             Self::SecondClick => [HEADERS, "action-right-click-titlebar"],
+            Self::MiddleClick => [HEADERS, "action-middle-click-titlebar"],
             Self::Scheme => [SHARED, "color-scheme"],
+            Self::OverlayBars => ["org.gnome.desktop.interface", "overlay-scrolling"],
         }
     }
 
@@ -178,6 +200,20 @@ mod actions {
     pub(super) const MINIMIZE: &str = "minimize";
     /// Fixed (format): the menu of the window.
     pub(super) const MENU: &str = "menu";
+    /// Fixed (format): the window put under the others.
+    pub(super) const LOWER: &str = "lower";
+}
+
+/// What the action `named` of a desktop does; nothing for one a window has no more, as rolling it up.
+#[cfg(any(target_os = "linux", test))]
+fn click_of(named: &str) -> HeaderClick {
+    match named {
+        actions::MINIMIZE => HeaderClick::Minimize,
+        actions::MENU => HeaderClick::WindowMenu,
+        actions::LOWER => HeaderClick::Lower,
+        named if named.starts_with(actions::MAXIMIZE) => HeaderClick::Maximize,
+        _ => HeaderClick::None,
+    }
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -200,18 +236,14 @@ impl DesktopChoices {
                 };
             }
             DesktopKey::OlderLayout => self.older_layout = text.map(ButtonLayout::of_text),
-            DesktopKey::DoubleClick => {
-                self.double_click = text.map(|action| match action {
-                    actions::MINIMIZE => HeaderDoubleClick::Minimize,
-                    action if action.starts_with(actions::MAXIMIZE) => HeaderDoubleClick::Maximize,
-                    _ => HeaderDoubleClick::None,
-                });
-            }
-            DesktopKey::SecondClick => {
-                self.second_click = text.map(|action| match action {
-                    actions::MENU => HeaderSecondClick::WindowMenu,
-                    _ => HeaderSecondClick::None,
-                });
+            DesktopKey::DoubleClick => self.double_click = text.map(click_of),
+            DesktopKey::SecondClick => self.second_click = text.map(click_of),
+            DesktopKey::MiddleClick => self.middle_click = text.map(click_of),
+            DesktopKey::OverlayBars => {
+                self.bars_hide = match value {
+                    Some(DesktopValue::Flag(hide)) => Some(*hide),
+                    _ => None,
+                };
             }
             DesktopKey::Scheme => {
                 /// Fixed (format): what the desktop writes for dark.

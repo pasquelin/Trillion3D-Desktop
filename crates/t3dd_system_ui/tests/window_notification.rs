@@ -212,6 +212,20 @@ mod real_centre {
             return Err(format!("the one closed: {:?}", ui.notification(second)));
         }
         holds(program, "")?;
+
+        // What Windows keeps of the program goes with its notifications; the next one registers it again.
+        notify(ui, "Cleared", None)?;
+        holds(program, "Cleared")?;
+        let cleared = hosted.call("system_ui.notification.clear", "{}");
+        if !cleared.contains(&format!("\"identity\":\"Trillion3D.{program}\"")) {
+            return Err(format!("cleared: {cleared}"));
+        }
+        if !until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+            powershell(&format!("Test-Path '{key}'")).is_ok_and(|there| there == "False")
+        }) {
+            return Err("the registry keeps the program".to_owned());
+        }
+        holds(program, "")?;
         // Left there: the end of the module takes it away.
         notify(ui, "The last one", None)?;
         holds(program, "The last one")

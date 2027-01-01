@@ -319,6 +319,13 @@ pub trait WindowBackend {
         true
     }
 
+    /// Whether its system takes the button that closes away from a person the project refuses it to
+    /// (`window.allow_close`). Where the library of windows does not (Linux), the button stays, and the
+    /// loop does nothing of what it asks.
+    fn takes_close_away(&self) -> bool {
+        true
+    }
+
     /// Runs the loop of the system on the main thread, until `host` asks it to leave
     /// (`PumpHost::leave_asked`, read after each `take_requests`), or the system ends it. At the
     /// end of each passage, `take_requests` first, then `next_turn_due` (the order of a passage,
@@ -376,6 +383,29 @@ pub trait PumpHost {
         window: NativeWindowId,
         down: bool,
     ) -> bool;
+
+    /// As [`Self::header_second`], of the middle button.
+    fn header_middle(
+        &mut self,
+        _out: &mut dyn NativeWindows,
+        _window: NativeWindowId,
+        _down: bool,
+    ) -> bool {
+        false
+    }
+
+    /// The finger or the pen `finger` touched the window `window`, moved over it or left it, at `at_px`:
+    /// whether its header took the touch, which then goes to no one else until it ends.
+    fn header_touch(
+        &mut self,
+        _out: &mut dyn NativeWindows,
+        _window: NativeWindowId,
+        _finger: u64,
+        _phase: TouchPhase,
+        _at_px: [f64; PAIR_PARTS],
+    ) -> bool {
+        false
+    }
 
     /// The system notified a change of the displays (§3.8 point 1: a display plugged or
     /// unplugged, a mode, a cadence, a range): they are read again at the next `take_requests`.
@@ -522,6 +552,18 @@ pub trait NativeWindows {
         id: NativeWindowId,
         at_px: [f64; PAIR_PARTS],
     ) -> Result<(), WindowError>;
+
+    /// Puts the window `id` under every other window, its focus left to the system.
+    ///
+    /// # Errors
+    ///
+    /// `window.system_refused`: the system lets no window be put under the others (Wayland, macOS).
+    fn lower(&mut self, _id: NativeWindowId) -> Result<(), WindowError> {
+        Err(WindowError::new(
+            crate::codes::SYSTEM_REFUSED,
+            t3dd_base::message!("this system puts no window under the others"),
+        ))
+    }
 
     /// Whether that menu opens as the button comes up rather than down: under X11, the pointer is
     /// held by the window pressed until then, and the menu cannot take it.

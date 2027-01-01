@@ -91,6 +91,14 @@ mod set {
         /// window is made.
         #[reflect(trusted)]
         pub buttons: String,
+        /// The menu of a window a press on a header opens: `system`; `absent` where the system, or the
+        /// manager of its windows, has none; `unknown` before a window with such a header opened.
+        #[reflect(trusted)]
+        pub window_menu: String,
+        /// Where the thread that follows the choices of the desktop is, under Linux: `not_asked`,
+        /// `followed` or `refused` (`system_ui.desktop.get` says why); absent elsewhere.
+        #[reflect(trusted)]
+        pub desktop_follower: Option<String>,
         /// The presses of a header the system refused: a move, a resize, the menu of the window.
         pub header_presses_refused: u64,
         /// The code of the last one: `window.menu_unavailable` where the system has no such menu.
@@ -107,8 +115,8 @@ mod set {
         /// The way a menu of the right click takes: `system`, or `absent` where it is not served.
         #[reflect(trusted)]
         pub context_menu: String,
-        /// How long the menus opened over a window held the main thread, in milliseconds: those of the
-        /// right click, and that of the application behind its icon.
+        /// How long the menus of the system held the main thread, in milliseconds: those of the right
+        /// click, that of the application behind its icon, and those of the bar of macOS.
         pub context_menu_held_ms: u64,
         /// The rows chosen that nobody read in time, gone past `system_ui.menu.choices_max`.
         pub menu_choices_lost: u64,
@@ -154,8 +162,7 @@ mod set {
         pub popup_pool_threads: u32,
         /// The windows made while the whole pool was in use (`system_ui.popup.pool`).
         pub popups_created_beyond_pool: u64,
-        /// Who draws the bubbles of help: `system`; `interface` where the system has none; `blocked`
-        /// where it has, and the engine does not ask them yet.
+        /// Who draws the bubbles of help: `system`, or `interface` where the system has none.
         #[reflect(trusted)]
         pub tooltip: String,
         /// The bubbles asked of the system.
@@ -200,6 +207,11 @@ mod set {
         }
     }
 
+    /// Fixed (format): the way the menu of a window takes, in a command.
+    fn window_menu_path(ui: &SystemUi) -> &'static str {
+        ui.window_menu_available().map_or("unknown", path_name)
+    }
+
     /// What the status says of an exit asked.
     fn exit_entry((window, exit): &(WindowId, ExitAsked)) -> ExitEntry {
         ExitEntry {
@@ -224,6 +236,9 @@ mod set {
                 available: served,
                 reason: (!served).then(|| UNAVAILABLE.as_str().to_owned()),
                 buttons: buttons_path(&state.ui).to_owned(),
+                window_menu: window_menu_path(&state.ui).to_owned(),
+                desktop_follower: cfg!(target_os = "linux")
+                    .then(|| state.ui.desktop().source.name().to_owned()),
                 header_presses_refused: count(&counts.presses_refused),
                 header_press_refusal: state
                     .ui
@@ -532,6 +547,9 @@ mod set {
     pub(crate) struct Header {
         /// The zones in place; where two cover each other, the last one wins.
         pub zones: Vec<Zone>,
+        /// The menu of the window a press on it opens, as `system_ui.status` says it.
+        #[reflect(trusted)]
+        pub window_menu: String,
         /// The most zones a map of this header holds.
         pub zones_max: u32,
         /// The maps put in place.
@@ -569,6 +587,7 @@ mod set {
             state.ui.known(window).map_err(CommandError)?;
             let said = state.ui.buttons(window);
             let mut header = Header {
+                window_menu: window_menu_path(&state.ui).to_owned(),
                 rect_px: said.rect_px().map(numbers),
                 top_band_pt: said.top_band.map_or(0.0, |band| band.pt),
                 top_band_source: said.top_band_source().to_owned(),
