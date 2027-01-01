@@ -483,7 +483,7 @@ mod set {
             RenderMeshCreateCommand::NAME,
             &MeshCreateArgs {
                 name: held.name.clone(),
-                shape: Some(held.shape.clone()),
+                shape: Some(held.shape),
                 generator: None,
                 key: held.key,
             },

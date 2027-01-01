@@ -2551,7 +2551,7 @@ mod tests {
                 concat!(
                     r#"{"format":"t3dd.result.v1","status":"done","result":null,"error":null,"#,
                     r#""invocation":{"id":"5:7"},"track":0,"applied_at_tick":null,"stamp":null,"#,
-                    r#""undo":null,"undoable":false,"job":null,"dry_run":false,"warnings":[],"#,
+                    r#""undo":null,"undoable":false,"way_back":null,"job":null,"dry_run":false,"warnings":[],"#,
                     r#""warnings_dropped":0,"events_after":0}"#
                 ),
             ),
@@ -2562,7 +2562,7 @@ mod tests {
                     r#""invocation":{"id":"5:7"},"track":0,"applied_at_tick":null,"#,
                     r#""stamp":{"player":0,"source":"1r2","seq":9,"target_tick":3,"#,
                     r#""origin":"local","late_by":0,"state":"authoritative"},"#,
-                    r#""undo":{"document":"2v1","step":4},"undoable":true,"job":"3v1","#,
+                    r#""undo":{"document":"2v1","step":4},"undoable":true,"way_back":null,"job":"3v1","#,
                     r#""dry_run":false,"warnings":[],"warnings_dropped":0,"events_after":0}"#
                 ),
             ),

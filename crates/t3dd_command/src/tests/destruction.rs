@@ -127,18 +127,22 @@ static REPLACE_FILES: CommandDecl = bare(
 .job(JobPriority::Background, Resumable::None)
 .destructive(KEPT);
 static ERASE_DOCUMENT: CommandDecl = bare(
-    "gi.reset",
+    "gi.clear",
     "Erase a document, in two boundaries.",
     job_of(Effect::Destroy, nothing_to_prepare),
 )
 .job(JobPriority::Background, Resumable::None)
 .applied_at_boundary(erase_in_two)
 .destructive(WayBack::Step);
-static FORGET: CommandDecl = bare("gi.clear", "Forget the notes.", Entry::Destroy(demo_erase))
-    .destructive(WayBack::Never {
-        reason: LOST,
-        loses_work: true,
-    });
+static FORGET: CommandDecl = bare(
+    "gi.destroy",
+    "Forget the notes.",
+    Entry::Destroy(demo_erase),
+)
+.destructive(WayBack::Never {
+    reason: LOST,
+    loses_work: true,
+});
 static GI: CommandSet = CommandSet {
     module: Some(ModuleName("gi")),
     commands: &[&REMOVE_FILES, &REPLACE_FILES, &ERASE_DOCUMENT, &FORGET],
@@ -397,7 +401,7 @@ fn destroy_step_only_at_boundary() -> Outcome {
         Entry::Control(demo_set),
         job_of(Effect::Destroy, nothing_to_prepare),
     ] {
-        let decl = bare("gi.reset", "Erase a value.", entry).destructive(WayBack::Step);
+        let decl = bare("gi.clear", "Erase a value.", entry).destructive(WayBack::Step);
         let said = refused(decl)?;
         assert!(said.contains("recorded at the boundary"), "{said}");
     }
@@ -491,7 +495,7 @@ fn a_group_with_a_copy_gone_is_not_put_back_by_halves() -> Outcome {
 /// mark that does not say what is lost. Fault this test is made to see: `check_decl` that lets it by.
 #[test]
 fn destroy_without_way_back_says_so() -> Outcome {
-    let unsaid = |entry| bare("gi.reset", "Erase a value.", entry);
+    let unsaid = |entry| bare("gi.clear", "Erase a value.", entry);
     let marked = CommandDecl {
         destructive: true,
         ..unsaid(Entry::Control(demo_set))
@@ -518,7 +522,7 @@ fn destroy_without_way_back_says_so() -> Outcome {
 #[test]
 fn undone_by_must_name_a_command() -> Outcome {
     let undone_by = |command| {
-        bare("gi.reset", "Erase a value.", Entry::Destroy(demo_erase)).destructive(
+        bare("gi.clear", "Erase a value.", Entry::Destroy(demo_erase)).destructive(
             WayBack::Command {
                 command,
                 when: None,
