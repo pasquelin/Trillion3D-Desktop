@@ -64,7 +64,10 @@ Un système `predicted` et `derived` garde toutes ses lignes : il suit la règle
 `read_changes_since` avec la version du début du tour d'avant. Un changement n'est pas perdu ; il
 peut être vu à deux tours. Limite : une création ou une destruction déplace des rangs. Une ligne
 déplacée derrière le curseur saute un tour, et un changement plus ancien que le tour d'avant n'y est
-plus vu.
+plus vu. Un système qui doit voir chaque changement emploie « un pas sur n » sans filtre, ou une marque
+qu'il efface. Écartés : garder une version plus ancienne tant qu'une ligne a bougé, car dans un monde
+où des entités naissent et meurent à chaque tour le filtre ne retiendrait plus rien ; une version par
+ligne et par système, pour sa mémoire.
 
 **Le temps mesuré.** Chaque tâche compte sa durée et ses unités ; le nœud 1 lit leur somme. Le budget
 reste donc un temps de travail, le même calcul à tout nombre de participants.
@@ -86,7 +89,8 @@ l'ouverture du pas des familles.
 `a_change_out_of_the_window_waits_for_its_window`,
 `a_predicted_family_keeps_every_row_and_never_writes_by_rank`,
 `the_window_of_a_family_allocates_nothing`, `the_cursor_moves_past_what_was_planned_only`,
-`laps_are_planned_once_every_parameter_is`.
+`laps_are_planned_once_every_parameter_is`, `rows_destroyed_leave_the_same_windows_on_any_machine`,
+`the_tasks_of_a_node_add_their_units_and_their_time`.
 
 ## Rapport
 
