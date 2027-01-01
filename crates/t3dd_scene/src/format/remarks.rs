@@ -50,6 +50,14 @@ impl Remarks {
         });
     }
 
+    /// Adds the remarks of `from` after these.
+    #[cfg(feature = "engine")]
+    pub(crate) fn absorb(&mut self, from: &Self) {
+        for remark in &from.list {
+            self.add(remark.code, remark.spot, from.subject(remark));
+        }
+    }
+
     /// Says that the remarks from the rank `first` lie in the shard file `shard`.
     #[cfg(feature = "engine")]
     pub(crate) fn place_in_shard(&mut self, first: usize, shard: u32) {

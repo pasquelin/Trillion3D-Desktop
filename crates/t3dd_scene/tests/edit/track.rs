@@ -28,13 +28,13 @@ use t3dd_scene::edit::EditedDocument;
 use t3dd_scene::load::LoadReport;
 use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::project::{
-    BatchFill, FillInputs, FillOrder, FilledProjection, ProjectionError, ProjectionFinished,
-    ProjectionMode, ProjectionOptions, SCENE_RESOURCES, SceneService, TrackWork, apply_pending,
-    deposit, follow_edit_settings, has_work, install,
+    FillOrder, ProjectionError, ProjectionFinished, ProjectionMode, ProjectionOptions,
+    SCENE_RESOURCES, SceneService, TrackWork, apply_pending, deposit, follow_edit_settings,
+    has_work, install,
 };
 use t3dd_scene::settings::{SceneEditSettings, SceneLoadSettingSets};
 
-use super::prepared::prepared;
+use super::prepared::{filled, prepared};
 use super::{CRATE, CRATE_2, Crate, EDIT_TYPES, Placement, ROOM};
 use t3dd_scene::test_support::open_document;
 
@@ -204,36 +204,7 @@ struct Filler(Mutex<Vec<TrackWork>>);
 
 impl SceneService for Filler {
     fn fill(&self, _track: TrackId, order: FillOrder) {
-        let FillOrder { prepared, handles } = order;
-        let mut fill = BatchFill::new();
-        let filled = fill
-            .begin(&prepared.plan, &prepared.types, &handles)
-            .and_then(|mut batch| {
-                let inputs = FillInputs {
-                    plan: &prepared.plan,
-                    handles: &handles,
-                    resolution: &prepared.resolution,
-                    sources: &*prepared.sources,
-                    projected: None,
-                };
-                fill.fill(&inputs, &mut batch, &mut || false).map(|_| batch)
-            });
-        let made = prepared.plan.map_of(&handles);
-        let work = match filled {
-            Ok(batch) => TrackWork::Filled(Box::new(FilledProjection {
-                prepared,
-                handles,
-                batch,
-                dangling: fill.dangling(),
-                made,
-            })),
-            Err(_) => TrackWork::FillFailed {
-                document: prepared.document,
-                slice: prepared.options.reserve_chunk,
-                handles,
-            },
-        };
-        self.0.locked().push(work);
+        self.0.locked().extend(filled(order));
     }
 
     fn prepare(&self, _track: TrackId, _request: t3dd_scene::load::LoadRequest) {}

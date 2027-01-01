@@ -13,12 +13,12 @@ use crate::compose::CompositionSources;
 use crate::document::{Document, DocumentKey, DocumentLimits, DocumentRead};
 use crate::format::SceneError;
 #[cfg(feature = "engine")]
-use crate::format::syntax::DocumentFormat;
+use crate::format::syntax::{DocumentFormat, SceneText};
 use crate::format::syntax::{SourceTree, read_source_tree};
 #[cfg(feature = "engine")]
 use crate::format::{ReadReport, RecordReader};
 #[cfg(feature = "engine")]
-use crate::index::DocumentFiles;
+use crate::index::{DocumentFiles, DocumentTexts};
 #[cfg(feature = "engine")]
 use crate::migrate::MigrationRegistry;
 
@@ -129,5 +129,13 @@ impl DocumentFiles for MemoryFiles {
             }
             None => false,
         }
+    }
+}
+
+#[cfg(feature = "engine")]
+impl DocumentTexts for MemoryFiles {
+    fn read_text(&mut self, path: &str, out: &mut SceneText) -> bool {
+        *out = SceneText::from(self.text(path).unwrap_or_default().to_owned());
+        self.text(path).is_some()
     }
 }

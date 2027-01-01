@@ -322,7 +322,9 @@ without a component says its count of rows with `batch.rows(section, n)`. A row 
 handle in advance (`use_reserved`) that is no longer reserved is refused and counted
 (`handles_refused`); so is a row holding a reference deeper than a path can name
 (`values_refused`), its handle given back. A loading cancelled half way gives back the
-handles it reserved with `world.cancel_creation_batch(&mut batch)`. A batch dropped after its
+handles it reserved with `world.cancel_creation_batch(&mut batch)`, or, for a large batch under a
+budget, with `world.cancel_creation_batch_slice(&mut batch, slice)`, called until it says `done`:
+each call gives back at most `slice` handles. A batch dropped after its
 first application and before its end gives them back too, at the next step or the next batch. The
 handles you gave to a batch that was never applied stay yours: give them back with
 `world.cancel_reserved(&handles)`.

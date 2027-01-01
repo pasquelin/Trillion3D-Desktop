@@ -4,7 +4,8 @@
 //! a number of their own: `ProjectionOptions::from_settings` (the reveal, the resume, the
 //! identities, the slice of handles), `load::admit_loading` and `load::estimate_peak` (the
 //! margin and the peak of the reading), the request of a loading (`on_error`,
-//! `max_reported_errors`).
+//! `max_reported_errors`), `load::DecodeSlices::from_settings` (the slices of a file and its
+//! large blocks).
 
 use t3dd_reflect::Reflect;
 use t3dd_settings::{SettingSetDecl, Settings};
@@ -94,6 +95,22 @@ pub struct SceneLoadSettings {
               origin = "to_measure: bench/scene-document B2; a size of work, well under the budget of the node",
               sources = "project", writer = author)]
     pub reserve_chunk: u32,
+
+    /// The bytes of text one job decodes: a file gives as many jobs as it holds such slices,
+    /// which the workers take as they can, whatever their count; a block is never cut.
+    #[reflect(range(65_536..=67_108_864), unit = "bytes")]
+    #[setting(default = 1_048_576, machine = none,
+              origin = "measure: bench/resultats/P1/prep-scene-formats.json, Q-SC2 (rule 3: no size from 64 KiB to 4 MiB beats another past the noise, the fallback is taken)",
+              sources = "project", writer = author)]
+    pub chunk_bytes: u32,
+
+    /// The size of text past which a block is decoded apart, by the workers of service alone,
+    /// so that no frame worker holds a step longer than its budget.
+    #[reflect(range(4_096..=67_108_864), unit = "bytes")]
+    #[setting(default = 65_536, machine = none,
+              origin = "to_measure: bench/scene-document B10, against task.background_step_budget_fraction; 0.40 ms at the 163 MB/s of Q-SC1",
+              sources = "project", writer = author)]
+    pub large_block_bytes: u32,
 
     /// The share of what remains of the memory allowed to the process a loading may take at
     /// its peak, estimated before any decoding: past it, the loading is refused.
@@ -190,6 +207,8 @@ mod tests {
         );
         assert_eq!(defaults.load.read_peak_ratio, 1.04);
         for name in [
+            SceneLoadSettings::CHUNK_BYTES_NAME,
+            SceneLoadSettings::LARGE_BLOCK_BYTES_NAME,
             SceneLoadSettings::REVEAL_NAME,
             SceneLoadSettings::RESUME_NAME,
             SceneLoadSettings::ON_ERROR_NAME,

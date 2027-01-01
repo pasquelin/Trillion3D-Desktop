@@ -33,7 +33,7 @@ use crate::format::remarks::Remarks;
 use crate::format::syntax::events::{DriveMode, KeyPath, Piece, PieceSink};
 #[cfg(feature = "engine")]
 use crate::format::syntax::first_content;
-use crate::format::syntax::position::spot_at;
+use crate::format::syntax::position::{LineCursor, spot_at};
 use crate::format::syntax::read::{
     COMPONENT_PATH_KEYS, Flush, Part, SyntaxReader, component_key, copy_comment_list, parse_failure,
 };
@@ -194,17 +194,35 @@ impl ReadReport {
         self.filled.clear();
     }
 
+    /// Adds to this report the one of the blocks that follow, read apart.
+    pub(crate) fn absorb(&mut self, from: &Self) {
+        self.remarks.absorb(&from.remarks);
+        self.objects = self.objects.saturating_add(from.objects);
+        self.components = self.components.saturating_add(from.components);
+        self.kept = self.kept.saturating_add(from.kept);
+        self.migrated = self.migrated.saturating_add(from.migrated);
+        self.renamed = self.renamed.saturating_add(from.renamed);
+        for more in &from.filled {
+            self.filled_in(more.component, more.field, more.blocks);
+        }
+    }
+
     fn filled(&mut self, component: ComponentKey, field: &'static str) {
+        self.filled_in(component, field, 1);
+    }
+
+    /// Counts `blocks` blocks more whose field `field` of `component` was filled.
+    fn filled_in(&mut self, component: ComponentKey, field: &'static str, blocks: u32) {
         match self
             .filled
             .iter_mut()
             .find(|found| found.component == component && found.field == field)
         {
-            Some(found) => found.blocks += 1,
+            Some(found) => found.blocks = found.blocks.saturating_add(blocks),
             None => self.filled.push(FilledField {
                 component,
                 field,
-                blocks: 1,
+                blocks,
             }),
         }
     }
@@ -1213,6 +1231,20 @@ impl RecordReader {
             syntax: SyntaxReader::new(),
             ..Self::default()
         }
+    }
+
+    /// The reader of a slice of a file read apart: `lines`, moved to where the slice starts, so
+    /// that the lines before it are not counted again.
+    pub(crate) fn of_slice(lines: LineCursor) -> Self {
+        let mut reader = Self::new();
+        reader.syntax.lines = lines;
+        reader
+    }
+
+    /// Whether the last block read took the start of the next one with it (an unreadable block
+    /// and the comments right under it): that next one is read by this reader alone.
+    pub(crate) fn reads_into_next(&self) -> bool {
+        self.read_to.is_some()
     }
 
     /// Whether a migrated block read from its file gives the text its file had to the sink

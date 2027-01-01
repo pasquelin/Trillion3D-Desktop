@@ -11,7 +11,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::document::DocumentKey;
 use crate::format::SceneError;
 use crate::format::syntax::value::to_u32;
-use crate::format::syntax::{DocumentClass, SourceTree, SyntaxReader, cut_header};
+use crate::format::syntax::{DocumentClass, SceneText, SourceTree, SyntaxReader, cut_header};
 
 /// The codes of the index.
 pub mod codes {
@@ -45,6 +45,14 @@ pub trait DocumentFiles {
     /// to its first line `[[object]]` outside a text of several lines, or the whole file.
     /// Whether it could be read.
     fn read_head(&mut self, path: &str, out: &mut String) -> bool;
+}
+
+/// The files of the project, read whole: what a loading opens. Called from a service task,
+/// never in a frame.
+pub trait DocumentTexts: DocumentFiles {
+    /// Reads into `out` (emptied first) the text of the document whose header is the file
+    /// `path`, its shard files after it. Whether it could be read.
+    fn read_text(&mut self, path: &str, out: &mut SceneText) -> bool;
 }
 
 /// What finds the file of a document by its identity: the index of the documents, until the
@@ -375,6 +383,46 @@ impl DocumentIndex {
             at = self.find(key, hint, files).ok_or(not_found)?;
         }
         self.path(at).ok_or(not_found)
+    }
+
+    /// Opens the document `key`, which a link names: reads into `out` the text of its file, found
+    /// as `resolve` finds it, and gives its path. The header of the text read is what must carry
+    /// `key`, so that no other file written at that path meanwhile is ever taken for it. When it
+    /// does not, or the file is gone, the entry is stale: the folders of the build are read
+    /// again, headers only, and the document is tried once more, never a third time.
+    ///
+    /// # Errors
+    ///
+    /// `DocumentNotFound`: no file carries `key` now; `out` then holds nothing to use.
+    pub fn open(
+        &mut self,
+        key: DocumentKey,
+        hint: Option<&str>,
+        files: &mut dyn DocumentTexts,
+        out: &mut SceneText,
+    ) -> Result<&str, DocumentNotFound> {
+        let not_found = DocumentNotFound(key);
+        let mut at = self.find(key, hint, files).ok_or(not_found)?;
+        if !self.reads(at, key, files, out) {
+            self.refresh(files);
+            at = self.find(key, hint, files).ok_or(not_found)?;
+            if !self.reads(at, key, files, out) {
+                return Err(not_found);
+            }
+        }
+        self.path(at).ok_or(not_found)
+    }
+
+    /// Whether the text of the file of the entry `at`, read into `out`, carries `key`.
+    fn reads(
+        &mut self,
+        at: u32,
+        key: DocumentKey,
+        files: &mut dyn DocumentTexts,
+        out: &mut SceneText,
+    ) -> bool {
+        self.path(at).is_some_and(|path| files.read_text(path, out))
+            && matches!(self.reader.key(&out.text), Ok(Some(found)) if found == key)
     }
 
     /// The entry of the document `key`, as the index holds it, or by `hint`.

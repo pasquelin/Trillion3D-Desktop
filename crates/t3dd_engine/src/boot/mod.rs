@@ -85,6 +85,7 @@ use crate::tasks::{
 use crate::working::working_folder;
 use t3dd_base::KnownModule;
 use t3dd_frame::commands::StatusBoard;
+use t3dd_frame::service::ServiceNode;
 use t3dd_module::{BuildMark, ModuleHost, PresentModule};
 
 /// What the program of a host gives the facade at launch.
@@ -164,6 +165,9 @@ pub(crate) struct ConductorLaunch {
     /// The values the program offers the modules that take them, each under its name
     /// (`EngineBuilder::host_offer`); none by default.
     pub(crate) host_offers: Vec<(&'static str, Box<dyn core::any::Any + Send>)>,
+    /// The nodes the program lays in the graph of service of every track
+    /// (`EngineBuilder::service_node`); none by default.
+    pub(crate) service_nodes: Vec<Arc<dyn ServiceNode>>,
 }
 
 impl ConductorLaunch {
@@ -1252,6 +1256,8 @@ pub(crate) struct StartParts {
     pub(crate) followed: Option<Arc<[&'static SettingSetDecl]>>,
     /// Whether the main track starts paused (`EngineBuilder::paused`).
     pub(crate) paused: bool,
+    /// The nodes the program lays in the graph of service of every track.
+    pub(crate) service_nodes: Vec<Arc<dyn ServiceNode>>,
 }
 
 /// The start common to every host up to the values of the commands in force, for a host with the
@@ -1627,6 +1633,7 @@ fn common_start(
         threads: Arc::new(Mutex::new(Vec::new())),
         followed: None,
         paused: false,
+        service_nodes: Vec::new(),
     })
 }
 
@@ -1667,6 +1674,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         threads,
         followed: _,
         paused: _,
+        service_nodes: _,
     } = parts;
     // The main track, without a world, when the facade holds it; the program opens its own
     // otherwise, before any server.

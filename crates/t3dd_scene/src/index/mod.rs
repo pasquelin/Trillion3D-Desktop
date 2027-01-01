@@ -16,7 +16,7 @@
 mod resolve;
 
 pub use resolve::{
-    DocumentFiles, DocumentIndex, DocumentNotFound, DocumentResolver, IndexReport, codes,
-    header_key, is_document_path,
+    DocumentFiles, DocumentIndex, DocumentNotFound, DocumentResolver, DocumentTexts, IndexReport,
+    codes, header_key, is_document_path,
 };
 pub(crate) use resolve::{SINGLE_FILE_END, composed};

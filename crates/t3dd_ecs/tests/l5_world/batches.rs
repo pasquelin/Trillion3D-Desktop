@@ -164,6 +164,51 @@ fn a_cancelled_batch_gives_its_handles_back() -> Outcome {
     Ok(())
 }
 
+/// A batch given up goes back by slices: none gives back more than it is asked, the batch is
+/// emptied only after the last one, and one dropped half way gives the rest back by itself.
+#[test]
+fn a_cancelled_batch_gives_its_handles_back_by_slices() -> Outcome {
+    let (mut world, _) = counted(&rules(1))?;
+    let filled = |world: &mut World| -> Outcome<CreationBatch> {
+        let mut batch = CreationBatch::new(world.types());
+        let section = batch.section(&[])?;
+        let mut handles = [EntityHandle::DANGLING; 4];
+        world.reserve_entities(&mut handles)?;
+        batch.rows(section, 4)?;
+        batch.use_reserved(section, &handles)?;
+        for row in 0..4 {
+            batch.group(&[(section, row, 1)])?;
+        }
+        Ok(batch)
+    };
+    let mut batch = filled(&mut world)?;
+    // One row applied: its handle counts in a slice, and its entity lives on.
+    world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+    assert_eq!(world.status()?.reserved, 3);
+    let first = world.cancel_creation_batch_slice(&mut batch, 2)?;
+    assert_eq!((first.given_back, first.done), (2, false));
+    assert_eq!(world.status()?.reserved, 1);
+    assert_eq!(batch.clear(), Err(EcsError::Reserved));
+    assert!(
+        world
+            .apply_creation_batch(&mut batch, BatchOrigin::World)?
+            .done()
+    );
+    let last = world.cancel_creation_batch_slice(&mut batch, 2)?;
+    assert_eq!((last.given_back, last.done), (1, true));
+    assert_eq!((world.status()?.reserved, world.status()?.entities), (0, 1));
+    batch.clear()?;
+    // Never applied, given up, dropped after its first slice: the next batch of the world
+    // takes the rest back.
+    let mut dropped = filled(&mut world)?;
+    assert!(!world.cancel_creation_batch_slice(&mut dropped, 1)?.done);
+    assert_eq!(dropped.clear(), Err(EcsError::Reserved));
+    drop(dropped);
+    world.apply_creation_batch(&mut batch, BatchOrigin::World)?;
+    assert_eq!(world.status()?.reserved, 0);
+    Ok(())
+}
+
 #[test]
 fn a_batch_the_world_cannot_take_is_refused_before_any_row() -> Outcome {
     let (mut world, _) = counted(&rules(16_384))?;

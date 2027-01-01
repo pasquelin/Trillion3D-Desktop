@@ -32,7 +32,7 @@ use t3dd_ecs::{AuthorityCheck, FrozenTypes};
 use t3dd_frame::conductor::{
     LotTrim, OutputBoard, RunOwner, ServiceBundle, ServiceDemand, ServiceSource, WaitChange,
 };
-use t3dd_frame::service::{CompiledTrackGraphs, ServiceTemplate};
+use t3dd_frame::service::{CompiledTrackGraphs, ServiceNode, ServiceTemplate};
 use t3dd_frame::step::{OwnedStepTarget, StepSettings, StepTarget, StepTemplate};
 use t3dd_frame::track::FrameError;
 use t3dd_module::{GraphRecipe, ModuleBoard, ModuleDemand, ModuleHost, RecipeId};
@@ -199,6 +199,9 @@ pub(crate) struct RecipeCompiler {
     /// modules write are declared in, and the consumers that take them
     /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/003-graphe-d-un-pas.md` A57.3).
     pub(crate) outputs: OutputBoard,
+    /// The nodes the program lays in the graph of service of every track, each asked whether
+    /// work waits for it (`FacadeServices::pending`).
+    pub(crate) service_nodes: Vec<Arc<dyn ServiceNode>>,
 }
 
 impl RecipeCompiler {
@@ -210,7 +213,7 @@ impl RecipeCompiler {
         recipe.compile(
             &self.compiler,
             self.step_template(),
-            ServiceTemplate::main(Arc::clone(&self.commands)),
+            ServiceTemplate::main(Arc::clone(&self.commands)).with_nodes(&self.service_nodes),
             None,
         )
     }
@@ -238,6 +241,7 @@ impl RecipeCompiler {
             .assemble(&step_target, &[])?
             .compile_with(&self.compiler, None)?;
         let service = ServiceTemplate::track()
+            .with_nodes(&self.service_nodes)
             .for_world(&step_target)
             .compile_with(&self.compiler)?;
         Ok(CompiledTrackGraphs {
@@ -1434,6 +1438,12 @@ impl ServiceSource for FacadeServices {
         if self.unbuilt.iter().any(|(unbuilt, _)| *unbuilt == track) {
             demand = demand.with(ServiceDemand::GRAPHS);
         }
+        // The work a node of the program has for this track: one atomic load per node.
+        for node in &self.recipes.service_nodes {
+            if node.pending(track) {
+                demand = demand.with(node.demand());
+            }
+        }
         if self.main != Some(track) {
             return demand;
         }
@@ -2165,6 +2175,7 @@ mod tests {
                 0,
                 &t3dd_frame::settings::OutputBoardSettings::default(),
             ),
+            service_nodes: Vec::new(),
         });
         let task_values = Arc::new(TaskValues::new());
         let wait_out = Arc::new(WaitOut::new());
@@ -2451,6 +2462,70 @@ mod tests {
             }
             reached
         })
+    }
+
+    /// A node of the program whose work waits when told so.
+    struct WaitingNode(AtomicBool);
+
+    /// Its task: never played here, the question alone is tried.
+    struct NoTask;
+
+    impl t3dd_tasks::ExclusiveTask for NoTask {
+        fn run(
+            &self,
+            _context: &t3dd_tasks::TaskContext<'_>,
+            _input: &mut dyn t3dd_tasks::RunInput,
+        ) -> Result<t3dd_tasks::ExclusiveOutcome, t3dd_tasks::TaskFault> {
+            Ok(t3dd_tasks::ExclusiveOutcome::Continue)
+        }
+    }
+
+    impl t3dd_frame::service::ServiceNode for WaitingNode {
+        fn place(&self) -> t3dd_frame::service::ServicePlace {
+            t3dd_frame::service::ServicePlace::BeforeTrim(0)
+        }
+
+        fn name(&self) -> &'static str {
+            "test.waiting"
+        }
+
+        fn owner(&self) -> t3dd_base::ModuleName {
+            t3dd_base::ModuleName("test")
+        }
+
+        fn task(&self) -> Box<dyn t3dd_tasks::ExclusiveTask> {
+            Box::new(NoTask)
+        }
+
+        fn demand(&self) -> ServiceDemand {
+            ServiceDemand::SCENE
+        }
+
+        fn pending(&self, track: TrackId) -> bool {
+            track == TrackId::MAIN && self.0.load(Ordering::Acquire)
+        }
+    }
+
+    /// The work that waits for a node of the program asks a lot for its track by itself, without
+    /// the demand of a module; nothing waiting, and for another track, it asks none.
+    #[test]
+    fn the_work_of_a_node_of_the_program_asks_its_lot() {
+        let mut facade = harness();
+        let node = Arc::new(WaitingNode(AtomicBool::new(false)));
+        Arc::get_mut(&mut facade.services.recipes)
+            .unwrap_or_else(|| panic!("no compilation holds the recipes yet"))
+            .service_nodes
+            .push(Arc::clone(&node) as Arc<dyn t3dd_frame::service::ServiceNode>);
+        let asked = |facade: &Harness, track| {
+            facade
+                .services
+                .pending(track)
+                .contains(ServiceDemand::SCENE)
+        };
+        assert!(!asked(&facade, TrackId::MAIN));
+        node.0.store(true, Ordering::Release);
+        assert!(asked(&facade, TrackId::MAIN));
+        assert!(!asked(&facade, TrackId::from_raw(7)));
     }
 
     /// A host with a conductor and no module applies a setting of the foundation written in

@@ -24,7 +24,7 @@ use core::mem;
 use t3dd_base::{AssetId, Rate, RawHandle, StableId, Timecode, TimecodeFormat};
 use t3dd_collections::{ContentHash, ContentHasher};
 use t3dd_reflect::{
-    CELL_COORDS_TEXT_BYTES, CellCoords, FieldDesc, TypeDesc, ValueVisitor, VariantDesc,
+    CELL_COORDS_TEXT_BYTES, CellCoords, FieldDesc, Reflect, TypeDesc, ValueVisitor, VariantDesc,
 };
 
 use crate::entity::EntityHandle;
@@ -580,6 +580,15 @@ enum Mark {
     Index(u32),
     /// Its stable identity.
     Identity(StableId),
+}
+
+/// Writes `value` into `hasher` as the fingerprint `layout` does: floats by their bits, a
+/// reference by its handle.
+pub(crate) fn hash_value(hasher: &mut ContentHasher, value: &dyn Reflect) {
+    value.visit(&mut HashVisitor {
+        hasher,
+        references: References::ByHandle,
+    });
 }
 
 impl World {

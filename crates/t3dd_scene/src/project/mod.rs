@@ -15,13 +15,18 @@
 //!   group by group, origin `Service { owner: "scene" }`; a cancellation takes back out what
 //!   was made; an unloading destroys by slices the entities of its map, never walking the
 //!   world.
+//! - **The cells of a world** (`project_cell`): a pure function of the cooked content of a cell
+//!   and of its delta, whose batch names its rows by their places, never by a handle of a world;
+//!   it enters by the origin `Cell`, never by the node.
 //! - **The state per world** (`SCENE_RESOURCES`): a private resource; the work for the node is
 //!   deposited by the boundary of the track (`deposit`) and a flag per track tells the conductor
 //!   (`PendingFlags`, `has_pending`).
 
 mod apply;
+mod cell;
 mod error;
 mod expanded;
+mod feed;
 mod jobs;
 mod map;
 mod node;
@@ -30,15 +35,16 @@ mod pending;
 mod plan;
 mod reserve;
 pub(crate) mod resource;
+mod slices;
 mod sources;
 
-pub use apply::{
-    ApplyProgress, FillOrder, ProjectionFinished, SCENE_OWNER, SceneService, apply_pending,
-};
+pub use apply::{ApplyProgress, ProjectionFinished, SCENE_OWNER, SceneService, apply_pending};
+pub use cell::{CellContext, CellDelta, CellSource, ProjectedCell, project_cell};
 pub use error::{ProjectionError, codes};
+pub use feed::{FillOrder, FillStep};
 pub use jobs::{FillJob, WorkReturn};
 pub use map::ProjectionMap;
-pub use node::{SCENE_NODE, SceneNode, with_scene_node};
+pub use node::{SCENE_NODE, SceneNode};
 pub use partial::{AddRequest, PartialLoad};
 pub use pending::{PendingFlags, has_pending};
 pub(crate) use plan::written_by_projection;
@@ -49,4 +55,5 @@ pub use resource::{
     TrackWork, WorkNumber, deposit, entity_of, follow_edit_settings, has_work, install,
     projected_len, with_document,
 };
+pub use slices::{SliceRecord, record_slices};
 pub use sources::ProjectionSources;

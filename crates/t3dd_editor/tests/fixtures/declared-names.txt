@@ -1171,6 +1171,8 @@ setting scene.file.default_shard_count
 setting scene.file.shard_warn_bytes
 setting scene.index.roots
 setting scene.inline_array.max_values
+setting scene.load.chunk_bytes
+setting scene.load.large_block_bytes
 setting scene.load.max_reported_errors
 setting scene.load.memory_margin_fraction
 setting scene.load.on_error

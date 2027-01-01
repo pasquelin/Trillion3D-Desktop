@@ -11,14 +11,14 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use t3dd_base::{HasErrorCode, TrackId};
+use t3dd_base::{HasErrorCode, ModuleName, TrackId};
 use t3dd_ecs::World;
-use t3dd_frame::conductor::TrackLot;
-use t3dd_frame::service::{ServicePlace, ServiceTemplate};
+use t3dd_frame::conductor::{ServiceDemand, TrackLot};
+use t3dd_frame::service::{ServiceNode, ServicePlace};
 use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFault};
 
 use crate::project::apply::{SCENE_OWNER, SceneService, apply_pending};
-use crate::project::pending::PendingFlags;
+use crate::project::pending::{PendingFlags, has_pending};
 use crate::project::resource::has_work;
 
 /// Fixed (format): the name of node S4, as `task.graph.list` shows it.
@@ -30,7 +30,9 @@ pub const SCENE_NODE: &str = "scene.projection";
 /// (A16.142)).
 pub(crate) const SCENE_NODE_RANK: u8 = 1;
 
-/// Node S4 of a track's service batch.
+/// Node S4 of a track's service batch. The facade lays it in the graph of service of every track
+/// (`ServiceNode`): each graph holds a copy that shares the same host, flags and switch.
+#[derive(Clone)]
 pub struct SceneNode {
     service: Arc<dyn SceneService>,
     flags: Arc<PendingFlags>,
@@ -54,16 +56,32 @@ impl SceneNode {
     }
 }
 
-/// The template `template` with node S4 at its place: what the facade passes to the recipe of
-/// the graphs of a track, the main one and the others.
-#[must_use]
-pub fn with_scene_node(template: ServiceTemplate, node: SceneNode) -> ServiceTemplate {
-    template.with_node(
-        ServicePlace::BeforeTrim(SCENE_NODE_RANK),
-        SCENE_NODE,
-        SCENE_OWNER,
-        Box::new(node),
-    )
+impl ServiceNode for SceneNode {
+    fn place(&self) -> ServicePlace {
+        ServicePlace::BeforeTrim(SCENE_NODE_RANK)
+    }
+
+    fn name(&self) -> &'static str {
+        SCENE_NODE
+    }
+
+    fn owner(&self) -> ModuleName {
+        SCENE_OWNER
+    }
+
+    fn task(&self) -> Box<dyn ExclusiveTask> {
+        Box::new(self.clone())
+    }
+
+    fn demand(&self) -> ServiceDemand {
+        ServiceDemand::SCENE
+    }
+
+    /// Off, the module asks for no lot: what waits keeps its flag, and is served once it is on
+    /// again.
+    fn pending(&self, track: TrackId) -> bool {
+        has_pending(track, &self.flags) && self.switched_on.load(Ordering::Acquire)
+    }
 }
 
 impl SceneNode {
@@ -130,9 +148,9 @@ mod tests {
     use super::*;
     use crate::document::DocumentKey;
     use crate::load::{LoadReport, LoadRequest};
-    use crate::project::apply::{FillOrder, ProjectionFinished};
+    use crate::project::apply::ProjectionFinished;
     use crate::project::error::ProjectionError;
-    use crate::project::has_pending;
+    use crate::project::feed::FillOrder;
     use crate::project::resource::{SCENE_RESOURCES, install};
 
     /// A host that is never asked anything at rest.
@@ -182,7 +200,9 @@ mod tests {
         flags.raise(track);
         assert_eq!(node.serve(track, &mut world), 0);
         assert!(has_pending(track, &flags), "the work waits for the module");
+        assert!(!node.pending(track), "no lot is asked for a module off");
         switched_on.store(true, Ordering::Release);
+        assert!(node.pending(track));
         assert_eq!(node.serve(track, &mut world), 1, "its end said");
         assert!(!has_pending(track, &flags));
         Ok(())
