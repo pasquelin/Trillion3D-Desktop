@@ -1266,7 +1266,7 @@ mod tests {
     const TAKES_AWAY: [&str; 6] = ["clear", "close", "destroy", "remove", "restore", "trim"];
 
     /// Read one by one: they lose nothing for good.
-    const LOSE_NOTHING: [&str; 20] = [
+    const LOSE_NOTHING: [&str; 19] = [
         "confirmation.session.remove",
         "editor.calibrator.close",
         "editor.camera.restore",
