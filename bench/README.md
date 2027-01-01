@@ -35,6 +35,7 @@ préparatoires de P1, chacun avec sa fiche (`README.md`) et la demande qui l'a v
 | `prep-boutons-windows` (banc préparatoire : le retard des vrais boutons de Windows dans notre en-tête, sous Windows seulement) | spec 403 | comparé sur GitHub, chiffres dans sa fiche ; pas encore mesuré sur une vraie machine (`resultats/P2/prep-boutons-windows.json` à venir) |
 | `shaders-chaines-metal` (banc du moteur, pas préparatoire : la vitesse sur la carte des chaînes de Slang vers Metal, puis le choix, lot `shader-build-L1`) | spec 332 | écrit, pas encore mesuré (`resultats/P3/shaders-chaines-metal.json` à venir) |
 | `rendu-1m-instances` (banc du moteur, pas préparatoire : une scène figée d'un million d'instances, sans fenêtre, C-S1, lot `rendu-L2`) | `docs/specs/P3-rendu-3d-editeur-et-personnages/014-rendu-de-la-scene/009-plan-de-tests-et-de-mesures.md` | écrit, pas encore mesuré (`resultats/P3/rendu-1m-instances.json` à venir) |
+| `demarrage` (banc du moteur, pas préparatoire : la durée du démarrage, la fin des mesures de la machine faites en tâche de fond, le coût du chronomètre, lot `demarrage-etalonnage`) | spec 172 | écrit, pas encore mesuré (`resultats/P1/demarrage.json` à venir) |
 
 Quatre bibliothèques les servent, sans rien mesurer : `shared/`, la partie « machine » de tout
 banc et le cadre des bancs à deux bâtis ; `timed-tasks/`, ce que les programmes mesurés de
@@ -91,6 +92,7 @@ Les noms sont ceux des briefs de chantier. Chaque design confirme ou ajuste.
 | Banc | Chantier | Critère |
 |------|:---:|---------|
 | mesure du temps de build (outillage `xtask`) | P0 | C-1 |
+| `demarrage` | P1 | Q-7 |
 | `alloc-frame` | P1 | C-2 |
 | `ecs-scaling` | P1 | C-4 |
 | `scene-immobile-cpu` | P1 | C-5 |
