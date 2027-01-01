@@ -782,10 +782,7 @@ fn held_steps_allocate_nothing() -> Outcome {
         }
         lot.control.set_view(ControlView {
             state: ControlState::Paused { at },
-            grouped: false,
-            idle_check: false,
-            refused: None,
-            served: false,
+            ..ControlView::default()
         });
         let request = CallRequest {
             track: Some(lot.track()),
@@ -887,10 +884,7 @@ fn a_pause_and_a_resume_say_the_step_of_the_lines_of_a_replay() -> Outcome {
             lot.boundary.open(track, &mut lot.world, rate)?;
             lot.control.set_view(ControlView {
                 state: ControlState::Paused { at },
-                grouped: false,
-                idle_check: false,
-                refused: None,
-                served: false,
+                ..ControlView::default()
             });
             registry.track_paused_at(track, at);
             let mut run = run.borrow_mut();
