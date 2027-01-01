@@ -13,12 +13,18 @@
 //! The rules come from the settings `demo.*`, of the class `simulation`, by world: the system
 //! `demo.take_rules` reads the copy of the world at the step its version is applied, and only
 //! then writes the resource the other systems read.
+//!
+//! In a pair of tracks each world makes these rules itself (`#[resource(simulation = …)]`), from its
+//! settings, at its birth: the module is installed once, in the world of the main track, and places
+//! there only what belongs to the session, its look at the stage of trial.
+
+use core::any::Any;
 
 use t3dd_base::{EngineError, ModuleName};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement};
 use t3dd_ecs::{
     Component, ComponentSet, DeferredWriter, EcsError, Query, Random, ReflectedValues, Resource,
-    ResourceRead, ResourceSet, SystemDecl, World, component_set, system,
+    ResourceFacts, ResourceRead, ResourceSet, SystemDecl, World, component_set, system,
 };
 use t3dd_frame::clock::SimClock;
 use t3dd_frame::publish::CpuInterpolated;
@@ -179,11 +185,11 @@ pub struct Lifespan {
     pub ends_at_tick: u64,
 }
 
-/// The rules of the swarm, as the systems read them: the settings `demo.*` of the world, and
-/// the version of its copy they were taken at.
+/// The rules of the swarm, as the systems read them: the settings `demo.*` of the world. Each
+/// world makes them; the two worlds of a pair are compared on them.
 #[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Resource)]
 #[reflect(name = "demo.rules", version = 1, default)]
-#[resource(predicted)]
+#[resource(predicted, simulation = made_rules)]
 pub struct DemoRules {
     /// The movers born at each step.
     pub spawn_per_step: u32,
@@ -191,26 +197,36 @@ pub struct DemoRules {
     pub lifespan_steps: u32,
     /// The fastest a mover is born on each axis, in metres per second.
     pub speed_m_per_s: f32,
-    /// The version of the copy of the settings these were taken at; `None` before any copy
-    /// was read.
-    #[reflect(read_only)]
-    pub taken_at: Option<u64>,
+}
+
+/// The rules a world starts from: those of its settings.
+fn made_rules(facts: &ResourceFacts<'_>) -> Box<dyn Any + Send + Sync> {
+    Box::new(DemoRules::of(&facts.settings(DemoSettings::DECL)))
 }
 
 /// Where `demo.take_rules` last looked: the version of every copy of the settings of the world
-/// (`World::settings_changed_at`) then, and the version of the copy the rules held then; `None`
-/// before any look. While both stand, no copy is read. Not predicted: a move of any set of
-/// settings changes it, never the rules the predicted state holds; and the rules brought back by
-/// a return to an earlier step, their `taken_at` no longer the one seen, are read again.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Reflect, Resource)]
-#[reflect(name = "demo.rules_look", version = 1, default)]
+/// (`World::settings_changed_at`), the version of the copy of `demo.*`, and the rules it left. While
+/// all stand, no copy is read. Of each world, and not predicted: a move of any set of settings
+/// changes it, never the rules the predicted state holds; and the rules brought back by a return to
+/// an earlier step, no longer those it left, are read again.
+#[derive(Clone, Copy, PartialEq, Debug, Default, Reflect, Resource)]
+#[reflect(name = "demo.rules_look", version = 2, default)]
+#[resource(per_world = first_look)]
 pub struct RulesLook {
-    /// The version of every copy at the last look.
+    /// The version of every copy at the last look; `None` before any.
     #[reflect(read_only)]
     pub looked_at: Option<u64>,
-    /// `DemoRules::taken_at` at the last look.
+    /// The version of the copy of `demo.*` at the last look; `None` when the world held none.
     #[reflect(read_only)]
-    pub rules_taken_at: Option<u64>,
+    pub taken_at: Option<u64>,
+    /// The rules as the last look left them.
+    #[reflect(read_only)]
+    pub rules: DemoRules,
+}
+
+/// The look a world starts from: none yet.
+fn first_look(_facts: &ResourceFacts<'_>) -> Box<dyn Any + Send + Sync> {
+    Box::new(RulesLook::default())
 }
 
 /// Where `demo.take_rules` last saw the copies the stage of trial follows: the versions of the
@@ -284,30 +300,28 @@ impl OutputLook {
 }
 
 impl DemoRules {
-    /// The rules of `settings`, taken at the version `taken_at` of their copy.
-    pub fn of(settings: &DemoSettings, taken_at: Option<u64>) -> Self {
+    /// The rules of `settings`.
+    pub fn of(settings: &DemoSettings) -> Self {
         Self {
             spawn_per_step: settings.spawn_per_step,
             lifespan_steps: settings.lifespan_steps,
             speed_m_per_s: settings.speed_m_per_s,
-            taken_at,
         }
     }
 
-    /// The rules of the copy of the settings `demo.*` that `world` holds, with its version;
-    /// `None` when the world holds no copy of them.
+    /// The rules of the copy of the settings `demo.*` that `world` holds; `None` when it holds no
+    /// copy of them.
     ///
     /// # Errors
     ///
     /// The copies are being written (`Busy`).
     pub fn of_world(world: &World) -> Result<Option<Self>, EcsError> {
-        let Some(version) = world.settings_version(DemoSettings::DECL)? else {
+        if world.settings_version(DemoSettings::DECL)?.is_none() {
             return Ok(None);
-        };
+        }
         let mut rules = None;
         world.with_settings(DemoSettings::DECL, &mut |copy, _| {
-            rules = t3dd_reflect::value_as::<DemoSettings>(copy)
-                .map(|settings| Self::of(settings, Some(version.0)));
+            rules = t3dd_reflect::value_as::<DemoSettings>(copy).map(Self::of);
         })?;
         Ok(rules)
     }
@@ -339,21 +353,26 @@ const OUTPUT_LOOK_RESOURCE: &str = <OutputLook as Resource>::DECL.desc.stable_na
 #[system(module = "demo", exclusive, predicted)]
 pub fn take_rules(world: &mut World) -> Result<(), EcsError> {
     let looked_at = Some(world.settings_changed_at().0);
-    let mut taken_at = world.resource::<DemoRules>()?.taken_at;
+    let mut rules = *world.resource::<DemoRules>()?;
     let look = *world.resource::<RulesLook>()?;
-    if look.looked_at == looked_at && look.rules_taken_at == taken_at {
+    let stand = look.rules == rules;
+    if look.looked_at == looked_at && stand {
         return Ok(());
     }
+    let taken_at = world
+        .settings_version(DemoSettings::DECL)?
+        .map(|version| version.0);
     // Another set moved, or the world holds no copy: only the look is noted, the rules untouched.
-    if let Some(version) = world.settings_version(DemoSettings::DECL)?
-        && taken_at != Some(version.0)
-        && let Some(rules) = DemoRules::of_world(world)?
+    if (look.taken_at != taken_at || !stand)
+        && let Some(asked) = DemoRules::of_world(world)?
+        && asked != rules
     {
-        taken_at = rules.taken_at;
+        rules = asked;
         *world.resource_mut::<DemoRules>()? = rules;
     }
     // A copy the stage follows moved: the module is asked, and the look written, then only. A
-    // world the module placed no look in (a world of the tests of its systems) asks nothing.
+    // world the module placed no look in (the authority of a pair, a world of the tests of its
+    // systems) asks nothing.
     let now = followed(world)?;
     let moved = match world.resource::<OutputLook>() {
         Ok(output) => (output.seen, output.sizes) != now,
@@ -368,7 +387,8 @@ pub fn take_rules(world: &mut World) -> Result<(), EcsError> {
     // Noted once the copy is read: a read refused looks again at the next step.
     *world.resource_mut::<RulesLook>()? = RulesLook {
         looked_at,
-        rules_taken_at: taken_at,
+        taken_at,
+        rules,
     };
     Ok(())
 }
@@ -635,7 +655,6 @@ impl ModuleDefinition for DemoModule {
         &self,
         context: &mut PrepareContext<'_>,
     ) -> Result<Box<dyn PreparedModule>, EngineError> {
-        let settings = context.settings_or_default::<DemoSettings>(DemoSettings::DECL);
         let account = t3dd_alloc::declare_account(crate::output_stage::ACCOUNT).map_err(|_| {
             EngineError::new(
                 t3dd_alloc::codes::ACCOUNTS_FULL,
@@ -646,16 +665,13 @@ impl ModuleDefinition for DemoModule {
         // Served once installed: the service deposits the stage of trial.
         opener.request_service();
         Ok(Box::new(Prepared {
-            rules: DemoRules::of(&settings, None),
             output: TrialOutput::new(account, opener.service_requester()),
         }))
     }
 }
 
-/// The module prepared: its rules, placed in the world at its installation, and the stage of
-/// trial its service deposits.
+/// The module prepared: the stage of trial its service deposits. Its rules are made by the world.
 struct Prepared {
-    rules: DemoRules,
     output: TrialOutput,
 }
 
@@ -677,21 +693,8 @@ impl PreparedModule for Prepared {
         ctx: &mut ServiceContext<'_>,
         output: &mut StartOutput,
     ) -> Result<Box<dyn RunningModule>, EngineError> {
-        // The copy of the world when it holds one, at its version: the system that takes the
-        // rules then reads nothing until a version moves it.
-        let rules = DemoRules::of_world(ctx.world)
-            .map_err(|error| refused("read its settings", &error))?
-            .unwrap_or(self.rules);
-        ctx.world
-            .insert_resource(rules)
-            .map_err(|error| refused("place its rules", &error))?;
+        // Made by the world before this installation; taken out at the stop.
         output.resource(HeldResource::of::<DemoRules>(RULES_RESOURCE));
-        ctx.world
-            .insert_resource(RulesLook {
-                looked_at: Some(ctx.world.settings_changed_at().0),
-                rules_taken_at: rules.taken_at,
-            })
-            .map_err(|error| refused("place its look at the settings", &error))?;
         output.resource(HeldResource::of::<RulesLook>(LOOK_RESOURCE));
         let look = OutputLook::of_world(ctx.world, self.output.service())
             .map_err(|error| refused("read its settings", &error))?;
@@ -847,7 +850,6 @@ mod tests {
             spawn_per_step: per_step,
             lifespan_steps: lifespan,
             speed_m_per_s: speed,
-            taken_at: None,
         })?;
         world.insert_resource(RulesLook::default())?;
         Ok(world)
@@ -918,7 +920,10 @@ mod tests {
         let rules = *world.resource::<DemoRules>()?;
         assert_eq!(rules.spawn_per_step, 3);
         assert_eq!(rules.lifespan_steps, DemoSettings::default().lifespan_steps);
-        assert!(rules.taken_at.is_some(), "taken at the version of the copy");
+        assert!(
+            world.resource::<RulesLook>()?.taken_at.is_some(),
+            "taken at the version of the copy"
+        );
         assert_eq!(movers(&mut world)?.len(), 3, "born by the rules taken");
         Ok(())
     }
@@ -968,7 +973,6 @@ mod tests {
             spawn_per_step: 3,
             lifespan_steps: 100,
             speed_m_per_s: 1.0,
-            taken_at: None,
         })?;
         world.insert_resource(RulesLook::default())?;
         step(&mut world, 0)?;
@@ -1127,15 +1131,11 @@ mod tests {
             spawn_per_step: 0,
             lifespan_steps: 1,
             speed_m_per_s: 0.0,
-            taken_at: None,
         };
         let _report = world.run(&TAKE_RULES)?;
         let rules = *world.resource::<DemoRules>()?;
         assert_eq!(rules.spawn_per_step, 3, "the copy is read again");
-        assert_eq!(
-            world.resource::<RulesLook>()?.rules_taken_at,
-            rules.taken_at
-        );
+        assert_eq!(world.resource::<RulesLook>()?.rules, rules);
         Ok(())
     }
 
@@ -1241,6 +1241,7 @@ mod tests {
         );
         // A value no copy holds, kept while `demo.*` is not read again.
         world.resource_mut::<DemoRules>()?.spawn_per_step = 7;
+        world.resource_mut::<RulesLook>()?.rules.spawn_per_step = 7;
         let _report = world.run(&TAKE_RULES)?;
         assert_eq!(
             world.resource::<DemoRules>()?.spawn_per_step,
