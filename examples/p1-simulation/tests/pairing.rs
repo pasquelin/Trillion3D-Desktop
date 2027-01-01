@@ -286,7 +286,7 @@ fn print_of(world: &World) -> Result<WorldPrint, EcsError> {
 }
 
 /// A mover of `world` that still lives at the step `tick`: the same in two worlds that are equal.
-fn mover_alive_at(world: &World, tick: u64) -> Result<Option<EntityHandle>, EcsError> {
+fn mover_alive_at(world: &mut World, tick: u64) -> Result<Option<EntityHandle>, EcsError> {
     let mut state = QueryState::<&Lifespan>::new(world.types())?;
     let mut found = None;
     world
@@ -377,7 +377,7 @@ impl Game {
     }
 
     /// The step `tick` played by `world`, the main one or the other.
-    fn at_step(&mut self, world: &World, tick: u64, main: bool) -> Result<(), EcsError> {
+    fn at_step(&mut self, world: &mut World, tick: u64, main: bool) -> Result<(), EcsError> {
         if tick > 0 && tick.is_multiple_of(PRINT_EVERY) && tick <= STEPS {
             self.prints[usize::from(!main)].insert(tick, print_of(world)?);
         }
@@ -440,7 +440,7 @@ impl Game {
     }
 
     /// What the players do at the step `tick`, which a world equal to this one would do too.
-    fn give(&mut self, world: &World, tick: u64) -> Result<(), EcsError> {
+    fn give(&mut self, world: &mut World, tick: u64) -> Result<(), EcsError> {
         if tick == SECOND_PLAYER_AT
             && !self.shared
             && let Some(said) = answer(&self.registry, "play.player.add", "{}")
@@ -691,7 +691,7 @@ static READER: OneSystem = OneSystem(&READ_LOOK);
 
 static READER_ENTRY: PresentModule = PresentModule::new(
     ModuleName("reader"),
-    &[world_demo::MODULE_NAME],
+    &[world_demo::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game]),
     &READER,
 );
@@ -742,7 +742,7 @@ static PARTING: OneSystem = OneSystem(&PART_RULES);
 
 static PARTING_ENTRY: PresentModule = PresentModule::new(
     ModuleName("parting"),
-    &[world_demo::MODULE_NAME],
+    &[world_demo::MODULE_NAME.0],
     HostSet::of(&[HostKind::Game]),
     &PARTING,
 );

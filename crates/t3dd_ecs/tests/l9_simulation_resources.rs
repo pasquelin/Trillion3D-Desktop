@@ -51,6 +51,7 @@ struct Screen {
 static FAIR: ResourceSet = ResourceSet {
     module: "fair",
     resources: &[Rules::DECL, Seen::DECL, Screen::DECL],
+    events: &[],
 };
 
 /// Simulates: writes the rules.
