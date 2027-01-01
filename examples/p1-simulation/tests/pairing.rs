@@ -658,8 +658,8 @@ fn solo_matches_paired() {
 
 /// One player acted for by the interface and by a script in the same steps of a pair: each action
 /// applies in both worlds, in one order. The record of the game, replayed twice at once in a new pair,
-/// gives the same worlds: neither replay is taken for a duplicate of the other. Faults caught: two
-/// sources whose numbers clash in the authority, a copy that loses its source.
+/// gives the same worlds: neither replay is taken for a duplicate of the other. Fault caught:
+/// the actions of one of the two sources that the authority does not play.
 #[test]
 fn script_and_ui_same_player_in_pair() {
     let _alone = ENGINES.locked();
