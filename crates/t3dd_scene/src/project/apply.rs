@@ -433,10 +433,6 @@ struct Passage {
 }
 
 impl Passage {
-    fn left(&self) -> NanoDuration {
-        NanoDuration(self.budget.0.saturating_sub(self.stopwatch.elapsed().0))
-    }
-
     fn spent(&self) -> bool {
         self.stopwatch.elapsed() >= self.budget
     }
