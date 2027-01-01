@@ -270,6 +270,9 @@ impl ExclusiveTask for BoundaryNode {
         }
         if applied {
             lot.boundary.note_settings_applied();
+            if let Some(history) = lot.history.as_mut() {
+                history.note_settings();
+            }
             if opens_step {
                 lot.boundary.note_applied(lot.world.version());
             }
@@ -289,10 +292,10 @@ impl ExclusiveTask for BoundaryNode {
         {
             lot.wants_service = true;
         }
-        // The history of the step: the calls its boundaries applied, whether a version was
-        // applied, and the step a pause cut, written here since no node 10 closes it.
+        // The history of the step: the calls its boundaries applied, and the step a pause cut,
+        // written here since no node 10 closes it.
         if opens_step && let Some(history) = lot.history.as_mut() {
-            history.note_boundary(lot.boundary.ranked_at(tick), applied);
+            history.note_boundary(lot.boundary.ranked_at(tick));
             if cut {
                 history.close_step(tick, false, true, 0);
             }

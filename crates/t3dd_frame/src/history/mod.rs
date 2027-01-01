@@ -688,12 +688,18 @@ impl StepHistory {
         self.start = self.step_times.then(|| self.clock.now());
     }
 
-    /// Node 1, its boundary played: the calls it applied, `commands`, and whether a version of
-    /// the settings was applied there.
+    /// Node 1, its boundary played: the calls the boundaries of the step applied, `commands`.
     #[inline]
-    pub(crate) fn note_boundary(&mut self, commands: u32, settings: bool) {
+    pub(crate) fn note_boundary(&mut self, commands: u32) {
         self.commands = commands;
-        self.settings = settings;
+    }
+
+    /// A version of the settings was applied at a boundary of the step to play next: kept for the
+    /// record of that step, which a later lot may open (a track paused, or held by a replay, applies
+    /// it in a lot without a step).
+    #[inline]
+    pub(crate) fn note_settings(&mut self) {
+        self.settings = true;
     }
 
     /// Writes the record of step `tick` of `duration_ns`, which `wrote` the world or not, or
@@ -865,8 +871,10 @@ mod tests {
             false,
         );
         history.begin_lot(2, 5, None);
+        // Applied in a lot without a step, before the step opens.
+        history.note_settings();
         history.open_step();
-        history.note_boundary(3, true);
+        history.note_boundary(3);
         history.close_step(TickIndex(10), false, false, 1);
         history.step_times = true;
         history.open_step();
