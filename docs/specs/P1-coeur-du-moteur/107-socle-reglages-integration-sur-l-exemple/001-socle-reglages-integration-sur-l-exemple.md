@@ -63,10 +63,14 @@ Les règles sont dans `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/0
 | `script.run` restait endormi après une pause | La frontière d'avant jouait la pause un pas trop tôt ; la ligne suivante attendait un pas qui ne venait jamais | Chaque ligne porte son pas, et une frontière plus ancienne la garde |
 | `script.run` restait endormi, même sans pause | Le pas d'avant la ligne passait pendant que le rejeu s'endormait ; personne ne le réveillait | Le rejeu relit le pas une fois son sommeil écrit |
 | `script.run` s'arrêtait sur `frame.control_in_progress` | La reprise arrivait avant que la boucle prenne la pause | Un rejeu donne un seul ordre à la boucle par frontière |
+| Un réglage écrit par une personne pendant un rejeu attendait, sur une autre piste, le pas de la ligne suivante | Le pas tenu datait toute version | Il ne date que la version de la ligne donnée et sans réponse |
+| Une version récente pouvait être écrasée par une plus ancienne | La file d'une piste triait par pas seulement | Une version ne passe jamais avant une version déjà datée |
+| Un rejeu qui dépassait `script.hold_max_ms` ne le disait pas pour une version | Seules les lignes données en retard étaient comptées | `lines_late` compte aussi la ligne dont la version est venue trop tard |
 | L'historique perdait la marque d'une version | La version était appliquée dans un lot sans pas | La marque est gardée pour le pas qui suit |
 
 ### Limite connue, hors de ce lot
 
 L'export n'écrit pas la version fermée par un fichier relu, par un fait de la machine ou par la fin d'un
 travail. La spec `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/167-reglages-lire-sans-cout.md`
-promet aussi l'empreinte du fichier et la valeur du fait. Cette promesse reste entière.
+promet aussi l'empreinte du fichier et la valeur du fait. Cette promesse reste entière. Elle est à faire à la
+ligne « Socle du moteur et réglages » de `docs/specs/A-FAIRE-DANS-L-ORDRE.md`.

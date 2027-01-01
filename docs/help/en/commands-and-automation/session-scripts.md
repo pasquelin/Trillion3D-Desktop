@@ -91,7 +91,8 @@ A script without a job is written exactly as before: older scripts read and writ
 - The main track waits for its lines. While a replay at its recorded steps runs, the main track
   does not begin the step of its next line until the replay gave that line, even when the
   engine runs as fast as it can or the machine is late. Lines of other tracks do not hold their
-  track; only a setting it applied in the session does (below). The track waits at most `script.hold_max_ms` (5000 ms by default; 0: it never waits);
+  track; only a setting it applied in the session does (below). The track waits at most
+  `script.hold_max_ms` (5000 ms by default; 0: it never waits);
   past it, the track goes on and the line comes late. The report says how many lines came after
   their step had begun (`lines_late`), and `frame.status` counts the waits (`replay_waits`, in
   `holds`). The first line counts from the first step the main track had not planned yet when
@@ -108,7 +109,11 @@ A script without a job is written exactly as before: older scripts read and writ
 - Another track takes a setting at a step of its own. The line of the setting says which:
   `"applied":{"1":45}` means that track 1 applied it at its step 45, counted from the birth of that
   track. The replay holds track 1 before that step until the setting is there, for at most
-  `script.hold_max_ms`. A track already past that step applies the setting at once.
+  `script.hold_max_ms`. A track already past that step applies the setting at once, and
+  `lines_late` counts the line: the replay is then not exact. A script without `applied` replays
+  too; its other tracks take the setting at any step.
+- A setting that a person writes during a replay takes effect at once, as without a replay. It
+  never goes before an older setting that waits for its step.
 - A setting written while a track is paused stays, in the export, between the pause and the resume.
 - While a track is paused, its steps do not pass. Give the line that follows a pause
   (`frame.resume`, `frame.step`) the step of the pause or the step just after it: both play. A line
