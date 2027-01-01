@@ -58,7 +58,7 @@ pub use author::{
     schema_directive,
 };
 #[cfg(feature = "author-files")]
-pub(crate) use author::{new_profile_table_key, written_inline};
+pub(crate) use author::{author_source_text, new_profile_table_key, written_inline};
 pub use command_line::{
     ArgumentError, CommandLineRead, FACT_FLAG, FILE_FLAG, SET_FLAG, SettingsFileArgument,
     SettingsFileFormat, flag_value, read_command_line, settings_file_format,

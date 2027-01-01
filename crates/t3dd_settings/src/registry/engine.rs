@@ -2982,18 +2982,38 @@ impl SettingsRegistry {
 
     /// Whether `source` holds an entry of `key` for `ctx`: what a clear would remove.
     fn has_entry(&self, key: SettingKey, ctx: Ctx, source: Source) -> bool {
+        self.entry_at(key, ctx, source).is_some()
+    }
+
+    /// A copy of the values of the player's file, as the registry holds them.
+    pub(crate) fn user_snapshot(&self) -> SourceSnapshot {
+        SourceSnapshot {
+            values: self
+                .user
+                .iter()
+                .enumerate()
+                .filter_map(|(at, entry)| {
+                    Some((crate::registry::key_at(at)?, entry.as_ref()?.clone()))
+                })
+                .collect(),
+            ..SourceSnapshot::default()
+        }
+    }
+
+    /// The entry of `key` the session or the user source holds at the place `ctx` alone; none for
+    /// another source.
+    pub(crate) fn entry_at(
+        &self,
+        key: SettingKey,
+        ctx: Ctx,
+        source: Source,
+    ) -> Option<&SourceEntry> {
         match (source, ctx) {
-            (Source::Session, Ctx::Common) => {
-                self.session.get(key.index()).is_some_and(Option::is_some)
-            }
-            (Source::User, Ctx::Common) => self.user.get(key.index()).is_some_and(Option::is_some),
-            (Source::Session, _) => self
-                .context(ctx)
-                .is_some_and(|context| sorted_get(&context.session, key).is_some()),
-            (Source::User, Ctx::User(_)) => self
-                .context(ctx)
-                .is_some_and(|context| sorted_get(&context.own.values, key).is_some()),
-            _ => false,
+            (Source::Session, Ctx::Common) => self.session.get(key.index())?.as_ref(),
+            (Source::User, Ctx::Common) => self.user.get(key.index())?.as_ref(),
+            (Source::Session, _) => sorted_get(&self.context(ctx)?.session, key),
+            (Source::User, Ctx::User(_)) => sorted_get(&self.context(ctx)?.own.values, key),
+            _ => None,
         }
     }
 
@@ -3331,6 +3351,34 @@ impl SettingsRegistry {
             errors,
             read_errors,
             refused,
+        }
+    }
+
+    /// What `layer` holds now of the settings marked `admin`: their values and their limits. A file
+    /// read for a caller without the scope `admin` leaves them as they are.
+    pub(crate) fn marked_of(&self, layer: FileLayer) -> SourceSnapshot {
+        let index = self.decl_index();
+        let marked = |key: SettingKey| index.decl(key).is_some_and(|decl| decl.admin);
+        let limits = match layer {
+            FileLayer::Platform(name) => self
+                .platforms
+                .iter()
+                .find(|held| held.name == name)
+                .map_or(&[][..], |held| &held.snapshot.limits),
+            _ => &[],
+        };
+        SourceSnapshot {
+            values: (0..index.len())
+                .filter_map(crate::registry::key_at)
+                .filter(|key| marked(*key))
+                .filter_map(|key| Some((key, self.layer_entry(layer, key)?.clone())))
+                .collect(),
+            limits: limits
+                .iter()
+                .filter(|limit| marked(limit.key))
+                .cloned()
+                .collect(),
+            ..SourceSnapshot::default()
         }
     }
 

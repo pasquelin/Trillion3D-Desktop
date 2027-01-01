@@ -344,6 +344,12 @@ pub struct GateSettings {
               origin = "fact: os.user_config_dir", sources = "project, session",
               writer = author, admin)]
     pub folder: String,
+
+    /// A tool the engine of the tests would run, which a file of a platform gives.
+    #[reflect(length(0..=256))]
+    #[setting(default = String::new(), machine = none, origin = "reasoning: a test",
+              sources = "platform, session", writer = author, admin)]
+    pub tool: String,
 }
 
 /// `"gate"` when the machine has a folder of configuration, whatever it is; empty without one.
@@ -799,6 +805,8 @@ impl Host {
         commands.with_storage(Box::new(Arc::clone(&storage)));
         commands.publish(Box::new(catalog))?;
         commands.publish(Box::new(search))?;
+        // No root has a folder here: each keeps its own files by their names.
+        commands.publish(Box::new(t3dd_command::FilesGuard::of(&[], &[])))?;
         if start.user_place
             && let Some(file) = StoragePath::new(
                 StorageRoot::User,

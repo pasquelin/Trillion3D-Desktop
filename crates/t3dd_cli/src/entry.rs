@@ -433,7 +433,11 @@ fn host_arguments(words: &[OsString]) -> Result<Vec<String>, OsString> {
 /// The program of the tool, as the facade takes it: the commands of its domains and its codes;
 /// the main track left to the facade.
 fn program() -> ProgramCommands {
-    const OWN: &[&CommandSet] = &[&tool_commands::SET, &crate::project::project_commands::SET];
+    const OWN: &[&CommandSet] = &[
+        &tool_commands::SET,
+        &crate::project::project_commands::SET,
+        &crate::build_settings::build_setting_commands::SET,
+    ];
     const CODES: &[&CodeList] = &[
         &crate::codes::LIST,
         &t3dd_project_settings::codes::LIST,

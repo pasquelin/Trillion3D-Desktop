@@ -52,6 +52,9 @@ clap = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
 serde_json = { workspace = true }
+# The configuration of the build of a project, written without losing its comments
+# (`project.build_setting.set`).
+toml_edit = { workspace = true }
 tokio = { workspace = true, features = ["io-std"] }
 
 # For the tests only: the folder of a test removed at its end, and the outcome of a test; the

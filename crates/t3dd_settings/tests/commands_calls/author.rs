@@ -31,7 +31,7 @@ use t3dd_settings::commands::commands::{
 use t3dd_settings::{ReloadTarget, Reloaded, SettingValue, SettingsEntry};
 
 /// A project that orders its platforms and holds a profile of the tier.
-const SHAPED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n\n[platforms]\norder = [\"small\"]\n\n[profiles.calls_tier.high]\n\"calls.quality\" = 6\n";
+pub(crate) const SHAPED: &str = "format = \"t3dd.settings.v1\"\n\n[values]\n\"calls.count\" = 7\n\n[platforms]\norder = [\"small\"]\n\n[profiles.calls_tier.high]\n\"calls.quality\" = 6\n";
 
 /// A platform file: its conditions, a limit, a value.
 const SMALL: &str = "format = \"t3dd.settings.v1\"\n\n[match]\nos = \"macos\"\n\n[limits]\n\"calls.quality\" = { max = 4 }\n\n[values]\n\"calls.count\" = 3\n";
@@ -44,7 +44,7 @@ const PROFILES: &str =
 const ENGINE: &str = "format = \"t3dd.settings.v1\"\n\n[profiles.calls_tier.ultra]\n\"calls.quality\" = 6\n\"calls.detail\" = 5\n";
 
 /// The files of the project besides its own.
-const FILES: &[(&str, &str)] = &[
+pub(crate) const FILES: &[(&str, &str)] = &[
     (crate::host::settings_file!(platform "small"), SMALL),
     (crate::host::settings_file!(profiles "tier"), PROFILES),
 ];

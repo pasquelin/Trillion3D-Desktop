@@ -23,6 +23,7 @@
 // A line for the person goes by `t3dd_base::say!` and `say_error!`, which no closed stream stops.
 #![cfg_attr(not(test), deny(clippy::print_stdout, clippy::print_stderr))]
 
+mod build_settings;
 mod codes;
 mod commands;
 mod entry;
