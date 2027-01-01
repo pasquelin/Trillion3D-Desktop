@@ -9,15 +9,16 @@ use t3dd_collections::ContentHash;
 use t3dd_command::test_support::listen;
 use t3dd_command::{SourceId, Status};
 use t3dd_ecs::change::WorldVersion;
+use t3dd_ecs::query::QueryState;
 use t3dd_ecs::spatial::{GlobalPlacement, ParentLink, Placement};
 use t3dd_ecs::test_support::{placement_from_root, reflected, test_rules};
 use t3dd_ecs::{
     BatchOrigin, CellKey, Component, CreationBatch, DeferredWriter, EcsError, EntityHandle,
-    Predicted, Query, QueryState, ReflectedValues, Resource, ResourceSet, SameBits, TypeRegistry,
-    World, system,
+    Predicted, Query, ReflectedValues, Resource, ResourceSet, SameBits, TypeRegistry, World,
+    system,
 };
 use t3dd_frame::commands::{FRAME_SET, FramePauseCommand, FrameResumeCommand, TRACK_STEPPED};
-use t3dd_frame::conductor::{CompiledTrackGraphs, FrameSettings};
+use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::pairing::{PairParts, PairSpec, TrackPair};
 use t3dd_frame::resim::codes;
 use t3dd_frame::resim::commands::{
@@ -25,6 +26,7 @@ use t3dd_frame::resim::commands::{
     FrameRollbackReplayCommand, FrameRollbackRestoreCommand, RESIMULATED, REWOUND, ResimRunResult,
     ResimStatusResult, SET,
 };
+use t3dd_frame::service::CompiledTrackGraphs;
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
 use t3dd_reflect::Reflect;
@@ -63,7 +65,7 @@ fn linger() {
 /// Moves each placement by its place in the world, as the step before left it.
 #[system(module = "rewind", always, predicted)]
 fn drift(mut placed: Query<'_, (&mut Placement, &GlobalPlacement)>) -> Result<(), EcsError> {
-    placed.for_each(|(placement, global)| {
+    placed.for_each(|(mut placement, global)| {
         let [x, y, z] = placement.position.to_array();
         let [far, _, _] = global.position.to_array();
         placement.position = WorldPosition::from_array([x + far * 0.5 + 1.0, y, z]);
@@ -764,7 +766,7 @@ fn world_batch_same_cuts_solo_pair_burst() {
             StepSystem::core(&SURGE),
             StepSystem::core(&HASTEN),
         ];
-        let mut waved = |bench: &mut Bench, name: &str, service: Service| {
+        let waved = |bench: &mut Bench, name: &str, service: Service| {
             let mut types = TypeRegistry::new();
             types.declare(&TYPES);
             types.declare_resources(&STEP_RESOURCES);

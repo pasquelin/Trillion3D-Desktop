@@ -6,9 +6,10 @@ use t3dd_collections::ContentHash;
 use t3dd_command::test_support::listen;
 use t3dd_command::{DateTarget, Envelope, SourceId, Status, command_args, command_set};
 use t3dd_ecs::change::WorldVersion;
+use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
     BatchOrigin, Component, ComponentFilter, ComponentSet, CreationBatch, EcsError, EntityHandle,
-    IdentityKeys, Query, QueryState, ReflectedValues, Resource, ResourceSet, TypeRegistry, World,
+    IdentityKeys, Query, ReflectedValues, Resource, ResourceSet, TypeRegistry, World,
     component_set, system,
 };
 use t3dd_frame::commands::{FRAME_SET, FramePauseCommand, FrameStepCommand, TRACK_ROLE_CHANGED};
