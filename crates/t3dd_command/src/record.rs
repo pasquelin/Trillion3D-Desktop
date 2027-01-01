@@ -2809,7 +2809,7 @@ impl ScriptRun {
 /// The line of the version a replay holds tracks for is given (`given`), or answered: the registry
 /// dates the version at the steps held meanwhile (`Registry::version_hold`). Nothing when `said`
 /// tells it was said already.
-fn say_version_given(registry: &Registry, said: &mut bool, given: bool) {
+pub(crate) fn say_version_given(registry: &Registry, said: &mut bool, given: bool) {
     use core::sync::atomic::Ordering;
     if core::mem::replace(said, given) == given {
         return;
