@@ -444,10 +444,10 @@ fn pair_queue_holds_a_catchup_lot() {
             bench.rig.conductor.track_lot(pair.authority).is_none()
         });
         let at_home =
-            |bench: &Bench, track: TrackId| bench.rig.conductor.track_lot(track).is_some();
+            |bench: &mut Bench, track: TrackId| bench.rig.conductor.track_lot(track).is_some();
         wait_for("the mirror home", || {
             bench.cycle();
-            at_home(&bench, pair.mirror)
+            at_home(&mut bench, pair.mirror)
         });
         let mut steps_given = 0;
         while status(&bench, pair.mirror).advance < u64::from(spec.lead()) {
@@ -461,7 +461,7 @@ fn pair_queue_holds_a_catchup_lot() {
             bench.leap(1);
             wait_for("the next step of the mirror", || {
                 bench.cycle();
-                at_home(&bench, pair.mirror) && bench.steps(pair.mirror) > before
+                at_home(&mut bench, pair.mirror) && bench.steps(pair.mirror) > before
             });
         }
         // The authority read none of them: more than half of the room.
