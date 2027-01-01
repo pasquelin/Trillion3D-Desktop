@@ -119,8 +119,8 @@ pub use registry::{
     ArchetypeId, ComponentKey, KeyMap, REPLICATION_BUILT, ROLLBACK_BUILT, RekeyReport,
 };
 pub use resource::{
-    Random, Resource, ResourceDecl, ResourceKey, ResourceRead, ResourceSet, ResourceWrite,
-    RollbackCopy, SettingsRead,
+    Random, Resource, ResourceDecl, ResourceFacts, ResourceKey, ResourceMake, ResourceRead,
+    ResourceScope, ResourceSet, ResourceWrite, RollbackCopy, SettingsRead,
 };
 pub use room_to_free::RoomToFree;
 pub use storage::BlockIndex;

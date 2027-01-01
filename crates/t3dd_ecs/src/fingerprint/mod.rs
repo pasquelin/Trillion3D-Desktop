@@ -34,6 +34,7 @@ use crate::registry::ComponentKey;
 use crate::registry::archetype::Archetype;
 use crate::registry::decl::{Role, Storage};
 use crate::registry::error::{BorrowNow, EcsError};
+use crate::resource::ResourceScope;
 
 /// What a fingerprint of the whole world covers.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -601,6 +602,43 @@ impl World {
         out: &mut [(&'static str, ContentHash)],
     ) -> Result<FingerprintsWritten, EcsError> {
         self.cells.fingerprint_components(filter, keys, out)
+    }
+
+    /// Adds to `out` the fingerprint of each resource of the simulation the world holds
+    /// (`ResourceScope::Simulation`), sorted by stable name. Nothing allocated but the room `out`
+    /// lacks.
+    ///
+    /// # Errors
+    ///
+    /// `Busy` while one is written.
+    pub fn fingerprint_resources(
+        &self,
+        out: &mut Vec<(&'static str, ContentHash)>,
+    ) -> Result<(), EcsError> {
+        let first = out.len();
+        let resources = self.types().resources();
+        for key in resources.keys() {
+            let Some(decl) = resources
+                .decl(key)
+                .filter(|decl| matches!(decl.scope, ResourceScope::Simulation(_)))
+            else {
+                continue;
+            };
+            let mut hasher = ContentHasher::new();
+            let held = self.read_resource_reflected(key, &mut |value| {
+                value.visit(&mut HashVisitor {
+                    hasher: &mut hasher,
+                    references: References::ByHandle,
+                });
+            })?;
+            if held {
+                out.push((decl.desc.stable_name, hasher.finish()));
+            }
+        }
+        if let Some(added) = out.get_mut(first..) {
+            added.sort_unstable_by_key(|(name, _)| *name);
+        }
+        Ok(())
     }
 }
 

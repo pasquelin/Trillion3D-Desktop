@@ -5,17 +5,21 @@
 use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
 use syn::DeriveInput;
+use syn::spanned::Spanned;
 
 use crate::names::{engine_check, flag, flag_at, refuse_generics};
 
 /// `#[derive(Resource)]`: `#[resource(changes_every_step)]` declares a resource that changes
 /// at each step (the clock of the step); `#[resource(predicted)]`, one a client advances alone
 /// and corrects (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md §3.17.1), which is `Copy` or `RollbackCopy` and never of the
-/// interface.
+/// interface; `#[resource(simulation = f)]`, one of the simulation, made by `f` at the birth of
+/// each world; `#[resource(per_world = f)]`, one each world makes by `f` for itself, never compared
+/// (`ResourceScope`).
 pub(crate) fn derive_resource(input: &DeriveInput) -> syn::Result<TokenStream> {
     refuse_generics(input, "a resource")?;
     let mut every_step = false;
     let mut predicted = None;
+    let mut made: Option<(&str, syn::Path)> = None;
     for attr in &input.attrs {
         if !attr.path().is_ident("resource") {
             continue;
@@ -25,13 +29,38 @@ pub(crate) fn derive_resource(input: &DeriveInput) -> syn::Result<TokenStream> {
                 flag(&mut every_step, &meta)
             } else if meta.path.is_ident("predicted") {
                 flag_at(&mut predicted, &meta)
+            } else if let Some(constructor) = [
+                ("simulation", "simulation"),
+                ("per_world", "made_by_each_world"),
+            ]
+            .into_iter()
+            .find_map(|(key, constructor)| meta.path.is_ident(key).then_some(constructor))
+            {
+                if made.is_some() {
+                    return Err(
+                        meta.error("a resource is made one way: `simulation` or `per_world`, once")
+                    );
+                }
+                made = Some((constructor, meta.value()?.parse()?));
+                Ok(())
             } else {
-                Err(meta.error("a resource takes `changes_every_step` and `predicted`"))
+                Err(meta.error(
+                    "a resource takes `changes_every_step`, `predicted`, and `simulation = f` or `per_world = f`",
+                ))
             }
         })?;
     }
     let ty = &input.ident;
     let every = every_step.then(|| quote!(.every_step()));
+    let made_decl = made.map(|(constructor, make)| {
+        let constructor = syn::Ident::new(constructor, make.span());
+        quote_spanned! {make.span()=>
+            .#constructor(|facts| {
+                let made: #ty = #make(facts);
+                ::std::boxed::Box::new(made)
+            })
+        }
+    });
     // The copy into the reserve of the photo, by a function without capture that asks the probe:
     // the inherent method of a type `Copy`, the trait's for a type `RollbackCopy`
     // (`004-monde-entites-et-composants` 75.13).
@@ -74,7 +103,7 @@ pub(crate) fn derive_resource(input: &DeriveInput) -> syn::Result<TokenStream> {
     Ok(quote! {
         impl ::t3dd_ecs::Resource for #ty {
             const DECL: &'static ::t3dd_ecs::ResourceDecl =
-                &::t3dd_ecs::ResourceDecl::of::<#ty>() #every #predicted_decl;
+                &::t3dd_ecs::ResourceDecl::of::<#ty>() #every #predicted_decl #made_decl;
         }
         #checks
     })

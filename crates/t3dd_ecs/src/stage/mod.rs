@@ -305,6 +305,7 @@ mod decl;
 mod graph;
 mod need;
 mod node;
+mod simulation;
 #[doc(hidden)]
 pub mod support;
 #[cfg(test)]

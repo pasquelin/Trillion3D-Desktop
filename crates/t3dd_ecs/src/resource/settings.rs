@@ -54,6 +54,11 @@ pub(crate) struct SettingsCopies {
 }
 
 impl SettingsCopies {
+    /// The copy of the settings of `set`, when the world has one.
+    pub(super) fn copy_of(&self, set: &'static SettingSetDecl) -> Option<&dyn SettingSetValue> {
+        self.copies.get(set)
+    }
+
     /// The copies of `copies`, at the version `version`, their changed fields cleared and the
     /// refusals of their birth forgotten (written to the journal by the owner that installs
     /// them, `PublishedCopies::journal_refused`; the world keeps its copies to its end).

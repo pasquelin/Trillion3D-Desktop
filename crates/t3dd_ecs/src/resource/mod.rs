@@ -20,9 +20,11 @@
 //! `SettingsPublisher::apply_delta`.
 
 mod access;
+mod scope;
 mod settings;
 pub(crate) mod table;
 
+pub use scope::{ResourceFacts, ResourceMake, ResourceScope};
 pub use settings::SettingsRead;
 
 use core::any::{Any, TypeId};
@@ -125,6 +127,8 @@ pub struct ResourceDecl {
     pub predicted: bool,
     /// What it gives back at the step `trim` of the service batch.
     pub trim: Option<ResourceTrim>,
+    /// Whose it is: the session's, each world's, or the simulation's, and how a world makes it.
+    pub scope: ResourceScope,
     ops: ResourceOps,
 }
 
@@ -156,6 +160,7 @@ impl ResourceDecl {
             changes_every_step: false,
             predicted: false,
             trim: None,
+            scope: ResourceScope::Session,
             ops: ResourceOps {
                 type_id: TypeId::of::<T>,
                 reflect: Some(reflect_of::<T>),
@@ -173,6 +178,7 @@ impl ResourceDecl {
             changes_every_step: false,
             predicted: false,
             trim: None,
+            scope: ResourceScope::Session,
             ops: ResourceOps {
                 type_id: TypeId::of::<T>,
                 reflect: None,
@@ -228,6 +234,38 @@ impl ResourceDecl {
         }
     }
 
+    /// Of each world: every world has its own, which the engine places (`ResourceScope::World`).
+    /// Never compared between two worlds.
+    pub const fn of_each_world(self) -> Self {
+        Self {
+            scope: ResourceScope::World(None),
+            ..self
+        }
+    }
+
+    /// Of each world, made by `make` at the birth of each: what a system of simulation keeps for
+    /// its world alone (a version already seen), never compared between two worlds.
+    pub const fn made_by_each_world(self, make: ResourceMake) -> Self {
+        Self {
+            scope: ResourceScope::World(Some(make)),
+            ..self
+        }
+    }
+
+    /// Of the simulation: made by `make` at the birth of each world, the same in two worlds of
+    /// the same seed and settings, and compared between the two worlds of a pair. Read through
+    /// the reflection to be compared: an opaque declaration does not compile.
+    pub const fn simulation(self, make: ResourceMake) -> Self {
+        assert!(
+            self.ops.reflect.is_some(),
+            "a resource of the simulation is compared through the reflection: derive `Reflect` on it"
+        );
+        Self {
+            scope: ResourceScope::Simulation(make),
+            ..self
+        }
+    }
+
     /// The identity of the type in this binary.
     pub(crate) fn value_type(&self) -> TypeId {
         (self.ops.type_id)()
@@ -240,6 +278,7 @@ impl core::fmt::Debug for ResourceDecl {
             .field("type", &self.desc.stable_name)
             .field("changes_every_step", &self.changes_every_step)
             .field("predicted", &self.predicted)
+            .field("scope", &self.scope)
             .finish()
     }
 }
@@ -302,7 +341,9 @@ impl Declared for ResourceDecl {
     }
 
     fn same_declaration(&self, other: &Self) -> bool {
-        self.changes_every_step == other.changes_every_step && self.predicted == other.predicted
+        self.changes_every_step == other.changes_every_step
+            && self.predicted == other.predicted
+            && self.scope.same_kind(other.scope)
     }
 }
 
@@ -1046,18 +1087,21 @@ static WORLD_SEED_DESC: TypeDesc = TypeDesc::opaque(
 
 impl Resource for PlayerTable {
     const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&PLAYERS_DESC)
-        .predicted_with(copy_of_rollback_copy::<PlayerTable>);
+        .predicted_with(copy_of_rollback_copy::<PlayerTable>)
+        .of_each_world();
 }
 
 /// The table of the reads of the boundary of a track (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md`), a resource of its world
 /// by itself.
 impl Resource for BoundaryReads {
-    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&BOUNDARY_READS_DESC);
+    const DECL: &'static ResourceDecl =
+        &ResourceDecl::opaque::<Self>(&BOUNDARY_READS_DESC).of_each_world();
 }
 
 impl Resource for WorldSeed {
-    const DECL: &'static ResourceDecl =
-        &ResourceDecl::opaque::<Self>(&WORLD_SEED_DESC).predicted_with(copy_of_copy::<WorldSeed>);
+    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&WORLD_SEED_DESC)
+        .predicted_with(copy_of_copy::<WorldSeed>)
+        .of_each_world();
 }
 
 /// The resources of the foundation, declared before any module (`TypeRegistry::new`).

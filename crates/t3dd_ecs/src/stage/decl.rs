@@ -212,6 +212,8 @@ impl SystemDecl {
     /// Builds the system (`build`). `ecs.passes_refused` for a system in passes that is
     /// exclusive, a member of a family, or whose key breaks the grammar: what a declaration
     /// written by hand may say, which the derivation refuses when it compiles.
+    /// `ecs.session_resource_in_simulation` in a graph of the simulation alone
+    /// (`BuiltSystem::simulates`).
     pub fn build_for(&self, setup: &SystemSetup<'_>) -> Result<BuiltSystem, EcsError> {
         if let Some(setting) = self.passes {
             if self.exclusive {
@@ -224,7 +226,11 @@ impl SystemDecl {
                 return Err(self.passes_refused(setting, PASSES_KEY_INVALID));
             }
         }
-        (self.build)(setup)
+        let mut built = (self.build)(setup)?;
+        if setup.simulation_alone && !built.simulates(setup.types)? {
+            built.left_out = true;
+        }
+        Ok(built)
     }
 
     /// The refusal of the passes `setting` of the system, said why (`ecs.passes_refused`).
@@ -342,6 +348,9 @@ pub struct SystemSetup<'a> {
     /// authority (`BuiltSystem::authority_only`), and keeps the queries of a system
     /// `predicted`, not `derived`, to the rows of `Predicted`.
     pub authority: AuthorityCheck,
+    /// Whether the graph runs the systems of simulation alone (`BuiltSystem::simulates`): that of
+    /// an authority played beside its mirror. False for every other graph.
+    pub simulation_alone: bool,
     /// What the one that assembles the graph lends the building of each of its systems
     /// (`with_host`, `NeedBuild::host`); none by default.
     pub(crate) host: SetupHost<'a>,
@@ -359,6 +368,7 @@ impl<'a> SystemSetup<'a> {
             passes: 1,
             resim: false,
             authority: AuthorityCheck::Off,
+            simulation_alone: false,
             host: SetupHost(None),
         }
     }
@@ -382,6 +392,14 @@ impl<'a> SystemSetup<'a> {
     /// The same setup, for a world of this mode of authority.
     pub const fn with_authority(self, authority: AuthorityCheck) -> Self {
         Self { authority, ..self }
+    }
+
+    /// The same setup, for a graph that runs the systems of simulation alone.
+    pub const fn with_simulation_alone(self, simulation_alone: bool) -> Self {
+        Self {
+            simulation_alone,
+            ..self
+        }
     }
 
     /// The same setup, `host` lent to the building of each system: the one that assembles the
@@ -424,7 +442,8 @@ pub struct BuiltSystem {
     /// elsewhere does not run it: what it would write comes from the network.
     pub authority_only: bool,
     /// Whether it is left out of its graph: of the authority, built for a world whose
-    /// authority is elsewhere (`SystemSetup::authority`). Its graph places no node for it.
+    /// authority is elsewhere (`SystemSetup::authority`), or a system that does not simulate in a
+    /// graph of the simulation alone (`SystemSetup::simulation_alone`). Its graph places no node for it.
     pub(crate) left_out: bool,
     /// The mode of authority it was built for: its graph keeps it, and a world of another
     /// mode refuses the graph (`006-systemes-ressources-et-couts.md` precision 24 point 37 (a)).

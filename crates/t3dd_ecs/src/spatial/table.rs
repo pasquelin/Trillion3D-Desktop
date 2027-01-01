@@ -355,8 +355,9 @@ static HIERARCHY_TABLE_DESC: t3dd_reflect::TypeDesc = t3dd_reflect::TypeDesc::op
 );
 
 impl Resource for HierarchyTable {
-    const DECL: &'static ResourceDecl =
-        &ResourceDecl::opaque::<Self>(&HIERARCHY_TABLE_DESC).with_trim(trim_table);
+    const DECL: &'static ResourceDecl = &ResourceDecl::opaque::<Self>(&HIERARCHY_TABLE_DESC)
+        .with_trim(trim_table)
+        .of_each_world();
 }
 
 /// What the table gives back at `World::trim`, in the scope given (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/007-placement-hierarchie-replication-et-reflexion.md

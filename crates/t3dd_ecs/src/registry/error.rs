@@ -130,6 +130,10 @@ pub mod codes {
         /// writer without `touches(…)` and `destroys_with(…)` of types `derived`. Refused when
         /// it is built; a type of `touches(…)` or `destroys_with(…)` by the derivation too.
         pub DERIVED_WRITE_REFUSED = "ecs.derived_write_refused";
+        /// A system that simulates and reads or writes a resource of the session, which only the
+        /// world of the main track holds. Refused when the graph of an authority is compiled: the
+        /// pair does not form.
+        pub SESSION_RESOURCE_IN_SIMULATION = "ecs.session_resource_in_simulation";
         /// A type of the module of the interface declared `predicted`: the interface lives out
         /// of the photo of the world. Refused by the derivation, and at the freeze for a
         /// declaration written by hand.
@@ -608,6 +612,16 @@ pub enum EcsError {
         /// The stable name of the type `cosmetic` it reads or filters on.
         ty: &'static str,
     },
+    /// `ecs.session_resource_in_simulation`: the system, the resource and the module that
+    /// declares it.
+    SessionResourceInSimulation {
+        /// The stable name of the system.
+        system: &'static str,
+        /// The stable name of the resource.
+        ty: &'static str,
+        /// The module that declares the resource.
+        module: &'static str,
+    },
     /// `ecs.cosmetic_write_refused`: the system `cosmetic` and the type it writes, touches or
     /// destroys with.
     CosmeticWrite {
@@ -841,6 +855,7 @@ impl HasErrorCode for EcsError {
             Self::CosmeticReadByPredicted { .. } | Self::CosmeticSourceReadByPredicted { .. } => {
                 codes::COSMETIC_READ_BY_PREDICTED
             }
+            Self::SessionResourceInSimulation { .. } => codes::SESSION_RESOURCE_IN_SIMULATION,
             Self::CosmeticWrite { .. }
             | Self::CosmeticWritesPredictedResource { .. }
             | Self::CosmeticWriterUnsaid { .. } => codes::COSMETIC_WRITE_REFUSED,
@@ -1026,6 +1041,10 @@ impl fmt::Display for EcsError {
             Self::CosmeticSourceReadByPredicted { system, ty } => write!(
                 f,
                 "the system `{system}` is `predicted` and reads `{ty}`, which a system `cosmetic` of its graph emits or writes: what is replayed never reads what is local to each machine; read it from a system that is not `predicted`, or emit or write it from a system that is not `cosmetic`"
+            ),
+            Self::SessionResourceInSimulation { system, ty, module } => write!(
+                f,
+                "the system `{system}` simulates and uses the resource `{ty}` of the module `{module}`, which belongs to the session: the second world of a pair does not hold it; declare `{ty}` `simulation` with the function that makes it, or move the work to a system that only watches the world"
             ),
             Self::CosmeticWrite { system, ty } => write!(
                 f,
@@ -1254,6 +1273,11 @@ mod tests {
             EcsError::CosmeticReadByPredicted {
                 system: "a.b",
                 ty: "a.c",
+            },
+            EcsError::SessionResourceInSimulation {
+                system: "a.b",
+                ty: "a.c",
+                module: "a",
             },
             EcsError::CosmeticWrite {
                 system: "a.b",

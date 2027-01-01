@@ -43,8 +43,10 @@
 //! # `#[derive(Resource)]` and `#[derive(Event)]`
 //!
 //! `#[resource(changes_every_step, predicted)]`: a resource `predicted` is `Copy` or
-//! `RollbackCopy`, and never of the module `ui`. `#[event(presentation)]`: an event of
-//! presentation.
+//! `RollbackCopy`, and never of the module `ui`. `#[resource(simulation = f)]`: of the simulation,
+//! made by `f(&ResourceFacts)` at the birth of each world and compared between two worlds;
+//! `#[resource(per_world = f)]`: made the same way, never compared. `#[event(presentation)]`: an
+//! event of presentation.
 //!
 //! # `#[system]`
 //!
@@ -97,7 +99,8 @@ pub fn derive_component(input: TokenStream) -> TokenStream {
 }
 
 /// Derives `t3dd_ecs::Resource`: `#[resource(changes_every_step)]` makes the systems that
-/// read it run at each step.
+/// read it run at each step; `#[resource(simulation = f)]` and `#[resource(per_world = f)]` make it
+/// at the birth of each world.
 #[proc_macro_derive(Resource, attributes(resource))]
 pub fn derive_resource(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
