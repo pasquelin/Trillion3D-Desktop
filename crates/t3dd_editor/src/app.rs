@@ -3772,6 +3772,16 @@ impl Running {
         for window in &self.windows {
             window.follow_least_size(self.zoom, (&self.text, &self.inputs.look));
         }
+        for detached in &self.detached {
+            let least = self.panel_least(detached.panel);
+            detached.pane.window.set_least_size(least);
+        }
+    }
+
+    /// The least size of the window of `panel` taken out, in points ([`panel_window::least`]).
+    fn panel_least(&self, panel: PanelId) -> (f64, f64) {
+        let setup = (&self.text, &self.inputs.look);
+        panel_window::least(setup, self.zoom, (panel, self.language))
     }
 
     /// The window of the system of the settings: its frame and its title the system's, its
@@ -7751,7 +7761,7 @@ impl Running {
         let points = |pixels: i64| pixels as f64 / scale;
         let chart = theme::chart();
         let (least, offset, size) = (
-            chart.panel_window_least,
+            self.panel_least(panel),
             chart.panel_window_offset,
             chart.panel_window,
         );
@@ -7789,9 +7799,10 @@ impl Running {
                         &screens,
                         theme::chart().panel_window_shown,
                     );
+                    let least = self.panel_least(panel);
                     let kind = PaneKind::Window {
                         title: crate::command::panel_title(panel).text(self.language),
-                        least: Some(theme::chart().panel_window_least),
+                        least: Some(least),
                         under: self.system.buttons,
                         over: true,
                     };
@@ -7803,7 +7814,7 @@ impl Running {
                     match opened {
                         Ok(pane) => {
                             // Opened by its outer corner, at the density of the main window.
-                            lay_content(turn, &pane.window, frame);
+                            lay_content(turn, &pane.window, frame, least);
                             let frame = KeptFrame::new(frame, pane.window.scale_factor());
                             // At the main window's density until it is first drawn at its own.
                             self.detached.push(Detached {
@@ -7834,10 +7845,11 @@ impl Running {
                     self.forget_densities();
                 }
                 (Some(index), Some(frame)) => {
+                    let least = self.panel_least(panel);
                     let detached = &mut self.detached[index];
                     if detached.frame.follow(frame) {
                         let window = &detached.pane.window;
-                        lay_content(turn, window, frame);
+                        lay_content(turn, window, frame, least);
                         detached.frame.laid(window.scale_factor());
                     }
                     detached.pane.stale = true;
@@ -7902,10 +7914,7 @@ impl Running {
         pane.begin(&mut self.gpu, main)?;
         ui.begin_under();
         let bounds = pane.bounds();
-        let (setup, frame) = (
-            (&self.text, &self.inputs.look),
-            widgets::WindowFrame::WINDOW,
-        );
+        let setup = (&self.text, &self.inputs.look);
         // Framed as every window other than the main one: the title of the panel centred on the
         // line of the buttons, the rule under the bar. A bar of its own the system draws over it
         // holds that title: the panel has the whole window.
@@ -7913,13 +7922,7 @@ impl Running {
         let said = self.session.editor.windows_said.of(name);
         said.begin(title, "", &[]);
         let rect = if framed {
-            let spec = widgets::FrameSpec {
-                title,
-                ..widgets::FrameSpec::default()
-            };
-            let places = frame.places(setup, bounds, &spec);
-            frame.draw(&mut pane.canvas, setup, bounds, (&places, &spec));
-            places.content
+            panel_window::draw(&mut pane.canvas, setup, bounds, (panel, self.language))
         } else {
             widgets::Ground::window(&mut pane.canvas, setup.1, bounds);
             bounds
@@ -8043,6 +8046,10 @@ impl Running {
         }
         for window in &mut self.windows {
             window.set_language(asked, &self.session.editor.scene.name);
+        }
+        for detached in &self.detached {
+            let title = crate::command::panel_title(detached.panel).text(asked);
+            detached.pane.window.set_title(title);
         }
         self.follow_least_sizes();
         if let Some(config) = self.config.take() {
@@ -15847,14 +15854,19 @@ fn opener_of<'w>(
     }
 }
 
-/// Lays the content of `window`, a panel in a window of its own, on `frame`, in points of the
-/// screens. The system gives it the density of the screen it goes to, read once it is there: its
+/// Lays the content of `window`, a panel in a window of its own no smaller than `least`, on `frame`, in
+/// points of the screens. The system gives it the density of the screen it goes to, read once it is there: its
 /// size and its least size are asked in those pixels.
-fn lay_content(turn: &LoopTurn<'_>, window: &SystemWindow, frame: t3dd_math::Rect) {
+fn lay_content(
+    turn: &LoopTurn<'_>,
+    window: &SystemWindow,
+    frame: t3dd_math::Rect,
+    least: (f64, f64),
+) {
     turn.read_screens();
     place_content(window, frame);
     turn.settle(window);
-    window.set_least_size(theme::chart().panel_window_least);
+    window.set_least_size(least);
     let size = PixelSize::of_points((frame.width, frame.height), window.scale_factor());
     if window.inner_size() != size {
         window.resize(size);
@@ -15928,6 +15940,7 @@ pub(crate) mod hosted;
 mod kept_frame;
 mod lent_windows;
 mod new_project;
+pub(crate) mod panel_window;
 // What each window other than the main one does of its events.
 mod pane_receiver;
 mod project_tabs;

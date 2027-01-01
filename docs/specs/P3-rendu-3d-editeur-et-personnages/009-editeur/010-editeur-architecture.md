@@ -167,7 +167,8 @@ composants. La validation du design arrête le nom.
 **Un seul composant place et dessine ces fenêtres** : `WindowFrame`, dans `t3dd_controls`. Il sert aux
 Réglages, à Modules, à Nouveau document, à Licences, à « À propos », à la fenêtre des projets, au sélecteur de
 couleur et aux panneaux détachés. Le sélecteur dessine ses deux boutons lui-même, aux marges et au pied du
-composant. Un essai compare chaque fenêtre ; une garde compte celles que l'éditeur ouvre.
+composant. Un panneau détaché prend sa tête au composant ; le panneau remplit le reste. Sa taille minimale laisse voir
+son titre entier, dans chaque langue. Un essai compare chaque fenêtre ; une garde compte celles que l'éditeur ouvre.
 
 | Partie | Contenu | Présence |
 |---|---|---|
@@ -186,7 +187,7 @@ composant. Un essai compare chaque fenêtre ; une garde compte celles que l'édi
 - Les commandes `editor.window.get` et `editor.window.part.run` lisent et jouent cette même liste.
 - Une fenêtre au repos ne dessine rien : elle attend un événement ou une valeur changée.
 - Deux gardes tiennent la règle. `guard` refuse une fenêtre ouverte sans `WindowFrame`. Un essai compare la tête, la
-  colonne, les marges et le pied de chaque fenêtre, à deux échelles.
+  colonne, les marges et le pied de chaque fenêtre, chaque panneau détaché compris, à deux échelles.
 
 ### 3.4 La disposition (`editor.rs`, `layout.rs`, charte §1.3, brief P3b « La gestion des panneaux »)
 
