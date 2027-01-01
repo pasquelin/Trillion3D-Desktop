@@ -416,7 +416,8 @@ measure and are never saved.
 - **One project runs at a time**: the last window chosen. The other keeps its last image and says it
   is paused; click in it to resume. A hidden window pauses too (`editor.project.pause_out_of_sight`),
   and its title says so. A window that crashed pauses no other. A window seen without the focus draws `editor.project.unfocused_rate_hz`
-  images a second, its world keeping its step. `runs`, in the answer of `editor.project.get_change`,
+  images a second, its world keeping its step; a run that measures, or writes `--events-log`, keeps them
+  all. `runs`, in the answer of `editor.project.get_change`,
   says which.
 - **Open a project from a program**: `editor.project.open` answers `pending` at once, and
   `editor.project.get_change` says where the change is: `reading`, `stopping`, `starting`, then
@@ -767,6 +768,11 @@ and the test fails for that reason, which it says.
 view: at every image the screen allows, the pointer goes from the first row of the tree of the scene
 to the second and back (`hover`), or a letter is typed in the search of the tree and taken away
 (`type`). `--spin` and `--sweep` measure one thing each: the editor refuses them together.
+`--tab <folder>` opens a project in a tab beside the one of `--project`, once it is served; give it
+again for one more tab. The last one stays shown. `--returns <n>` shows each project open again in
+turn, n times in all, and `--events-log` says what each took and the memory counted (`tab: back in …`).
+Such a run reads and writes nothing of what you keep: recent projects, windows, rescue copies
+(`bench/editeur-projets-en-onglets`).
 `--images-in-flight <n>` sets `editor.present.images_in_flight` for the session (1 to 4).
 `editor.present.link_latency_images` (2, or 1) is what the link to the screen keeps in flight, and
 `editor.present.rest_updates` (2, 1 to 240) how many updates without an image come before it rests.

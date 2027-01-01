@@ -61,6 +61,16 @@ fn runs_by(settings: &ProjectSettings, (active, showing, elsewhere): (bool, bool
     })
 }
 
+/// How a project that runs as `runs` does while the journal of the events records (`recording`): the
+/// images are not limited, which would falsify what it says; a pause stays.
+fn recorded(runs: Runs, recording: bool) -> Runs {
+    if recording && runs == Runs::Limited {
+        Runs::Whole
+    } else {
+        runs
+    }
+}
+
 /// The time between two images without the focus, by `settings`.
 fn unfocused_period(settings: &ProjectSettings) -> Duration {
     Duration::from_secs(1) / settings.unfocused_rate_hz.max(1)
@@ -283,7 +293,8 @@ impl Running {
         } else {
             let moves = settings.one_at_a_time && self.live_reason().is_some();
             self.turns.follow((active, moves), (every, lock_tries), now);
-            runs_by(settings, (active, self.showing(), self.turns.elsewhere))
+            let runs = runs_by(settings, (active, self.showing(), self.turns.elsewhere));
+            recorded(runs, self.events.on())
         };
         // Told at each turn: a world made since is another one.
         self.session.swarm.hold(runs.said().is_some());
@@ -557,6 +568,17 @@ mod tests {
             assert_eq!(images(0, true), [SCREEN_HZ, 0, 0], "chosen again");
         });
         assert!(kept, "the first project as it was left");
+    }
+
+    /// A journal that records keeps the whole rate without the focus, and never ends a pause. Fault
+    /// posed: the images limited under a journal, a project nobody sees drawn for it.
+    #[test]
+    fn a_journal_that_records_keeps_the_whole_rate_and_no_pause_ends_for_it() {
+        assert_eq!(recorded(Runs::Limited, true), Runs::Whole);
+        assert_eq!(recorded(Runs::Limited, false), Runs::Limited);
+        for paused in [Runs::PausedUnseen, Runs::PausedElsewhere] {
+            assert_eq!(recorded(paused, true), paused);
+        }
     }
 
     /// The project chosen last runs whole; the others pause, seen or not; one nobody sees pauses,

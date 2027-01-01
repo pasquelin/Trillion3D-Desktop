@@ -1,7 +1,7 @@
 # 356 — `editeur-fenetre`
 
 - **Famille** : P3b
-- **État** : EN PARTIE. Premiers pas fusionnés le 2026-12-23 ; trois points de plus sur les branches des lots (2026-12-24). L'accord pour un travail non enregistré vaut par toutes les voies (2026-12-26, demande 384). Restent en partie : les fils dédiés du §5, et la mémoire de la carte graphique après un changement de projet
+- **État** : EN PARTIE. Premiers pas fusionnés le 2026-12-23 ; trois points de plus sur les branches des lots (2026-12-24). L'accord pour un travail non enregistré vaut par toutes les voies (2026-12-26, demande 384). La fenêtre des projets et ses suites (#2) : tout le code est écrit, les mesures restent à lancer. Restent en partie : les fils dédiés du §5, et la mémoire de la carte graphique après un changement de projet
 - **Ce que c'est** : pas 8
 
 ## Ce que la spec 357 laisse à celle-ci
@@ -197,6 +197,7 @@ Un travail non enregistré pose la question existante avant toute fermeture. Un 
 | Projets récents de deux fenêtres | Chaque fenêtre garde ceux que l'autre a écrits | Aucun projet ouvert n'est oublié |
 | Fenêtre cachée | En pause ; le titre le dit. `editor.project.pause_out_of_sight` l'éteint : le monde avance alors sans image. | Rien n'est calculé pour personne |
 | Fenêtre visible sans le focus | `editor.project.unfocused_rate_hz` images par seconde, 30 par défaut. Le monde garde son pas. | Seules les images coûtent |
+| Mesure ou enregistrement en cours | Un lancement qui mesure (`--seconds`, `--spin`, `--sweep`) et le journal des événements (`--events-log`) gardent la pleine cadence sans le focus. Le journal ne lève aucune pause. | Une cadence limitée fausserait les chiffres |
 | Lecture par un programme | Le champ `runs` de `editor.project.get_change` : `whole`, `limited`, `paused_unseen`, `paused_elsewhere` | Une IA sait pourquoi rien ne bouge |
 | Commande d'une IA à un projet en pause | Elle s'applique. Le monde n'avance pas. | Aucun ordre n'est perdu |
 | Actions d'un projet | Au pied de la fenêtre, et dans le menu du clic droit de sa ligne : ouvrir, dans une nouvelle fenêtre, montrer le dossier, retirer de la liste | Un débutant voit les boutons ; le clavier les atteint. Le menu est le geste rapide. |
@@ -272,6 +273,8 @@ Chaque essai de ce tableau a été vu rouge sous sa faute, sur une branche suppr
 | Sans question possible, un fichier hors du projet s'ouvre seul ou reste fermé, et le journal le dit | `a_file_out_of_the_project_is_said_where_no_question_shows`, `a_question_the_system_does_not_show_says_so` |
 | Un nouveau projet abandonné à une question rend sa page remplie | `a_new_project_given_up_gives_its_page_back_as_it_was_filled`, `a_new_project_is_named_placed_and_asked_with_the_keys_alone` |
 | Chaque réglage de #2, écrit comme la fenêtre des réglages l'écrit, change ce que fait l'éditeur : un second projet, l'exemple, le lancement ; un fichier hors du projet ; la pause, la cadence, un seul projet actif. La fermeture du dernier projet et la question avant de quitter : tableau suivant. | `the_settings_of_what_opens_change_what_the_editor_opens`, `the_setting_of_a_file_out_of_the_project_changes_how_it_opens`, `the_settings_of_the_turns_change_how_a_project_runs` |
+| Un journal qui enregistre garde la pleine cadence | `a_journal_that_records_keeps_the_whole_rate_and_no_pause_ends_for_it` |
+| `--tab` ouvre les projets dans leur ordre, `--returns` y revient en tour, un refus se dit | `the_tabs_of_the_command_line_open_then_are_shown_again_in_turn`, `a_tab_of_the_command_line_that_does_not_open_is_said`, `the_tabs_to_open_are_kept_in_order_and_returns_need_one` |
 | La bande des onglets : elle paraît dès deux projets, un clic affiche, le bouton ferme | `the_header_shows_the_tabs_of_the_projects_once_two_are_open`, `a_tab_shows_its_project_and_its_button_closes_it` |
 | L'avertissement vient quand la personne éteint le réglage, pas au lancement | `several_projects_at_once_are_warned_of_when_the_switch_goes_off` |
 | L'éditeur s'ouvre sur le dernier projet, ou sur aucun | `the_editor_opens_on_the_last_project_or_on_none` |
@@ -313,15 +316,16 @@ Pas essayé : l'éditeur ouvert à la main. Aucune fenêtre n'a été ouverte. L
 
 ### Mesures
 
-Une seule commande donne les images par seconde avec un puis trois projets ouverts, la durée du retour à un onglet et la mémoire par projet. Elle n'ouvre aucune fenêtre. Lance-la au calme.
+Le banc `bench/editeur-projets-en-onglets` donne le coût des images avec un puis plusieurs projets ouverts, la durée du retour à un onglet et la mémoire par projet. Il ouvre l'éditeur en plein écran. Lance-le au calme, depuis la racine du dépôt.
 
 ```
-cargo test --release -p t3dd_editor --lib --config profile.release.package.t3dd_base.debug-assertions=true _costs_the_ -- --ignored --nocapture
+cargo run --locked --manifest-path bench/editeur-projets-en-onglets/Cargo.toml --target-dir target/bench/editeur-projets-en-onglets
 ```
 
-- Les images sont celles que le processeur dessine. Le temps de la carte et la cadence de l'écran n'y sont pas.
-- Le temps de la carte sans le focus se lit dans le panneau des statistiques de l'éditeur ouvert.
-- Aucun chiffre n'est publié : la machine était chargée.
+- L'éditeur reçoit pour lui deux options : `--tab <dossier>` ouvre un projet dans un onglet, `--returns <n>` revient aux onglets et écrit chaque durée dans le journal des événements.
+- Avec `--returns`, l'éditeur ne lit ni n'écrit ce que la personne garde.
+- Le temps de la carte se lit dans le panneau des statistiques de l'éditeur ouvert.
+- Aucun chiffre n'est publié : non mesuré.
 
 ### Reste à faire
 
