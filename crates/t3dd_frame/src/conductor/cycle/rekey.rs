@@ -84,7 +84,9 @@ impl FrameConductor {
         }
     }
 
-    /// The lot of rekey of `track`, if it exchanges its types and waits for no retry.
+    /// The lot of rekey of `track`, if it exchanges its types. While a worker holds a graph before,
+    /// it is looked at by each cycle, and by one at the retry at the latest; once a lot of rekey
+    /// was refused, at the retry only.
     fn launch_rekey(
         &mut self,
         scheduler: &Scheduler,
@@ -101,7 +103,12 @@ impl FrameConductor {
         ) else {
             return;
         };
-        if entry.retry_at.is_some_and(|retry| retry.holds(now)) {
+        let Some(load) =
+            track_lot(&mut entry.carrier).and_then(|lot| lot.service.rekey.as_deref_mut())
+        else {
+            return;
+        };
+        if load.lot.is_none() && entry.retry_at.is_some_and(|retry| retry.holds(now)) {
             return;
         }
         // Until the lot leaves, it is tried again at this instant at the latest.

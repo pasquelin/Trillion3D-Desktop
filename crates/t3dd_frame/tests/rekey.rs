@@ -175,6 +175,9 @@ struct Rebuilder {
     waiting: Vec<TrackId>,
     /// The lots of service taken for each track.
     taken: Vec<TrackId>,
+    /// The lots of service whose bundle is not back: that of a track that exchanges its types comes
+    /// back once its graphs are installed.
+    lent: usize,
     /// The refusals the bundles came back with.
     refused: Vec<ErrorCode>,
     /// The graphs of steps said installed.
@@ -246,6 +249,7 @@ impl ServiceSource for Rebuilder {
 
     fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
         self.taken.push(track);
+        self.lent += 1;
         let mut bundle = ServiceBundle::new(track, demand);
         if !self.holds
             && let Some(at) = self.waiting.iter().position(|of| *of == track)
@@ -262,6 +266,7 @@ impl ServiceSource for Rebuilder {
 
     fn give_back(&mut self, bundle: ServiceBundle) {
         assert!(bundle.graphs.is_none(), "every graph was taken or let go");
+        self.lent -= 1;
         self.refused.extend(bundle.types_refused);
     }
 
@@ -356,6 +361,7 @@ impl Bench {
                 told: Vec::new(),
                 waiting: Vec::new(),
                 taken: Vec::new(),
+                lent: 0,
                 refused: Vec::new(),
                 installed: Vec::new(),
             },
@@ -378,7 +384,8 @@ impl Bench {
         Self::new(workers, &[&ADDED, &HELD, &TRIAL], 0)
     }
 
-    /// Plays `steps` steps, every lot taken back before the next.
+    /// Plays `steps` steps, every lot taken back before the next, the exchange of the types of a
+    /// track ended.
     fn play(&mut self, steps: u64) {
         for _ in 0..steps {
             self.now = self.now.saturating_add(NanoDuration(STEP_120));
@@ -389,7 +396,7 @@ impl Bench {
                     &mut self.facade,
                     self.now,
                 );
-                self.rig.conductor.in_flight() == 0
+                self.rig.conductor.in_flight() == 0 && self.facade.lent == 0
             });
             assert!(came, "the lots never came back");
         }
