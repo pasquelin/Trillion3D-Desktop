@@ -11,9 +11,10 @@
 
 use std::sync::Arc;
 
-use t3dd_base::{ModuleName, NanoDuration, StableId, ThreadStopwatch, TrackId};
+use t3dd_base::{ModuleName, NanoDuration, StableId, ThreadStopwatch, TickIndex, TrackId};
 use t3dd_ecs::spatial::ChildPlace;
 use t3dd_ecs::{BatchOrigin, CreationBatch, EcsError, EntityHandle, World};
+use t3dd_frame::clock::SimClock;
 
 use crate::document::DocumentKey;
 use crate::load::{LoadReport, LoadRequest};
@@ -27,6 +28,7 @@ use crate::project::resource::{
     FilledProjection, Inbox, PreparedProjection, Projected, ProjectionMode, ProjectionOptions,
     SCENE_MODULE, SceneWorld, TrackWork, WorkNumber,
 };
+use crate::project::slices::SliceRecord;
 use crate::settings::{Resume, Reveal};
 
 /// Fixed (format): the owner the batches of the scene are applied under: the module `scene`,
@@ -493,12 +495,28 @@ pub fn apply_pending(
     };
     run(world, (&mut inbox, &mut under_way), &mut node);
     node.passage.progress.left = ready(under_way.as_ref(), &inbox);
+    let progress = node.passage.progress;
+    // A world no loop drives has no step: its slices are all before the first.
+    let tick = world
+        .resource::<SimClock>()
+        .map_or(TickIndex(0), |clock| clock.tick);
     let mut state = world.resource_mut::<SceneWorld>()?;
     // Nothing was deposited meanwhile, the world being held here: what is left goes back
     // whole.
     state.inbox = inbox;
     state.under_way = under_way;
-    Ok(node.passage.progress)
+    if progress.work() > 0
+        && let Some(slices) = &mut state.slices
+    {
+        slices.push(SliceRecord {
+            tick,
+            reserved: progress.reserved,
+            groups: progress.groups,
+            destroyed: progress.destroyed,
+            finished: progress.finished,
+        });
+    }
+    Ok(progress)
 }
 
 /// The loop of a passage: the work received begun in its order, the work under way moved on,

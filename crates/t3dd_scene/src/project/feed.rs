@@ -5,7 +5,7 @@
 //! lock on either side. A filling that needs a handle not reserved yet ends its job and leaves
 //! its work here; the node starts it again with the slice it waits for. Nothing polls.
 
-use core::num::{NonZeroU32, NonZeroUsize};
+use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, fence};
 
 use t3dd_base::RawHandle;
@@ -16,13 +16,10 @@ use crate::project::ProjectionError;
 use crate::project::plan::{BatchFill, FillInputs, FillReach};
 use crate::project::resource::{FilledProjection, PreparedProjection, TrackWork};
 
-/// Fixed (structure): the bits of the index of a handle, under its generation in one word.
-const INDEX_BITS: u32 = u32::BITS;
-
 /// The handles of a projection, one per object of its plan: written by the node, read by the
 /// filling.
 pub(crate) struct HandleFeed {
-    /// Each handle, its generation above its index; 0 until it is written.
+    /// Each handle as one word (`RawHandle::to_word`); 0 until it is written.
     slots: Box<[AtomicU64]>,
     /// The handles written.
     ready: AtomicUsize,
@@ -65,9 +62,7 @@ impl HandleFeed {
     pub(crate) fn publish(&self, reserved: &[EntityHandle]) -> Option<FillOrder> {
         let from = self.ready.load(Ordering::Relaxed);
         for (slot, handle) in self.slots.iter().zip(reserved).skip(from) {
-            let raw = handle.raw();
-            let word = u64::from(raw.generation().get()) << INDEX_BITS | u64::from(raw.index());
-            slot.store(word, Ordering::Relaxed);
+            slot.store(handle.raw().to_word(), Ordering::Relaxed);
         }
         self.ready
             .store(reserved.len().min(self.slots.len()), Ordering::Release);
@@ -93,12 +88,8 @@ impl HandleFeed {
     fn pull(&self, handles: &mut Vec<EntityHandle>) {
         let written = self.slots.get(..self.len()).unwrap_or_default();
         handles.extend(written.iter().skip(handles.len()).map(|slot| {
-            let word = slot.load(Ordering::Relaxed);
-            let index = t3dd_base::saturated_u32_of(word & u64::from(u32::MAX));
-            NonZeroU32::new(t3dd_base::saturated_u32_of(word >> INDEX_BITS))
-                .map_or(EntityHandle::DANGLING, |generation| {
-                    EntityHandle::from_raw(RawHandle::new(index, generation))
-                })
+            RawHandle::from_word(slot.load(Ordering::Relaxed))
+                .map_or(EntityHandle::DANGLING, EntityHandle::from_raw)
         }));
     }
 

@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use t3dd_base::StableId;
+use t3dd_collections::SequencedRing;
 use t3dd_command::Revision;
 use t3dd_ecs::{
     CreationBatch, EcsError, EntityHandle, FrozenTypes, Resource, ResourceDecl, ResourceSet, World,
@@ -23,6 +24,7 @@ use crate::project::error::ProjectionError;
 use crate::project::map::ProjectionMap;
 use crate::project::partial::AddRequest;
 use crate::project::plan::ProjectionPlan;
+use crate::project::slices::SliceRecord;
 use crate::project::sources::ProjectionSources;
 use crate::settings::{Resume, Reveal, SceneEditSettings, SceneLoadSettingSets, StableIds};
 
@@ -291,6 +293,8 @@ pub(crate) struct SceneWorld {
     /// The settings of the edits (`scene.edit.*`) as the module last gave them: each document
     /// edited in this world follows them at its next edit (`follow_edit_settings`).
     pub(crate) edit: SceneEditSettings,
+    /// What each passage of the node did, once asked for (`record_slices`).
+    pub(crate) slices: Option<SequencedRing<SliceRecord>>,
 }
 
 impl Resource for SceneWorld {
@@ -306,6 +310,7 @@ impl SceneWorld {
             next_work: 0,
             types,
             edit: SceneEditSettings::default(),
+            slices: None,
         }
     }
 

@@ -35,6 +35,7 @@ mod pending;
 mod plan;
 mod reserve;
 pub(crate) mod resource;
+mod slices;
 mod sources;
 
 pub use apply::{ApplyProgress, ProjectionFinished, SCENE_OWNER, SceneService, apply_pending};
@@ -54,4 +55,5 @@ pub use resource::{
     TrackWork, WorkNumber, deposit, entity_of, follow_edit_settings, has_work, install,
     projected_len, with_document,
 };
+pub use slices::{SliceRecord, record_slices};
 pub use sources::ProjectionSources;
