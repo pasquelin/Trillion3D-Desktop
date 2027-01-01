@@ -707,6 +707,11 @@ impl SceneKeeper {
         {
             told = Some(RestoredEnd::NotRemoved(why));
         }
+        // Made without the file of the scene, the document lacks what the editor does not show: kept,
+        // the next saving would write it over that file, readable again.
+        if recovered.is_err() {
+            self.forget();
+        }
         Rescued {
             copy: ask.copy,
             partial: recovered.err(),
@@ -1036,13 +1041,10 @@ impl Job {
     }
 
     /// Whether the end of the thread waits for this job once it is begun: a saving, or a rescue
-    /// copy held, whose end says what is left on the disk.
+    /// copy, the first of a scene or not: one that ends later would bring back a copy removed, or
+    /// take the place of the last one.
     fn waited_for(&self) -> bool {
-        match self {
-            Self::Save { .. } => true,
-            Self::Rescue(ask) => ask.hold.is_some(),
-            _ => false,
-        }
+        matches!(self, Self::Save { .. } | Self::Rescue(_))
     }
 
     /// The file this job opens (none: the scene of example), and whether the opening forgets the

@@ -37,7 +37,8 @@ onglet ouvre une copie neuve du projet d'exemple, faite dans le dossier brut du 
      projet du départ ;
   3. `returns` : `--seconds <returns_s>`, les mêmes `--tab` et `--returns <returns>`.
 - **Données de la personne** : `--returns` les laisse de côté. L'éditeur ne lit ni n'écrit ses projets
-  récents, ses places de fenêtres et ses copies de secours.
+  récents, ses places de fenêtres, ses raccourcis et ses copies de secours. Il lit ses réglages :
+  mesure avec les réglages par défaut.
 - **Échauffement** : les `settle_s` premières secondes restent hors des images mesurées. Un onglet servi
   plus tard fait échouer le banc.
 - **Retours manquants** : si l'éditeur se ferme avant le dernier retour, le banc échoue et le dit.

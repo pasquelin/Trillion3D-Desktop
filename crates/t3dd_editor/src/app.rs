@@ -5235,6 +5235,7 @@ impl Running {
             && let Some(offer) = &rescue.offered
         {
             let (copy, file) = (offer.copy.clone(), offer.file.clone());
+            self.session.editor.scene.comes_back(file.as_deref());
             self.open_scene_from(file, false, Some(copy));
         }
         let removed = if asked == Some(crate::rescue::Asked::Remove) {

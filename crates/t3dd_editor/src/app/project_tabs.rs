@@ -702,6 +702,12 @@ mod tests {
         scene.alone = Some(file.to_path_buf());
         assert_eq!(scene.bounds_of(Some(file)), None, "agreed to");
         assert_eq!(scene.bounds_of(Some(beside)), Some(castle.clone()));
+        // Restored from its rescue copy by the next editor, it is saved in its place still.
+        scene.alone = None;
+        scene.comes_back(Some(&castle.join("Hall.scene.toml")));
+        assert_eq!(scene.alone, None, "one of the project needs no accord");
+        scene.comes_back(Some(file));
+        assert_eq!(scene.bounds_of(Some(file)), None, "agreed to before");
         assert_eq!(scene.in_a_project(), Some(castle), "the project stays");
         assert_eq!(its_folder(file), Some(PathBuf::from("/kept")));
     }

@@ -827,6 +827,17 @@ fn a_copy_of_a_scene_without_identity_takes_its_own() {
 fn a_keeper_started_again_reads_the_scene_before_saving_it() {
     let folder = crate::test_kit::HostTestFolder::new(None);
     let file = folder.project().join("Again.scene.toml");
+    write_with_unknown(&file);
+    saving_keeps_the_unknown(&mut without_document(), &file);
+}
+
+/// A keeper that has read no document.
+fn without_document() -> SceneKeeper {
+    SceneKeeper::new().unwrap_or_else(|why| panic!("{why}"))
+}
+
+/// Writes at `file` the scene of example, with a component the editor does not know.
+fn write_with_unknown(file: &Path) {
     let mut keeper = keeper();
     assert_eq!(keeper.apply(&example_objects(), KEY), Ok(()));
     let text = match keeper.text() {
@@ -834,22 +845,23 @@ fn a_keeper_started_again_reads_the_scene_before_saving_it() {
         Err(why) => panic!("{why}"),
     };
     let kept = format!("{text}\n[object.\"other.light@1\"]\npower = 4.5\n");
-    assert!(std::fs::write(&file, &kept).is_ok());
-    let mut fresh = match SceneKeeper::new() {
-        Ok(keeper) => keeper,
-        Err(why) => panic!("{why}"),
-    };
+    assert!(std::fs::write(file, &kept).is_ok());
+}
+
+/// `keeper` saves the scene of example into `file` ([`write_with_unknown`]): what the editor does not
+/// know stays.
+fn saving_keeps_the_unknown(keeper: &mut SceneKeeper, file: &Path) {
     let answer = run(
-        &mut fresh,
+        keeper,
         Job::Save {
             id: 1,
-            path: file.clone(),
+            path: file.to_path_buf(),
             values: EntityValues::example(),
             given: Vec::new(),
             point: Point::Empty(0),
             saving: Saving::DURABLE,
             key: KEY,
-            opened_from: Some((file.clone(), u64::MAX)),
+            opened_from: Some((file.to_path_buf(), u64::MAX)),
             project: None,
         },
     );
@@ -857,9 +869,40 @@ fn a_keeper_started_again_reads_the_scene_before_saving_it() {
         panic!("a saving answers a saving");
     };
     assert_eq!(written, Ok(None));
-    let written = std::fs::read_to_string(&file).unwrap_or_default();
+    let written = std::fs::read_to_string(file).unwrap_or_default();
     assert!(written.contains("power = 4.5"), "{written}");
-    assert_eq!(head_id(&file), format!("id = \"{}\"", test_id(900)));
+    assert_eq!(head_id(file), format!("id = \"{}\"", test_id(900)));
+}
+
+/// The rescue copy of the scene of example, of `file`, in `folder`: one of those after the first, whose
+/// lock this editor holds.
+fn rescue_again(folder: &Path, file: &Path) -> RescueJob {
+    RescueJob {
+        copy: crate::rescue::target(&folder.join("rescue"), None, KEY),
+        values: EntityValues::example(),
+        given: Vec::new(),
+        key: KEY,
+        project: folder.to_path_buf(),
+        file: Some(file.to_path_buf()),
+        opened_from: Some((file.to_path_buf(), u64::MAX)),
+        restored: None,
+        apart: false,
+        hold: None,
+    }
+}
+
+/// The file of the scene cannot be read while its rescue copy is written (its disk away), then can: the
+/// saving that follows keeps what the editor does not show. Fault posed: the document made for the
+/// copy kept → the saving writes the scene over its file without it.
+#[test]
+fn a_copy_made_without_its_file_takes_nothing_from_that_file() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let file = folder.project().join("Away.scene.toml");
+    let mut keeper = without_document();
+    let rescued = keeper.rescue(rescue_again(&folder.project(), &file));
+    assert!(rescued.written.is_ok() && rescued.partial.is_some());
+    write_with_unknown(&file);
+    saving_keeps_the_unknown(&mut keeper, &file);
 }
 
 /// The cut at the most entries visited falls on the first names in order, whatever order the
@@ -1039,6 +1082,37 @@ fn closing_while_a_scene_is_read_does_not_wait_for_the_reading() {
     assert!(writer.join().is_ok());
     assert!(closing.join().is_ok());
     assert!(done, "the close waited for the reading");
+}
+
+/// The close waits for a rescue copy under way, one of those after the first too: its file is then as
+/// the close leaves it. The copy waits here for the file of its scene, a pipe held open. Fault posed:
+/// the first copy of a scene alone waited for → a copy removed by the close comes back after it.
+#[cfg(unix)]
+#[test]
+fn the_close_waits_for_each_rescue_copy_under_way() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let pipe = folder.project().join("Slow.scene.toml");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.is_ok_and(|made| made.success()), "the pipe is made");
+    let files = SceneFiles::start(|| {}).unwrap_or_else(|why| panic!("{why}"));
+    let job = Job::Rescue(Box::new(rescue_again(&folder.project(), &pipe)));
+    assert!(files.give(job).is_ok());
+    // Opened once the thread reads it: the copy is begun.
+    let held = std::fs::OpenOptions::new().write(true).open(&pipe);
+    assert!(held.is_ok());
+    let shared = Arc::clone(&files.shared);
+    let until = Instant::now() + t3dd_base::test_support::TEST_WAIT_LIMIT;
+    let closing = std::thread::spawn(move || files.end(Some(until)));
+    assert!(crate::test_kit::until(|| shared
+        .closing
+        .load(Ordering::SeqCst)));
+    drop(held);
+    let answers = closing.join().unwrap_or_default();
+    assert!(
+        matches!(&answers[..], [Answer::Rescued(rescued)] if rescued.written.is_ok()),
+        "{} answers",
+        answers.len()
+    );
 }
 
 /// The fault: a thread of the files that ended on a panic was seen only at the next job given: a

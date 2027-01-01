@@ -533,6 +533,17 @@ impl SceneDocument {
         self.in_a_project()
     }
 
+    /// The scene of `file` comes back from its rescue copy: out of the project, the person agreed to
+    /// open it alone before the editor ended, and it is saved there still.
+    pub(crate) fn comes_back(&mut self, file: Option<&std::path::Path>) {
+        let project = self.in_a_project();
+        if let (Some(file), Some(project)) = (file, project)
+            && !file.starts_with(project)
+        {
+            self.alone = Some(file.to_path_buf());
+        }
+    }
+
     /// The project now lies in `folder`: the paths of the commands are read in it.
     pub(crate) fn in_project(&mut self, folder: std::path::PathBuf) {
         self.project = folder;

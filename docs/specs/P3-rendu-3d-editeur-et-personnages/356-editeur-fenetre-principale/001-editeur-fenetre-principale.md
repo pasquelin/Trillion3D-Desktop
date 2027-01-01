@@ -219,6 +219,9 @@ Un éditeur tué (`kill -9`), une panne ou une coupure de courant ne perdent qu'
 | Écriture | Par le fil des fichiers, dans un fichier à part puis un renommage | Une coupure laisse la copie d'avant entière |
 | Éditeur vivant | Un verrou tient la copie. Un autre éditeur ne la propose pas. | La question ne vient qu'après un arrêt |
 | Fin de la copie | La scène enregistrée, ou ses changements oubliés par accord, l'effacent | Rien n'est proposé sans raison |
+| Fermeture pendant une écriture | L'éditeur attend la copie commencée, dans la limite de `editor.scene_file.close_wait_most_ms` | Une écriture en retard ramènerait une copie effacée |
+| Fichier de la scène illisible pendant la copie | La copie garde ce que l'éditeur montre. L'enregistrement suivant relit le fichier d'abord. | Le fichier de la personne ne perd rien de ce que l'éditeur ne montre pas |
+| Scène ouverte seule, hors du projet | Reprise, elle s'enregistre encore à sa place | La personne a donné son accord avant l'arrêt |
 | Copie refusée (disque plein, droits) | Le journal le dit une fois. L'éditeur essaie encore. | La personne sait qu'elle doit enregistrer |
 | Lecture par un programme | `editor.rescue.get_kept` : la copie, si elle tient tous les changements, pourquoi la dernière a été refusée | Une IA sait ce qui serait perdu |
 
@@ -268,7 +271,8 @@ Chaque essai de ce tableau a été vu rouge sous sa faute, sur une branche suppr
 | L'éditeur ne quitte pas sur les changements d'un onglet non affiché | `the_editor_does_not_quit_on_changes_of_a_tab_not_shown` |
 | Un éditeur qui échoue garde les changements de chaque onglet dans une copie de secours | `an_editor_that_fails_keeps_the_changes_of_each_tab_in_a_copy` |
 | Un éditeur tué laisse le travail au suivant (un vrai processus, tué) | `an_editor_killed_leaves_its_work_to_the_next_one` |
-| La copie pendant le travail : tenue, lue par parts, éteinte à 0, un refus dit une fois, un onglet non affiché, la fermeture | `the_work_goes_in_a_copy_held_while_its_editor_lives`, `a_scene_is_read_for_its_copy_a_part_at_a_turn`, `no_copy_is_written_while_working_with_a_time_of_zero`, `a_copy_refused_is_told_once_and_written_when_the_disk_takes_it`, `a_tab_not_shown_has_its_copy_and_leaves_the_document_shown`, `a_copy_under_way_as_the_editor_closes_goes_with_what_is_forgotten` |
+| La copie pendant le travail : tenue, lue par parts, éteinte à 0, un refus dit une fois, un onglet non affiché, la fermeture | `the_work_goes_in_a_copy_held_while_its_editor_lives`, `a_scene_is_read_for_its_copy_a_part_at_a_turn`, `no_copy_is_written_while_working_with_a_time_of_zero`, `a_copy_refused_is_told_once_and_written_when_the_disk_takes_it`, `a_tab_not_shown_has_its_copy_and_leaves_the_document_shown`, `a_copy_under_way_as_the_editor_closes_goes_with_what_is_forgotten`, `the_close_waits_for_each_rescue_copy_under_way` |
+| Une copie faite sans le fichier de la scène n'ôte rien à ce fichier | `a_copy_made_without_its_file_takes_nothing_from_that_file` |
 | Un dossier déposé est un projet ; un fichier, une scène ou rien | `a_folder_dropped_is_a_project_and_a_file_a_scene_or_nothing` |
 | Sans question possible, un fichier hors du projet s'ouvre seul ou reste fermé, et le journal le dit | `a_file_out_of_the_project_is_said_where_no_question_shows`, `a_question_the_system_does_not_show_says_so` |
 | Un nouveau projet abandonné à une question rend sa page remplie | `a_new_project_given_up_gives_its_page_back_as_it_was_filled`, `a_new_project_is_named_placed_and_asked_with_the_keys_alone` |
@@ -318,7 +322,7 @@ cargo run --locked --manifest-path bench/editeur-projets-en-onglets/Cargo.toml -
 ```
 
 - L'éditeur reçoit pour lui deux options : `--tab <dossier>` ouvre un projet dans un onglet, `--returns <n>` revient aux onglets et écrit chaque durée dans le journal des événements.
-- Avec `--returns`, l'éditeur ne lit ni n'écrit ce que la personne garde.
+- Avec `--returns`, l'éditeur ne lit ni n'écrit les projets récents, les places de fenêtres, les raccourcis et les copies de secours de la personne. Il lit ses réglages.
 - Le temps de la carte se lit dans le panneau des statistiques de l'éditeur ouvert.
 - Aucun chiffre n'est publié : non mesuré.
 
