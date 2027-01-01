@@ -45,7 +45,10 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 | `types_reload_with_a_binding_waits_for_its_service`, `types_reload_waits_while_a_share_lives` | la même |
 | `a_refused_reload_keeps_the_graphs_and_the_world_and_is_said` (six refus) | l'issue du refus non gardée |
 | `the_rekey_pause_is_one_lot_of_rekey` | un second lot de regel |
-| `types_reload_is_refused_in_a_running_pair` | la paire non lue au point de service |
+| `types_reload_is_refused_in_a_running_pair` (une vraie paire, option `paired-tracks`) | la paire non lue au point de service |
+| `an_exchange_that_waits_holds_its_track_alone_and_ends` | l'échange refusé une fois, jamais relancé |
+| `a_stop_during_an_exchange_gives_the_modules_back` | le paquet gardé à l'arrêt |
+| `a_panic_of_an_observer_at_its_new_keys_ends_the_reload_all_the_same` | l'issue non gardée au lot suivant |
 | `a_link_type_added_by_a_reload_takes_its_set_rule` | les noms des liens non relus |
 | `every_graph_of_the_track_takes_the_new_keys` | les autres graphes non installés |
 | `a_cycle_without_a_reload_allocates_nothing` | une liste faite à chaque cycle |
@@ -53,14 +56,17 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 | `a_cleared_slot_keeps_its_place` | un graphe dit libre trop tôt |
 | `the_graphs_of_a_reload_carry_its_types_and_end_with_its_refusal` (façade) | le refus non dit à l'hôte |
 | `a_reload_of_another_world_brings_its_graph_of_service` (façade) | le graphe de service oublié |
-| `a_reload_whose_graphs_cannot_be_built_is_said_to_its_world` (façade) | le refus de compiler non dit |
+| `a_reload_whose_graphs_cannot_be_built_is_said_to_its_world` (façade) | le refus de compiler non dit ; le refus perdu avec son lot |
+| `a_reload_whose_graphs_are_never_taken_is_said_to_its_world` (façade) | le refus des graphes non dit au monde |
+| `the_host_follows_the_types_of_a_world_whose_graph_of_steps_is_refused` (façade) | les types en place non dits à l'hôte |
 
 **Contrôles sur GitHub (`tools/check.sh --lot`, Linux).** Vert : 53113368554 (`1be7b23`). Fautes vues rouges : 53114931299 (Linux) (branche jetable supprimée).
 
 **Limites.**
 
 - L'hôte d'aujourd'hui publie ses déclarations une seule fois, au démarrage. Un rechargement y répond donc `rekeyed: false`. Un type neuf viendra de l'échange du code du jeu (P7), qui publiera un autre gel.
-- La marque d'une paire est posée à la main dans l'essai : la boucle de la paire naît au lot `frame-retour-arriere`.
+- L'hôte ne forme encore aucune paire. Sa recette ne compile pas le graphe de service qui vérifie une paire (`ServiceVariant::CheckedGroup`) : l'hôte qui formera une paire devra l'apporter à un rechargement.
+- Un graphe de pas que le monde refuse deux fois après l'échange laisse la piste sans pas. Le journal le dit ; un autre rechargement la répare.
 - La façade ne compile pas d'autre graphe que celui de pas et celui de service. Une piste qui en a un autre (la resimulation) refuse le rechargement tant que sa façade ne l'apporte pas (`CompiledTypes::with_more`).
 - L'absence de verrou sans rechargement se lit dans le code : une comparaison par cycle. Aucun essai ne compte les verrous du conducteur.
 - Aucune durée n'est mesurée par un banc. En jeu, `t3dd frame status` donne la plus longue pause.
