@@ -21,7 +21,7 @@ pub(super) struct PairCheck(pub(super) Arc<PairLink>);
 
 /// The fingerprint of each type of `world`, by its stable name, in its order.
 pub(super) fn fingerprints(world: &World) -> Result<Vec<(&'static str, ContentHash)>, FrameError> {
-    let mut out = vec![("", ContentHash::default()); world.types().len()];
+    let mut out = vec![("", ContentHash::of(&[])); world.types().len()];
     let written = world
         .fingerprint_components(&ComponentFilter::All, IdentityKeys::Layout, &mut out)
         .map_err(|error| of_world(&error))?;
@@ -90,7 +90,7 @@ mod tests {
     /// Each type that differs is named once, those only one world holds included.
     #[test]
     fn every_differing_type_is_named_once() {
-        let hash = |byte: u8| ContentHash::of_bytes(&[byte]);
+        let hash = |byte: u8| ContentHash::of(&[byte]);
         let left = [("a", hash(1)), ("b", hash(2)), ("c", hash(3))];
         let right = [("a", hash(1)), ("b", hash(9)), ("d", hash(4))];
         assert_eq!(differing(&left, &right), ["b", "c", "d"]);

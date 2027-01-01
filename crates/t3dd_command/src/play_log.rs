@@ -22,6 +22,9 @@ use crate::registry::Registry;
 /// The marker of the option in the binary: read by the entry of its code.
 const MARKER: &str = "t3dd-option:t3dd_command:rollback";
 
+/// Fixed (format): what the places of a journal that keeps a branch hold: the order, and it.
+const TIMELINES: usize = 2;
+
 /// One lane: the places of the arguments of one `input` command, and the place of its
 /// result at a replay, emptied from `blank` before each action.
 struct Lane {
@@ -109,7 +112,7 @@ impl PlayLog {
         let capacity = usize::try_from(capacity).unwrap_or(0);
         // The order and the branch hold `capacity` actions each.
         let places = if branch {
-            capacity.saturating_mul(2)
+            capacity.saturating_mul(TIMELINES)
         } else {
             capacity
         };

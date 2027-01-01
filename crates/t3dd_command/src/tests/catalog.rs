@@ -466,7 +466,7 @@ fn play_log_swaps_its_one_branch() -> Outcome {
     };
     let limits = PlayLimits::with_rules(STEPS_NONZERO);
     let mut log = crate::play_log::PlayLog::keeping_branch(&registry, 8);
-    let mut play = |log: &mut crate::play_log::PlayLog, steps: core::ops::Range<u64>| {
+    let play = |log: &mut crate::play_log::PlayLog, steps: core::ops::Range<u64>| {
         let mut world = TestWorld::lent(&limits);
         for tick in steps {
             crate::play_log::replay_logged_inputs(&registry, log, TickIndex(tick), &mut world);
