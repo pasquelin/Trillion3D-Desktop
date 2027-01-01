@@ -394,7 +394,7 @@ impl Registry {
         // Nothing runs for a replay ended: the jobs the answers it did not read started, noted
         // under the lock, stopped out of it. Nothing allocated when there is none.
         let mut started = Vec::new();
-        self.hold_tracks_for_replay(run.number(), &[]);
+        self.hold_tracks_for_replay(run.run_number(), &[]);
         self.scripts.close_job(job, |answers| {
             for envelope in answers {
                 run.forget_answer(envelope.invocation);

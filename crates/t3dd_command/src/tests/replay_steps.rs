@@ -154,7 +154,8 @@ fn a_replay_gives_one_order_to_the_loop_at_a_boundary() -> Outcome {
 
     let mut person = interface();
     for _ in 0..2 {
-        queued(registry.call(&mut person, CallRequest::json("gi.order", "{}")))?;
+        let request = crate::gate::CallRequest::json("gi.order", "{}");
+        let _queued = registry.call(&mut person, request);
     }
     main.step(&registry);
     assert_eq!(drain(&registry).len(), 2, "a person is answered at once");

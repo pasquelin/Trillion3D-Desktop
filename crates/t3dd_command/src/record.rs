@@ -1815,7 +1815,7 @@ impl ScriptRun {
     }
 
     /// The number of the replay.
-    pub(crate) fn number(&self) -> u32 {
+    pub(crate) fn run_number(&self) -> u32 {
         self.source.id().run
     }
 
