@@ -21,7 +21,7 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -616,18 +616,29 @@ static GAME_PRESENT: [&PresentModule; 3] = [&GAME, &WITNESS_ENTRY, &GAME_SERVED_
 
 /// Plays the game `make` makes in `worlds` worlds, under `role`: what it saw.
 fn play_game(worlds: u32, role: &str, make: fn(Arc<Registry>) -> Game) -> Game {
+    play_game_with(worlds, role, make, &[], &[])
+}
+
+/// `play_game`, the settings `set` written too, and the topics `heard` listened to all along.
+fn play_game_with(
+    worlds: u32,
+    role: &str,
+    make: fn(Arc<Registry>) -> Game,
+    set: &[&str],
+    heard: &[&str],
+) -> Game {
     WORLDS.store(worlds, Ordering::Relaxed);
     let folder = Folder::new();
-    let role = format!("--set=engine.role={role}");
-    let (engine, commands) = started(
-        &folder,
-        &GAME_PRESENT,
-        &[
-            &role,
-            &format!("--set=id.session_seed={SESSION_SEED}"),
-            "--set=frame.idle.sleep=false",
-        ],
+    let (role, seed) = (
+        format!("--set=engine.role={role}"),
+        format!("--set=id.session_seed={SESSION_SEED}"),
     );
+    let mut args = vec![&*role, &*seed, "--set=frame.idle.sleep=false"];
+    args.extend(set);
+    let (engine, commands) = started(&folder, &GAME_PRESENT, &args);
+    let _heard = (!heard.is_empty()).then(|| {
+        Heard::sorted_by_the_host(&commands, heard).unwrap_or_else(|said| panic!("{said}"))
+    });
     *GAME_RUN.locked() = Some(make(Arc::clone(&commands)));
     // The game ends itself: the hand only bounds it.
     run_under_a_hand(engine, commands, |_| false);
@@ -669,6 +680,34 @@ fn solo_matches_paired() {
         assert_eq!(Some(print), mirror.get(tick), "the mirror at {tick}");
         assert_eq!(Some(print), authority.get(tick), "the authority at {tick}");
     }
+}
+
+/// What is turned on to look at a game: the journal whole, the time of each step, the check of the
+/// sleep and the comparison of the pair.
+const TOOLS: [&str; 5] = [
+    "--set=journal.level.frame=trace",
+    "--set=journal.level.task=trace",
+    "--set=frame.history.step_times=true",
+    "--set=frame.idle.verify=true",
+    "--set=frame.pairing.compare=true",
+];
+
+/// The same pair played with every tool of debugging on, and somebody who listens to each step, then
+/// with none: the same worlds. Fault caught: a tool that writes what the simulation reads.
+#[test]
+fn debug_tools_change_nothing() {
+    let _alone = ENGINES.locked();
+    let bare = play_game(2, "local_pair", Game::new);
+    let looked_at = play_game_with(2, "local_pair", Game::new, &TOOLS, &["frame.tick"]);
+    for (name, game) in [("bare", &bare), ("looked at", &looked_at)] {
+        assert_eq!(game.refused, None, "{name}");
+        assert!(
+            game.given > 0 && game.played == game.given,
+            "{name}: the players played"
+        );
+    }
+    assert!(bare.prints[0].contains_key(&STEPS));
+    assert_eq!(bare.prints, looked_at.prints);
 }
 
 /// One player acted for by the interface and by a script in the same steps of a pair: each action
@@ -972,4 +1011,101 @@ fn a_new_rate_waits_for_the_pause_of_its_pair() {
     let (engine, commands) = started(&folder, &PRESENT, &["--set=engine.role=local_pair"]);
     run_under_a_hand(engine, commands, change_rate);
     assert_eq!(*NEW_RATE.locked(), NewRate::Taken);
+}
+
+/// Fixed (test): the step a game rewound from its start goes back to, and the one it is asked at, as
+/// in the plan of tests.
+const REWOUND_TO: u64 = 100;
+const REWOUND_AT: u64 = 300;
+
+/// What the main world was each time the step after `REWOUND_TO` opened.
+static OPENED: Mutex<Vec<WorldPrint>> = Mutex::new(Vec::new());
+
+/// The last step the rewound game opened.
+static REWIND_STEP: AtomicU64 = AtomicU64::new(0);
+
+/// The steps of a game to rewind, as each opens.
+#[system(
+    module = "rewound",
+    exclusive,
+    predicted,
+    before = "demo.take_rules",
+    before = "demo.spawn",
+    before = "demo.advance",
+    before = "demo.expire"
+)]
+fn watch_opening(world: &mut World) -> Result<(), EcsError> {
+    let tick = world.resource::<SimClock>()?.tick.0;
+    REWIND_STEP.store(tick, Ordering::Relaxed);
+    if tick == REWOUND_TO + 1 {
+        OPENED.locked().push(print_of(world)?);
+    }
+    Ok(())
+}
+
+static OPENINGS: OneSystem = OneSystem(&WATCH_OPENING);
+
+static OPENINGS_ENTRY: PresentModule = PresentModule::new(
+    ModuleName("rewound"),
+    &[],
+    HostSet::of(&[HostKind::Game]),
+    &OPENINGS,
+);
+
+/// What `frame.rollback.restore` answered: its code, `done` if it did.
+static REWOUND: Mutex<Option<String>> = Mutex::new(None);
+
+/// Whether the one command of the rewound game was sent.
+static REWIND_ASKED: AtomicBool = AtomicBool::new(false);
+
+/// At each service of the rewound game: its one command at its step, then its stop once the step
+/// after the one gone back to opened again, or once the command was refused.
+fn rewind_game(commands: &Registry) {
+    if REWIND_STEP.load(Ordering::Relaxed) >= REWOUND_AT
+        && !REWIND_ASKED.swap(true, Ordering::Relaxed)
+    {
+        let args = format!(r#"{{"tick": "{REWOUND_TO}"}}"#);
+        let said = answer(commands, "frame.rollback.restore", &args);
+        assert_eq!(said, None, "it waits for a boundary");
+    }
+    if let Some(said) = commands.take_outbound() {
+        let code = said
+            .error
+            .map_or_else(|| "done".to_owned(), |error| error.0.code.to_string());
+        *REWOUND.locked() = Some(code);
+    }
+    let refused = REWOUND.locked().as_ref().is_some_and(|code| code != "done");
+    if refused || OPENED.locked().len() > 1 {
+        ask_stop(commands);
+    }
+}
+
+static REWINDS: Served = Served(rewind_game, nothing_at_stop);
+
+static REWINDS_ENTRY: PresentModule = present(&REWINDS);
+
+static REWOUND_PRESENT: [&PresentModule; 3] = [&GAME, &OPENINGS_ENTRY, &REWINDS_ENTRY];
+
+/// A game started with `frame.rewind.from_start` is rewound by one command, with no other before.
+/// Faults caught: a main track born without its window, a window that begins after the first step, a
+/// type of the simulation left as it was.
+#[test]
+fn rewind_from_start_needs_one_command() {
+    let _alone = ENGINES.locked();
+    let folder = Folder::new();
+    let (engine, commands) = started(
+        &folder,
+        &REWOUND_PRESENT,
+        &[
+            "--set=frame.rewind.from_start=true",
+            "--set=ecs.rollback.window_ticks=600",
+            "--set=frame.idle.sleep=false",
+        ],
+    );
+    run_under_a_hand(engine, commands, |_| false);
+    assert_eq!(REWOUND.locked().as_deref(), Some("done"));
+    let opened = OPENED.locked();
+    assert_eq!(opened.len(), 2, "the step opened again");
+    assert!(!opened[0].is_empty());
+    assert_eq!(opened[0], opened[1]);
 }
