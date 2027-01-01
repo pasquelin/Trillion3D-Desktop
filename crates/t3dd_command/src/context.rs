@@ -1114,7 +1114,7 @@ impl<'a> JobCtx<'a> {
     }
 
     /// Every operation on the files of the job, for the one way it writes them.
-    fn storage(&mut self) -> StorageCalls<'_> {
+    pub(crate) fn storage(&mut self) -> StorageCalls<'_> {
         StorageCalls::new(self.registry.storage(), &mut self.control.storage)
     }
 

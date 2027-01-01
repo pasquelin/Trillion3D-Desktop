@@ -628,7 +628,7 @@ fn waiting_error() -> StorageError {
 /// A log borrowed or owned.
 enum LogSlot<'a> {
     Borrowed(&'a mut StorageLog),
-    Owned(StorageLog),
+    Owned(Box<StorageLog>),
 }
 
 /// The reads of storage of one handler, through its log: what a context hands as `files()`, which
@@ -654,7 +654,7 @@ impl<'a> StorageReads<'a> {
     pub fn immediate(backend: &'a dyn StorageBackend) -> Self {
         Self {
             backend,
-            log: LogSlot::Owned(StorageLog::new(StorageWake::NOBODY)),
+            log: LogSlot::Owned(Box::new(StorageLog::new(StorageWake::NOBODY))),
         }
     }
 
@@ -931,7 +931,7 @@ impl<'a> StorageCalls<'a> {
     pub(crate) fn group_to_list(&mut self) -> Option<(CopyGroup, Vec<StoragePath>)> {
         let log = self.log();
         let count = log.grouped.len();
-        if count < 2 || count == log.grouped_listed {
+        if matches!(log.grouped.as_slice(), [] | [_]) || count == log.grouped_listed {
             return None;
         }
         log.grouped_listed = count;
@@ -2112,7 +2112,7 @@ fn put_copy_back(
 }
 
 /// Puts the file `path`, which this call wrote or removed, back as it found it: its kept copy `copy`
-/// renamed onto it ([`put_copy_back`]), or the file the call made removed when there was none. Only
+/// renamed onto it (`put_copy_back`), or the file the call made removed when there was none. Only
 /// what the call left there gives way, `left`, the hash of its bytes, none for a file removed: a
 /// text another program wrote after it, or its removal of the file, is the last word and stays. A
 /// text that comes between this reading and the rename, a very short moment, is not seen and gives

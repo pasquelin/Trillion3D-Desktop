@@ -55,6 +55,7 @@ pub enum CopyOrigin {
 }
 
 impl CopyOrigin {
+    /// Fixed (structure): every origin, whose words the names of the copies write.
     const ALL: [Self; 3] = [Self::Replaced, Self::Removed, Self::Discarded];
 
     /// The text form.

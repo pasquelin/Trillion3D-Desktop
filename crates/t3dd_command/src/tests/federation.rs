@@ -202,6 +202,7 @@ fn entry(name: &str, effect: &str, doc: &str) -> Value {
         "scope": "global",
         "module": null,
         "undo": "none",
+        "way_back": null,
         "idempotent": false,
         "connection_state": false,
         "admin": false,
