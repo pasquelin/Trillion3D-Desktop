@@ -3,9 +3,9 @@
 //! stopwatch of one thread.
 
 use core::fmt;
-use core::hint::black_box;
 use core::marker::PhantomData;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 use crate::units::{NS_PER_MS, NS_PER_SECOND, NS_PER_US};
 
@@ -189,6 +189,11 @@ impl MonotonicClock {
     }
 }
 
+/// The counter of the processor through `quanta`, calibrated once per process by
+/// `ThreadStopwatch::calibrate`; empty until its end, when a stopwatch reads the clock of the
+/// system.
+static COUNTER: OnceLock<quanta::Clock> = OnceLock::new();
+
 /// The stopwatch of one thread: a duration measured on the thread that started it, at the
 /// cost of one read of the counter of the processor through `quanta`. Those reads are not
 /// ordered with memory, so they never leave their thread: the stopwatch gives durations
@@ -196,9 +201,12 @@ impl MonotonicClock {
 /// move or share it to another thread. A duration it gives may be published freely. For
 /// profiling, inner timings, a wait bounded in time.
 ///
+/// The counter is calibrated by `calibrate`, which a host runs in the background. Until its end,
+/// a stopwatch started reads the clock of the system, which is as right and a little slower. A
+/// stopwatch keeps the clock it started with for its whole life, so no duration mixes two clocks.
+///
 /// ```
 /// use t3dd_base::ThreadStopwatch;
-/// ThreadStopwatch::calibrate();
 /// let mut stopwatch = ThreadStopwatch::start();
 /// let first = stopwatch.lap();
 /// let second = stopwatch.elapsed();
@@ -222,25 +230,77 @@ impl MonotonicClock {
 /// ```
 #[derive(Debug)]
 pub struct ThreadStopwatch {
-    started: quanta::Instant,
+    started: Started,
     /// Neither `Send` nor `Sync`: its readings never meet another thread's. A marker of
     /// size zero: no counted reference is ever made, only its two missing traits are kept.
     _one_thread: PhantomData<Rc<()>>,
 }
 
-impl ThreadStopwatch {
-    /// Calibrates the counter, once per process (up to a few hundred milliseconds): the
-    /// facade calls it at the first step of the start of the engine, before any thread of
-    /// the engine, never in a frame. A later call costs one read.
-    pub fn calibrate() {
-        black_box(quanta::Instant::now());
+/// Where a stopwatch started, with the clock it reads until its end.
+#[derive(Clone, Copy, Debug)]
+enum Started {
+    /// On the counter of the processor, calibrated: its raw reading, scaled once, in the
+    /// duration.
+    Counter(&'static quanta::Clock, u64),
+    /// On the clock of the system: the counter was not calibrated yet.
+    System(ClockReading),
+}
+
+impl Started {
+    /// A reading now: of `counter` when it is given, else of the clock of the system.
+    #[inline]
+    fn now(counter: Option<&'static quanta::Clock>) -> Self {
+        match counter {
+            Some(counter) => Self::Counter(counter, counter.raw()),
+            None => Self::System(read_clock()),
+        }
     }
 
-    /// Starts the stopwatch on this thread: one read of the counter.
+    /// The time since this reading, held at zero, and a reading now: both of the same clock.
+    #[inline]
+    fn until_now(self) -> (NanoDuration, Self) {
+        match self {
+            Self::Counter(counter, from) => {
+                let now = counter.raw();
+                // Zero when `now` is not past `from`.
+                let time = NanoDuration(counter.delta_as_nanos(from, now));
+                (time, Self::Counter(counter, now))
+            }
+            Self::System(from) => {
+                let now = read_clock();
+                let time = NanoDuration::from_duration(now.saturating_duration_since(from));
+                (time, Self::System(now))
+            }
+        }
+    }
+}
+
+impl ThreadStopwatch {
+    /// Calibrates the counter, once per process: up to a few hundred milliseconds of work on the
+    /// calling thread. A host runs it as a task of service: never on the path of its start, never
+    /// in a frame. The stopwatches started after its end read the counter. A later call costs one
+    /// read; a processor without a stable counter keeps the clock of the system.
+    pub fn calibrate() {
+        let _counter = COUNTER.get_or_init(quanta::Clock::new);
+    }
+
+    /// Whether `calibrate` ended in this process.
+    pub fn calibrated() -> bool {
+        COUNTER.get().is_some()
+    }
+
+    /// Starts the stopwatch on this thread: one read of the counter, or of the clock of the
+    /// system until the counter is calibrated. Never calibrates.
     #[inline]
     pub fn start() -> Self {
+        Self::start_on(COUNTER.get())
+    }
+
+    /// `start`, on `counter` when it is given, else on the clock of the system.
+    #[inline]
+    fn start_on(counter: Option<&'static quanta::Clock>) -> Self {
         Self {
-            started: quanta::Instant::now(),
+            started: Started::now(counter),
             _one_thread: PhantomData,
         }
     }
@@ -248,22 +308,16 @@ impl ThreadStopwatch {
     /// The time since `start` or the last `lap`; held at zero, never negative.
     #[inline]
     pub fn elapsed(&self) -> NanoDuration {
-        duration_between(self.started, quanta::Instant::now())
+        self.started.until_now().0
     }
 
     /// The time since `start` or the last `lap`, then restarts from that same reading.
     #[inline]
     pub fn lap(&mut self) -> NanoDuration {
-        let now = quanta::Instant::now();
-        let lap = duration_between(self.started, now);
+        let (lap, now) = self.started.until_now();
         self.started = now;
         lap
     }
-}
-
-/// The duration from `earlier` to `later`, held at zero, in nanoseconds.
-fn duration_between(earlier: quanta::Instant, later: quanta::Instant) -> NanoDuration {
-    NanoDuration::from_duration(later.saturating_duration_since(earlier))
 }
 
 #[cfg(test)]
@@ -335,12 +389,17 @@ mod tests {
 
     #[test]
     fn thread_stopwatch_never_goes_back_on_one_thread() {
-        ThreadStopwatch::calibrate();
+        // On each of its two clocks.
+        never_goes_back(None);
+        never_goes_back(Some(COUNTER.get_or_init(quanta::Clock::new)));
+    }
+
+    fn never_goes_back(counter: Option<&'static quanta::Clock>) {
         std::thread::scope(|scope| {
             for _ in 0..THREADS {
                 scope.spawn(|| {
-                    let witness = ThreadStopwatch::start();
-                    let mut stopwatch = ThreadStopwatch::start();
+                    let witness = ThreadStopwatch::start_on(counter);
+                    let mut stopwatch = ThreadStopwatch::start_on(counter);
                     let mut previous = NanoDuration(0);
                     let mut laps: u64 = 0;
                     for reading in 0..READINGS {

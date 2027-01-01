@@ -87,9 +87,11 @@ nothing. `MonotonicClock::start()` takes the origin; `now()` gives the time sinc
 
 **`ThreadStopwatch`** measures a duration on one thread at the cost of one counter read. It
 gives durations only, never an instant, and it cannot be sent to or shared with another thread:
-the compiler refuses it. Call `ThreadStopwatch::calibrate()` once per process before any thread
-of the engine (it can take a few hundred milliseconds); the engine does it at its first start
-step.
+the compiler refuses it. The counter must be calibrated once per process, which takes up to
+200 ms: `ThreadStopwatch::calibrate()`. The engine does it in a task of service, after its start.
+Until that task ends, a stopwatch reads the clock of the system. A stopwatch keeps the clock it
+started with, so the end of the calibration never falsifies a duration. Without a service worker
+the counter is not calibrated, and the stopwatches keep the clock of the system.
 
 In the browser (`wasm32-unknown-unknown`) the monotonic clock reads the clock of the page. Each
 thread of the browser has its own origin, so instants from two threads are not comparable there
