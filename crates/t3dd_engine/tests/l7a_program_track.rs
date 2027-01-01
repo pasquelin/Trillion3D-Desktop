@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use t3dd_base::TrackId;
-use t3dd_base::test_support::TEST_WAIT_LIMIT;
+use t3dd_base::test_support::{TEST_PAUSE, TEST_WAIT_LIMIT, until_within};
 use t3dd_command::test_support::{KeptAnswers, envelope_json, interface_person};
 use t3dd_command::{CallRequest, CallTicket, Registry, Status};
 use t3dd_engine::{EngineBuilder, MainTrackHolder, ProgramCommands, start};
@@ -36,21 +36,52 @@ use t3dd_engine::{EngineStopCommand, ErrorListCommand};
 use t3dd_reflect::Reflect;
 use t3dd_settings::commands::commands::SetCommand;
 use t3dd_settings::{SettingSetDecl, Settings};
+use t3dd_tasks::TaskThreadListCommand;
 
 /// Calls `name` with `args` as a person, through the outbound queue, and waits for its final
-/// answer: its status and its code of error, if any.
+/// answer.
+fn answered(
+    registry: &Registry,
+    name: &str,
+    args: &str,
+) -> Result<Box<t3dd_command::Envelope>, String> {
+    match registry.call(&mut interface_person(), CallRequest::json(name, args)) {
+        CallTicket::Ready(envelope) => Ok(envelope),
+        CallTicket::Queued(invocation) => {
+            answer_of(registry, &mut KeptAnswers::default(), invocation)
+        }
+    }
+}
+
+/// As [`answered`]: the status of the answer and its code of error, if any.
 fn called(
     registry: &Registry,
     name: &str,
     args: &str,
 ) -> Result<(Status, Option<t3dd_base::ErrorCode>), String> {
-    match registry.call(&mut interface_person(), CallRequest::json(name, args)) {
-        CallTicket::Ready(envelope) => Ok((envelope.status, envelope.error_code())),
-        CallTicket::Queued(invocation) => {
-            let envelope = answer_of(registry, &mut KeptAnswers::default(), invocation)?;
-            Ok((envelope.status, envelope.error_code()))
-        }
-    }
+    answered(registry, name, args).map(|envelope| (envelope.status, envelope.error_code()))
+}
+
+/// Waits until `task.thread.list` no longer lists a thread named `name`: its body returned and its
+/// place was given back, what the stop counts. What a body says itself comes before its end: its
+/// thread may lose its core in between for longer than a stop takes.
+fn thread_ended(registry: &Registry, name: &str) -> Result<(), String> {
+    let mut last = Ok(());
+    let _ended = until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || {
+        let listed = answered(registry, TaskThreadListCommand::NAME, "{}")
+            .map(|envelope| envelope_json(registry, &envelope));
+        last = listed.and_then(|listed| {
+            let threads = listed["result"]["threads"]
+                .as_array()
+                .ok_or_else(|| format!("no list of threads: {listed}"))?;
+            if threads.iter().any(|thread| thread["name"] == name) {
+                return Err(format!("the thread {name} still runs: {listed}"));
+            }
+            Ok(())
+        });
+        last.is_ok()
+    });
+    last
 }
 
 /// A call of the program, sent by a source whose answers go to the outbound queue the link reads,
@@ -415,10 +446,14 @@ fn a_program_holds_a_track_beside_a_conductor() {
     drop(window);
 }
 
+/// Fixed (test): the name of the thread a program asks, which ends by itself before the stop.
+const ENDING_THREAD: &str = "t3dd-test-server";
+
 /// A program beside a conductor reads the values of its own set as the start resolved them, and
-/// hears a change of it while the conductor runs; the thread it asked of the host ends with the
-/// stop. Fault posed: the pass of the settings of the conductor tells no program → the change never
-/// heard.
+/// hears a change of it while the conductor runs; the thread it asked of the host, ended before the
+/// stop, is not counted as left by it. Faults posed: the pass of the settings of the conductor tells
+/// no program → the change never heard; the stop asked without waiting for the end of the thread,
+/// its body held after what it says → one thread left.
 #[test]
 fn a_program_beside_a_conductor_follows_its_settings() {
     let _alone = alone();
@@ -442,12 +477,13 @@ fn a_program_beside_a_conductor_follows_its_settings() {
         let registry = served.commands();
         let (ran, runs) = std::sync::mpsc::channel();
         let started = served.spawn_dedicated(
-            "t3dd-test-server",
+            ENDING_THREAD,
             Box::new(move || {
                 let _ran = ran.send(());
             }),
         );
         let ran = started.is_ok() && runs.recv_timeout(TEST_WAIT_LIMIT).is_ok();
+        let ended = thread_ended(&registry, ENDING_THREAD);
         let set = called(
             &registry,
             SetCommand::NAME,
@@ -458,15 +494,16 @@ fn a_program_beside_a_conductor_follows_its_settings() {
             &mut interface_person(),
             CallRequest::json(EngineStopCommand::NAME, "{}"),
         );
-        (ran, set, count)
+        (ran, ended, set, count)
     });
     let _run = engine
         .run()
         .unwrap_or_else(|error| panic!("the run ends: {}", t3dd_engine::error_text(&error)));
-    let (ran, set, count) = caller
+    let (ran, ended, set, count) = caller
         .join()
         .unwrap_or_else(|_| panic!("the thread that calls ends"));
     assert!(ran, "a dedicated thread of the program runs");
+    assert_eq!(ended, Ok(()));
     assert_eq!(set, Ok((Status::Done, None)));
     assert_eq!(count, Ok(Some(7)));
     let report = engine.stop();
