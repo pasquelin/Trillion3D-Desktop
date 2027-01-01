@@ -80,8 +80,10 @@ use crate::settings::{
 use crate::step::{CLOCK_RELOADS, ClockWaits, FRAME_SLOTS, TRACK_CLOCK, TrackBoundary};
 use crate::track::{FrameError, GroupId, SimTrack, TrackGroup, TrackSpec, TrackState, TrackTable};
 use hold::{GroupHold, MemberHold, take_group_lent};
+use lend::Lending;
 
 mod hold;
+mod lend;
 mod limit;
 
 /// The graphs a track is born with, compiled off the frame and bound: its steps, its service,
@@ -337,6 +339,10 @@ struct TrackEntry {
     finish_due: bool,
     /// What a hold of its group asks of it (`hold::MemberHold`); empty without a group.
     group: MemberHold,
+    /// Since when no lot of it leaves, of steps or of service, a call of node S2 waiting for its
+    /// world (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md`
+    /// A40.2 (b)); none for a track no call waits for. Counted in `Lending`.
+    held_for_lending: Option<Nanos>,
     /// The watch of the memory its publication keeps after a peak.
     peak: PeakWatch,
 }
@@ -869,6 +875,8 @@ struct ServiceReasons {
     /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md`
     /// A46.8).
     tracks: bool,
+    /// The worlds a call of node S2 waits for, home, or one that will never be lent.
+    lends: bool,
 }
 
 /// What a track at home may play at a cycle: the one rule of the
@@ -1200,6 +1208,8 @@ pub struct FrameConductor {
     /// The tracks alone that play the steps of a `frame.step` (`TrackEntry::hold`): none, no
     /// cycle looks at them for a stall.
     alone_holds: u32,
+    /// The tracks held for the calls that wait for their worlds (`lend`).
+    lending: Lending,
     /// An input at home was lent out of the conductor (`track_lot`, `image_input`):
     /// `returns_over_half` is made again at the next cycle.
     returns_recount: bool,
@@ -1871,6 +1881,7 @@ impl FrameConductor {
             finishes_due: 0,
             holds: Vec::new(),
             alone_holds: 0,
+            lending: Lending::default(),
             returns_recount: false,
             source: None,
             beat_image: None,
@@ -3279,6 +3290,7 @@ impl FrameConductor {
             hold: None,
             finish_due: false,
             group: MemberHold::default(),
+            held_for_lending: None,
             peak: PeakWatch::default(),
         };
         let place = usize::from(id.to_raw());
@@ -5119,7 +5131,10 @@ impl FrameConductor {
             // What the pass left within its budget goes on now, as a file of the player it changed
             // once the writes had started: nothing wakes this thread for them.
             if served
-                && (to_write || commands.calls_waiting(TrackId::MAIN) || commands.global_work())
+                && (to_write
+                    || commands.calls_waiting(TrackId::MAIN)
+                    || commands.global_work()
+                    || commands.lends_to_end())
             {
                 continue;
             }
@@ -5249,7 +5264,12 @@ impl FrameConductor {
             let Some(flight) = self.entry(id).and_then(|entry| entry.flight) else {
                 continue;
             };
+            // Held for a loan, its return is what the loan waits for.
+            let held = self
+                .entry(id)
+                .is_some_and(|entry| entry.held_for_lending.is_some());
             let wakes = flight.kind == LotKind::Service
+                || held
                 || track.clock.mode() != ClockMode::Realtime
                 || horizon.is_none_or(|horizon| track.clock.due_at(flight.plan.end()) <= horizon);
             if wakes {
@@ -5824,6 +5844,9 @@ impl FrameConductor {
         if entry.hold.is_some() {
             self.alone_holds = self.alone_holds.saturating_sub(1);
         }
+        if entry.held_for_lending.is_some() {
+            self.lending.one_less();
+        }
         if entry.costs_seen != self.costs_measure {
             self.costs_owed = self.costs_owed.saturating_sub(1);
         }
@@ -6268,6 +6291,8 @@ impl FrameConductor {
             self.cycle_times = history.step_times();
         }
         if let Some(load) = main.as_deref_mut() {
+            // The worlds lent to the lot go home first, before anything is launched or read.
+            self.follow_lends(load, now);
             // Before the reload of the lot is taken: a wait it ended or changed leaves nothing
             // said reloaded with a value no longer waiting.
             self.follow_told_waits(&mut load.clock_waits);
@@ -6882,11 +6907,12 @@ impl FrameConductor {
             refused,
             returns_half,
             tracks,
+            lends,
         } = self.main_reasons;
         t3dd_journal::journal!(
             warn,
             crate::CHANNEL,
-            "a lot of service of the main track did nothing: launched for the demand of bits {}, the deadline of {}, rings or clocks reloaded {}, asked by a lot {}, a retry due {}, costs to give {}, the memory of a peak to give back {}, rings of the history to reserve {}, entries refused {}, returns over half {}, tracks born or removed {}; the next ones that do nothing are counted in service_lots_idle",
+            "a lot of service of the main track did nothing: launched for the demand of bits {}, the deadline of {}, rings or clocks reloaded {}, asked by a lot {}, a retry due {}, costs to give {}, the memory of a peak to give back {}, rings of the history to reserve {}, entries refused {}, returns over half {}, tracks born or removed {}, worlds to lend {}; the next ones that do nothing are counted in service_lots_idle",
             demand.bits(),
             due.unwrap_or("none"),
             reloaded,
@@ -6897,7 +6923,8 @@ impl FrameConductor {
             history_stale,
             refused,
             returns_half,
-            tracks
+            tracks,
+            lends
         );
     }
 
@@ -7617,6 +7644,25 @@ impl FrameConductor {
         })
     }
 
+    /// Whether a buffer of the route waits for a place in the mailbox of a target at home, full:
+    /// read once the route was delivered, which leaves there no other buffer of a target at home.
+    fn mailbox_full_at_home(&self) -> bool {
+        let Some(load) = self.main_load.as_deref() else {
+            return false;
+        };
+        load.route.targets().any(|target| match target {
+            PublishTarget::Track(track) => self
+                .entry(track)
+                .is_some_and(|entry| entry.carrier.is_some()),
+            PublishTarget::Output(name) => self
+                .stages
+                .iter()
+                .flatten()
+                .any(|stage| stage.name == name && stage.carrier.is_some()),
+            PublishTarget::User(_) => false,
+        })
+    }
+
     /// For each track at home, its lot of service if one waits, or its lot of steps if steps
     /// are due.
     fn launch_tracks(
@@ -7643,6 +7689,10 @@ impl FrameConductor {
             self.main_steps_held = true;
             release_waiting_on(&mut self.entries, &mut self.waiting, main);
         }
+        // The calls that wait for worlds, every track they need home: the lot of the main track
+        // leaves with them (`lend`).
+        let lends = self.lend_due();
+        let held_play = self.held_play(now);
         // Read once for the loop: no port is replaced, and no image leaves, while it runs.
         let port_room = self.port.capacity();
         let master_image = self.master_next_image();
@@ -7674,7 +7724,10 @@ impl FrameConductor {
                 (checks, after_peak),
             )) = entry_in(&mut self.entries, track)
                 .filter(|entry| {
-                    entry.flight.is_none() && entry.carrier.is_some() && !entry.removing
+                    entry.flight.is_none()
+                        && entry.carrier.is_some()
+                        && !entry.removing
+                        && (held_play || entry.held_for_lending.is_none())
                 })
                 .map(|entry| {
                     let mut lot = track_lot(&mut entry.carrier);
@@ -7759,7 +7812,7 @@ impl FrameConductor {
                     .main_load
                     .as_deref()
                     .is_some_and(|load| !load.removed.is_empty());
-                let asked_for = !demand.is_empty() || wants || due || refused || left;
+                let asked_for = !demand.is_empty() || wants || due || refused || left || lends;
                 let other = (!backed_off && asked_for) || removed;
                 // Looked at only when no other reason launches the lot, and said in the journal
                 // only when it is the one reason.
@@ -7780,6 +7833,7 @@ impl FrameConductor {
                         refused,
                         returns_half,
                         tracks: removed || left || demand.contains(ServiceDemand::TRACKS),
+                        lends,
                         ..self.main_reasons_of(demand, due, now)
                     };
                 }
@@ -7789,8 +7843,12 @@ impl FrameConductor {
             };
             // A point of service is between two lots of steps (§3.8): after a lot of service,
             // the steps due go first, and what remains is served after them. The steps wait
-            // at most the budget of one lot of service, whatever asks for the next.
-            if wanted && home.served_last {
+            // at most the budget of one lot of service, whatever asks for the next. A loan goes
+            // before them: the tracks it holds play nothing meanwhile. Between two loans in a row,
+            // every track has its turn
+            // (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md`
+            // A40.2 (e)).
+            if wanted && home.served_last && !(is_main && lends) {
                 match self.launch_steps(scheduler, track, now, master_image, home, report) {
                     // Left, or refused for a full queue (a lot of service would be too): the
                     // track is done for this cycle.
@@ -7805,6 +7863,7 @@ impl FrameConductor {
                 self.launch_steps(scheduler, track, now, master_image, home, report);
             }
         }
+        self.end_turn();
     }
 
     /// Whether the main service lot is held back: a track or stage in flight left with its list
@@ -7950,6 +8009,10 @@ impl FrameConductor {
         } else {
             None
         };
+        // The worlds the calls of node S2 wait for, given back as the main state is.
+        if let Some(load) = main.as_deref_mut() {
+            self.lend_held(load);
+        }
         // `at_home` found its entry and its input above; were either gone, what the facade lent
         // goes back to it, and the main state to the conductor: never dropped.
         let Some(entry) = entry_in(&mut self.entries, track) else {
@@ -8104,6 +8167,8 @@ impl FrameConductor {
         }
         if let Some(sim) = self.tracks.get(track) {
             lot.plan = LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step());
+            // No step of it says what this lot changes in its structure: the lot says it.
+            lot.service.tells_structure = sim.state != TrackState::Awake;
         }
         let plan = lot.plan;
         // Left or refused, its counts change.
@@ -8180,6 +8245,8 @@ impl FrameConductor {
             services.give_back(bundle);
         }
         if let Some(mut load) = main {
+            // Still held: they leave with the next launch.
+            self.lent_home(&mut load, self.last_now);
             core::mem::swap(&mut self.reloaded, &mut load.reloaded);
             home_main_load(
                 &mut self.main_load,
@@ -9266,13 +9333,20 @@ impl FrameConductor {
     /// `MainServiceLoad::modules_due`), loss of the external source; now when something is due
     /// at once.
     fn deadline(&self, now: Nanos, paced: Paced) -> Option<Nanos> {
-        let mut deadline = None;
+        // The turn between two loans left the next one due: launched at once.
+        let mut deadline = self.lending.due_again.then_some(now);
+        let held_play = self.held_play(now);
         let master_image = self.master_next_image();
         for (id, track) in self.tracks.iter() {
             let Some(entry) = self.entry(id) else {
                 continue;
             };
-            if entry.flight.is_some() || entry.waits_on.is_some() || entry.blocked == Blocked::Slot
+            // Held for a loan: nothing of it leaves before the loan, which waits for a return,
+            // unless it plays all the same (`held_play`), its lot home: lent, its lot is out.
+            if entry.flight.is_some()
+                || entry.waits_on.is_some()
+                || entry.blocked == Blocked::Slot
+                || (entry.held_for_lending.is_some() && (!held_play || entry.carrier.is_none()))
             {
                 continue;
             }

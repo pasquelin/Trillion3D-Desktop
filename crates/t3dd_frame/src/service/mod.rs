@@ -123,6 +123,7 @@ impl MainSettings {
     pub(crate) fn place(self, load: &mut MainServiceLoad) {
         load.settings = Some(self.service);
         load.global_record = Some(self.global_record);
+        load.reserve_wanted(self.global.lent_tracks_most());
         load.global = Some(self.global);
         load.saves = Some(self.saves);
         load.fanout = self.fanout;

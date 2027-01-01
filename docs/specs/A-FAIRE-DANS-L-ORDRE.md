@@ -26,7 +26,6 @@
 | 247 | [Éditeur : sélection et inspecteur](P3-rendu-3d-editeur-et-personnages/361-editeur-selection-et-inspecteur) |
 | 251 | [Monde : photo du monde pour le retour en arrière](P1-coeur-du-moteur/382-monde-photo-du-monde-par-archetype) |
 | 252 | [Boucle d'image : retour en arrière](P1-coeur-du-moteur/094-boucle-d-image-retour-en-arriere) |
-| 256 | [Boucle d'image : mondes prêtés](P1-coeur-du-moteur/098-boucle-d-image-mondes-pretes) |
 | 257 | [Boucle d'image : regel des types](P1-coeur-du-moteur/099-boucle-d-image-regel-des-types) |
 | 258 | [Boucle d'image : étalonnage de la photo](P1-coeur-du-moteur/100-boucle-d-image-etalonnage-de-la-photo) |
 | 259 | [Boucle d'image : service par piste](P1-coeur-du-moteur/191-boucle-d-image-service-par-piste) |

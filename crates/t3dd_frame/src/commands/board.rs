@@ -743,6 +743,15 @@ in_words! {
         /// The lots of service of the main track that came back having done nothing: a source
         /// of lots for nothing, the first of each series said in the journal.
         pub service_lots_idle: u64,
+        /// The tracks whose worlds the global commands that wait asked for at the last lot of
+        /// service of the main track (`entity.move`): held at their next return, then lent.
+        pub lend_wanted: u64,
+        /// The global commands served on the worlds lent to a lot of service of the main track.
+        pub lend_holds: u64,
+        /// The longest a track was held for a loan, from the lot that asked for its world to the
+        /// return of the one that had it, in nanoseconds: no step of it is played meanwhile, those
+        /// due are caught up after.
+        pub lend_held_ns_max: u64,
         /// The output stages added: before the loop, or at the request of a module through the
         /// board of the outputs.
         pub stages_added: u64,

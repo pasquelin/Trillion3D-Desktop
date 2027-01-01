@@ -33,6 +33,24 @@ use crate::step::tests::trim::{TRIM_TYPES, Weight, lanes_account, leave_room, st
 use crate::step::tests::{AroundLot, counted_rounds, lot_in, nothing, scheduler, world};
 use crate::step::{FRAME_MODULE, StepTarget};
 
+/// The list of the worlds lent to node S2 goes from one pass to the next with its room: nothing is
+/// allocated for it, a pass with worlds after the other.
+#[test]
+fn the_room_of_the_worlds_lent_is_kept() -> Outcome {
+    let mut lent = [world(1)?, world(1)?];
+    let mut room = super::nodes::emptied(Vec::with_capacity(lent.len()));
+    let allocations = allocations_of!(|| {
+        for _ in 0..3 {
+            let mut worlds: Vec<(TrackId, &mut World)> = core::mem::take(&mut room);
+            worlds.extend(lent.iter_mut().map(|world| (TrackId::MAIN, world)));
+            room = super::nodes::emptied(worlds);
+        }
+    });
+    assert_eq!(allocations, 0, "the list loses its room");
+    assert!(room.is_empty() && room.capacity() >= lent.len());
+    Ok(())
+}
+
 /// A settings service of no set.
 fn settings() -> SettingsService {
     test_settings_service(registry_of(&[]))

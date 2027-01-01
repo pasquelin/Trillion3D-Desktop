@@ -121,4 +121,4 @@ l'auteur, `ca47334`), 53071470109 (après la relecture, `develop` réuni, `67550
 - Un système `predicted` et `derived` garde sa fenêtre : lu dans le code, sans essai dédié.
 - Aucun gain de vitesse n'est mesuré.
 
-**Conformité** : (à écrire à la fusion)
+**Conformité** : le relecteur a comparé la spec et le code point par point. Chaque promesse est tenue, avec les limites écrites ci-dessus. Le contrôle automatique de conformité est vert sur la branche.
