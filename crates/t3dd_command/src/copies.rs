@@ -83,11 +83,7 @@ impl CopyGroup {
         let now = u64::try_from(UtcClock::now().0).unwrap_or(0) / NS_PER_MS;
         let least = now.max(after.saturating_add(1));
         let past = |last: u64| least.max(last.saturating_add(1));
-        let last = LAST
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
-                Some(past(last))
-            })
-            .unwrap_or_else(|last| last);
+        let last = LAST.update(Ordering::Relaxed, Ordering::Relaxed, past);
         Self {
             order: past(last),
             batch,
