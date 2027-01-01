@@ -35,7 +35,7 @@ pub(super) struct TabAsks {
     /// The file out of the project to open, and whether a command asked for it, until the question
     /// can show; then the question.
     outside_due: Option<(PathBuf, bool)>,
-    outside_ask: Option<(Pending<asks::Keep>, PathBuf)>,
+    outside_ask: Option<(Pending<Option<asks::Keep>>, (PathBuf, bool))>,
     /// The file to open once the project of its folder is shown.
     pub(super) scene_after: Option<(PathBuf, PathBuf)>,
     /// Whether one project alone ran at the last turn; what says what several cost, until it can show
@@ -492,9 +492,17 @@ impl Running {
         if let Some(file) = self.session.editor.outside_asked.take() {
             self.tab_asks.outside_due = Some((file, true));
         }
-        if let Some((answer, file)) = answered(&mut self.tab_asks.outside_ask) {
+        if let Some((answer, (file, called))) = answered(&mut self.tab_asks.outside_ask) {
             self.woken = true;
-            if let Some(chosen) = outside_answered(answer) {
+            let (opens, why) = outside_answered(answer, called);
+            if let Some(why) = why {
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
+                let why = labels::filled(why.text(self.language), &[&name]);
+                let heading = Label::MenuOpenFile.text(self.language);
+                self.log
+                    .noted([heading, &why, ""], (LogLevel::Warning, LogTopic::Document));
+            }
+            if let Some(chosen) = opens {
                 self.open_outside(file, chosen);
             }
         }
@@ -519,8 +527,8 @@ impl Running {
                 let message = Label::OutsideMessage.text(language).to_owned();
                 let words = [Label::OutsideAlone, Label::OutsideFolder, Label::SetCancel];
                 let words = words.map(|label| label.text(language));
-                let shown = asks::choose((title, message), words, false, self.box_window());
-                self.tab_asks.outside_ask = Some((shown, file));
+                let shown = asks::choose_if_shown((title, message), words, self.box_window());
+                self.tab_asks.outside_ask = Some((shown, (file, called)));
             }
         }
     }
@@ -580,13 +588,20 @@ fn how_outside(kept: OutsideFile, called: bool, closed: bool) -> Option<OutsideO
     }
 }
 
-/// How the file asked about opens, by the button the person pressed ([`asks::choose`]): alone the
-/// first, with its folder the second; none, it stays closed.
-fn outside_answered(answer: asks::Keep) -> Option<OutsideOpens> {
+/// How the file asked about opens, by the button the person pressed ([`asks::choose_if_shown`]): alone
+/// the first, with its folder the second; none, it stays closed. Where the system shows no question,
+/// what is said of it too: one the person chose opens alone, which closes nothing; one a command names
+/// (`called`) stays closed, as she agreed to nothing.
+fn outside_answered(
+    answer: Option<asks::Keep>,
+    called: bool,
+) -> (Option<OutsideOpens>, Option<Label>) {
     match answer {
-        asks::Keep::Save => Some(OutsideOpens::Alone),
-        asks::Keep::Discard => Some(OutsideOpens::ItsFolder),
-        asks::Keep::Stay => None,
+        Some(asks::Keep::Save) => (Some(OutsideOpens::Alone), None),
+        Some(asks::Keep::Discard) => (Some(OutsideOpens::ItsFolder), None),
+        Some(asks::Keep::Stay) => (None, None),
+        None if called => (None, Some(Label::OutsideNotShownCalled)),
+        None => (Some(OutsideOpens::Alone), Some(Label::OutsideNotShown)),
     }
 }
 
@@ -648,7 +663,8 @@ mod tests {
         let (file, beside) = (Path::new("/kept/Hall.scene.toml"), Path::new("/kept/b"));
         let answers = [asks::Keep::Save, asks::Keep::Discard, asks::Keep::Stay];
         let (alone, folder) = (Some(OutsideOpens::Alone), Some(OutsideOpens::ItsFolder));
-        assert_eq!(answers.map(outside_answered), [alone, folder, None]);
+        let by_button = answers.map(|answer| outside_answered(Some(answer), false));
+        assert_eq!(by_button, [(alone, None), (folder, None), (None, None)]);
 
         let (_host, mut session) = crate::test_kit::opened(0);
         let scene = &mut session.editor.scene;
@@ -660,6 +676,18 @@ mod tests {
         assert_eq!(scene.bounds_of(Some(beside)), Some(castle.clone()));
         assert_eq!(scene.in_a_project(), Some(castle), "the project stays");
         assert_eq!(its_folder(file), Some(PathBuf::from("/kept")));
+    }
+
+    /// Where the system shows no question, a file out of the project that the person chose opens alone,
+    /// one a command names stays closed, and each is said. Faults posed: nothing said → the person
+    /// sees a file that does not open, without a reason; the command's opened too → a program reads
+    /// the disk without an accord.
+    #[test]
+    fn a_file_out_of_the_project_is_said_where_no_question_shows() {
+        let alone = (Some(OutsideOpens::Alone), Some(Label::OutsideNotShown));
+        assert_eq!(outside_answered(None, false), alone);
+        let closed = (None, Some(Label::OutsideNotShownCalled));
+        assert_eq!(outside_answered(None, true), closed);
     }
 
     /// The warning comes when the setting goes off, never at the launch nor twice. Fault posed: the

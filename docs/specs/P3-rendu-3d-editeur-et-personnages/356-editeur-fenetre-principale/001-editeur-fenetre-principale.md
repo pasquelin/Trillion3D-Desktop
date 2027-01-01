@@ -180,6 +180,7 @@ Un travail non enregistré pose la question existante avant toute fermeture. Un 
 | Projet inactif, dans un onglet | Son moteur est arrêté. L'éditeur garde sa place en mémoire. | Un seul moteur par fenêtre ; la mémoire du moteur est rendue |
 | Question du second projet | Quatre boutons : onglet, nouvelle fenêtre, à la place, annuler. Entrée choisit l'onglet. | L'onglet ne ferme rien. « À la place » pose ensuite la question des changements non enregistrés. |
 | Question du second projet, sur un système qui ne la montre pas (Windows et Linux aujourd'hui, spec 405) | Le projet s'ouvre dans un onglet | Le geste n'est jamais sans effet, et un onglet ne ferme rien |
+| Question du fichier hors du projet, sur un système qui ne la montre pas | Le fichier choisi par la personne s'ouvre seul. Le journal le dit, et nomme l'autre choix. Le fichier qu'une commande nomme reste fermé ; le journal dit de l'ouvrir soi-même. | Le geste n'est jamais sans effet, et un fichier ouvert seul ne ferme rien. Un programme ne lit toujours rien sans accord. |
 | Travail en cours dans le moteur quitté | Une question : finir d'abord, arrêter, rester. Une commande est refusée (`editor.work_under_way`), sauf avec `stop_work`. | Aucun travail ne s'arrête sans accord |
 | Quitter avec des changements dans un onglet non affiché | Une question par projet : l'afficher, ne pas enregistrer, annuler. Une commande est refusée (`editor.unsaved`). | Rien n'est perdu sans accord |
 | Commande d'une IA vers un onglet non affiché | Refusée ; l'erreur nomme `editor.project.open`, qui affiche le projet | L'IA sait quoi faire ensuite |
@@ -267,6 +268,7 @@ Chaque essai de ce tableau a été vu rouge sous sa faute, sur une branche suppr
 | Un éditeur tué laisse le travail au suivant (un vrai processus, tué) | `an_editor_killed_leaves_its_work_to_the_next_one` |
 | La copie pendant le travail : tenue, lue par parts, éteinte à 0, un refus dit une fois, un onglet non affiché, la fermeture | `the_work_goes_in_a_copy_held_while_its_editor_lives`, `a_scene_is_read_for_its_copy_a_part_at_a_turn`, `no_copy_is_written_while_working_with_a_time_of_zero`, `a_copy_refused_is_told_once_and_written_when_the_disk_takes_it`, `a_tab_not_shown_has_its_copy_and_leaves_the_document_shown`, `a_copy_under_way_as_the_editor_closes_goes_with_what_is_forgotten` |
 | Un dossier déposé est un projet ; un fichier, une scène ou rien | `a_folder_dropped_is_a_project_and_a_file_a_scene_or_nothing` |
+| Sans question possible, un fichier hors du projet s'ouvre seul ou reste fermé, et le journal le dit | `a_file_out_of_the_project_is_said_where_no_question_shows`, `a_question_the_system_does_not_show_says_so` |
 | La bande des onglets : elle paraît dès deux projets, un clic affiche, le bouton ferme | `the_header_shows_the_tabs_of_the_projects_once_two_are_open`, `a_tab_shows_its_project_and_its_button_closes_it` |
 | L'avertissement vient quand la personne éteint le réglage, pas au lancement | `several_projects_at_once_are_warned_of_when_the_switch_goes_off` |
 | L'éditeur s'ouvre sur le dernier projet, ou sur aucun | `the_editor_opens_on_the_last_project_or_on_none` |

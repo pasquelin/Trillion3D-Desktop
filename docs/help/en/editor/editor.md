@@ -406,7 +406,9 @@ measure and are never saved.
   `editor.project.close` with `folder`, and reads `editor.project.list`.
 - **Open a file**: File › Open File… (⇧⌘O). For a scene outside the project, the editor asks: the file
   alone, or its folder as a project. `editor.project.outside_file` keeps the answer. A program passes
-  `outside` to `editor.scene.open`: you are then asked each time, whatever answer is kept.
+  `outside` to `editor.scene.open`: you are then asked each time, whatever answer is kept. On a system
+  that cannot show the question, the file you choose opens alone; the file a program names stays
+  closed. The log says so, and what to do.
 - **Drop it on the window**: drop the folder of a project, or a scene, on any window of the editor. It
   opens as by File › Open Project… or File › Open File…, with the same questions. Drop one item at a
   time. The log says what does not open. A program uses `editor.project.open` or `editor.scene.open`.
