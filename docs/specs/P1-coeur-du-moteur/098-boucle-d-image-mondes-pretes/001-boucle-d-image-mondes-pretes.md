@@ -51,12 +51,22 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 La correction ajoute aux fichiers hors liste `crates/t3dd_engine/src/run/births.rs` et `source.rs` (essai), et `crates/t3dd_command/src/test_support.rs`.
 
-**Contrôles sur GitHub (`tools/check.sh --lot`).** Vert avant la relecture : 53071520109 (`a3d960f`, macOS et Linux). Fautes vues rouges, une par essai du tableau : 53079828367 (Linux, branche jetable supprimée). Le contrôle d'après la relecture, `develop` et le lot `frame-noeud-parallele` réunis, se lit sur la tête de la branche.
+**Seconde relecture (2027-01-01).** Elle a relu les trois corrections et la réunion avec le lot `frame-noeud-parallele`. Elle n'a trouvé aucun interblocage neuf. Elle corrige quatre points mineurs :
+
+| Défaut | Correction | Essai |
+|--------|------------|-------|
+| Un appel refusé, car une piste n'est jamais prêtée, demandait quand même l'autre piste. | L'appel lit `LentWorlds::may_lend` pour toutes ses pistes, puis demande. | `a_move_never_lent_one_world_asks_for_neither` |
+| L'inscription acceptait `lends_tracks` avec une préparation, que le service des prêts n'appelle jamais. | L'inscription la refuse. | `lends_tracks_out_of_its_rules_is_refused_at_the_registration` |
+| La tenue pendant l'attente d'un service en échec n'avait pas d'essai. | Aucune : le code était juste. | `a_track_held_plays_while_the_service_waits_after_a_failure` |
+| Une piste prêtée pendant cette attente pouvait donner une échéance immédiate : le conducteur tournait à vide jusqu'au retour du lot. | L'échéance ne lit plus une piste dont le lot est prêté. | aucun |
+
+**Contrôles sur GitHub (`tools/check.sh --lot`).** Vert avant la relecture : 53071520109 (`a3d960f`, macOS et Linux). Fautes vues rouges, une par essai du tableau : 53079828367 (Linux, branche jetable supprimée). Essais de la seconde relecture vus rouges : 53091948662 (Linux, de même). Le contrôle d'après la relecture, `develop` et le lot `frame-noeud-parallele` réunis, se lit sur la tête de la branche.
 
 **Limites.**
 
 - Une commande globale qui lit ou écrit le monde principal sans déclarer `lends_tracks` passe devant un déplacement qui attend.
 - La marque d'une paire en marche est posée à la main dans l'essai : `frame-L9` la posera.
 - Aucune durée n'est mesurée par un banc.
+- Sous une surcharge qui dure, des déplacements neufs d'une piste retardent sa fermeture : elle attend une passe qui ne laisse aucun appel en attente de ce monde.
 
 **Conformité** : (à écrire à la fusion)
