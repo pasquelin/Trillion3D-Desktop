@@ -13,7 +13,7 @@ use crate::decl::{Effect, WayBack};
 use crate::envelope::Status;
 use crate::gate::{CallRequest, CallTicket};
 use crate::persist::{FileWrite, MemoryStorage, StoragePath, StorageRoot};
-use crate::test_support::local_person;
+use crate::test_support::interface_person;
 use crate::{CALL_BY_NAME, CONFIRMATION_APPROVE, RUN_BATCH};
 
 /// Fixed (test): the files the commands of test take away or replace, in one call.
@@ -191,7 +191,7 @@ impl Host {
             registry,
             runner,
             track,
-            person: local_person(true),
+            person: interface_person(),
         })
     }
 
@@ -550,9 +550,10 @@ fn unmarked_commands_replace_nothing() -> Outcome {
             let answer = host.answer(CallRequest::json(decl.name, example.args).dry_run())?;
             if answer["status"] == "done" {
                 assert_eq!(answer["way_back"], serde_json::Value::Null, "{answer}");
+                // A count of bytes is written as a text: its digits outgrow a number of JSON.
                 let removed = &answer["result"]["bytes_removed"];
                 assert!(
-                    removed.is_null() || *removed == 0,
+                    removed.is_null() || removed == "0",
                     "{}: {answer}",
                     decl.name
                 );

@@ -1,7 +1,7 @@
 # 186 — `commandes-destruction-annulable`
 
 - **Famille** : P1
-- **État** : PAS FAIT
+- **État** : FAIT
 - **Ce que c'est** : une commande destructrice dit son retour (way_back) ou porte la marque « ne peut pas être 
 
 ## La ligne du plan, telle qu'écrite
@@ -16,6 +16,59 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 - **Critère de fin** : `tools/check.sh` et les essais nommés au point 74 (`loss_needs_a_person_even_when_granted`, `loss_never_approved_by_an_agent` compris)
 - **Tests et bancs portés** : point 74
 
+## Précisions et choix
+
+1. Un appel, ou un travail entier, garde ses copies dans un seul groupe. Quand il garde deux copies d'un fichier, `backup.restore {group}` remet la plus ancienne : ce que le fichier contenait avant l'appel.
+2. Une commande qui a remplacé ou retiré un fichier rend d'elle-même `backup.restore` et le groupe. Son code n'écrit rien pour cela.
+3. Avant l'application, `way_back` dit la déclaration, sans arguments. Après un échec, ou quand rien n'a été retiré, `way_back` est `null`.
+4. Deux formes s'ajoutent à la déclaration : `undone_by = result` (la réponse nomme la commande) et `while` (la condition du retour).
+5. `undo = recoverable` rend la commande destructrice : elle dit son retour.
+6. `backup.restore {group}` attend une personne quand l'appelant n'a pas `admin` : ses arguments ne disent pas quels fichiers il touche.
+7. Un groupe à qui il manque une copie n'est pas remis par moitié. `backup.list` nomme le fichier manquant.
+8. Une restauration qui crée un fichier absent ne sait pas le retirer de nouveau : son `way_back` est `null`.
+9. La reprise d'une écriture coupée garde d'abord une copie de ce qu'elle efface. Chaque ligne de `persist.pending.resume` nomme son groupe.
+10. `editor.rescue.remove` porte `loses_work` : la copie de secours est le travail d'une personne. `editor.history.clear` ne le porte pas : la scène reste.
+11. Un maillage nommé vient de ses arguments, pas d'une personne : `render.mesh.destroy` rend l'appel exact de `render.mesh.create`.
+
+## Commandes destructrices
+
+| Commande | Retour ou marque |
+|---|---|
+| `history.undo` / `history.redo` | l'une par l'autre |
+| `history.clear` | `history.restore` |
+| `backup.restore` | `backup.restore`, le groupe de ce qu'elle a remplacé |
+| `play.binding.set` | elle-même, avec la liaison d'avant |
+| `job.cancel`, `confirmation.reject`, `persist.pending.resume`, `script.run`, `command.run_batch` | nommé par la réponse |
+| `memory.pressure.simulate` | nommé par la réponse : elle-même, avec le niveau d'avant |
+| `utcp.export_manual`, `shader.inventory.export`, `shader_build.run`, `shader_build.artifact.export`, `shader_build.bindings.generate`, `gpu.surface.export`, `gpu.texture.export` | `backup.restore`, le groupe des fichiers remplacés |
+| `http.disable` | `http.enable`, avec le port d'avant |
+| `module.disable` | `module.enable`, sans `cascade` ; avec `cascade`, la réponse dit ce qui reste à rallumer |
+| `render.mesh.destroy` | `render.mesh.create`, avec la forme retirée |
+| `play.player.remove` | ne peut pas être annulée |
+| `engine.stop` | ne peut pas être annulée |
+| `render.view.close` | ne peut pas être annulée |
+| `shader.inventory.clear` | ne peut pas être annulée |
+| `shader_build.job_cache.clear` | ne peut pas être annulée |
+| `editor.history.clear` | ne peut pas être annulée |
+| `editor.rescue.remove` | ne peut pas être annulée, perd le travail d'une personne |
+
+Retirent ou remplacent, et restent à marquer par leur spec :
+
+| Commandes | Spec |
+|---|---|
+| `setting.*` qui écrivent ou retirent, `setting.fact.simulate`, `setting.fact.clear` | 187 |
+| `engine.stop {discard_unsaved}` qui garde d'abord le travail | 188 |
+| `entity.destroy`, `entity.relation.remove`, `component.remove`, `component.set`, `world.resource.set`, `world.track.close` | 067 |
+| `editor.scene.open`, `editor.project.open` et `close`, `editor.app.close`, `editor.entity.remove`, `editor.swarm.remove`, `editor.recent_project.remove`, `editor.rescue.restore`, `editor.log.clear`, `editor.scene.save`, `editor.shortcut.*` : leur perte de travail attend déjà une personne (`discard`) | l'éditeur |
+| `window.destroy`, `system_ui.*.destroy`, `render.helpers.clear`, `gpu.validate.clear`, `task.counter.clear`, `frame.output.activity.clear`, `shader_build.key.create` | leur module |
+
+Ne retirent rien : `journal.clear` déplace une marque ; `memory.trim`, `gpu.memory.trim`, `render.scene.trim`, `render_graph.memory.trim`, `shader.trim` et `shader_build.job_cache.trim` rendent ce qui se refait.
+
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+Le lot fait tout le contenu de la ligne, et ce qu'il a reçu de la spec 189. Le contrôle `tools/check.sh --lot` tourne sur GitHub, à chaque envoi de la branche `lot/destruction-annulable`.
+
+- **Fait** : les marques et leur contrôle au gel (`check_decl`), les copies par groupe et leur ordre, `backup.list`, `backup.restore {group}`, `StorageReads::facts`, `set_aside`, l'accord d'une personne pour ce qui perd son travail, l'octet rendu dans `Plan`.
+- **Essais** : ceux du point 74, dans `crates/t3dd_command/src/tests/destruction.rs`. Chacun dit la faute qu'il doit voir. Deux s'ajoutent : `a_restore_is_undone_by_another` et `a_group_with_a_copy_gone_is_not_put_back_by_halves`.
+- **Faute vue rouge** : un travail de fond perdait son retour en chemin, et sa réponse disait `way_back: null`. Six essais l'ont vue sur GitHub. La réponse reprend maintenant ce que chaque pas du travail a dit.
+- **Pas dans le lot** : `link.connection.close` et `link.connection.set_grants` n'existent pas encore. La spec qui les écrit leur donne leur marque : `check_decl` la demande.

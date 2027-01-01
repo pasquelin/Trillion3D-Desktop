@@ -2152,9 +2152,7 @@ impl Registry {
         let outcome = match caught {
             Ok(outcome) => outcome,
             Err(payload) => {
-                for code in warnings.codes() {
-                    task.envelope.warnings.push(*code);
-                }
+                task.envelope.warnings.absorb(warnings);
                 let what = format!("the handler of the command {}", task.decl.name);
                 return self.close_after_panic(slot, task, &what, payload.as_ref());
             }
@@ -2173,9 +2171,7 @@ impl Registry {
             }
         }
         task.control.storage.clear();
-        for code in warnings.codes() {
-            task.envelope.warnings.push(*code);
-        }
+        task.envelope.warnings.absorb(warnings);
         if outcome.is_ok()
             && let Some(resumed) = task
                 .envelope

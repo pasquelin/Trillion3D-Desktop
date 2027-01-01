@@ -137,6 +137,24 @@ impl Warnings {
         }
     }
 
+    /// Takes what a step of a job said after the steps before it: its warnings, and what undoes the
+    /// call. Copies kept by a step never hide the way back an earlier one named itself.
+    pub(crate) fn absorb(&mut self, step: Self) {
+        for code in step.codes() {
+            self.push(*code);
+        }
+        self.dropped = self.dropped.saturating_add(step.dropped);
+        let named = self
+            .way_back
+            .as_deref()
+            .is_some_and(|said| !matches!(said, GivenWayBack::Copies { .. }));
+        match step.way_back.as_deref() {
+            None => {}
+            Some(GivenWayBack::Copies { .. }) if named => {}
+            Some(_) => self.way_back = step.way_back,
+        }
+    }
+
     /// The warnings kept.
     pub fn codes(&self) -> &[ErrorCode] {
         self.codes.as_slice()
