@@ -2,11 +2,8 @@
 //! before it plays again, its end.
 
 use t3dd_base::test_support::{Lift, allocations_of};
-use t3dd_base::{PlayerId, Rate, TickIndex, TrackId};
-use t3dd_command::{
-    CORE_SET, CallRequest, CallSource, CallTicket, Grants, PlayLimits, PlayValues, PlayerTable,
-    Status,
-};
+use t3dd_base::{PlayerId, TickIndex, TrackId};
+use t3dd_command::{CORE_SET, CallRequest, CallSource, CallTicket, Grants, PlayerTable, Status};
 use t3dd_ecs::{Component, ReflectedValues, ResourceRead, ResourceWrite, WorldId, system};
 use t3dd_frame::clock::SimSpeed;
 use t3dd_frame::commands::{FRAME_SET, FramePauseCommand, FrameResumeCommand, FrameStepCommand};
@@ -23,7 +20,7 @@ use super::bench::{
 };
 use super::commands::commands_on;
 use super::holder::{GATE, holds};
-use super::tally::{Row, Tally, calls};
+use super::tally::{Row, Tally, TallyPlaySettings, calls};
 use crate::l2_common::settings::TrialSettings;
 use crate::l2_common::{step_lots, wait_for, within, within_alone};
 
@@ -416,8 +413,7 @@ fn the_mirror_waits_at_its_lead() {
 fn pair_queue_holds_a_catchup_lot() {
     within_alone(|| {
         let mut bench = bench_of(WORKERS);
-        let rate = Rate::whole(120);
-        let quota = PlayLimits::from_values(PlayValues::default(), rate).max_per_tick;
+        let quota = TallyPlaySettings::default().max_per_tick;
         // The quota of two players.
         let spec = PairSpec::for_actions(SPEC.max_ticks, 2 * quota);
         let pair = paired(&mut bench, "l9.catchup", spec);

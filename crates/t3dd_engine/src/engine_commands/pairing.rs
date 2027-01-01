@@ -153,11 +153,11 @@ mod set {
     ///
     /// The world of the authority is removed and the main track plays on alone, an authority again.
     /// Nothing is lost while the two worlds are equal: they hold the same. Parted, what the
-    /// authority alone held is lost. Answers at once; `frame.pairing.destroyed` says the pair ended.
+    /// authority alone held is lost. Answers at the next boundary, a pause included;
+    /// `frame.pairing.destroyed` says the pair ended.
     #[command(
         name = "frame.pairing.destroy",
         effect = destroy,
-        phase = immediate,
         scope = global,
         errors(t3dd_command::codes::UNAVAILABLE, PAIRING_UNKNOWN),
         example(args = "{\"pair\":0}"),

@@ -342,11 +342,14 @@ impl Game {
         }
     }
 
-    /// The same, both sources for the first player: the interface, and a script.
+    /// The same, both sources for the first player: a script, and the interface.
     fn shared(registry: Arc<Registry>) -> Self {
         let script = CallSource::replay(source_number(&registry), Grants::interface().grant_all());
         let mut game = Self::new(registry);
-        game.players[1] = script;
+        // Two sources of one player in one step apply in the order of their numbers: the record, in
+        // the order given, is then in the order applied.
+        assert!(script.id() < game.players[1].id());
+        game.players[0] = script;
         game.shared = true;
         game
     }
@@ -823,22 +826,27 @@ fn a_pair_whose_resources_differ_does_not_resume() {
 /// What the commands of the pairs answered in a program without a pair: each with its code.
 static REACHED: Mutex<Vec<(&str, String)>> = Mutex::new(Vec::new());
 
-/// At the first service: each command called once.
+/// At the first service, each command called once; then the answer of the one that waits for a
+/// boundary, as every command that destroys.
 fn reach(commands: &Registry) {
     let mut reached = REACHED.locked();
     if reached.is_empty() {
-        for (name, args) in [
-            ("frame.pairing.status", "{}"),
-            ("frame.pairing.create", "{}"),
-            ("frame.pairing.destroy", r#"{"pair": 0}"#),
-        ] {
-            let said = answer(commands, name, args)
+        for name in ["frame.pairing.status", "frame.pairing.create"] {
+            let said = answer(commands, name, "{}")
                 .unwrap_or_else(|| panic!("{name} answers without a boundary"));
             let code = said["error"]["code"].as_str().unwrap_or("done");
             reached.push((name, code.to_owned()));
         }
+        let name = "frame.pairing.destroy";
+        let waits = answer(commands, name, r#"{"pair": 0}"#);
+        assert_eq!(waits, None, "{name}");
+    } else if let Some(said) = commands.take_outbound() {
+        let code = said
+            .error
+            .map_or_else(|| "done".to_owned(), |error| error.0.code.to_string());
+        reached.push(("frame.pairing.destroy", code));
+        ask_stop(commands);
     }
-    ask_stop(commands);
 }
 
 static REACHES: Served = Served(reach, nothing_at_stop);
@@ -854,8 +862,7 @@ fn pairing_commands_reachable() {
     let _alone = ENGINES.locked();
     let folder = Folder::new();
     let (engine, commands) = started(&folder, &REACHED_PRESENT, &[]);
-    drop(commands);
-    run_to_its_stop(engine);
+    run_under_a_hand(engine, commands, |_| false);
     let reached = REACHED.locked().clone();
     let expected = [
         ("frame.pairing.status", "done"),
