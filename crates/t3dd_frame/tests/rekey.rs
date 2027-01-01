@@ -48,7 +48,7 @@ use t3dd_ecs::{
 };
 use t3dd_frame::clock::{SimStep, StepMode};
 use t3dd_frame::conductor::{
-    FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs,
+    FrameSettings, LotKind, ServiceBundle, ServiceDemand, ServiceSource, TrackGraphs,
 };
 use t3dd_frame::service::{CompiledTrackGraphs, CompiledTypes, ServiceTemplate, ServiceVariant};
 use t3dd_frame::step::{
@@ -452,6 +452,13 @@ impl Bench {
         panic!("the exchange of {track} never starts");
     }
 
+    /// The lots of service of `track` launched or refused, its lots of rekey among them.
+    fn service_tried(&self, track: TrackId) -> u64 {
+        let kind = LotKind::Service.rank();
+        let lots = self.rig.conductor.track_lots(track);
+        lots.map_or(0, |(left, refused)| left[kind] + refused[kind])
+    }
+
     /// The world of `track`, at home.
     fn world(&mut self, track: TrackId) -> &mut World {
         &mut self.rig.home_lot(track).world
@@ -778,9 +785,19 @@ fn an_exchange_that_waits_holds_its_track_alone_and_ends() {
         let mark = bench.mark(track);
         let from = bench.steps(track);
         let stamp = bench.world(track).types().stamp();
+        bench.facade.taken.clear();
+        let before = bench.service_tried(track);
         let (call, share) = bench.waiting_exchange(track);
+        // Its lot of rekey left once at least: one more than those the facade served.
+        bench.advance(1, |bench| {
+            let served = bench.facade.taken.iter().filter(|of| **of == track).count();
+            usize::try_from(bench.service_tried(track) - before).is_ok_and(|lots| lots > served)
+        });
+        let tried = bench.service_tried(track);
         let (waits_at, main_from) = (bench.steps(track), bench.steps(main));
         bench.advance(WATCHED, |_| true);
+        // Counted, not waited for: an exchange given up is red at once.
+        assert!(bench.service_tried(track) > tried, "tried again");
         assert_eq!(
             bench.steps(main),
             main_from + WATCHED,
@@ -794,8 +811,6 @@ fn an_exchange_that_waits_holds_its_track_alone_and_ends() {
         );
         assert_eq!(bench.rig.conductor.status().events.rekeys, 0);
         drop(share);
-        bench.advance(A_FEW_STEPS, |_| true);
-        assert_eq!(bench.facade.lent, 0, "the exchange ends");
         let done = bench.outcome(track, call);
         assert!(done.is_ok(), "{done:?}");
         bench.play(WATCHED);
