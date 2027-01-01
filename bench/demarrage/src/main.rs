@@ -37,10 +37,10 @@ const FIRST: &str = "first_start";
 const KEPT: &str = "start_with_the_kept_measure";
 /// The stopwatch alone, in a process without the engine.
 const STOPWATCH: &str = "stopwatch";
-/// The cases, each launched once a round.
+/// Fixed (structure): the cases, each launched once a round.
 const CASES: [&str; 3] = [FIRST, KEPT, STOPWATCH];
 
-/// The figures of a start.
+/// Fixed (structure): the figures of a start.
 const START_FIGURES: [&[&str]; 6] = [
     &[fields::DECLARED_MS],
     &[fields::INSTALLED_MS],
@@ -49,7 +49,7 @@ const START_FIGURES: [&[&str]; 6] = [
     &[fields::COPIES_MS],
     &[fields::COPIES_THREADS],
 ];
-/// The figures of the stopwatch.
+/// Fixed (structure): the figures of the stopwatch.
 const STOPWATCH_FIGURES: [&[&str]; 5] = [
     &[fields::CALIBRATION_MS],
     &[fields::BEFORE, fields::START_ELAPSED_NS],

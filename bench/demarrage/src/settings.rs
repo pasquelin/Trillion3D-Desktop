@@ -9,7 +9,7 @@ use crate::fields;
 /// Setting default (bench.demarrage.runs): 20 rounds, a start being short and its spread wide.
 /// Read from `T3DD_DEMARRAGE_RUNS`.
 pub const DEFAULT_RUNS: u64 = 20;
-/// Setting default (bench.demarrage.runs) in a trial: one.
+/// Setting default (bench.demarrage.runs): one in a trial.
 pub const TRIAL_RUNS: u64 = 1;
 /// Setting default (bench.demarrage.wait_limit_ms): a minute, past the longest measure of the
 /// copies. Read from `T3DD_DEMARRAGE_WAIT_LIMIT_MS`.
@@ -17,7 +17,7 @@ pub const DEFAULT_WAIT_LIMIT_MS: u64 = 60_000;
 /// Setting default (bench.demarrage.calls): the calls of the stopwatch of a sample, long before the
 /// step of the clock. Read from `T3DD_DEMARRAGE_CALLS`.
 pub const DEFAULT_CALLS: u64 = 1_000_000;
-/// Setting default (bench.demarrage.calls) in a trial.
+/// Setting default (bench.demarrage.calls): ten thousand in a trial.
 pub const TRIAL_CALLS: u64 = 10_000;
 /// Setting default (bench.demarrage.samples): the samples of each way of calling the stopwatch,
 /// in a run. Read from `T3DD_DEMARRAGE_SAMPLES`.
