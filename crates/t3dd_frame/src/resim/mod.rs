@@ -31,7 +31,7 @@ pub(crate) use burst::ReplayBoundary;
 pub use graph::PlayedAgain;
 #[cfg(feature = "rollback")]
 pub(crate) use graph::{
-    AbsentNode, BoundReplay, ReplayGraph, ReplayGraphs, budget_permille, replay_slot,
+    AbsentNode, BoundReplay, ReplayGraph, ReplayGraphs, budget_permille, predicts, replay_slot,
     replayed_scopes,
 };
 #[cfg(feature = "rollback")]

@@ -11,9 +11,9 @@ with its option `multiplayer-test`. Without it, none of this code is in your bui
 
 ```text
 t3dd call frame.resim.enable
-t3dd call frame.rollback.restore --args '{"tick":120}'
+t3dd call frame.rollback.restore --args '{"tick":"120"}'
 t3dd call frame.rollback.replay
-t3dd call frame.resim.run --args '{"from_tick":120}'
+t3dd call frame.resim.run --args '{"from_tick":"120"}'
 t3dd call frame.resim.status
 t3dd call frame.resim.disable
 ```

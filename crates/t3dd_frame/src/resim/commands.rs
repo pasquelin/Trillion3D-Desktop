@@ -374,11 +374,7 @@ mod set {
         (scope, asked): (RollbackScope, Option<u32>),
         lead: Lead,
     ) -> Result<Opening, CommandError> {
-        let types = world.types();
-        if !types
-            .keys()
-            .any(|key| types.decl(key).is_ok_and(|decl| decl.predicted))
-        {
+        if !ReplayGraphs::any(world) {
             return Err(errors::nothing_to_track(track));
         }
         let ruled = world
@@ -492,7 +488,7 @@ mod set {
             ROLLBACK_TOO_OLD,
             t3dd_command::codes::INVALID_ARGUMENTS,
         ),
-        example(args = "{\"tick\":120}"),
+        example(args = "{\"tick\":\"120\"}"),
     )]
     fn frame_rollback_restore(
         args: &RollbackRestoreArgs,
@@ -590,7 +586,7 @@ mod set {
             ROLLBACK_TOO_OLD,
             t3dd_command::codes::INVALID_ARGUMENTS,
         ),
-        example(args = "{\"from_tick\":120}"),
+        example(args = "{\"from_tick\":\"120\"}"),
     )]
     fn frame_resim_run(
         args: &ResimRunArgs,

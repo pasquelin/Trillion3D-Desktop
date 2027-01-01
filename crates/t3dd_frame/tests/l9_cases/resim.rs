@@ -71,7 +71,7 @@ fn drift(mut placed: Query<'_, (&mut Placement, &GlobalPlacement)>) -> Result<()
 
 /// Plays again the steps of `track` after `from`.
 fn run(bench: &mut Bench, track: TrackId, from: u64) -> ResimRunResult {
-    let args = format!("{{\"from_tick\":{from}}}");
+    let args = format!("{{\"from_tick\":\"{from}\"}}");
     result_of(&done(bench, track, FrameResimRunCommand::NAME, &args))
 }
 
@@ -412,7 +412,7 @@ fn an_action_of_the_boundary_of_a_burst_comes_after_it() {
             play_marked(&mut bench, track);
         }
         let (next, _) = at(&bench, one);
-        let args = format!("{{\"from_tick\":{}}}", next - 5);
+        let args = format!("{{\"from_tick\":\"{}\"}}", next - 5);
         let call = bench.call(one, FrameResimRunCommand::NAME, &args);
         mark(&mut bench, one, 7);
         assert_eq!(bench.final_answer(call).status, Status::Done);
@@ -474,14 +474,14 @@ fn a_burst_from_a_step_not_kept_is_refused() {
         let mut bench = bench();
         let track = track(&mut bench, "l9.too_far");
         let name = FrameResimRunCommand::NAME;
-        let answer = asked(&mut bench, track, name, r#"{"from_tick":0}"#);
+        let answer = asked(&mut bench, track, name, r#"{"from_tick":"0"}"#);
         assert_failed(&answer, codes::NO_ROLLBACK_WINDOW);
         enable(&mut bench, track);
         play(&mut bench, track, 40);
         let before = held(&mut bench, track);
-        let answer = asked(&mut bench, track, name, r#"{"from_tick":1}"#);
+        let answer = asked(&mut bench, track, name, r#"{"from_tick":"1"}"#);
         assert_failed(&answer, t3dd_ecs::codes::ROLLBACK_TOO_OLD);
-        let answer = asked(&mut bench, track, name, r#"{"from_tick":4000}"#);
+        let answer = asked(&mut bench, track, name, r#"{"from_tick":"4000"}"#);
         assert_failed(&answer, t3dd_command::codes::INVALID_ARGUMENTS);
         assert_eq!(held(&mut bench, track), before);
     });
@@ -534,7 +534,7 @@ fn a_track_that_predicts_allocates_nothing() {
         let count = allocations_of!(|| bench.steps_of_time(400));
         assert_eq!(count, 0, "the steps kept");
         let (next, _) = at(&bench, track);
-        let args = format!("{{\"from_tick\":{}}}", next - 10);
+        let args = format!("{{\"from_tick\":\"{}\"}}", next - 10);
         let call = bench.call(track, FrameResimRunCommand::NAME, &args);
         let bursts = allocations_of!(|| bench.steps_of_time(20));
         assert_eq!(bench.final_answer(call).status, Status::Done);

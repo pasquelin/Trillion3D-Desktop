@@ -5,9 +5,10 @@ use t3dd_base::{HostSet, KnownModule, ModuleName, TickIndex, TrackId};
 use t3dd_collections::ContentHash;
 use t3dd_command::test_support::listen;
 use t3dd_command::{DateTarget, Envelope, SourceId, Status, command_args, command_set};
+use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::{
     BatchOrigin, Component, ComponentFilter, ComponentSet, CreationBatch, EcsError, EntityHandle,
-    IdentityKeys, Query, ReflectedValues, Resource, ResourceSet, TypeRegistry, World,
+    IdentityKeys, Query, QueryState, ReflectedValues, Resource, ResourceSet, TypeRegistry, World,
     component_set, system,
 };
 use t3dd_frame::commands::{FRAME_SET, FramePauseCommand, FrameStepCommand, TRACK_ROLE_CHANGED};
@@ -234,7 +235,7 @@ pub(super) fn play(bench: &mut Bench, track: TrackId, steps: u64) {
 
 /// Takes `track` back to the end of `tick`.
 pub(super) fn restore(bench: &mut Bench, track: TrackId, tick: u64) -> RollbackRestoreResult {
-    let args = format!("{{\"tick\":{tick}}}");
+    let args = format!("{{\"tick\":\"{tick}\"}}");
     result_of(&done(
         bench,
         track,
@@ -263,6 +264,26 @@ pub(super) fn held(bench: &mut Bench, track: TrackId) -> (Marks, ContentHash) {
     }
     let [(_, print)] = out;
     (marks, print)
+}
+
+/// The game of `track`: the steps it played, its game actions, its speeds in their order. The numbers
+/// of its entities are left: a track that keeps its steps gives the number of an entity destroyed to
+/// another later than a track that keeps none.
+fn game(bench: &mut Bench, track: TrackId) -> (u64, u64, Vec<i64>) {
+    let world = &mut bench.rig.home_lot(track).world;
+    let marks = world.resource::<Marks>().map(|marks| *marks);
+    let read = QueryState::<&Speed>::new(world.types()).and_then(|mut state| {
+        let mut speeds = Vec::new();
+        world
+            .query(&mut state, WorldVersion(0))?
+            .for_each(|speed| speeds.push(speed.0))?;
+        speeds.sort_unstable();
+        Ok((marks?, speeds))
+    });
+    match read {
+        Ok((marks, speeds)) => (marks.steps, marks.order, speeds),
+        Err(error) => panic!("the game: {error}"),
+    }
 }
 
 /// The next step of `track`, and whether it is paused there.
@@ -371,7 +392,7 @@ fn an_action_of_the_boundary_of_the_going_back_goes_with_it() {
         let marks = held(&mut bench, track).0;
         let resume = bench.call(track, t3dd_frame::commands::FrameResumeCommand::NAME, "{}");
         assert_eq!(bench.final_answer(resume).status, Status::Done);
-        let args = format!("{{\"tick\":{to}}}");
+        let args = format!("{{\"tick\":\"{to}\"}}");
         let back = bench.call(track, FrameRollbackRestoreCommand::NAME, &args);
         mark(&mut bench, track, 7);
         assert_eq!(bench.final_answer(back).status, Status::Done);
@@ -415,7 +436,7 @@ fn rewind_before_load_refused() {
             &mut bench,
             track,
             FrameRollbackRestoreCommand::NAME,
-            r#"{"tick":1}"#,
+            r#"{"tick":"1"}"#,
         );
         assert_failed(&answer, t3dd_ecs::codes::ROLLBACK_BEFORE_LOAD);
         // Nothing moved.
@@ -433,13 +454,13 @@ fn a_step_not_kept_is_refused() {
         let track = track(&mut bench, "l9.refused");
         play(&mut bench, track, 2);
         let name = FrameRollbackRestoreCommand::NAME;
-        let answer = asked(&mut bench, track, name, r#"{"tick":1}"#);
+        let answer = asked(&mut bench, track, name, r#"{"tick":"1"}"#);
         assert_failed(&answer, codes::NO_ROLLBACK_WINDOW);
         enable(&mut bench, track);
         play(&mut bench, track, 2);
-        let answer = asked(&mut bench, track, name, r#"{"tick":0}"#);
+        let answer = asked(&mut bench, track, name, r#"{"tick":"0"}"#);
         assert_failed(&answer, t3dd_ecs::codes::ROLLBACK_TOO_OLD);
-        let answer = asked(&mut bench, track, name, r#"{"tick":4}"#);
+        let answer = asked(&mut bench, track, name, r#"{"tick":"4"}"#);
         assert_failed(&answer, t3dd_command::codes::INVALID_ARGUMENTS);
         assert_eq!(at(&bench, track), (4, true));
         assert_eq!(restore(&mut bench, track, 3).next_tick, 4);
@@ -470,7 +491,7 @@ fn resim_enable_changes_nothing() {
                 play(&mut bench, track, 3);
             }
         }
-        assert_eq!(held(&mut bench, plain), held(&mut bench, predicting));
+        assert_eq!(game(&mut bench, plain), game(&mut bench, predicting));
         done(&mut bench, predicting, FrameResimDisableCommand::NAME, "{}");
         assert_eq!(bench.rig.sim(predicting).role, TrackRole::Authority);
         assert_eq!(
@@ -482,7 +503,7 @@ fn resim_enable_changes_nothing() {
         for track in [plain, predicting] {
             play(&mut bench, track, 9);
         }
-        assert_eq!(held(&mut bench, plain), held(&mut bench, predicting));
+        assert_eq!(game(&mut bench, plain), game(&mut bench, predicting));
         bench.status.sort_events(&mut sorter);
         let said = bench.status.read_events(&topics, 0, usize::MAX).events;
         let said: Vec<_> = said.iter().map(|event| event.payload[1]).collect();
@@ -523,7 +544,7 @@ fn resim_enable_refused_in_group() {
         }
         for (name, args) in [
             (FrameResimEnableCommand::NAME, "{}"),
-            (FrameRollbackRestoreCommand::NAME, r#"{"tick":0}"#),
+            (FrameRollbackRestoreCommand::NAME, r#"{"tick":"0"}"#),
         ] {
             let answer = asked(&mut bench, one, name, args);
             assert_failed(&answer, codes::RESIM_IN_GROUP);

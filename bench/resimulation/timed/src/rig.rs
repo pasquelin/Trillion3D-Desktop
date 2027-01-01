@@ -214,7 +214,7 @@ impl Rig {
 
     /// Plays again the steps after `from`.
     pub fn again(&mut self, from: u64) -> Result<ResimRunResult, String> {
-        let args = format!("{{\"from_tick\":{from}}}");
+        let args = format!("{{\"from_tick\":\"{from}\"}}");
         self.done(FrameResimRunCommand::NAME, &args)?
             .result_as::<ResimRunResult>()
             .copied()

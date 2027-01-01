@@ -22,7 +22,7 @@ use t3dd_tasks::{
 use crate::commands::StepSystems;
 use crate::idle::AwakeSystems;
 use crate::settings::{FrameResimSettings, read_copy};
-use crate::step::errors;
+use crate::step::{StepSystem, errors};
 use crate::track::FrameError;
 
 /// The graph of a world that plays steps again in the scope `scope`, among those the world is
@@ -35,13 +35,16 @@ pub(crate) const fn replay_slot(scope: RollbackScope) -> GraphSlot {
     }
 }
 
-/// The scopes a world of `types` may go back in: none without a type `predicted`, nor in a world
-/// that does not declare where the graphs wait.
+/// Whether something of a world of `types`, which plays `systems`, would come back: a module declares
+/// a type or a system `predicted`. A world of none keeps no step, and its graph has no node for it.
+pub(crate) fn predicts(types: &FrozenTypes, systems: &[StepSystem]) -> bool {
+    types.declares_predicted() || systems.iter().any(|system| system.decl.classes.predicted)
+}
+
+/// The scopes a world that predicts may go back in: none in a world that does not declare where the
+/// graphs wait.
 pub(crate) fn replayed_scopes(types: &FrozenTypes) -> Vec<RollbackScope> {
-    let predicted = types
-        .keys()
-        .any(|key| types.decl(key).is_ok_and(|decl| decl.predicted));
-    if !predicted || types.resources().key_of::<ReplayGraphs>().is_none() {
+    if types.resources().key_of::<ReplayGraphs>().is_none() {
         return Vec::new();
     }
     let marked = types.key_of::<Predicted>().is_some();
@@ -205,6 +208,13 @@ impl ReplayGraphs {
         world
             .resource::<Self>()
             .is_ok_and(|graphs| graphs.bound.contains(&scope))
+    }
+
+    /// Whether `world` has graphs that play its steps again: none where nothing would come back.
+    pub(crate) fn any(world: &World) -> bool {
+        world
+            .resource::<Self>()
+            .is_ok_and(|graphs| !graphs.waiting.is_empty() || !graphs.bound.is_empty())
     }
 
     /// Binds to `world`, out of a step, its graph of the scope `scope`: for the conductor to install.

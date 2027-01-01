@@ -369,7 +369,11 @@ impl StepTemplate {
         systems: &[StepSystem],
     ) -> Result<StepGraph, FrameError> {
         #[cfg(feature = "rollback")]
-        let replays = self.replays(target.types);
+        let replays = if crate::resim::predicts(target.types, systems) {
+            self.replays(target.types)
+        } else {
+            Vec::new()
+        };
         let graph = self.assemble_one(target, systems)?;
         #[cfg(feature = "rollback")]
         let graph = StepGraph {
@@ -394,6 +398,8 @@ impl StepTemplate {
         let graph_slot = replay.map_or(STEP_GRAPH, crate::resim::replay_slot);
         #[cfg(not(feature = "rollback"))]
         let graph_slot = STEP_GRAPH;
+        #[cfg(feature = "rollback")]
+        let photographed = crate::resim::predicts(target.types, systems);
         // The systems every world brings itself come first, with no flag of presence, then
         // those of the modules.
         let systems: Vec<StepSystem> = foundation_systems()
@@ -540,7 +546,7 @@ impl StepTemplate {
         // nodes of the scope `marked` serve both. While no track asked for a window, a node of a
         // store plans nothing and the last one tests a flag.
         #[cfg(feature = "rollback")]
-        {
+        if photographed {
             let mut photos = t3dd_ecs::rollback::capture_nodes(
                 id,
                 target.types,

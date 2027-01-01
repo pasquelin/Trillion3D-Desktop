@@ -397,9 +397,14 @@ impl FrozenResources {
         self.table.rank_of(TypeId::of::<T>()).map(ResourceKey)
     }
 
+    /// The declarations, in order.
+    pub(crate) fn decls(&self) -> impl Iterator<Item = &'static ResourceDecl> + '_ {
+        self.table.decls()
+    }
+
     /// The descriptions of the declarations, in order.
     pub(crate) fn descs(&self) -> impl Iterator<Item = &'static TypeDesc> + '_ {
-        self.table.decls().map(Declared::desc)
+        self.decls().map(Declared::desc)
     }
 
     /// The key of the resource named `name`, by its stable name or a former name.

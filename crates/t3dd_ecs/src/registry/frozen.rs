@@ -472,6 +472,23 @@ impl FrozenTypes {
         (0..self.entries.len()).filter_map(|at| u16::try_from(at).ok().map(ComponentKey))
     }
 
+    /// Whether a module declares a component or a resource `predicted`, the socle set apart: its
+    /// placement and its hierarchy are so in every world.
+    pub fn declares_predicted(&self) -> bool {
+        let components: usize = SOCLE_TYPES.iter().map(|set| set.components.len()).sum();
+        let resources: usize = SOCLE_RESOURCES.iter().map(|set| set.resources.len()).sum();
+        // The socle is declared first, and its sets keep their place in the keys.
+        self.entries
+            .iter()
+            .skip(components)
+            .any(|entry| entry.decl.predicted)
+            || self
+                .resources
+                .decls()
+                .skip(resources)
+                .any(|decl| decl.predicted)
+    }
+
     /// Every key, in the order of the stable names: the order of the fingerprints.
     pub fn keys_by_name(&self) -> &[ComponentKey] {
         &self.by_name

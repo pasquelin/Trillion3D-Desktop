@@ -118,7 +118,7 @@ fn an_effect_is_played_once_and_a_correction_is_told() {
         play(&mut bench, track, 17);
         let (next, _) = at(&bench, track);
         let run = |bench: &mut Bench, back: u64| {
-            let args = format!("{{\"from_tick\":{}}}", next - back);
+            let args = format!("{{\"from_tick\":\"{}\"}}", next - back);
             done(bench, track, FrameResimRunCommand::NAME, &args);
         };
         // The same steps: nothing is told of them.

@@ -162,7 +162,9 @@ Ce texte répond à la question ouverte de la ligne. Le choix vient de la consig
 
 ## Précisions (second temps, 2027-01-01) : les pas rejoués
 
-1. **Le troisième graphe** naît avec le graphe de pas, un par portée, dans tout monde qui a un type `predicted`. Il
+1. **Le troisième graphe** naît avec le graphe de pas, un par portée, dans tout monde qui prédit : un module y
+   déclare un type ou un système `predicted`. Le placement et la hiérarchie, `predicted` dans tout monde, ne
+   comptent pas. Un monde qui ne prédit rien n'a aucun nœud de plus, et `frame.resim.enable` y est refusée. Le graphe
    attend dans le monde. `frame.resim.enable` le lie, et répond à la frontière. Ceci remplace l'attente du point de
    service suivant : aucune compilation n'a lieu à ce moment. Après un graphe de pas neuf, le premier rejeu lie le sien.
 2. **Un système absent** garde son nœud, qui ne fait rien. Chaque système a donc le même rang dans les deux graphes :
@@ -178,7 +180,9 @@ Ce texte répond à la question ouverte de la ligne. Le choix vient de la consig
    lu à `frame.resim.enable`.
 9. **Un graphe de pas qui viole la portée `all`** est refusé à sa liaison au monde (`frame.resim_unpredicted_writer`), et
    non par `TrackHook::validate_graph` : le monde connaît sa portée, le crochet ne la connaît pas.
-10. **Limites, dites dans la page d'aide.** Les commandes et les événements envoyés au pas de retour ne sont pas relus.
+10. **Le numéro d'une entité** détruite sert plus tard à une autre dans un monde qui garde ses pas. Deux mondes de même
+    partie peuvent donc donner des numéros différents. L'identité stable, elle, reste la même.
+11. **Limites, dites dans la page d'aide.** Les commandes et les événements envoyés au pas de retour ne sont pas relus.
     Une entité née d'une commande d'un système prend une identité stable neuve. Les lecteurs directs et les systèmes non
     prédits ne rejouent pas. Une commande de contrôle envoyée par un système ne fait rien dans un pas rejoué.
 
