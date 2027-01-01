@@ -178,6 +178,7 @@ Un travail non enregistré pose la question existante avant toute fermeture. Un 
 | Projet inactif, dans une autre fenêtre | En pause : sa fenêtre garde sa dernière image et le dit. Son moteur reste en mémoire. | Le retour est immédiat |
 | Projet inactif, dans un onglet | Son moteur est arrêté. L'éditeur garde sa place en mémoire. | Un seul moteur par fenêtre ; la mémoire du moteur est rendue |
 | Question du second projet | Quatre boutons : onglet, nouvelle fenêtre, à la place, annuler. Entrée choisit l'onglet. | L'onglet ne ferme rien. « À la place » pose ensuite la question des changements non enregistrés. |
+| Question du second projet, sur un système qui ne la montre pas (Windows et Linux aujourd'hui, spec 405) | Le projet s'ouvre dans un onglet | Le geste n'est jamais sans effet, et un onglet ne ferme rien |
 | Travail en cours dans le moteur quitté | Une question : finir d'abord, arrêter, rester. Une commande est refusée (`editor.work_under_way`), sauf avec `stop_work`. | Aucun travail ne s'arrête sans accord |
 | Quitter avec des changements dans un onglet non affiché | Une question par projet : l'afficher, ne pas enregistrer, annuler. Une commande est refusée (`editor.unsaved`). | Rien n'est perdu sans accord |
 | Commande d'une IA vers un onglet non affiché | Refusée ; l'erreur nomme `editor.project.open`, qui affiche le projet | L'IA sait quoi faire ensuite |
@@ -274,6 +275,7 @@ Les essais du tableau suivant n'ont pas encore été vus rouges sous leur faute.
 | Un fichier hors du projet s'ouvre seul, ou avec son dossier, selon le bouton pressé | `the_person_opens_a_file_out_of_the_project_alone_or_with_its_folder` |
 | Des projets en onglets et en fenêtres : un seul demande des images, autant que s'il était seul | `projects_in_tabs_and_in_windows_have_one_engine_that_draws` |
 | Le focus rendu : l'image suivante vient tout de suite, puis à pleine cadence | `the_focus_given_back_asks_an_image_at_once_at_the_whole_rate` |
+| Sans question possible, le second projet s'ouvre dans un onglet | `another_project_opens_in_a_tab_where_no_question_shows` |
 | Dix ouvertures et fermetures : ni les fils ni la mémoire comptée ne montent (macOS) | `ten_projects_opened_and_closed_leave_no_thread_and_no_memory` |
 
 Limites de ces essais : aucune fenêtre du système n'est ouverte. Les essais jouent les règles et les commandes que la fenêtre emploie. Dans l'essai des onglets et des fenêtres, seule la fenêtre à onglets a de vrais moteurs. Les autres fenêtres y sont leur tour de passage.

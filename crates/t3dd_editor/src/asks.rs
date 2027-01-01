@@ -113,9 +113,16 @@ fn alert_of<T>(
 
 /// Shows `alert` over `parent`, answered by the one of `answers` at the place of the button pressed; by
 /// that of the button that loses nothing when it is closed by other means, or cannot show.
-fn shown<T: Copy + 'static>(
+fn shown<T: Copy + 'static>(asked: (AlertRequest, Vec<T>), parent: &SystemWindow) -> Pending<T> {
+    let safe = asked.0.safe_button();
+    shown_or(asked, parent, safe)
+}
+
+/// As [`shown`], answered by the button `unshown` where the system cannot show it.
+fn shown_or<T: Copy + 'static>(
     (alert, answers): (AlertRequest, Vec<T>),
     parent: &SystemWindow,
+    unshown: u32,
 ) -> Pending<T> {
     let (desk, window) = parent.asks_boxes();
     let safe = alert.safe_button();
@@ -128,20 +135,26 @@ fn shown<T: Copy + 'static>(
         Ok(request) => request,
         Err(refused) => {
             t3dd_base::say_error!("t3dd-editor: an alert does not show: {refused}");
-            return Pending(Box::new(move || answer(safe)));
+            return Pending(Box::new(move || answer(unshown)));
         }
     };
     let boxes = desk.clone();
     let taken = TakenAway(move || boxes.boxes().close_alert(request));
     Pending(Box::new(move || {
         let _shown = &taken;
-        match desk.boxes().alert(request) {
-            Some(AlertState::Answered(given)) => answer(given.button),
-            Some(AlertState::Asked | AlertState::Open) => None,
-            // The system shows none, or its answer is forgotten.
-            Some(AlertState::Absent) | None => answer(safe),
-        }
+        pressed(desk.boxes().alert(request), safe, unshown).and_then(&answer)
     }))
+}
+
+/// The button an alert in `state` answers by, none yet while it waits: `unshown` where the system shows
+/// none, `safe` once its answer is forgotten.
+fn pressed(state: Option<AlertState>, safe: u32, unshown: u32) -> Option<u32> {
+    match state {
+        Some(AlertState::Answered(given)) => Some(given.button),
+        Some(AlertState::Asked | AlertState::Open) => None,
+        Some(AlertState::Absent) => Some(unshown),
+        None => Some(safe),
+    }
 }
 
 /// The alert of `question`: its first button, the one Enter plays, keeps; its second acts.
@@ -236,13 +249,17 @@ fn place_alert(
     )
 }
 
-/// Asks where another project opens, over `parent` ([`place_alert`]).
+/// Asks where another project opens, over `parent` ([`place_alert`]). Where the system shows no such
+/// question, it opens by the button of Enter, in a tab: a project asked for never stays closed without a
+/// word, and a tab closes nothing.
 pub(crate) fn place(
     said: (&str, &str),
     words: [&str; PLACES],
     parent: &SystemWindow,
 ) -> Pending<PlaceChosen> {
-    shown(place_alert(said, words), parent)
+    let asked = place_alert(said, words);
+    let enter = asked.0.enter_button();
+    shown_or(asked, parent, enter)
 }
 
 /// What the person answers to what an AI asks to do.
@@ -514,6 +531,26 @@ mod tests {
         let window = crate::desk::tests::window(&desk, &mut natives);
         let mut shown = shown(asked, &window);
         assert_eq!(shown.answer(), None, "asked, not refused");
+    }
+
+    /// Where the system shows no question of a person, another project opens in a tab; any other question
+    /// keeps what it asks about. Fault this test is made to see: the button that gives up played for the
+    /// place too → the project asked for does not open, and nothing says it.
+    #[test]
+    fn another_project_opens_in_a_tab_where_no_question_shows() {
+        let (place, places) = place_alert(("Where?", ""), ["Tab", "Window", "Replace", "Cancel"]);
+        let (safe, enter) = (place.safe_button(), place.enter_button());
+        let at = |state| {
+            let button = pressed(state, safe, enter)?;
+            places.get(usize::try_from(button).ok()?).copied()
+        };
+        assert_eq!(at(Some(AlertState::Open)), None, "it waits");
+        assert_eq!(
+            at(Some(AlertState::Absent)),
+            Some(Some(OpenSecond::Tab)),
+            "the system shows none"
+        );
+        assert_eq!(at(None), Some(None), "its answer is forgotten");
     }
 
     /// An alert never holds the loop: reading its answer while none is given returns at once, turn after
