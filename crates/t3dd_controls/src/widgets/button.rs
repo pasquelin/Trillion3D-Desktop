@@ -143,13 +143,18 @@ pub struct Button;
 impl Button {
     /// The width of a button showing `label`.
     pub fn width(text: &Text, look: &Look, label: &str) -> i64 {
-        Self::width_with(text, look, (label, None))
+        Self::width_with(text, look, (label, ButtonKind::Neutral, None))
     }
 
-    /// The width of a button showing `label`, `glyph` before it if any.
-    pub fn width_with(text: &Text, look: &Look, (label, glyph): (&str, Option<Icon>)) -> i64 {
+    /// The width of a button of `kind` showing `label`, `glyph` before it if any: its words whole, in
+    /// the style it draws them.
+    pub fn width_with(
+        text: &Text,
+        look: &Look,
+        (label, kind, glyph): (&str, ButtonKind, Option<Icon>),
+    ) -> i64 {
         let glyph = glyph.map_or(0, |_| look.glyph_row + look.label_glyph_gap);
-        text.width(look.button_style, label) + glyph + TWICE * look.button_padding
+        text.width(Self::shape(look, kind).0, label) + glyph + TWICE * look.button_padding
     }
 
     /// The style of the words of a button of `kind`, and the radius of its corners.

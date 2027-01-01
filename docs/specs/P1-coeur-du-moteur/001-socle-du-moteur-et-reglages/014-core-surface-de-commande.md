@@ -62,6 +62,8 @@ déclare** : la façade pour `journal.*`, `memory.*`, `error.*`, `name.*`, `engi
 `backup.restore` rendent la version d'avant. Le fichier du journal (`journal.file`) est un
 ajout, pas un remplacement : il n'en relève pas.
 
+**`project.create`, ce qui existe** (#2). La commande de l'outil, de classe `persist`, crée un projet de contenu. Ses arguments : `name`, `folder` (le dossier qui le contient) et `template` (`empty` seul). `name` et `folder` remplacent `path` : chaque refus dit lequel corriger. Elle écrit les dossiers, une première scène vide, `settings/project.toml` et, si `project.vcs.prepare`, les fichiers pour git. Elle crée tout ou rien, et jamais dans un dossier plein. Attendent le code de jeu : `host`, `platform`, `modules` et le manifeste Rust, qu'écrit `NewProject::create` de `t3dd_project`. La commande ne lance pas git : ni LFS ni pilote de fusion ne sont inscrits. `editor.project.create` crée le même projet, puis l'ouvre (`docs/specs/P3-rendu-3d-editeur-et-personnages/356-editeur-fenetre-principale/001-editeur-fenetre-principale.md`).
+
 **Destructrice ?** (l'ancien texte `024-la-facade-coupee-en-deux-lots-l7a-et-l7b` (archive) point 270 ; la règle : `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/001-commandes-sommaire-et-validation.md` [`004-commandes-la-declaration-d-une-commande.md` §3.4.1](../007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md), DEC-270, DEC-274). Toute commande `observe` de la table ci-dessus est **non**
 (`memory.status`, `memory.info`, `memory.tag.list`, `memory.arena.list`, `memory.pool.list`,
 `memory.pressure.get`, `journal.read`, `journal.channel.list`, `error.list`, `name.status`,

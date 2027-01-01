@@ -45,6 +45,8 @@ pub(crate) enum Owner {
     SceneMenu,
     /// The menu of a right click on the icon of a panel on its rail, or on its head.
     PanelMenu,
+    /// The menu of a right click on a project of the window of the projects.
+    ProjectLine,
     /// The menu of the tabs of the documents that do not fit in their band.
     Tabs,
     /// The menu of the tabs of the projects that do not fit in theirs.
@@ -542,6 +544,7 @@ mod tests {
             Owner::PanelMenu,
             Owner::Tabs,
             Owner::ProjectTabs,
+            Owner::ProjectLine,
             Owner::Status(0),
             Owner::Tip,
         ];
@@ -637,6 +640,7 @@ mod tests {
             Owner::Project,
             Owner::Tabs,
             Owner::ProjectTabs,
+            Owner::ProjectLine,
             Owner::Status(0),
             Owner::Tip,
         ];

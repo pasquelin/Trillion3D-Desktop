@@ -52,6 +52,12 @@ impl PaneReceiver<'_> {
         }
     }
 
+    /// Whether the menu of a line of the window of the rank `index` is open.
+    fn opened_menu(&self, index: usize) -> bool {
+        let window = self.running.windows.get(index);
+        window.is_some_and(|window| window.menu().is_some())
+    }
+
     /// The owner of the surface open, for a surface.
     fn owner(&mut self) -> Option<Owner> {
         match self.heard {
@@ -178,6 +184,9 @@ impl Listener for PaneReceiver<'_> {
         match self.heard {
             // A capture that waits ends.
             Heard::Settings if !self.played => self.running.settings_keys_gone(),
+            // The menu of one of its lines takes the focus as it shows, and at each press on it: it
+            // closes once another window has it (`Running::close_project_line_left`).
+            Heard::Window(index) if self.opened_menu(index) => {}
             // Nothing stays pressed nor lit.
             Heard::Window(_) if !self.played => self.give(widgets::Event::FocusLost),
             Heard::Picker => self.give(widgets::Event::FocusLost),

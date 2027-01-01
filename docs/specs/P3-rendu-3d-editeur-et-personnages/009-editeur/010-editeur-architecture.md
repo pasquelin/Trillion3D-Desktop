@@ -165,8 +165,9 @@ composants. La validation du design arrête le nom.
 | Notifications | aucune aujourd'hui | au pas 8b, celles du système par `system_ui` (`fenetre-alertes-notifications`) ; jamais dessinées (DEC-275 (1)) |
 
 **Un seul composant place et dessine ces fenêtres** : `WindowFrame`, dans `t3dd_controls`. Il sert aux
-Réglages, à Modules, à Nouveau document, à Licences, à « À propos », au sélecteur de couleur et aux panneaux
-détachés.
+Réglages, à Modules, à Nouveau document, à Licences, à « À propos », à la fenêtre des projets, au sélecteur de
+couleur et aux panneaux détachés. Le sélecteur dessine ses deux boutons lui-même, aux marges et au pied du
+composant. Un essai compare chaque fenêtre ; une garde compte celles que l'éditeur ouvre.
 
 | Partie | Contenu | Présence |
 |---|---|---|

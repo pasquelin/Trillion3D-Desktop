@@ -628,7 +628,7 @@ macro_rules! followed {
 
 /// Fixed (structure): the count of the sets the editor follows, the editor's own, the controls' and
 /// those of the module `system_ui`.
-const FOLLOWED_SETS: usize = 37;
+const FOLLOWED_SETS: usize = 38;
 
 /// Fixed (structure): every set the editor follows, the editor's own, the controls' and those of the
 /// module `system_ui`, in the order of [`FollowedSets`]: what it passes to the host and what the
@@ -673,6 +673,7 @@ pub(crate) static FOLLOWED: [(&SettingSetDecl, &TypeDesc, Copier); FOLLOWED_SETS
         followed!(own::CalibratorSettings),
         followed!(own::SceneFileSettings),
         followed!(own::PreferencesSettings),
+        followed!(t3dd_project_settings::VcsSettings),
     ]
 };
 
@@ -3674,6 +3675,7 @@ pub(crate) struct FollowedSets {
     pub(crate) calibrator: Followed<CalibratorSettings>,
     pub(crate) scene_file: Followed<SceneFileSettings>,
     pub(crate) preferences: Followed<PreferencesSettings>,
+    pub(crate) vcs: Followed<t3dd_project_settings::VcsSettings>,
 }
 
 impl FollowedSets {
@@ -3724,6 +3726,7 @@ impl FollowedSets {
             &mut self.calibrator,
             &mut self.scene_file,
             &mut self.preferences,
+            &mut self.vcs,
         ]
     }
 

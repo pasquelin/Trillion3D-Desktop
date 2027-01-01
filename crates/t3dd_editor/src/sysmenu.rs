@@ -843,7 +843,7 @@ mod tests {
         ],
         &[
             "Nouveau…",
-            "Nouveau projet… (grey) [Alt+Meta+KeyN]",
+            "Nouveau projet… [Alt+Meta+KeyN]",
             "Nouveau fichier",
             "  Scène (grey)",
             "  Interface (grey)",

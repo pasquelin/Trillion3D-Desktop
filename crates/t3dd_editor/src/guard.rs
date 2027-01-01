@@ -877,16 +877,19 @@ fn no_text_shown_is_written_in_the_code() {
     );
 }
 
-/// Every file that opens a window of the system for the editor, with the files that lay and draw
-/// what it shows: each does so by the frame every window shares.
-const WINDOWS_FRAMED: [(&str, &[&str]); 3] = [
-    ("app.rs", &["app.rs", "config.rs"]),
-    ("editor_windows.rs", &["editor_windows.rs"]),
-    ("picker.rs", &["picker.rs"]),
+/// Every file that opens a window of the system for the editor, with how many it opens (the settings
+/// and a panel taken out; those of `WindowKind`; the picker of a colour) and the files that lay and
+/// draw what they show: each does so by the frame every window shares, and
+/// `every_window_has_the_same_head_column_margins_and_foot` compares each. One more is added there too.
+const WINDOWS_FRAMED: [(&str, usize, &[&str]); 3] = [
+    ("app.rs", 2, &["app.rs", "config.rs"]),
+    ("editor_windows.rs", 1, &["editor_windows.rs"]),
+    ("picker.rs", 1, &["picker.rs"]),
 ];
 
-/// The files among `sources` that open a window of the system and are not known to frame it, and
-/// those known to that do not: what is wrong of each.
+/// The files among `sources` that open a window of the system and are not known to frame it, those
+/// that open another number of them than known, and those known to frame theirs that do not: what is
+/// wrong of each.
 fn unframed(sources: &[(String, String)]) -> Vec<String> {
     let code = |name: &str| {
         let found = sources.iter().find(|(known, _)| known == name);
@@ -894,13 +897,17 @@ fn unframed(sources: &[(String, String)]) -> Vec<String> {
     };
     let mut wrong = Vec::new();
     for (name, source) in sources {
-        let opens = read(source).contains("PaneKind::Window{");
-        let known = WINDOWS_FRAMED.iter().any(|(file, _)| file == name);
-        if opens && !known {
-            wrong.push(format!("{name}: a window opened with no frame"));
+        let opens = read(source).matches("PaneKind::Window{").count();
+        let known = WINDOWS_FRAMED.iter().find(|(file, ..)| file == name);
+        match known {
+            None if opens > 0 => wrong.push(format!("{name}: a window opened with no frame")),
+            Some((_, count, _)) if opens != *count => {
+                wrong.push(format!("{name}: {opens} windows opened, {count} compared"));
+            }
+            _ => {}
         }
     }
-    for (_, drawn) in WINDOWS_FRAMED {
+    for (.., drawn) in WINDOWS_FRAMED {
         for name in drawn {
             let code = code(name);
             if !(code.contains("WindowFrame::") && code.contains("FrameSpec{")) {
@@ -932,7 +939,7 @@ fn the_guard_of_the_frames_sees_a_window_that_lays_itself() {
     let both = format!("{opens}\n{frames}");
     let source = |name: &str, code: &str| (name.to_owned(), code.to_owned());
     let mut sources = vec![
-        source("app.rs", &both),
+        source("app.rs", &format!("{opens}\n{both}")),
         source("config.rs", frames),
         source("editor_windows.rs", &both),
         source("picker.rs", &both),
@@ -942,9 +949,11 @@ fn the_guard_of_the_frames_sees_a_window_that_lays_itself() {
     let given = "Pane::open(turn, PaneKind::Window { title }, place, size, main)";
     sources.push(source("history.rs", given));
     sources[1].1 = "let head = Rect::default();".to_owned();
+    sources[2].1 = format!("{both}\n{opens}");
     assert_eq!(
         unframed(&sources),
         [
+            "editor_windows.rs: 2 windows opened, 1 compared",
             "projects.rs: a window opened with no frame",
             "history.rs: a window opened with no frame",
             "config.rs: a window laid without the frame"

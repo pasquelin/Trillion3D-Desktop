@@ -2,10 +2,11 @@
 //! commands this crate answers. No host registers them (no host links this crate): the
 //! codes alone are listed, in `ALL`, without the descriptions a registry would show.
 
+// Those of a creation, which the editor answers too: written once.
+pub use t3dd_project_settings::codes::{ALREADY_EXISTS, IO_FAILED, NAME_INVALID};
+
 t3dd_base::error_codes! {
     codes ALL;
-    /// A file of the project could not be read or written.
-    pub IO_FAILED = "project.io_failed";
     /// The manifest of the game cannot be read as a manifest, or a key has the wrong type.
     pub MANIFEST_INVALID = "project.manifest_invalid";
     /// The catalogue of the engine's modules, or the manifest of a module crate, is not in
@@ -45,10 +46,6 @@ t3dd_base::error_codes! {
     pub MARK_UNGENERATED = "project.mark_ungenerated";
     /// A binary whose build mark does not match the graph Cargo resolves for its options.
     pub PRESENCE_MISMATCH = "project.presence_mismatch";
-    /// A project already exists where one is to be created.
-    pub ALREADY_EXISTS = "project.already_exists";
-    /// A name that cannot name a package of Cargo.
-    pub NAME_INVALID = "project.name_invalid";
     /// Git LFS is not installed: the rest of the preparation is done, the heavy files are
     /// not yet stored apart.
     pub VCS_LFS_MISSING = "project.vcs_lfs_missing";

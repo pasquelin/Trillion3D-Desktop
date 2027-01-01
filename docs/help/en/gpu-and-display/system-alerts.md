@@ -33,7 +33,7 @@ person).
 | `title` | the question, or what happened, in a few words; the one field you must give |
 | `message` | the rest |
 | `level` | `info` (the default), `warning`, `error` |
-| `buttons` | three at most; each has `words`, a `role` and `enter` |
+| `buttons` | four at most (three under Windows, where an alert of four is absent); each has `words`, a `role` and `enter` |
 | `parent` | the window the alert is attached to; absent, the window in use, else that of the last alert that waits, else of the last box of files, else the first one a person sees |
 | `person_only` | a person alone may answer |
 

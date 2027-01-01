@@ -103,7 +103,7 @@ const PLAIN_WORDS: [(&str, Label); 26] = [
 
 /// Fixed (structure): what a person loses for good by a command, in plain words; a command of the
 /// class that loses something, absent here, is said by [`Label::AskLosesOther`] and by its plan.
-const LOSSES: [(&str, Label); 39] = [
+const LOSSES: [(&str, Label); 40] = [
     (commands::SceneOpenCommand::REF.name, Label::AskMayEmptyUndo),
     (
         commands::RescueRestoreCommand::REF.name,
@@ -111,6 +111,10 @@ const LOSSES: [(&str, Label); 39] = [
     ),
     (
         commands::ProjectOpenCommand::REF.name,
+        Label::AskMayEmptyUndo,
+    ),
+    (
+        commands::ProjectCreateCommand::REF.name,
         Label::AskMayEmptyUndo,
     ),
     (

@@ -31,15 +31,17 @@ test-support = []
 # declared here, by the derivation of `t3dd_settings`, with the
 # reflection every set derives, so that a host that is not the tool (the editor) can take them
 # without the logic of the `project.*` commands; without the files of the author, which the
-# host that inscribes the sets chooses. Declarations and their checks only: no thread, no input
-# or output.
+# host that inscribes the sets chooses. The folder of a new project, which the tool and the editor
+# both make, is the one part that writes the disk.
 [dependencies]
+t3dd_base = { path = "../t3dd_base" }
+t3dd_collections = { path = "../t3dd_collections" }
 t3dd_reflect = { path = "../t3dd_reflect" }
 t3dd_settings = { path = "../t3dd_settings", default-features = false }
 
 [dev-dependencies]
-# The hosts and the module the tests of inscription name.
-t3dd_base = { path = "../t3dd_base" }
+# The hosts and the module the tests of inscription name; the folder of a test removed at its end.
+t3dd_base = { path = "../t3dd_base", features = ["test-support"] }
 # The check of the settings marked admin (`test_support::all_marked_admin`).
 t3dd_settings = { path = "../t3dd_settings", default-features = false, features = ["test-support"] }
 

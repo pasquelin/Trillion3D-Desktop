@@ -62,7 +62,7 @@ sont centralisées dans le `Cargo.toml` racine (`[workspace.dependencies]`).
 | Mise en forme du texte | ajout : écritures complexes et de droite à gauche, pour l'éditeur et les jeux | pile de texte Parley : Fontique, HarfRust, Skrifa, ICU4X (T-UI-3, DEC-192) ; licence de la liste blanche | à vérifier en P3b | P3b |
 | Menus natifs | muda | `muda` 0.21 | Apache-2.0 OR MIT | P3b |
 | Dialogues natifs | le brief imposait rfd ; **remplacé** par des appels directs du système, sur les trois systèmes (mainteneur, 2026-12-24) : `rfd` ne sait pas fermer une boîte par commande | aucune : `t3dd_system_ui`. L'éditeur prend les mêmes boîtes (`ProgramBoxes`, spec 406) : `rfd` est retiré du dépôt | — | P2, P3b |
-| Bureau Linux | ajout : D-Bus et X11, pour l'en-tête des fenêtres et les demandes au bureau | `zbus` 6.10.0 (MIT), `x11rb` 0.13 (MIT OR Apache-2.0) | MIT, Apache-2.0 | P2 |
+| Bureau Linux | ajout : D-Bus et X11, pour l'en-tête des fenêtres et les demandes au bureau | `zbus` 6.12.0 (MIT), `x11rb` 0.13 (MIT OR Apache-2.0) | MIT, Apache-2.0 | P2 |
 | Portail du bureau Linux | ajout : boîtes de fichiers et notifications de Linux (specs 406 et 405, « Choix du mainteneur ») | `ashpd` 0.14.3 | MIT | P2 |
 | Registre de Windows | ajout : inscrire le nom du programme pour ses notifications (spec 405, « Choix du mainteneur ») | `windows-registry` 0.100.0 | MIT OR Apache-2.0 | P2 |
 | Notifications de macOS | ajout : liaison du centre de notifications, dans `t3dd_metal_bridge` (spec 405, « Choix du mainteneur ») | `objc2-user-notifications` 0.3.2 | Zlib OR Apache-2.0 OR MIT | P2 |
