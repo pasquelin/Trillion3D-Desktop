@@ -153,6 +153,24 @@ impl Grants {
         }
     }
 
+    /// `admits` for a command whose class follows from its arguments: `Ok(false)` granted,
+    /// `Ok(true)` under confirmation.
+    ///
+    /// # Errors
+    ///
+    /// The class is not granted (`command.permission_denied`): the refusal names it.
+    pub fn admitted(self, effect: Effect) -> Result<bool, CommandError> {
+        self.admits(effect).ok_or_else(|| {
+            CommandError::new(
+                codes::PERMISSION_DENIED,
+                t3dd_base::message!(
+                    "this session is not granted the class {class} this call needs",
+                    class = effect.as_str()
+                ),
+            )
+        })
+    }
+
     /// Whether `admin` is granted.
     pub const fn admin(self) -> bool {
         self.granted & ADMIN_BIT != 0

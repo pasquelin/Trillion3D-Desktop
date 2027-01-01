@@ -14,7 +14,7 @@
 use core::ops::Range;
 
 use t3dd_base::{STABLE_ID_TEXT_BYTES, StableId};
-use t3dd_collections::FastSet;
+use t3dd_collections::{FastMap, FastSet};
 
 use crate::diff::tree::{
     EntrySides, MAX_SIDES, ObjectSides, Place, TableSides, TreeVisitor, TreeWalk, VARIANT_NAME,
@@ -26,14 +26,17 @@ use crate::format::syntax::copy::{
     entry_comments, same_comments, same_table, same_tables, same_values,
 };
 use crate::format::syntax::read::SHARDS_KEY;
-use crate::format::syntax::tree::{ADDRESS_KEYS, ObjectNode, PARENT, SourceTree, Table, TableKind};
+use crate::format::syntax::tree::{
+    ADDRESS_KEYS, FIELD, ObjectNode, PARENT, REMOVE, SourceTree, Table, TableKind,
+};
 use crate::format::syntax::value::NONE;
+use crate::format::{SceneError, SourceSpot};
 use crate::merge::conflict::{
     ConflictKind, ConflictPlace, FILE_COMPONENT, FILE_END, FILE_SCHEMA, INCLUDE_COMPONENT,
     MergeConflict, VARIANT_COMPONENT,
 };
 use crate::merge::error::MergeError;
-use crate::merge::naming::{Named, name_of, variant_name};
+use crate::merge::naming::{Named, name_of, type_of, variant_name};
 use crate::merge::sides::{Pick, Side, merged_order, pick};
 
 /// Setting default (scene.merge.max_conflicts): the most conflicts of a merge before it is given
@@ -101,11 +104,12 @@ impl MergeReport {
 
 /// Merges `theirs` into `ours`, both made from `base`, and writes the result into `out`, in
 /// canonical form and without any marker; the conflicts are in `report` and, as data, at the
-/// end of the text. An empty tree is a file that did not exist.
+/// end of the text. An empty base is a file that did not exist.
 ///
 /// # Errors
 ///
-/// The three trees are not of one format, or the merge gives more conflicts than
+/// A side holds nothing while the base holds something (a file cut short, never a scene whose
+/// objects were all removed), the three trees are not of one format, or the merge gives more conflicts than
 /// `options.max_conflicts`: `out` is left as it was.
 pub fn merge3(
     base: &SourceTree,
@@ -129,6 +133,14 @@ pub(crate) fn merge_trees(
     report: &mut MergeReport,
 ) -> Result<(), MergeError> {
     let [base, ours, theirs] = trees;
+    if !is_empty(base) {
+        for (side, tree) in [(Side::Ours, ours), (Side::Theirs, theirs)] {
+            if is_empty(tree) {
+                let error = SceneError::FormatUnknown(SourceSpot::default());
+                return Err(MergeError::unreadable(side, error));
+            }
+        }
+    }
     let mut formats = trees
         .iter()
         .filter(|tree| !is_empty(tree))
@@ -152,7 +164,7 @@ pub(crate) fn merge_trees(
         removed_by_theirs: FastSet::default(),
         needed: Vec::new(),
         ours_parent: FastSet::default(),
-        twins: FastSet::default(),
+        twins: FastMap::default(),
         rows: Vec::new(),
         entries: Vec::new(),
         head_done: false,
@@ -164,6 +176,20 @@ pub(crate) fn merge_trees(
         return Err(MergeError::TooManyConflicts(options.max_conflicts));
     }
     Ok(())
+}
+
+/// Whether two versions hold the same objects, each writing the same, comments included.
+fn same_objects(
+    trees: &[&SourceTree; MAX_SIDES],
+    (a, ours): (Side, &[ObjectNode]),
+    (b, theirs): (Side, &[ObjectNode]),
+) -> bool {
+    let (left, right) = (a.of(trees), b.of(trees));
+    ours.len() == theirs.len()
+        && ours
+            .iter()
+            .zip(theirs)
+            .all(|(ours, theirs)| same_tables(left, left.tables(ours), right, right.tables(theirs)))
 }
 
 /// Whether `tree` holds nothing: a file that did not exist on that side.
@@ -198,8 +224,32 @@ impl Row<'_> {
             _ => self.sides.address.names().len(),
         };
         group(self.kind()) == group(other.kind())
-            && (0..names)
-                .all(|part| self.sides.address.name(part) == other.sides.address.name(part))
+            && (0..names).all(|part| self.name(part) == other.name(part))
+    }
+
+    /// The text `part` of what names the unit: that of the table, but for an override or a
+    /// track, whose component is taken without its version. Two versions of a type name the
+    /// same field.
+    fn name(&self, part: usize) -> &str {
+        let name = self.sides.address.name(part);
+        let component = match self.kind() {
+            TableKind::VariantOverride => 2,
+            TableKind::Override
+            | TableKind::ObjectOverride
+            | TableKind::Track
+            | TableKind::Curve => 1,
+            _ => return name,
+        };
+        if part == component {
+            type_of(name)
+        } else {
+            name
+        }
+    }
+
+    /// The names of the unit, in the order of the walk.
+    fn names(&self) -> [&str; 4] {
+        [0, 1, 2, 3].map(|part| self.name(part))
     }
 }
 
@@ -211,6 +261,19 @@ fn group(kind: TableKind) -> TableKind {
         TableKind::Other { .. } => TableKind::Other { array: false },
         other => other,
     }
+}
+
+/// Whether a table of this kind is an override.
+fn is_override(kind: TableKind) -> bool {
+    matches!(
+        kind,
+        TableKind::Override | TableKind::ObjectOverride | TableKind::VariantOverride
+    )
+}
+
+/// Whether a table of this kind is named by a component at its version.
+fn is_addressed(kind: TableKind) -> bool {
+    is_override(kind) || group(kind) == TableKind::Track
 }
 
 /// Whether the order of the tables of this kind is the one of the file, which the canonical
@@ -239,8 +302,8 @@ struct Merging<'t, 'm> {
     /// The objects that keep our parent, whatever theirs says: the two moves together would put
     /// them under themselves.
     ours_parent: FastSet<StableId>,
-    /// The identities a file holds twice.
-    twins: FastSet<StableId>,
+    /// The identities a file holds twice, each with its objects in each tree.
+    twins: FastMap<StableId, [Vec<ObjectNode>; MAX_SIDES]>,
     /// The tables of the place being walked.
     rows: Vec<Row<'t>>,
     /// Their entries.
@@ -269,7 +332,7 @@ impl<'t> TreeVisitor<'t> for Merging<'t, '_> {
     fn object(&mut self, trees: &[&'t SourceTree], object: &ObjectSides) -> bool {
         let _ = trees;
         self.end_head();
-        if self.twins.contains(&object.id) {
+        if self.twins.contains_key(&object.id) {
             if object.occurrence == 0 {
                 self.twin_objects(object.id);
             }
@@ -335,14 +398,34 @@ impl<'t> Merging<'t, '_> {
                 let mut seen = FastSet::default();
                 for object in &tree.objects {
                     if !seen.insert(object.id) {
-                        self.twins.insert(object.id);
+                        self.twins.entry(object.id).or_default();
                     }
                 }
             }
         }
+        if !self.twins.is_empty() {
+            for (at, tree) in self.trees.into_iter().enumerate() {
+                for object in &tree.objects {
+                    let found = self.twins.get_mut(&object.id);
+                    if let Some(nodes) = found.and_then(|nodes| nodes.get_mut(at)) {
+                        nodes.push(*object);
+                    }
+                }
+            }
+        }
+        for (&id, [base, ours, theirs]) in &self.twins {
+            let (gone, kept) = match (ours.is_empty(), theirs.is_empty()) {
+                (true, false) => (&mut self.removed_by_ours, (Side::Theirs, theirs.as_slice())),
+                (false, true) => (&mut self.removed_by_theirs, (Side::Ours, ours.as_slice())),
+                _ => continue,
+            };
+            if same_objects(&self.trees, (Side::Base, base), kept) {
+                gone.insert(id);
+            }
+        }
         for object in &self.tree(Side::Base).objects {
             let id = object.id;
-            if self.twins.contains(&id) {
+            if self.twins.contains_key(&id) {
                 continue;
             }
             let ours = self.tree(Side::Ours).object(id);
@@ -370,8 +453,7 @@ impl<'t> Merging<'t, '_> {
         (a, ours): (Side, &ObjectNode),
         (b, theirs): (Side, &ObjectNode),
     ) -> bool {
-        let (left, right) = (self.tree(a), self.tree(b));
-        same_tables(left, left.tables(ours), right, right.tables(theirs))
+        same_objects(&self.trees, (a, &[*ours]), (b, &[*theirs]))
     }
 
     /// The parent the merge gives `id`, and whether it is theirs against ours.
@@ -503,26 +585,10 @@ impl<'t> Merging<'t, '_> {
     /// An identity a file holds more than once: which of its objects answers which is not
     /// known, so all of them are taken from one side.
     fn twin_objects(&mut self, id: StableId) {
-        let nodes = self.trees.map(|tree| {
-            let found = tree.objects.iter().filter(|object| object.id == id);
-            found.copied().collect::<Vec<_>>()
-        });
-        let of = |side: Side| {
-            let [base, ours, theirs] = &nodes;
-            match side {
-                Side::Base => base,
-                Side::Ours => ours,
-                Side::Theirs => theirs,
-            }
-        };
-        let side = match pick(|a, b| {
-            let (left, right) = (of(a), of(b));
-            left.len() == right.len()
-                && left
-                    .iter()
-                    .zip(right)
-                    .all(|(left, right)| self.same_object((a, left), (b, right)))
-        }) {
+        let nodes = self.twins.get(&id).cloned().unwrap_or_default();
+        let nodes = nodes.each_ref().map(Vec::as_slice);
+        let of = |side: Side| side.of(&nodes);
+        let side = match pick(|a, b| same_objects(&self.trees, (a, of(a)), (b, of(b)))) {
             Pick::Same => Side::Ours,
             Pick::Changed(side) => {
                 self.count(side);
@@ -558,16 +624,23 @@ impl<'t> Merging<'t, '_> {
             }
             let side = remover.other();
             let tree = self.tree(side);
-            let Some(node) = tree.object(id).copied() else {
-                continue;
+            let of = |merging: &Self, side: Side| match merging.twins.get(&id) {
+                Some(nodes) => side.of(&nodes.each_ref().map(Vec::as_slice)).to_vec(),
+                None => merging.tree(side).object(id).copied().into_iter().collect(),
             };
-            copy_object(tree, &node, id, &[], self.out);
-            if let Some(parent) = node.parent {
-                self.need(side, parent);
+            let nodes = of(self, side);
+            if nodes.is_empty() {
+                continue;
+            }
+            for node in &nodes {
+                copy_object(tree, node, id, &[], self.out);
+                if let Some(parent) = node.parent {
+                    self.need(side, parent);
+                }
             }
             let texts = self.texts(|merging, side| {
-                let node = merging.tree(side).object(id)?;
-                merging.tables_text(side, merging.tree(side).tables(node).iter())
+                let (nodes, tree) = (of(merging, side), merging.tree(side));
+                merging.tables_text(side, nodes.iter().flat_map(|node| tree.tables(node)))
             });
             self.conflict(
                 ConflictKind::RemovedAndChanged,
@@ -685,13 +758,18 @@ impl<'t> Merging<'t, '_> {
         }
         let tree = self.tree(side);
         let (base, others) = (self.tree(Side::Base), self.tree(side.other()));
+        let named = |from: &SourceTree, tables: &[Table]| {
+            let mut named: FastMap<(TableKind, Named), Table> = FastMap::default();
+            for table in tables {
+                let name = (table.kind(), name_of(from, table, ""));
+                named.entry(name).or_insert(*table);
+            }
+            named
+        };
+        let (held, other) = (named(base, held), named(others, other));
         for table in tables {
-            let name = name_of(tree, table, "");
-            let [before, beside] = [(base, held), (others, other)].map(|(from, tables)| {
-                tables
-                    .iter()
-                    .find(|other| other.kind() == table.kind() && name_of(from, other, "") == name)
-            });
+            let name = (table.kind(), name_of(tree, table, ""));
+            let (before, beside) = (held.get(&name), other.get(&name));
             let holds = |from: &SourceTree, there: Option<&Table>, key: &str, value: &str| {
                 there
                     .and_then(|table| from.entry(table, key))
@@ -735,6 +813,12 @@ impl<'t> Merging<'t, '_> {
                 _ => None,
             });
         }
+        // The versions of a type are one unit, its overrides and tracks side by side.
+        for run in rows.chunk_by_mut(|a, b| group(a.kind()) == group(b.kind())) {
+            if run.iter().any(|row| is_addressed(row.kind())) {
+                run.sort_by(|a, b| a.names().cmp(&b.names()));
+            }
+        }
         let mut units: Vec<&[Row<'t>]> = rows.chunk_by(Row::same_unit).collect();
         for run in units.chunk_by_mut(|a, b| {
             let kind = |unit: &[Row<'_>]| unit.first().map(|row| group(row.kind()));
@@ -745,10 +829,76 @@ impl<'t> Merging<'t, '_> {
         for unit in units {
             self.unit(object, unit, &entries);
         }
+        self.overrides_hidden(object, &rows);
         rows.clear();
         self.rows = rows;
         self.entries = entries;
         self.entries.clear();
+    }
+
+    /// Lists what one side alone took away whole by an override (a component, an object, an object
+    /// of a cell) while the other changed an override under it: both stay, and the change of the
+    /// other has no effect, which nothing else would say.
+    fn overrides_hidden(&mut self, object: Option<StableId>, rows: &[Row<'t>]) {
+        let changed = |row: &Row<'t>, side: Side| {
+            let unit = core::slice::from_ref(row);
+            pick(|a, b| self.same_rows(unit, a, b, same_values)) == Pick::Changed(side)
+        };
+        let in_variant = |row: &Row<'_>| usize::from(row.kind() == TableKind::VariantOverride);
+        // What names an override: its variant, its target, its component.
+        let named = |row: &Row<'t>| {
+            let at = in_variant(row);
+            let address = &row.sides.address;
+            let variant = if at == 1 { address.name(0) } else { "" };
+            (variant, address.name(at), type_of(address.name(at + 1)))
+        };
+        let mut under: FastSet<(Side, (&str, &str, &str))> = FastSet::default();
+        for row in rows.iter().filter(|row| is_override(row.kind())) {
+            for side in [Side::Ours, Side::Theirs] {
+                if changed(row, side) && side.of(&row.sides.tables).is_some() {
+                    let (variant, target, component) = named(row);
+                    under.insert((side, (variant, target, "")));
+                    if !row.sides.address.name(in_variant(row) + 2).is_empty() {
+                        under.insert((side, (variant, target, component)));
+                    }
+                }
+            }
+        }
+        if under.is_empty() {
+            return;
+        }
+        let hiding: Vec<&Row<'t>> = rows
+            .iter()
+            .filter(|row| {
+                [Side::Ours, Side::Theirs].into_iter().any(|side| {
+                    let whole = side.of(&row.sides.tables).is_some_and(|table| {
+                        let tree = self.tree(side);
+                        row.kind() == TableKind::Removed
+                            || (is_override(row.kind())
+                                && tree.entry(&table, REMOVE).is_some()
+                                && tree.entry(&table, FIELD).is_none())
+                    });
+                    whole && changed(row, side) && under.contains(&(side.other(), named(row)))
+                })
+            })
+            .collect();
+        for row in hiding {
+            let named = self.named(row);
+            let listed = self.report.conflicts.iter().any(|conflict| {
+                conflict.place()
+                    == (
+                        ConflictKind::Override,
+                        object,
+                        named.component.as_deref(),
+                        named.field.as_deref(),
+                        named.target.as_deref(),
+                    )
+            });
+            if listed {
+                continue;
+            }
+            self.unit_conflict(ConflictKind::Override, object, core::slice::from_ref(row));
+        }
     }
 
     /// Puts units of one kind in the order of the merged file, when their order is the file's.
@@ -882,9 +1032,7 @@ impl<'t> Merging<'t, '_> {
                 if in_base && others.iter().all(|row| row.kind() != TableKind::Variant) =>
             {
                 self.table_entries(object, first, false, entries);
-                for child in
-                    others.chunk_by(|a, b| a.sides.address.names() == b.sides.address.names())
-                {
+                for child in others.chunk_by(|a, b| a.names() == b.names()) {
                     // One leaf, named after its variant.
                     self.unit(object, child, &[]);
                 }

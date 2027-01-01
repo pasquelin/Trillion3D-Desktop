@@ -146,7 +146,7 @@ pub(crate) fn admin_writes_check(
     targets: MarkedTargets<'_>,
     grants: Grants,
 ) -> Result<bool, CommandError> {
-    let confirm = class_admits(effect, grants)?;
+    let confirm = grants.admitted(effect)?;
     if grants.admin() {
         return Ok(confirm);
     }
@@ -330,21 +330,6 @@ pub(crate) fn values_admitted_in_a_profile(
         }
     }
     Ok(())
-}
-
-/// Whether `grants` hold the class `effect`: `Ok(false)` granted, `Ok(true)` under
-/// confirmation, refused otherwise, as the gate answers a command whose class it checks; the
-/// refusal names the class.
-pub(crate) fn class_admits(effect: Effect, grants: Grants) -> Result<bool, CommandError> {
-    grants.admits(effect).ok_or_else(|| {
-        failure(
-            t3dd_command::codes::PERMISSION_DENIED,
-            format!(
-                "this session is not granted the class {} this call needs",
-                effect.as_str()
-            ),
-        )
-    })
 }
 
 #[cfg(test)]

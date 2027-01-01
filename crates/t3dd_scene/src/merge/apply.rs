@@ -11,7 +11,7 @@ use crate::edit::{Edit, EditError, EditedDocument, edit_in_track};
 use crate::format::syntax::{SceneText, SourceTree, write_source_tree};
 use crate::merge::codes::{CONFLICT_NOT_APPLICABLE, CONFLICT_NOT_FOUND};
 use crate::merge::conflict::{MergeConflict, conflicts_of};
-use crate::merge::files::{MergeHost, refused};
+use crate::merge::files::{MergeHost, refused, tree_written};
 use crate::merge::forms::{
     ConflictListArgs, ConflictListResult, ConflictPick, ConflictSetArgs, ConflictSetResult,
 };
@@ -76,14 +76,14 @@ fn settle(edited: &EditedDocument, args: &ConflictSetArgs) -> Result<Settling, C
                 t3dd_base::message!("the document keeps no conflict of that identifier"; hint_command = "scene.conflict.list"),
             )
         })?;
-    let value = value_of(conflict, args)?;
+    let mut value = value_of(conflict, args)?;
     let mut tree = SourceTree::new();
-    DocumentWriter::new()
-        .write_tree(document, &mut tree)
+    tree_written(document, &mut DocumentWriter::new(), &mut tree)
         .map_err(|error| refused(t3dd_base::HasErrorCode::code(&error), &error))?;
     let mut settled = SourceTree::new();
     match settle_conflict(&tree, conflict, value.as_deref(), &mut settled) {
         Settled::Done => {}
+        Settled::Gone => value = None,
         // The document written holds the conflicts its header holds.
         Settled::NotFound => {
             return Err(not_applicable(

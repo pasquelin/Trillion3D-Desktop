@@ -2,6 +2,7 @@
 //! settling of a conflict finds again.
 
 use crate::diff::tree::{INCLUDE_DOCUMENT, VARIANT_NAME};
+use crate::format::syntax::read::VERSION_SEPARATOR;
 use crate::format::syntax::tree::{COMPONENT, FIELD, TARGET};
 use crate::format::syntax::{SourceTree, Table, TableKind};
 use crate::merge::conflict::{
@@ -10,11 +11,18 @@ use crate::merge::conflict::{
 };
 
 /// What names a table, or one of its entries, in a conflict.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 pub(crate) struct Named {
     pub(crate) component: Option<String>,
     pub(crate) field: Option<String>,
     pub(crate) target: Option<String>,
+}
+
+/// The stable type name of the key of a component (`spatial.placement@1`), without its version: an
+/// override, or a track, of one field is the same at two versions of its type.
+pub(crate) fn type_of(key: &str) -> &str {
+    key.rsplit_once(VERSION_SEPARATOR)
+        .map_or(key, |(name, _)| name)
 }
 
 /// The name of the variant `table` of `tree`.
@@ -32,6 +40,7 @@ pub(crate) fn name_of(tree: &SourceTree, table: &Table, variant: &str) -> Named 
             .and_then(|entry| tree.text(entry))
             .map(str::to_owned)
     };
+    let component = || text(COMPONENT).map(|key| type_of(&key).to_owned());
     let of = |component: &str, target: Option<String>| Named {
         component: Some(component.to_owned()),
         field: None,
@@ -51,12 +60,12 @@ pub(crate) fn name_of(tree: &SourceTree, table: &Table, variant: &str) -> Named 
         ),
         TableKind::Removed => of(REMOVED_COMPONENT, text(TARGET)),
         TableKind::Override | TableKind::ObjectOverride | TableKind::Track => Named {
-            component: text(COMPONENT),
+            component: component(),
             field: text(FIELD),
             target: text(TARGET),
         },
         TableKind::VariantOverride => Named {
-            component: text(COMPONENT),
+            component: component(),
             field: text(FIELD),
             target: Some(format!(
                 "{variant}{VARIANT_SEPARATOR}{}",

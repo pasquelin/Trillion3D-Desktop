@@ -22,6 +22,9 @@ use crate::merge::naming::{Named, name_of, variant_name};
 pub enum Settled {
     /// The value picked is in the result, and the conflict is not.
     Done,
+    /// The document no longer holds the object, or the table, the conflict names: nothing was put,
+    /// and the conflict is not in the result.
+    Gone,
     /// The document keeps no conflict at this place.
     NotFound,
     /// The value picked cannot be put there: why.
@@ -64,7 +67,8 @@ pub fn settle_conflict(
         placed: false,
     };
     match settling.write(out) {
-        Ok(()) => Settled::Done,
+        Ok(true) => Settled::Done,
+        Ok(false) => Settled::Gone,
         Err(why) => Settled::NotApplicable(why),
     }
 }
@@ -235,7 +239,7 @@ fn whole_of(
 
 /// Whether `conflict` names an object whole.
 fn names_object(conflict: &MergeConflict) -> bool {
-    conflict.object.is_some() && conflict.component.is_none() && conflict.field.is_none()
+    conflict.object.is_some() && place_of(conflict) == Named::default()
 }
 
 /// The names `conflict` gives its place.
@@ -305,7 +309,8 @@ struct Settling<'t> {
 }
 
 impl Settling<'_> {
-    fn write(&mut self, out: &mut SourceTree) -> Result<(), &'static str> {
+    /// Writes the result; whether the place of the conflict was there.
+    fn write(&mut self, out: &mut SourceTree) -> Result<bool, &'static str> {
         let tree = self.tree;
         out.clear();
         out.set_schema(match &self.change {
@@ -323,11 +328,7 @@ impl Settling<'_> {
             self.change,
             Change::Nothing | Change::Schema(_) | Change::Entry(None) | Change::Whole(None)
         );
-        if kept || self.placed {
-            Ok(())
-        } else {
-            Err("the document no longer holds what the conflict names")
-        }
+        Ok(kept || self.placed)
     }
 
     fn objects(&mut self, out: &mut SourceTree) -> Result<(), &'static str> {

@@ -636,3 +636,28 @@ fn a_conflict_is_listed_then_settled() -> Outcome {
     }
     Ok(())
 }
+
+/// A component the build has no type for: merged by its fields, and settled like another.
+#[test]
+fn a_conflict_of_an_unknown_component_is_settled() -> Outcome {
+    let with = |gain: &str, pitch: &str| {
+        let block = format!("[object.\"test.unknown@1\"]\ngain = {gain}\npitch = {pitch}\n");
+        scene(&object(1, "order = \"a\"", &block))
+    };
+    let storage = MemoryStorage::new();
+    put(&storage, "base", &with("1.0", "1.0"))?;
+    put(&storage, "ours", &with("2.0", "1.0"))?;
+    put(&storage, "theirs", &with("3.0", "4.0"))?;
+    let documents = documents(["base", "ours", "theirs"], Some("out"))?;
+    let done = merge_documents(&mut Files::of(&storage), &documents, Some(&host()?))?;
+    assert_eq!(named(&done), ["field 1 test.unknown gain"]);
+
+    let mut track = Track::open(&read(&storage, "out")?)?;
+    let listed = track.listed()?;
+    let [row] = listed.conflicts.as_slice() else {
+        return Err(format!("one conflict, not {listed:?}").into());
+    };
+    track.settle(&row.conflict, r#""pick": "theirs""#)?;
+    assert_eq!(track.text()?, with("3.0", "4.0"));
+    Ok(())
+}

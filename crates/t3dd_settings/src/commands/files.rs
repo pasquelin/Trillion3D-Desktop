@@ -496,7 +496,7 @@ pub(crate) fn class_check(
     } else {
         t3dd_command::Effect::Observe
     };
-    crate::commands::admin_writes::class_admits(effect, grants)
+    grants.admitted(effect)
 }
 
 // ----- setting.import ----------------------------------------------------------------------

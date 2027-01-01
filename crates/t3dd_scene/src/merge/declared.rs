@@ -84,15 +84,7 @@ pub mod commands {
         } else {
             Effect::Observe
         };
-        grants.admits(effect).ok_or_else(|| {
-            CommandError::new(
-                t3dd_command::codes::PERMISSION_DENIED,
-                t3dd_base::message!(
-                    "this session is not granted the class {class} this call needs",
-                    class = effect.as_str()
-                ),
-            )
-        })
+        grants.admitted(effect)
     }
 
     /// The conflicts of a merge a document keeps: a page, and how many in all.

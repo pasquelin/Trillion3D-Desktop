@@ -9,6 +9,8 @@ mod driver;
 #[cfg(feature = "engine")]
 #[path = "merge/host.rs"]
 mod host;
+#[path = "merge/laws.rs"]
+mod laws;
 #[path = "merge/oracle.rs"]
 mod oracle;
 #[path = "merge/settle.rs"]
@@ -351,6 +353,12 @@ fn two_new_objects_of_one_identity_are_listed() -> Outcome {
     ])?;
     assert_eq!(named(&report), vec!["duplicate_id 7"]);
     assert!(text.starts_with(&twice("2.0", "1.0")), "{text}");
+    // Removed on one side while the other put an object under them: they all come back.
+    let base = twice("1.0", "2.0");
+    let under = object(3, &format!("parent = \"{}\"\norder = \"c\"", id(7)), "");
+    let (text, report) = merged([&base, &scene(""), &format!("{base}\n{under}")])?;
+    assert_eq!(named(&report), vec!["removed_and_changed 7"]);
+    assert_eq!(tree_of(&text)?.objects().len(), 3, "{text}");
     Ok(())
 }
 
@@ -493,7 +501,7 @@ fn overrides_and_metadata_are_leaves() -> Outcome {
     assert_eq!(
         named(&report),
         vec![
-            format!("override 1 test.crate@1 {} mass", id(2)),
+            format!("override 1 test.crate {} mass", id(2)),
             "meta 1 meta a".to_owned()
         ]
     );
@@ -563,7 +571,7 @@ fn the_header_is_merged_by_key_and_by_table() -> Outcome {
         named(&report),
         vec![
             "field settings.values a.b".to_owned(),
-            format!("override test.crate@1 day/{} mass", id(1)),
+            format!("override test.crate day/{} mass", id(1)),
         ]
     );
     // The same inclusions in two new orders.
@@ -675,6 +683,104 @@ fn the_conflicts_kept_are_merged_like_the_rest() -> Outcome {
     let (text, report) = merged([&conflicted, &heavier, &lighter])?;
     assert_eq!(report.conflicts.len(), 1);
     assert_eq!(conflicts_of(&tree_of(&text)?), report.conflicts);
+    Ok(())
+}
+
+/// A file cut to nothing is no scene whose objects were all removed: git merges its lines.
+#[test]
+fn a_version_cut_to_nothing_is_refused() {
+    let full = scene(&object(1, "order = \"a\"", &crate_of("1.0", "\"a\"")));
+    for (side, cut) in [
+        ("ours", ""),
+        ("theirs", ""),
+        ("theirs", "# a comment alone\n"),
+    ] {
+        let texts = if side == "ours" {
+            [full.as_str(), cut, &full]
+        } else {
+            [full.as_str(), &full, cut]
+        };
+        let found = merge_texts(texts, &MergeOptions::default(), &mut MergeReport::default());
+        assert!(
+            matches!(found, Err(MergeError::Unreadable { side: named, .. }) if named == side),
+            "{side} {cut:?}: {found:?}"
+        );
+    }
+}
+
+/// An override, or a track, of one field of one object: of the type `key`.
+fn addressed(table: &str, key: &str, value: &str) -> String {
+    format!(
+        "[[object.{table}]]\ntarget = \"{}\"\ncomponent = \"{key}\"\n{value}\n",
+        id(2)
+    )
+}
+
+/// The two versions of a type name one field: what each side writes of it is never kept twice.
+#[test]
+fn one_field_overridden_at_two_versions_is_listed() -> Outcome {
+    for (table, kind, key) in [
+        ("override", "override", "value"),
+        ("track", "track", "rate"),
+    ] {
+        let with = |version: u32, value: &str| {
+            let type_key = format!("test.crate@{version}");
+            let part = addressed(
+                table,
+                &type_key,
+                &format!("field = \"mass\"\n{key} = {value}"),
+            );
+            scene(&object(1, "order = \"a\"", &part))
+        };
+        let none = scene(&object(1, "order = \"a\"", ""));
+        for base in [&none, &with(1, "1.0")] {
+            let (text, report) = merged([base, &with(2, "2.0"), &with(1, "3.0")])?;
+            let place = format!("{kind} 1 test.crate {} mass", id(2));
+            assert_eq!(named(&report), vec![place]);
+            assert!(text.starts_with(&with(2, "2.0")), "ours alone: {text}");
+        }
+        // One side alone brought it to the new version.
+        let (text, report) = merged([&with(1, "1.0"), &with(1, "1.0"), &with(2, "1.0")])?;
+        assert_eq!((text, report.conflicts), (with(2, "1.0"), Vec::new()));
+    }
+    Ok(())
+}
+
+/// An override that takes a component, or an object, away hides what the other side changed under
+/// it: both stay, and it is said.
+#[test]
+fn a_change_hidden_by_an_override_that_removes_is_listed() -> Outcome {
+    let with = |parts: &[String]| scene(&object(1, "order = \"a\"", &parts.join("\n")));
+    let field = |value: &str| {
+        addressed(
+            "override",
+            "test.crate@1",
+            &format!("field = \"mass\"\nvalue = {value}"),
+        )
+    };
+    let gone = addressed("override", "test.crate@1", "remove = true");
+    let object_gone = format!(
+        "[[object.override]]\ntarget = \"{}\"\nremove = true\n",
+        id(2)
+    );
+    for (taken, place) in [
+        (&gone, format!("override 1 test.crate {}", id(2))),
+        (&object_gone, format!("override 1 {}", id(2))),
+    ] {
+        let base = with(&[field("1.0")]);
+        let (ours, theirs) = (with(&[field("1.0"), taken.clone()]), with(&[field("3.0")]));
+        for texts in [[&base, &ours, &theirs], [&base, &theirs, &ours]] {
+            let (text, report) = merged(texts.map(String::as_str))?;
+            assert_eq!(named(&report), vec![place.clone()]);
+            assert!(
+                text.contains("remove = true") && text.contains("value = 3.0"),
+                "{text}"
+            );
+        }
+        // Nothing changed under it: nothing to say.
+        let (text, report) = merged([&base, &ours, &base])?;
+        assert_eq!((text, report.conflicts), (ours, Vec::new()));
+    }
     Ok(())
 }
 

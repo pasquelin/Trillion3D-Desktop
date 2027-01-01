@@ -368,11 +368,16 @@ profiling_full() {
 # point 25). The other steps build every crate with its default features or with all of them: the
 # code and the tests written for that build (`#[cfg(not(feature = "author-files"))]`) would never be
 # checked.
+# Then the three-way merge of the scenes without the engine, as the tool `t3dd` links it for git
+# (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/014-decoupage-en-lots.md, L10): every
+# other step builds it with the engine.
 settings_no_default() {
     cargo clippy --package t3dd_settings --no-default-features --all-targets \
         && run_tests --package t3dd_settings --no-default-features \
         && cargo xtask call dev.bare_graph.check --arg package t3dd_settings \
-            --arg refused toml_edit --arg refused toml_parser
+            --arg refused toml_edit --arg refused toml_parser \
+        && cargo clippy --package t3dd_scene --no-default-features --lib --test merge \
+        && with_library=false run_tests --package t3dd_scene --no-default-features --test merge
 }
 
 # Runs the tests of the selection and options given: every test but the documentation tests by
@@ -884,8 +889,8 @@ step() {
             done
             set -- with_permitted_features tests_on_crates ;;
         settings-no-default)
-            description="lints and tests of t3dd_settings without its default features (a shipped game: no file of the author), then its graph without options"
-            shown="cargo clippy --all-targets, then cargo nextest run --no-tests=warn and cargo test --doc --no-fail-fast, --package t3dd_settings --no-default-features; then cargo xtask call dev.bare_graph.check (t3dd_settings; toml_edit, toml_parser refused)"
+            description="lints and tests of t3dd_settings without its default features (a shipped game: no file of the author), then its graph without options; lints and tests of the merge of t3dd_scene without the engine"
+            shown="cargo clippy --all-targets, then cargo nextest run --no-tests=warn and cargo test --doc --no-fail-fast, --package t3dd_settings --no-default-features; then cargo xtask call dev.bare_graph.check (t3dd_settings; toml_edit, toml_parser refused); then cargo clippy --lib --test merge and cargo nextest run --test merge, --package t3dd_scene --no-default-features"
             set -- settings_no_default ;;
         doc)
             description="documentation of the workspace's crates, every feature permitted on this system on, warnings refused"
@@ -1035,7 +1040,7 @@ step_concerned() {
     fi
     case "$1" in
         fmt|hardcoded) return 0 ;;
-        settings-no-default) wanted="t3dd_settings" ;;
+        settings-no-default) wanted="t3dd_settings t3dd_scene" ;;
         profiling-full) wanted="t3dd_profiling p0-profilage" ;;
         command-parity) wanted="xtask t3dd_mcp t3dd_cli t3dd_utcp" ;;
         math-api) wanted="t3dd_math" ;;

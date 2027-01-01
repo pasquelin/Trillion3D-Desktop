@@ -74,7 +74,39 @@ fn each_sort_of_place_takes_either_side() -> Outcome {
     };
     settles_to_each_side([&comment("# a\n"), &comment("# b\n"), &comment("# c\n# d\n")])?;
     let ended = |text: &str| crates(&format!("1.0 # {text}"));
-    settles_to_each_side([&ended("a"), &ended("b"), &ended("c")])
+    settles_to_each_side([&ended("a"), &ended("b"), &ended("c")])?;
+    // An override of a whole object of the instance: no component, and not the object itself.
+    let moved = |rank: u64| {
+        let part = format!(
+            "[[object.override]]\ntarget = \"{}\"\nparent = \"{}\"\n",
+            id(2),
+            id(rank)
+        );
+        scene(&object(1, "order = \"a\"", &part))
+    };
+    settles_to_each_side([&moved(3), &moved(4), &moved(5)])
+}
+
+/// What a conflict names may leave the document before the conflict is settled: it then goes, and
+/// puts nothing.
+#[test]
+fn a_conflict_of_an_object_gone_goes_with_it() -> Outcome {
+    let crates = |mass: &str| scene(&object(1, "order = \"a\"", &crate_of(mass, "\"a\"")));
+    let (text, _) = merged([&crates("1.0"), &crates("2.0"), &crates("3.0")])?;
+    let conflict = text.find("[[merge_conflict]]").ok_or("the conflict")?;
+    for body in [String::new(), object(1, "order = \"a\"", "")] {
+        let left = scene(&body);
+        let text = format!("{left}\n{}", &text[conflict..]);
+        let tree = tree_of(&text)?;
+        let kept = conflicts_of(&tree);
+        let mut out = SourceTree::new();
+        let done = settle_conflict(&tree, kept.first().ok_or("one")?, Some("3.0"), &mut out);
+        assert_eq!(done, Settled::Gone);
+        let mut text = String::new();
+        write_source_tree(&out, &mut text);
+        assert_eq!(text, left);
+    }
+    Ok(())
 }
 
 /// An object one version removed and the other changed goes when the removal is picked, and

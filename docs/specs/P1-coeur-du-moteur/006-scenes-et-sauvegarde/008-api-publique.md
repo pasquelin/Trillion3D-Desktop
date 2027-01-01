@@ -142,6 +142,7 @@ pub fn merge3(base: &SourceTree, ours: &SourceTree, theirs: &SourceTree, options
 /// The whole work of `t3dd merge-driver`: the result in `ours`, git's text merge for what cannot be read.
 pub fn merge_files(base: &Path, ours: &Path, theirs: &Path, options: &MergeOptions) -> io::Result<DriverOutcome>;
 /// Puts a side, or a value, where a conflict lies, and takes the conflict out.
+pub enum Settled { Done, Gone, NotFound, NotApplicable(&'static str) }   // Gone: its place left the document, nothing put
 pub fn settle_conflict(tree: &SourceTree, conflict: &MergeConflict, value: Option<&str>, out: &mut SourceTree) -> Settled;
 pub enum DiffEntryKind { ObjectAdded, ObjectRemoved, ObjectMoved, ObjectRenamed, ComponentAdded, ComponentRemoved,
                          ComponentMigrated, FieldChanged, OverrideChanged, TrackChanged, MetaChanged, SettingsChanged }

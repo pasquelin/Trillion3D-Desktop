@@ -15,6 +15,15 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 - **Critère de fin** : C-8, C-9, `signals_have_a_channel`, `document_required_when_ambiguous`, **`save_reload_gives_same_world`** ; `pair_projection_held_until_pause`, `scene_schema_validates_golden_files` ; `scene_says_its_unsaved_work`, `scene_edits_refused_while_its_keeper_is_taken`, `edit_on_another_track_never_slips_past_the_stop`, `keeper_snapshots_every_edit_track`, `edit_racing_the_close_is_in_its_track_snapshot`, `reload_backup_refused_while_closed`, `a_failed_save_leaves_the_document_modified`, `a_stale_snapshot_request_is_ignored`
 - **Tests et bancs portés** : `tests/end_to_end.rs`
 
+## Ce que `scene-L10` (spec 122) laisse à ce lot
+
+Les commandes de la fusion sont écrites et essayées ; elles ne sont pas inscrites. Ce lot fait les quatre points suivants (`006-scenes-et-sauvegarde/007-multijoueur-fusion-et-usages-a-venir.md` A30.2).
+
+1. Inscrire `merge::commands::SET` : `scene.merge`, `scene.conflict.list`, `scene.conflict.set`.
+2. Publier `merge::MergeHost` : les types, les pas de migration et les bornes de lecture. Sans lui, `migrate` et `scene.conflict.set` sont refusés.
+3. Émettre `scene.changed` après `scene.conflict.set`.
+4. Prendre un document ouvert comme version de `scene.merge` (`base`, `ours` ou `theirs`), par le catalogue des documents. La spec le promet (`009-surface-de-commande.md` §9) ; aujourd'hui la commande prend seulement des chemins. Retirer alors « Not available yet » de `docs/help/en/world/scene-merging.md`.
+
 ## Rapport
 
 (à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)

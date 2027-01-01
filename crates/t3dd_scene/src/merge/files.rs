@@ -13,7 +13,7 @@ use t3dd_ecs::FrozenTypes;
 
 use crate::diff::tree::MAX_SIDES;
 use crate::document::{Document, DocumentLimits, DocumentRead, DocumentWriter};
-use crate::format::syntax::{SceneText, SourceTree, TreeWriter};
+use crate::format::syntax::{SceneText, SourceTree, TreeWriter, read_source_tree};
 use crate::format::{ReadReport, RecordReader, SceneError};
 use crate::merge::error::MergeError;
 use crate::merge::sides::Side;
@@ -204,7 +204,21 @@ fn raise(text: &SceneText, host: &MergeHost, tree: &mut SourceTree) -> Result<()
     let document = host.read(text)?;
     let mut writer = DocumentWriter::new();
     writer.migrate_all(true);
-    writer.write_tree(&document, tree)?;
+    tree_written(&document, &mut writer, tree)
+}
+
+/// What `writer` writes of `document`, read by syntax into `tree`: a block the build has no type
+/// for is then a component like another, its fields apart. A block no reader takes stays whole.
+pub(crate) fn tree_written(
+    document: &Document,
+    writer: &mut DocumentWriter,
+    tree: &mut SourceTree,
+) -> Result<(), SceneError> {
+    let mut text = String::new();
+    writer.write_text(document, &mut text)?;
+    if read_source_tree(&text, tree).is_err() {
+        writer.write_tree(document, tree)?;
+    }
     Ok(())
 }
 
