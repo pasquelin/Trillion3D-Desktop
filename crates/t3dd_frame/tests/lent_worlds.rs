@@ -559,7 +559,10 @@ fn a_track_not_home_is_lent_at_the_next_pass() {
         let answer = bench.answered_now(&mut NoServices, call);
         assert_eq!(moved(&answer).count, 1);
         assert_eq!(service_lots(&bench.rig, bench.main), services + 1);
+        // The steps it owes since its gate, then one after the other again.
+        bench.play(A_FEW_STEPS);
         bench.plays_on(out);
+        assert_eq!(bench.steps(out), bench.steps(bench.main), "it owes none");
     });
 }
 
