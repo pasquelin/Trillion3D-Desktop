@@ -5122,7 +5122,7 @@ pub mod commands {
     ///
     /// Its folder leaves File › Recent projects and the window of the projects; no file is removed.
     /// Refused for a folder that is not among them (`editor.unknown_name`).
-    #[command(name = "editor.recent_project.remove", effect = control,
+    #[command(name = "editor.recent_project.remove", effect = control, no_way_back(reason = "the place of the project among those opened"),
               errors(codes::NO_NAME, codes::UNKNOWN_NAME),
               example(args = r#"{"folder": "Games/Castle"}"#))]
     pub(crate) fn recent_project_remove(
@@ -5864,7 +5864,7 @@ pub mod commands {
     }
 
     /// Clear every line of the log; its filters stay as they are.
-    #[command(name = "editor.log.clear", effect = control, example(args = "{}"))]
+    #[command(name = "editor.log.clear", effect = control, no_way_back(reason = "the lines of the log"), example(args = "{}"))]
     pub(crate) fn log_clear(
         _args: &NoArgs,
         ctx: &mut ControlCtx<'_>,
@@ -6741,7 +6741,7 @@ pub mod commands {
     /// Put back the keys of the profile of the navigation for every action.
     ///
     /// The keys a person gave are forgotten. Unchanged when none was given.
-    #[command(name = "editor.shortcut.restore", effect = control, example(args = "{}"))]
+    #[command(name = "editor.shortcut.restore", effect = control, no_way_back(reason = "the keys a person gave"), example(args = "{}"))]
     pub(crate) fn shortcut_restore(
         _args: &NoArgs,
         _result: &mut NoResult,

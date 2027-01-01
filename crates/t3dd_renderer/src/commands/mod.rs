@@ -885,6 +885,7 @@ mod set {
     #[command(
         name = "render.helpers.clear",
         effect = control,
+        undone_by = result,
         scope = global,
         errors(UNKNOWN_VIEW, UNKNOWN_HELPERS),
         example(args = "{\"view\":\"0v1\"}"),
@@ -904,6 +905,19 @@ mod set {
             .iter()
             .map(|held| HelperBatchEntry::of(held, view))
             .collect();
+        // One call draws one batch: of several, the result gives each.
+        if let [batch] = result.batches.as_slice() {
+            ctx.site().undone_by(
+                RenderHelpersAddCommand::NAME,
+                &HelpersAddArgs {
+                    view: batch.view.clone(),
+                    kind: batch.kind,
+                    depth: batch.depth,
+                    items: batch.items.clone(),
+                    duration_ms: batch.duration_ms,
+                },
+            );
+        }
         Ok(Applied::Done)
     }
 
