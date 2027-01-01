@@ -486,7 +486,8 @@ measure and are never saved.
   changed since the copy. A scene restored is marked as changed, and the copy stays until you save
   it. With `editor.scene_file.rescue_offered` off, no copy is offered: it stays in its folder, and is
   offered the next time you open the project with the setting on. A damaged copy is never offered: it is put aside, its name ending in `.unread`, and the log
-  says why.
+  says why. A copy larger than `editor.scene_file.most_bytes` stays in its folder: the log names that
+  setting, and the copy is offered once the setting lets it be read.
 - **Rescue copy while you work**: an editor killed by force (`kill -9`), a crash or a cut of the power
   loses little. While a scene has changes not saved, the editor writes its rescue copy every
   `editor.scene_file.rescue_every_s` (30 seconds by default, 0 for never). Each project open in a tab
