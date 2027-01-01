@@ -1,7 +1,7 @@
 # 099 — `frame-regel`
 
 - **Famille** : P1
-- **État** : PAS FAIT
+- **État** : FAIT
 - **Ce que c'est** : point 4 de `002-boucle-d-image/001-frame-sommaire-et-validation.md` A40 (`004-monde-entites-et-composants` 44.1 (b)) : world.types.reload 
 
 ## La ligne du plan, telle qu'écrite
@@ -17,4 +17,52 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+**Fait.**
+
+- `world.types.reload` marche dans un hôte qui tourne. L'appel répond `scheduled: true` ; `ecs.binding_open` ne le refuse plus.
+- La façade recompile les graphes de la piste à côté de l'image, puis le point de service prépare les clés, puis un lot de regel échange tout.
+- Un refus garde le monde, ses clés et ses graphes. `world.status` et l'événement `world.types_reloaded` le disent.
+- Un type de lien ajouté prend la règle de son réglage (`World::follow_relation_keys`, qui rappelle `name_relation_keys`).
+- `frame.status` dit `rekeys` et `rekey_pause_ns_max`.
+- L'aide le décrit : `docs/help/en/frame/frame.md`, « The reload of the types ».
+
+**Précisions et sources.** Elles sont écrites dans `002-boucle-d-image`, après A40.4.
+
+**Hors des fichiers possédés.**
+
+| Fichiers | Pourquoi |
+|----------|----------|
+| `t3dd_ecs` : `commands/`, `entity/world.rs`, `registry/error.rs`, `settings/relation.rs` et leurs essais | la mise en file, le refus levé, le refus `GraphsNotBuilt`, la règle des liens |
+| `t3dd_tasks` : `graph/compile.rs`, un essai de `graph/api.rs` | savoir qu'aucun ouvrier ne tient plus un graphe |
+| `t3dd_module` : `host/recipe.rs`, `host/worlds.rs`, `host/mod.rs` et leurs essais | la recette des graphes d'un rechargement ; `types_changed`, sans appelant, devient `reload_types` |
+| `t3dd_frame` : `conductor/cycle/rekey.rs` (neuf), `service/template.rs`, `step/boundary.rs`, les formes et essais de `frame.status` | l'échange, et la demande de service posée par le nœud 1 |
+
+**Essais.** Chacun a été vu rouge sous sa faute.
+
+| Essai | Faute posée |
+|-------|-------------|
+| `types_reload_in_a_running_host_rekeys_at_the_service` (1 et 4 ouvriers, même résultat) | le refus `ecs.binding_open` remis |
+| `types_reload_with_a_binding_waits_for_its_service`, `types_reload_waits_while_a_share_lives` | la même |
+| `a_refused_reload_keeps_the_graphs_and_the_world_and_is_said` (six refus) | l'issue du refus non gardée |
+| `the_rekey_pause_is_one_lot_of_rekey` | un second lot de regel |
+| `types_reload_is_refused_in_a_running_pair` | la paire non lue au point de service |
+| `a_link_type_added_by_a_reload_takes_its_set_rule` | les noms des liens non relus |
+| `every_graph_of_the_track_takes_the_new_keys` | les autres graphes non installés |
+| `a_cycle_without_a_reload_allocates_nothing` | une liste faite à chaque cycle |
+| `a_reload_of_the_types_waits_for_the_window_to_close` | la fenêtre de retour en arrière non lue à la préparation |
+| `a_cleared_slot_keeps_its_place` | un graphe dit libre trop tôt |
+| `the_graphs_of_a_reload_carry_its_types_and_end_with_its_refusal` (façade) | le refus non dit à l'hôte |
+| `a_reload_of_another_world_brings_its_graph_of_service` (façade) | le graphe de service oublié |
+| `a_reload_whose_graphs_cannot_be_built_is_said_to_its_world` (façade) | le refus de compiler non dit |
+
+**Contrôles sur GitHub (`tools/check.sh --lot`, Linux).** Vert : 53113368554 (`1be7b23`). Fautes vues rouges : 53114931299 (Linux) (branche jetable supprimée).
+
+**Limites.**
+
+- L'hôte d'aujourd'hui publie ses déclarations une seule fois, au démarrage. Un rechargement y répond donc `rekeyed: false`. Un type neuf viendra de l'échange du code du jeu (P7), qui publiera un autre gel.
+- La marque d'une paire est posée à la main dans l'essai : la boucle de la paire naît au lot `frame-retour-arriere`.
+- La façade ne compile pas d'autre graphe que celui de pas et celui de service. Une piste qui en a un autre (la resimulation) refuse le rechargement tant que sa façade ne l'apporte pas (`CompiledTypes::with_more`).
+- L'absence de verrou sans rechargement se lit dans le code : une comparaison par cycle. Aucun essai ne compte les verrous du conducteur.
+- Aucune durée n'est mesurée par un banc. En jeu, `t3dd frame status` donne la plus longue pause.
+
+Relecture complète et conformité : à faire par l'agent qui conduit.
