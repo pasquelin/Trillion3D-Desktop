@@ -133,6 +133,7 @@ static GI_PURGE: CommandDecl = CommandDecl::new(
 )
 .examples(VALUE)
 .plan(plan)
+.destructive(VALUE_LOST)
 .job(JobPriority::Background, Resumable::None);
 
 /// A command run on the caller's thread that reaches its files: it goes on as a job.

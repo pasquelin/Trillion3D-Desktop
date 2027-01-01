@@ -12,6 +12,7 @@ mod boundary_hooks;
 mod catalog;
 mod consent;
 mod dated_players;
+mod destruction;
 mod ending;
 mod endpoint_waits;
 mod events;
@@ -55,7 +56,7 @@ use crate::context::{
 };
 use crate::decl::{
     Applied, Capabilities, CommandDecl, CommandSet, Entry, Example, HandlerResult, JobPriority,
-    JobStep, Phase, Plan, Resumable,
+    JobStep, Phase, Plan, Resumable, WayBack,
 };
 use crate::endpoint::{CallSource, Grants};
 use crate::envelope::{Envelope, UndoRef};
@@ -517,7 +518,13 @@ pub(crate) static DEMO_ERASE: CommandDecl = CommandDecl::new(
     Entry::Destroy(demo_erase),
 )
 .examples(ONE)
-.plan(plan);
+.plan(plan)
+.destructive(VALUE_LOST);
+/// The mark of the commands of test that erase a value for good.
+pub(crate) const VALUE_LOST: WayBack = WayBack::Never {
+    reason: "the value",
+    loses_work: false,
+};
 pub(crate) static DEMO_WIDE: CommandDecl = CommandDecl::new(
     "demo.read",
     "Give back two integers of 64 bits.",

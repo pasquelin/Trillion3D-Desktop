@@ -4,7 +4,7 @@
 
 use t3dd_base::test_support::{Outcome, allocations_of};
 use t3dd_base::{NanoDuration, Nanos};
-use t3dd_command::persist::copies_of;
+use t3dd_command::copies::copies_of;
 use t3dd_command::{Status, StorageCalls, StoragePath, StorageRoot};
 use t3dd_settings::commands::forms::{UserList, UserSaved};
 

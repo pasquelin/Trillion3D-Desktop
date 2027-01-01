@@ -353,6 +353,7 @@ mod set {
     #[command(
         name = "system_ui.notification.destroy",
         effect = control,
+        no_way_back(reason = "the notification, which its person may not have read"),
         scope = global,
         idempotent,
         errors(NOTIFICATION_UNKNOWN),
@@ -400,6 +401,7 @@ mod set {
     #[command(
         name = "system_ui.notification.clear",
         effect = control,
+        no_way_back(reason = "the notifications of the program, which their person may not have read"),
         scope = global,
         idempotent,
         errors(UNAVAILABLE),

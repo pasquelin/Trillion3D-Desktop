@@ -10,7 +10,8 @@
 
 use t3dd_collections::ContentHash;
 use t3dd_command::Revision;
-use t3dd_command::persist::{StorageCalls, StorageError, StoragePath, copies_of};
+use t3dd_command::copies::copies_of;
+use t3dd_command::persist::{StorageError, StoragePath, StorageReads};
 
 use crate::document::Released;
 use crate::document::{Document, DocumentKey, DocumentRead};
@@ -188,7 +189,7 @@ impl ReloadWork {
 /// The text of the kept copy of rank `rank` of `path`, 1 the most recent: refused, the copy
 /// named, when it is not UTF-8.
 fn kept_copy(
-    files: &mut StorageCalls<'_>,
+    files: &mut StorageReads<'_>,
     path: &StoragePath,
     rank: u32,
 ) -> Result<String, SaveError> {

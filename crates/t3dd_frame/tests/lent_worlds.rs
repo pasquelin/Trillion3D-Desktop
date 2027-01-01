@@ -896,6 +896,52 @@ fn a_paired_running_track_is_not_lent() {
     });
 }
 
+/// A pair that plays lends neither of its worlds, and a loan refused leaves no track waiting: the
+/// one held for it goes home while the other waits for its steps, and both play on. Paused, its
+/// worlds are lent again. Fault caught: a pair whose worlds carry no mark, parted by a move.
+#[cfg(feature = "paired-tracks")]
+#[test]
+fn a_pair_that_plays_lends_neither_world() {
+    use t3dd_frame::pairing::{PairParts, PairSpec, TrackPair};
+    within(|| {
+        let mut bench = Bench::new(&[true, true]);
+        let sides = [bench.other(0), bench.other(1)];
+        let [authority, mirror] = sides;
+        let spec = PairSpec {
+            max_ticks: 4,
+            queue_capacity: 16,
+        };
+        let parts = PairParts::new(&bench.registry, spec);
+        let pair = TrackPair { authority, mirror };
+        if let Err(error) = bench.rig.conductor.pair_tracks(pair, parts) {
+            panic!("the pair forms: {error}");
+        }
+        let now = bench.now;
+        for side in sides {
+            bench.rig.sim_mut(side).resume(now);
+        }
+        bench.play(A_FEW_STEPS);
+        for side in sides {
+            let mark = bench.mark(side, 1);
+            let call = bench.call_move(side, bench.main);
+            assert_eq!(code(&bench.answered(call, 0)), "world.pair_running");
+            assert!(bench.holds(side, mark), "nothing moved");
+            let before = sides.map(|side| bench.steps(side));
+            bench.play(A_FEW_STEPS);
+            for (side, before) in sides.into_iter().zip(before) {
+                assert!(bench.steps(side) > before, "{side} plays on");
+            }
+        }
+        let now = bench.now;
+        for side in sides {
+            bench.rig.sim_mut(side).pause(now);
+        }
+        bench.play(1);
+        let call = bench.call_move(authority, bench.main);
+        assert_eq!(moved(&bench.answered(call, 0)).count, 1);
+    });
+}
+
 /// What the tests hear of the entities created.
 struct Heard {
     topics: Vec<TopicId>,

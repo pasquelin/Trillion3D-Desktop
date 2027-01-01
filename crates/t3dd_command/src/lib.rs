@@ -82,6 +82,7 @@ pub mod codes;
 mod commands;
 mod consent;
 mod context;
+pub mod copies;
 mod decl;
 #[cfg(doctest)]
 mod derive_refusals;
@@ -138,8 +139,8 @@ pub use catalog::{
     JSON_MEDIA_TYPE, catalog_to_openapi, take_catalog_commands, take_catalog_hints, texts_present,
 };
 pub use commands::{
-    AccordArgs, AccordEntry, AccordList, ApproveArgs, COMMAND_DESCRIBE, COMMAND_LIST,
-    COMMAND_SEARCH, CONFIRMATION_APPROVE, CONFIRMATION_LIST, CONFIRMATION_REJECT,
+    AccordArgs, AccordEntry, AccordList, ApproveArgs, BACKUP_RESTORE, COMMAND_DESCRIBE,
+    COMMAND_LIST, COMMAND_SEARCH, CONFIRMATION_APPROVE, CONFIRMATION_LIST, CONFIRMATION_REJECT,
     CONFIRMATION_SESSION_LIST, CONFIRMATION_SESSION_REMOVE, CORE_SET, ConfirmationEntry,
     ConfirmationList, EVENT_LIST_TOPICS, EVENT_READ, EVENT_SUBSCRIBE, EVENT_UNSUBSCRIBE,
     JOB_CANCEL, JOB_WAIT, JobReport, NoArgs, NoResult, SESSION_INFO, TokenArgs,
@@ -154,12 +155,12 @@ pub use context::{
     with_resource_mut,
 };
 pub use decl::{
-    Applied, ApplyFn, AvailableFn, Capabilities, CommandDecl, CommandId, CommandRef, CommandSet,
-    ControlFn, Deprecation, DestroyFn, EditFn, Effect, Ending, EndingAnswer, EndingDecl, Entry,
-    EventWords, Example, ExternalFn, GateCheckFn, HandlerResult, JobFn, JobPriority, JobStep,
-    LENT_TRACKS_MOST, ObserveFn, PLAY_ARGS_MAX_BYTES, PersistFn, Phase, Plan, PlanFn, PlayArgs,
-    PlayFn, PlayInput, PlayKind, PrepareFn, Prepared, Resumable, Scope, SystemSendable, TopicDecl,
-    TypedCommand, UndoKind, WhenModuleOff,
+    Applied, ApplyFn, AvailableFn, CANNOT_BE_UNDONE, Capabilities, CommandDecl, CommandId,
+    CommandRef, CommandSet, ControlFn, Deprecation, DestroyFn, EditFn, Effect, Ending,
+    EndingAnswer, EndingDecl, Entry, EventWords, Example, ExternalFn, GateCheckFn, HandlerResult,
+    JobFn, JobPriority, JobStep, LENT_TRACKS_MOST, ObserveFn, PLAY_ARGS_MAX_BYTES, PersistFn,
+    Phase, Plan, PlanFn, PlayArgs, PlayFn, PlayInput, PlayKind, PrepareFn, Prepared, Resumable,
+    Scope, SystemSendable, TopicDecl, TypedCommand, UndoKind, WayBack, WhenModuleOff,
 };
 pub use endpoint::{CallSource, Grants, KeyTaking, LocalSource, ReserveCounts};
 pub use envelope::{
@@ -195,19 +196,19 @@ pub use jobs::{
     SpawnRefused, Waiting,
 };
 #[cfg(feature = "paired-tracks")]
-pub use pair_queue::{PairConsumer, PairQueue, PairSlot};
+pub use pair_queue::{PairConsumer, PairPlace, PairQueue, PairReport, PairSlot};
 #[cfg(not(target_family = "wasm"))]
 pub use persist::NativeFiles;
 pub use persist::{
-    FileWrite, MemoryStorage, RemovedFile, RemovedFiles, StorageAnswer, StorageBackend,
-    StorageCalls, StorageError, StorageLog, StorageOp, StoragePath, StorageResult, StorageRoot,
-    StorageStart, StorageTicket, StorageWake, WrittenFile, WrittenFiles,
+    FileFacts, FileWrite, MemoryStorage, RemovedFile, RemovedFiles, StorageAnswer, StorageBackend,
+    StorageCalls, StorageError, StorageLog, StorageOp, StoragePath, StorageReads, StorageResult,
+    StorageRoot, StorageStart, StorageTicket, StorageWake, WrittenFile, WrittenFiles,
 };
 pub use play::{
     Admission, AudioClockId, BoundaryHook, ChangeRoute, DUPLICATE_WINDOW, DateKind, DateTarget,
     DatedPlayerChange, DepositedChange, LatePolicy, PlayBindings, PlayLimits, PlayStamp,
     PlayValues, PlayerChange, PlayerChangeOutcome, PlayerRow, PlayerTable, SourceLeft, StampTarget,
-    TimeBase, TimeBaseIndex, TimeBaseName,
+    StepInputs, TimeBase, TimeBaseIndex, TimeBaseName,
 };
 #[cfg(feature = "rollback")]
 pub use play_log::{PlayLog, ReplayReport, replay_logged_inputs};

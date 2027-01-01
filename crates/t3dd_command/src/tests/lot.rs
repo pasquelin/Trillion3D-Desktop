@@ -2498,7 +2498,7 @@ fn effect_matches_reach() -> Outcome {
         );
         assert_eq!(
             hints["destructiveHint"].as_bool(),
-            Some(decl.effect() == Effect::Destroy || decl.destructive),
+            Some(decl.is_destructive()),
             "{}",
             decl.name
         );
@@ -3888,40 +3888,6 @@ fn script_report_keeps_a_bounded_number_of_lines() -> Outcome {
     Ok(())
 }
 
-static DESTRUCTIVE_SET: CommandDecl = CommandDecl::new(
-    "gi.set",
-    "Set a value, said destructive.",
-    desc!(ValueArgs),
-    desc!(ValueResult),
-    Entry::Control(demo_set),
-)
-.examples(&[Example {
-    args: "{\"value\":1}",
-    result: None,
-}])
-.plan(plan)
-.destructive();
-
-static DESTRUCTIVE_SET_OF: CommandSet = CommandSet {
-    module: Some(ModuleName("gi")),
-    commands: &[&DESTRUCTIVE_SET],
-    topics: &[],
-};
-
-/// An observation said destructive: refused, as no observation is (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2), even one that keeps a state of its connection.
-static DESTRUCTIVE_READ: CommandDecl = CommandDecl {
-    destructive: true,
-    connection_state: true,
-    ..CommandDecl::new(
-        "gi.get",
-        "Read a value, said destructive.",
-        desc!(crate::commands::NoArgs),
-        desc!(crate::commands::NoResult),
-        Entry::Observe(demo_get),
-    )
-    .examples(ONE)
-};
-
 /// A control said to keep a state of its connection: refused, the mark is an observation's
 /// (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md` §3.7.3).
 static CONTROL_OF_CONNECTION: CommandDecl = CommandDecl {
@@ -3969,21 +3935,16 @@ static EDIT_UNSAID: CommandDecl = CommandDecl::new(
 .plan(plan)
 .undo(crate::decl::UndoKind::Step);
 
-/// The marks of what a command does stand in their class: an observation is never destructive
-/// (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md` §3.9.2); elsewhere, the refusal of `destructive` off an
-/// external command by `check_decl` stays until the lot `commandes-destruction-annulable`
-/// (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/006-commandes-securite.md §3.9.2); `connection_state` stands on an observation alone; several boundaries
-/// on an edit alone, and every edit says it.
+/// The marks of what a command does stand in their class: `connection_state` stands on an
+/// observation alone; several boundaries on an edit alone, and every edit says it. Those of what
+/// destroys: `tests/destruction.rs`.
 #[test]
 fn the_marks_of_what_a_command_does_stand_in_their_class() {
-    static DESTRUCTIVE_READ_OF: CommandSet = gi_set(&[&DESTRUCTIVE_READ], &[]);
     static CONTROL_OF_CONNECTION_OF: CommandSet = gi_set(&[&CONTROL_OF_CONNECTION], &[]);
     static CONTROL_OF_SEVERAL_BOUNDARIES_OF: CommandSet =
         gi_set(&[&CONTROL_OF_SEVERAL_BOUNDARIES], &[]);
     static EDIT_UNSAID_OF: CommandSet = gi_set(&[&EDIT_UNSAID], &[]);
     for (set, said) in [
-        (&DESTRUCTIVE_SET_OF, "destructive"),
-        (&DESTRUCTIVE_READ_OF, "destructive"),
         (&CONTROL_OF_CONNECTION_OF, "state of its connection"),
         (
             &CONTROL_OF_SEVERAL_BOUNDARIES_OF,
@@ -4028,7 +3989,7 @@ static APPLIED_CONTROL: CommandDecl = applied_job(Effect::Control);
 static APPLIED_EXTERNAL: CommandDecl = applied_job(Effect::External);
 static APPLIED_EDIT: CommandDecl = applied_job(Effect::Edit);
 static APPLIED_PERSIST: CommandDecl = applied_job(Effect::Persist);
-static APPLIED_DESTROY: CommandDecl = applied_job(Effect::Destroy);
+static APPLIED_DESTROY: CommandDecl = applied_job(Effect::Destroy).destructive(WayBack::Step);
 static APPLIED_CONTROL_SET: CommandSet = gi_set(&[&APPLIED_CONTROL], &[]);
 static APPLIED_EXTERNAL_SET: CommandSet = gi_set(&[&APPLIED_EXTERNAL], &[]);
 static APPLIED_EDIT_SET: CommandSet = gi_set(&[&APPLIED_EDIT], &[]);

@@ -1159,7 +1159,7 @@ mod set {
     ///
     /// One line per case, `<recipe> <values> <uses>`, after a first line that names the form;
     /// `shader_build.inventory.import` pours it into the inventory of the project.
-    #[command(name = "shader.inventory.export", effect = persist, phase = background, scope = global, priority = background, prepared_at_boundary = shader_inventory_export_prepare, errors(FILE_EXISTS), example(args = "{\"path\":\"project:capture.shaders.txt\"}"))]
+    #[command(name = "shader.inventory.export", effect = persist, undone_by = t3dd_command::BACKUP_RESTORE, phase = background, scope = global, priority = background, prepared_at_boundary = shader_inventory_export_prepare, errors(FILE_EXISTS), example(args = "{\"path\":\"project:capture.shaders.txt\"}"))]
     fn shader_inventory_export(
         args: &InventoryExportArgs,
         result: &mut InventoryExported,
@@ -1274,7 +1274,7 @@ mod set {
     ///
     /// The cases captured and the count of those not captured are forgotten; the inventory of the
     /// packages is untouched.
-    #[command(name = "shader.inventory.clear", effect = destroy, scope = global, example(args = "{}"))]
+    #[command(name = "shader.inventory.clear", effect = destroy, no_way_back(reason = "the cases captured in the session"), scope = global, example(args = "{}"))]
     fn shader_inventory_clear(
         _args: &NoArgs,
         ctx: &mut DestroyCtx<'_>,

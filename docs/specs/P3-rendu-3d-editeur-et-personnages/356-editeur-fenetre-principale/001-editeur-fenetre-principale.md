@@ -1,7 +1,7 @@
 # 356 — `editeur-fenetre`
 
 - **Famille** : P3b
-- **État** : EN PARTIE. Premiers pas fusionnés le 2026-12-23 ; trois points de plus sur les branches des lots (2026-12-24). L'accord pour un travail non enregistré vaut par toutes les voies (2026-12-26, demande 384). Restent en partie : les fils dédiés du §5, et la mémoire de la carte graphique après un changement de projet
+- **État** : EN PARTIE. Premiers pas fusionnés le 2026-12-23 ; trois points de plus sur les branches des lots (2026-12-24). L'accord pour un travail non enregistré vaut par toutes les voies (2026-12-26, demande 384). La fenêtre des projets et ses suites (#2) : tout le code est écrit, les mesures restent à lancer. Restent en partie : les fils dédiés du §5, et la mémoire de la carte graphique après un changement de projet
 - **Ce que c'est** : pas 8
 
 ## Ce que la spec 357 laisse à celle-ci
@@ -163,6 +163,7 @@ Les trois dernières crates s'ajoutent à la liste de départ. Sans les deux pre
 | Fermer un onglet | Son bouton. Le projet affiché laisse sa place à l'onglet voisin. | `editor.project.close`, avec `folder` |
 | Lister les onglets | La bande de l'en-tête, visible dès deux projets. Un point marque les changements non enregistrés. | `editor.project.list` : champs `open`, `tab`, `unsaved` |
 | Ouvrir un fichier (⇧⌘O) | La boîte du système. Un fichier hors du projet pose une question : le fichier seul, ou son dossier comme projet, dans un onglet. `editor.project.outside_file` garde le choix. | `editor.scene.open`, avec `outside` |
+| Déposer un élément sur une fenêtre de l'éditeur | Un dossier s'ouvre comme projet. Une scène s'ouvre comme par Fichier › Ouvrir un fichier, avec les mêmes questions. Autre chose : le journal dit quoi déposer. | `editor.project.open` pour un dossier, `editor.scene.open` avec `outside` pour une scène |
 | Changer de projet depuis l'en-tête | Le menu du projet liste les projets récents sous un trait. | la même |
 | Chercher un projet | Le champ en haut de la fenêtre. | `editor.project.list` avec `search` |
 | Montrer le dossier | Le Finder, l'Explorateur ou le gestionnaire de fichiers. | `editor.project.open_files` |
@@ -179,10 +180,13 @@ Un travail non enregistré pose la question existante avant toute fermeture. Un 
 | Projet inactif, dans un onglet | Son moteur est arrêté. L'éditeur garde sa place en mémoire. | Un seul moteur par fenêtre ; la mémoire du moteur est rendue |
 | Question du second projet | Quatre boutons : onglet, nouvelle fenêtre, à la place, annuler. Entrée choisit l'onglet. | L'onglet ne ferme rien. « À la place » pose ensuite la question des changements non enregistrés. |
 | Question du second projet, sur un système qui ne la montre pas (Windows et Linux aujourd'hui, spec 405) | Le projet s'ouvre dans un onglet | Le geste n'est jamais sans effet, et un onglet ne ferme rien |
+| Question du fichier hors du projet, sur un système qui ne la montre pas | Le fichier choisi par la personne s'ouvre seul. Le journal le dit, et nomme l'autre choix. Le fichier qu'une commande nomme reste fermé ; le journal dit de l'ouvrir soi-même. | Le geste n'est jamais sans effet, et un fichier ouvert seul ne ferme rien. Un programme ne lit toujours rien sans accord. |
 | Travail en cours dans le moteur quitté | Une question : finir d'abord, arrêter, rester. Une commande est refusée (`editor.work_under_way`), sauf avec `stop_work`. | Aucun travail ne s'arrête sans accord |
 | Quitter avec des changements dans un onglet non affiché | Une question par projet : l'afficher, ne pas enregistrer, annuler. Une commande est refusée (`editor.unsaved`). | Rien n'est perdu sans accord |
 | Commande d'une IA vers un onglet non affiché | Refusée ; l'erreur nomme `editor.project.open`, qui affiche le projet | L'IA sait quoi faire ensuite |
-| Copie de secours | L'éditeur en écrit une par onglet modifié quand il échoue ou quand le système l'arrête | La même règle que pour le projet affiché |
+| Copie de secours | L'éditeur en écrit une par onglet modifié, pendant le travail puis à sa fin | La même règle que pour le projet affiché |
+| Plusieurs éléments déposés à la fois | Le premier s'ouvre. Le journal nomme les autres. | Une seule scène s'affiche : ouvrir les autres fermerait la première |
+| Lecture d'un élément déposé | Hors du fil des images | Un disque réseau lent ne bloque aucune image |
 | Fichier ouvert seul | Le projet affiché reste. Seul ce fichier est permis hors du dossier. | Aucun autre fichier n'est ouvert à tous |
 | Question de confiance | Aucune. Ouvrir un projet ne lance aucun code : les modules sont compilés dans le programme. | Une question sans danger réel serait inutile. À poser le jour où un projet apporte du code. |
 | Plusieurs projets actifs | Un avertissement quand la personne éteint `editor.project.one_at_a_time` | Le coût est dit au bon moment |
@@ -193,6 +197,7 @@ Un travail non enregistré pose la question existante avant toute fermeture. Un 
 | Projets récents de deux fenêtres | Chaque fenêtre garde ceux que l'autre a écrits | Aucun projet ouvert n'est oublié |
 | Fenêtre cachée | En pause ; le titre le dit. `editor.project.pause_out_of_sight` l'éteint : le monde avance alors sans image. | Rien n'est calculé pour personne |
 | Fenêtre visible sans le focus | `editor.project.unfocused_rate_hz` images par seconde, 30 par défaut. Le monde garde son pas. | Seules les images coûtent |
+| Mesure ou enregistrement en cours | Un lancement qui mesure (`--seconds`, `--spin`, `--sweep`) et le journal des événements (`--events-log`) gardent la pleine cadence sans le focus. Le journal ne lève aucune pause. | Une cadence limitée fausserait les chiffres |
 | Lecture par un programme | Le champ `runs` de `editor.project.get_change` : `whole`, `limited`, `paused_unseen`, `paused_elsewhere` | Une IA sait pourquoi rien ne bouge |
 | Commande d'une IA à un projet en pause | Elle s'applique. Le monde n'avance pas. | Aucun ordre n'est perdu |
 | Actions d'un projet | Au pied de la fenêtre, et dans le menu du clic droit de sa ligne : ouvrir, dans une nouvelle fenêtre, montrer le dossier, retirer de la liste | Un débutant voit les boutons ; le clavier les atteint. Le menu est le geste rapide. |
@@ -200,6 +205,31 @@ Un travail non enregistré pose la question existante avant toute fermeture. Un 
 | Échap | Vide la recherche. Ne quitte jamais l'éditeur. | Aucune sortie par erreur |
 | Réglages sans projet | La fenêtre des réglages se lit, sans se modifier : le moteur héberge les réglages | Un seul lieu pour les écrire |
 | Cloner, Apprendre | Grisés, avec la raison | La fonction n'existe pas |
+
+### Copie de secours pendant le travail
+
+Un éditeur tué (`kill -9`), une panne ou une coupure de courant ne perdent qu'un court travail. À la réouverture du projet, la question de la copie de secours revient : reprendre, supprimer la copie, plus tard. `editor.rescue.restore` et `editor.rescue.remove` font de même. C'est le système de la spec 009 (« La copie de secours ») : mêmes fichiers, même question, mêmes commandes.
+
+| Sujet | Choix | Raison |
+|---|---|---|
+| Quand | `editor.scene_file.rescue_every_s` après un changement, puis au plus une fois par cette durée : 30 s par défaut. 0 l'éteint. | C'est le travail perdu au plus. Une petite écriture par demi-minute ne se sent pas. |
+| Où | Le dossier `rescue` des préférences, une copie par projet ouvert, onglets non affichés compris | Le fichier de la personne n'est jamais touché |
+| `.t3dd/backup` | Un autre rôle : les versions qu'un enregistrement remplace. Rien n'y est écrit ici. | Aucun doublon |
+| Lecture de la scène | `editor.scene_file.rescue_objects_a_turn` objets par tour de la boucle, 4 096 par défaut. Un changement recommence la lecture. | Aucune image n'attend une grande scène. Coût par tour : non mesuré. |
+| Écriture | Par le fil des fichiers, dans un fichier à part puis un renommage | Une coupure laisse la copie d'avant entière |
+| Éditeur vivant | Un verrou tient la copie. Un autre éditeur ne la propose pas. | La question ne vient qu'après un arrêt |
+| Fin de la copie | La scène enregistrée, ou ses changements oubliés par accord, l'effacent | Rien n'est proposé sans raison |
+| Fermeture pendant une écriture | L'éditeur attend la copie commencée, dans la limite de `editor.scene_file.close_wait_most_ms` | Une écriture en retard ramènerait une copie effacée |
+| Fichier de la scène illisible pendant la copie | La copie garde ce que l'éditeur montre. L'enregistrement suivant relit le fichier d'abord. | Le fichier de la personne ne perd rien de ce que l'éditeur ne montre pas |
+| Fichier de la scène supprimé ou déplacé, son dossier toujours là | L'enregistrement écrit ce que l'éditeur montre. Si le dossier manque aussi (disque débranché), il est refusé. | Il ne reste rien à relire : un refus bloquerait tout enregistrement |
+| Copie plus grande que `editor.scene_file.most_bytes` | Elle reste à sa place. Le journal nomme le réglage. Elle est proposée dès qu'il le permet. | Le travail n'est pas mis de côté pour une limite de lecture |
+| Scène ouverte seule, hors du projet, que la personne reprend elle-même par la question | Elle s'enregistre encore à sa place | La personne a donné son accord avant l'arrêt |
+| La même scène, reprise par une commande (IA, terminal) | Elle se reprend. Son enregistrement hors du projet est d'abord refusé, et pose la question du fichier hors du projet. « Le fichier seul » l'enregistre à sa place. | Un programme n'écrit pas hors du projet sans l'accord de la personne |
+| Chemin de la scène lu dans la copie | Vérifié comme tout chemin hors du projet : les `..` sont repris. Un lien du projet qui mène dehors, un fichier d'un autre onglet ou un fichier qui n'est pas une scène ne reçoit aucun droit. | Une copie ne donne pas plus de droits que la personne |
+| Copie refusée (disque plein, droits) | Le journal le dit une fois. L'éditeur essaie encore. | La personne sait qu'elle doit enregistrer |
+| Lecture par un programme | `editor.rescue.get_kept` : la copie, si elle tient tous les changements, pourquoi la dernière a été refusée | Une IA sait ce qui serait perdu |
+
+Limite : une scène très grande qui change sans cesse recommence sa lecture. Sa copie attend alors une courte pause du travail.
 
 ### Créer un projet
 
@@ -215,6 +245,7 @@ Un travail non enregistré pose la question existante avant toute fermeture. Un 
 | Dossier existant | Vide : il est pris. Sinon : refus (`project.already_exists`), sans accord possible. | Écrire dans un dossier plein n'a pas d'usage sûr |
 | Nom | Refusé sur tous les systèmes selon les règles les plus strictes : caractères et noms réservés de Windows, point au début ou à la fin, signe invisible, longueur | Un projet passe d'un système à l'autre |
 | Refus | La page revient, remplie comme avant, avec la raison. Un nom refusé se dit pendant la frappe. | La personne corrige sans tout refaire |
+| Annuler une question qui suit « Créer » (où ouvrir, travail en cours, changements non enregistrés, nom du fichier) | La page revient, remplie comme avant. Aucun dossier n'est créé. | La saisie n'est jamais perdue |
 | Emplacement proposé | `editor.project.new_folder` ; vide, le dossier du dernier projet ; sinon le dossier de la personne | Un projet neuf va près des autres |
 | Modèles | « Vide » seul. Les autres restent gris, avec la raison. | Leur contenu n'existe pas |
 | Disque | Le fil qui lit les projets écrit aussi le projet neuf | Aucune image n'attend |
@@ -223,7 +254,7 @@ Restent à leur spec : le manifeste Rust du projet, qui attend du code de jeu ; 
 
 ### Preuves
 
-Chaque essai de ce tableau a été vu rouge sous sa faute, sur une branche supprimée depuis (macOS, et Linux pour les deux derniers).
+Chaque essai de ce tableau a été vu rouge sous sa faute, sur une branche supprimée depuis (macOS ou Linux).
 
 | Règle | Essai |
 |---|---|
@@ -243,6 +274,17 @@ Chaque essai de ce tableau a été vu rouge sous sa faute, sur une branche suppr
 | Une commande vers un onglet non affiché nomme celle qui l'affiche | `a_program_that_aims_at_a_tab_not_shown_reads_how_to_show_it` |
 | L'éditeur ne quitte pas sur les changements d'un onglet non affiché | `the_editor_does_not_quit_on_changes_of_a_tab_not_shown` |
 | Un éditeur qui échoue garde les changements de chaque onglet dans une copie de secours | `an_editor_that_fails_keeps_the_changes_of_each_tab_in_a_copy` |
+| Un éditeur tué laisse le travail au suivant (un vrai processus, tué) | `an_editor_killed_leaves_its_work_to_the_next_one` |
+| La copie pendant le travail : tenue, lue par parts, éteinte à 0, un refus dit une fois, un onglet non affiché, la fermeture | `the_work_goes_in_a_copy_held_while_its_editor_lives`, `a_scene_is_read_for_its_copy_a_part_at_a_turn`, `no_copy_is_written_while_working_with_a_time_of_zero`, `a_copy_refused_is_told_once_and_written_when_the_disk_takes_it`, `a_tab_not_shown_has_its_copy_and_leaves_the_document_shown`, `a_copy_under_way_as_the_editor_closes_goes_with_what_is_forgotten`, `the_close_waits_for_each_rescue_copy_under_way` |
+| Une copie faite sans le fichier de la scène n'ôte rien à ce fichier | `a_copy_made_without_its_file_takes_nothing_from_that_file` |
+| Une scène dont le fichier a disparu s'enregistre | `a_scene_whose_file_was_taken_away_is_saved` |
+| Reprise par la personne, une scène hors du projet s'y enregistre ; reprise par une commande, son enregistrement pose la question | `a_scene_restored_out_of_the_project_is_saved_there_when_the_person_restores_it`, `a_rescue_copy_gives_no_right_to_a_file_a_link_leads_out_of_the_project` |
+| Un dossier déposé est un projet ; un fichier, une scène ou rien | `a_folder_dropped_is_a_project_and_a_file_a_scene_or_nothing` |
+| Sans question possible, un fichier hors du projet s'ouvre seul ou reste fermé, et le journal le dit | `a_file_out_of_the_project_is_said_where_no_question_shows`, `a_question_the_system_does_not_show_says_so` |
+| Un nouveau projet abandonné à une question rend sa page remplie | `a_new_project_given_up_gives_its_page_back_as_it_was_filled`, `a_new_project_is_named_placed_and_asked_with_the_keys_alone` |
+| Chaque réglage de #2, écrit comme la fenêtre des réglages l'écrit, change ce que fait l'éditeur : un second projet, l'exemple, le lancement ; un fichier hors du projet ; la pause, la cadence, un seul projet actif. La fermeture du dernier projet et la question avant de quitter ont leur ligne plus bas. | `the_settings_of_what_opens_change_what_the_editor_opens`, `the_setting_of_a_file_out_of_the_project_changes_how_it_opens`, `the_settings_of_the_turns_change_how_a_project_runs` |
+| Un journal qui enregistre garde la pleine cadence | `a_journal_that_records_keeps_the_whole_rate_and_no_pause_ends_for_it` |
+| `--tab` ouvre les projets dans leur ordre, `--returns` y revient en tour, un refus se dit | `the_tabs_of_the_command_line_open_then_are_shown_again_in_turn`, `a_tab_of_the_command_line_that_does_not_open_is_said`, `the_tabs_to_open_are_kept_in_order_and_returns_need_one` |
 | La bande des onglets : elle paraît dès deux projets, un clic affiche, le bouton ferme | `the_header_shows_the_tabs_of_the_projects_once_two_are_open`, `a_tab_shows_its_project_and_its_button_closes_it` |
 | L'avertissement vient quand la personne éteint le réglage, pas au lancement | `several_projects_at_once_are_warned_of_when_the_switch_goes_off` |
 | L'éditeur s'ouvre sur le dernier projet, ou sur aucun | `the_editor_opens_on_the_last_project_or_on_none` |
@@ -265,11 +307,6 @@ Chaque essai de ce tableau a été vu rouge sous sa faute, sur une branche suppr
 | Un dossier disparu reste en gris | `a_project_whose_folder_is_gone_stays_greyed_and_can_only_leave_the_list` |
 | Le menu de l'en-tête change de projet | `the_menu_of_the_project_lists_the_projects_then_closing_then_making_opening_and_managing` |
 | Une ligne grisée se voit et ne montre pas la main | `a_table_greys_a_row_and_draws_the_glyph_of_another`, `a_line_of_a_list_greyed_shows_no_hand` |
-
-Les essais du tableau suivant n'ont pas encore été vus rouges sous leur faute.
-
-| Règle | Essai |
-|---|---|
 | Fermer la fenêtre principale ferme le projet et montre la fenêtre des projets ; fermer celle-ci quitte | `the_main_window_closed_leads_to_the_projects_and_these_closed_quit` |
 | `editor.project.after_last_close` et `editor.project.confirm_quit` agissent comme ils sont écrits | `the_settings_of_the_way_out_quit_or_ask_as_they_are_written` |
 | Un fichier hors du projet s'ouvre seul, ou avec son dossier, selon le bouton pressé | `the_person_opens_a_file_out_of_the_project_alone_or_with_its_folder` |
@@ -284,22 +321,22 @@ Pas essayé : l'éditeur ouvert à la main. Aucune fenêtre n'a été ouverte. L
 
 ### Mesures
 
-Une seule commande donne les images par seconde avec un puis trois projets ouverts, la durée du retour à un onglet et la mémoire par projet. Elle n'ouvre aucune fenêtre. Lance-la au calme.
+Le banc `bench/editeur-projets-en-onglets` donne le coût des images avec un puis plusieurs projets ouverts, la durée du retour à un onglet et la mémoire par projet. Il ouvre l'éditeur en plein écran. Lance-le au calme, depuis la racine du dépôt.
 
 ```
-cargo test --release -p t3dd_editor --lib --config profile.release.package.t3dd_base.debug-assertions=true _costs_the_ -- --ignored --nocapture
+cargo run --locked --manifest-path bench/editeur-projets-en-onglets/Cargo.toml --target-dir target/bench/editeur-projets-en-onglets
 ```
 
-- Les images sont celles que le processeur dessine. Le temps de la carte et la cadence de l'écran n'y sont pas.
-- Le temps de la carte sans le focus se lit dans le panneau des statistiques de l'éditeur ouvert.
-- Aucun chiffre n'est publié : la machine était chargée.
+- L'éditeur reçoit pour lui deux options : `--tab <dossier>` ouvre un projet dans un onglet, `--returns <n>` revient aux onglets et écrit chaque durée dans le journal des événements.
+- Avec `--returns`, l'éditeur ne lit ni n'écrit les projets récents, les places de fenêtres, les raccourcis et les copies de secours de la personne. Il lit ses réglages.
+- Le temps de la carte se lit dans le panneau des statistiques de l'éditeur ouvert.
+- Aucun chiffre n'est publié : non mesuré.
 
 ### Reste à faire
 
 | Promesse de #2 | État |
 |---|---|
-| Déposer un fichier dans la fenêtre | pas fait : aucune crate de fenêtre ne reçoit un dépôt de fichier. Il faut d'abord cette réception dans la crate-frontière de chaque système. Fichier › Ouvrir sert en attendant. |
-| Copie de secours après un arrêt forcé (`kill`, panne de courant) | pas faite, pour aucun projet : l'éditeur écrit ses copies à sa fin, pas pendant le travail |
+| Dépôt de fichier sous Wayland | La bibliothèque de fenêtres n'y dit pas encore un dépôt. Fichier › Ouvrir un fichier sert. |
 
 ## Rapport
 

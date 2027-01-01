@@ -13,7 +13,7 @@
 use t3dd_base::saturated_u32;
 use t3dd_collections::{ContentHash, ContentHasher};
 use t3dd_command::Revision;
-use t3dd_command::persist::{StorageCalls, StoragePath};
+use t3dd_command::persist::{StoragePath, StorageReads};
 
 use crate::document::Document;
 use crate::format::syntax::{
@@ -241,7 +241,7 @@ impl ShardLayout {
 /// is not is refused, named with the offset of its first byte that is not
 /// (`scene.parse_failed`). Whether the text was put together.
 pub fn read_shards(
-    storage: &mut StorageCalls<'_>,
+    storage: &mut StorageReads<'_>,
     path: &StoragePath,
     count: u32,
     (header, known): (&[u8], Option<&[Option<ContentHash>]>),
@@ -281,7 +281,7 @@ pub fn read_shards(
 
 /// The bytes of the shard file `at`; `None` when it has no file.
 fn read_shard(
-    storage: &mut StorageCalls<'_>,
+    storage: &mut StorageReads<'_>,
     at: &StoragePath,
 ) -> Result<Option<Vec<u8>>, SaveError> {
     match storage.read(at) {
@@ -294,7 +294,7 @@ fn read_shard(
 /// Begins the text with the header `(path, bytes)`, then the shard files before `end` of
 /// `paths`, read again, their hash in `files` taken again.
 fn join_from(
-    storage: &mut StorageCalls<'_>,
+    storage: &mut StorageReads<'_>,
     (paths, end): (&[StoragePath], usize),
     header: (&StoragePath, &[u8]),
     text: &mut SceneText,

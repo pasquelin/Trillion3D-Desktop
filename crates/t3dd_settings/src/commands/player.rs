@@ -32,8 +32,8 @@ use crate::commands::session::{
 };
 use crate::decl::Source;
 use crate::file::{
-    FileLimits, KeptEntries, SettingsFileError, UserFilePlace, parse_player_file_keeping,
-    read_settings_text, set_aside_unreadable, stamp_of_today, write_player_file,
+    FileLimits, KeptEntries, SettingsFileError, UserFilePlace, aside_name, aside_or_conflict,
+    parse_player_file_keeping, read_settings_text, stamp_of_today, write_player_file,
 };
 use crate::own::RegistrySettings;
 use crate::registry::types::{
@@ -466,7 +466,11 @@ pub(crate) fn user_save_prepare(
 /// Sets the file `path` of the player, which gives nothing to write back, aside before a write over
 /// it; the journal says its new name, as at the start: its choices are there, no more in force.
 fn set_aside(ctx: &mut JobCtx<'_>, path: &StoragePath, suffix: &str) -> Result<(), CommandError> {
-    let aside = set_aside_unreadable(&mut ctx.files(), path, suffix, &stamp_of_today())
+    let aside = aside_name(&mut ctx.files(), path, suffix, &stamp_of_today())
+        .and_then(|aside| {
+            let set = ctx.set_aside(path, &aside);
+            aside_or_conflict(aside, set)
+        })
         .map_err(|error| settings_file_error(&error))?;
     t3dd_journal::journal!(
         warn,

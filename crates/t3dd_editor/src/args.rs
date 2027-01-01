@@ -119,6 +119,11 @@ Options:
                      (a measure of a change of the interface alone): hover, the pointer goes
                      from the first row of the tree of the scene to the second and back; type,
                      a letter typed in the search of the tree, then taken away
+  --tab <path>       open the project of the folder in a tab beside the one of --project, once it
+                     is served; given again, one more tab; the last one stays shown
+  --returns <n>      with --tab, show each project open again in turn, n times in all, and say in
+                     --events-log what each took (a measure of the tabs; 0: none); the run reads
+                     and writes nothing of what you keep: recent projects, windows, copies
   --images-in-flight <n>
                      the images handed to the GPU at once, at most, for the session (the
                      setting ",
@@ -315,6 +320,11 @@ pub(crate) struct Options {
     pub(crate) zoom: f64,
     /// The folder of the project.
     pub(crate) project: PathBuf,
+    /// The folders of the projects to open in tabs beside it, one after the other.
+    pub(crate) tabs: Vec<PathBuf>,
+    /// The returns to the tabs to measure, if the launch measures: it then neither reads nor
+    /// writes what the person keeps.
+    pub(crate) returns: Option<usize>,
     /// Whether the editor opens on no project: on the window of the projects.
     pub(crate) no_project: bool,
     /// Where the camera of the view stands at the opening (x, y, z in metres), its yaw and its
@@ -455,6 +465,7 @@ impl Options {
             || self.launch_scene.is_some()
             || self.spin.is_some()
             || self.sweep.is_some()
+            || self.returns.is_some()
             || self.settings.is_some()
             || self.open.is_some()
             || self.window.is_some()
@@ -561,6 +572,8 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
         language: None,
         zoom: EditorSettings::ZOOM_DEFAULT,
         project: PathBuf::from(SAMPLE_PROJECT),
+        tabs: Vec::new(),
+        returns: None,
         no_project: false,
         camera: None,
         spin: None,
@@ -700,6 +713,15 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
                 options.give(ProjectSettings::PATH_NAME, path.to_string_lossy());
                 options.given_paths.0 = Some(PathBuf::from(path));
             }
+            "--tab" => {
+                let path = arguments
+                    .next()
+                    .ok_or_else(|| format!("{name} needs a path"))?;
+                options.tabs.push(PathBuf::from(path));
+            }
+            "--returns" => {
+                options.returns = Some(within(&name, arguments.next(), &(0..=usize::MAX))?);
+            }
             "--scene" => {
                 let file = arguments
                     .next()
@@ -810,6 +832,9 @@ pub(crate) fn parse(arguments: impl IntoIterator<Item = OsString>) -> Result<Par
     // One measure at a time: a turn of the camera at every image, or a change of the interface.
     if options.spin.is_some() && options.sweep.is_some() {
         return Err("--spin and --sweep measure one thing each: give one of them".to_owned());
+    }
+    if options.tabs.is_empty() && options.returns.is_some_and(|returns| returns > 0) {
+        return Err("--returns goes back to tabs: give --tab".to_owned());
     }
     Ok(Parsed::Run(Box::new(options)))
 }
@@ -928,13 +953,13 @@ mod tests {
         // shipped not (`009-editeur`): its length and their hash, so that
         // the text is not written twice. A default changed changes the help, and this test with it.
         #[cfg(not(feature = "self-test"))]
-        const LEN_BEFORE: usize = 10_551;
+        const LEN_BEFORE: usize = 11_019;
         #[cfg(not(feature = "self-test"))]
-        const HASH_BEFORE: u64 = 1_866_050_468_502_843_292;
+        const HASH_BEFORE: u64 = 14_021_802_117_854_223_777;
         #[cfg(feature = "self-test")]
-        const LEN_BEFORE: usize = 10_961;
+        const LEN_BEFORE: usize = 11_429;
         #[cfg(feature = "self-test")]
-        const HASH_BEFORE: u64 = 17_969_141_247_457_245_034;
+        const HASH_BEFORE: u64 = 14_717_106_954_564_842_743;
         let hash = Fnv::start().bytes(usage().as_bytes()).value();
         assert_eq!((usage().len(), hash), (LEN_BEFORE, HASH_BEFORE));
         // The share of `--least-presented`, the one default the help writes, is its default.
@@ -1093,6 +1118,23 @@ mod tests {
 
     fn words(line: &str) -> Vec<OsString> {
         line.split_whitespace().map(OsString::from).collect()
+    }
+
+    /// The tabs to open are kept in their order, and returns are refused without one. Fault posed:
+    /// the last folder alone kept, returns counted without a tab to go back to.
+    #[test]
+    fn the_tabs_to_open_are_kept_in_order_and_returns_need_one() {
+        let Ok(Parsed::Run(options)) = parse(words("--tab /work/B --tab /work/C --returns 4"))
+        else {
+            panic!("the tabs are read");
+        };
+        assert_eq!(options.tabs, ["/work/B", "/work/C"].map(PathBuf::from));
+        assert_eq!(options.returns, Some(4));
+        assert!(!options.opens_for_a_person(), "a measure");
+        assert!(parse(words("--returns 4")).is_err(), "no tab to go back to");
+        assert!(parse(words("--returns 0")).is_ok(), "one project alone");
+        assert!(parse(words("--tab")).is_err() && parse(words("--returns many")).is_err());
+        assert!(usage().contains("--tab") && usage().contains("--returns"));
     }
 
     #[test]

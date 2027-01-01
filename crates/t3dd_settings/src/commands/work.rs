@@ -6,7 +6,7 @@
 //! command writes a file.
 
 use t3dd_collections::ContentHash;
-use t3dd_command::{StorageCalls, StoragePath};
+use t3dd_command::{StoragePath, StorageReads};
 
 use crate::commands::catalog::SettingsCatalog;
 use crate::file::{
@@ -60,7 +60,7 @@ pub(crate) const MERGE_VERSIONS: usize = 3;
 /// (`file::merge3`); each read within `limits`. A build without the files of the author
 /// answers `setting.author_files_absent`.
 pub fn merge_files(
-    storage: &mut StorageCalls<'_>,
+    storage: &mut StorageReads<'_>,
     [base, ours, theirs]: [&StoragePath; MERGE_VERSIONS],
     limits: &FileLimits,
 ) -> Result<FileMerge, SettingsFileError> {
@@ -96,7 +96,7 @@ pub struct FileMigration {
 /// Migrates the file `path`, by its extension: a file of the player (`.json`) in every build,
 /// a file of the author (`.toml`) when the build reads them. Read within `limits`.
 pub fn migrate_file(
-    storage: &mut StorageCalls<'_>,
+    storage: &mut StorageReads<'_>,
     path: &StoragePath,
     index: &DeclIndex,
     limits: &FileLimits,
@@ -133,7 +133,7 @@ fn migrate_author(
 
 /// Reads `path`, which must exist: the one reading of a file a command needs.
 pub(crate) fn read_existing(
-    storage: &mut StorageCalls<'_>,
+    storage: &mut StorageReads<'_>,
     path: &StoragePath,
     limits: &FileLimits,
 ) -> Result<crate::file::SettingsText, SettingsFileError> {

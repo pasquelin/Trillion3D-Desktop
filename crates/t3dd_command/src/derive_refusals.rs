@@ -533,7 +533,7 @@
 ///         };
 ///
 ///         /// Erase the demo.
-///         #[command(name = "demo.state.remove", effect = destroy, scope = global,
+///         #[command(name = "demo.state.remove", effect = destroy, undone_by = result, scope = global,
 ///                   prepared_at_boundary = remove_prepare, example(args = "{}"))]
 ///         fn remove(_args: &NoArgs, _ctx: &mut DestroyCtx<'_>) -> Result<NoResult, CommandError> {
 ///             Ok(NoResult::default())
@@ -928,7 +928,7 @@ mod gesture_off_an_edit_refused {
     //! ```
 }
 
-mod destructive_off_external_refused {
+mod destructive_observation_refused {
     //! `destructive` on an observation (twin: `context_of_another_class_refused`):
     //!
     //! ```compile_fail
@@ -2025,7 +2025,7 @@ mod prepared_immediate_refused {
     //!     };
     //!
     //!     /// Erase the demo.
-    //!     #[command(name = "demo.state.remove", effect = destroy, scope = global,
+    //!     #[command(name = "demo.state.remove", effect = destroy, undone_by = result, scope = global,
     //!               phase = immediate, prepared_at_boundary = remove_prepare,
     //!               example(args = "{}"))]
     //!     fn remove(_args: &NoArgs, _ctx: &mut DestroyCtx<'_>) -> Result<NoResult, CommandError> {

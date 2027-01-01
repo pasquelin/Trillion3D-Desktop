@@ -280,6 +280,9 @@ pub(crate) fn host_of_modules(
             ..HostFacts::for_tests()
         },
     );
+    let Ok(()) = builder.add_set(&t3dd_command::CORE_SET) else {
+        panic!("the commands of the foundation");
+    };
     for (_, declared) in host.declarations() {
         for set in declared.command_sets() {
             let Ok(()) = builder.add_set(set) else {

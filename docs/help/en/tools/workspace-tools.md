@@ -212,7 +212,8 @@ change of the settings of the tooling.
 **The former versions.** Each write keeps the version it replaces, in the reserve of the
 tooling: `t3dd/tooling-backup` under your folder of data (`~/Library/Application Support` on
 macOS, `%LOCALAPPDATA%` on Windows, `$XDG_DATA_HOME` or `~/.local/share` on Linux), apart from the
-copies the engine keeps of your projects. A write cut short leaves a record there and is
+copies the engine keeps of your projects. The tool has no command that puts one back: copy the file
+yourself. A write cut short leaves a record there and is
 finished or undone at the next write. Without a folder of data, `dev.setting.set`, `.clear`,
 `.save` and `.schema.generate`, and their dry runs, answer `persist.no_data_dir` first (the
 reason in `details.reason`): before a value or a path is judged and before anything is read.

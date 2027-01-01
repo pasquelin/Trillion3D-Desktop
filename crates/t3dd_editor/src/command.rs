@@ -844,6 +844,19 @@ pub struct RescueOffer {
     pub unlocked: bool,
 }
 
+/// What `editor.rescue.get_kept` answers: the file of the rescue copy of the scene shown (empty while
+/// there is none), whether every change not saved is in it or in the file of the scene, and why the
+/// last writing was refused (empty when it was not).
+#[t3dd_command::command_result]
+#[reflect(name = "editor.rescue_kept", default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RescueKept {
+    #[reflect(path)]
+    pub copy: String,
+    pub whole: bool,
+    pub refused: String,
+}
+
 /// Fixed (structure): the last place that folds: past the panels, the welcome
 /// ([`crate::panels::FOLD_PLACES`]).
 const LAST_FOLD_PLACE: u64 = crate::panels::FOLD_PLACES as u64 - 1;
@@ -1661,8 +1674,8 @@ pub mod commands {
         ProjectNextArgs, ProjectsListed, RankResult, SettingsOpenArgs, ViewToolArgs,
     };
     use super::{
-        CloseArgs, RescueArgs, RescueOffer, SceneOpenArgs, ScenePathArgs, SceneSaving, SceneState,
-        TabCloseArgs, project,
+        CloseArgs, RescueArgs, RescueKept, RescueOffer, SceneOpenArgs, ScenePathArgs, SceneSaving,
+        SceneState, TabCloseArgs, project,
     };
     use super::{DebugImage, DebugLine, DebugSetArgs, DebugState, DebugStep};
     use super::{
@@ -2702,7 +2715,7 @@ pub mod commands {
     }
 
     /// `path` with its `.` left out and its `..` taken back, by its words alone.
-    fn resolved(path: &std::path::Path) -> std::path::PathBuf {
+    pub(crate) fn resolved(path: &std::path::Path) -> std::path::PathBuf {
         let mut out = std::path::PathBuf::new();
         for part in path.components() {
             match part {
@@ -2911,12 +2924,39 @@ pub mod commands {
         })
     }
 
+    /// The rescue copy of the scene shown, written while you work.
+    ///
+    /// The editor writes it every `editor.scene_file.rescue_every_s` seconds while the scene has
+    /// changes not saved, and removes it once they are saved or forgotten. An editor killed leaves
+    /// it: `editor.rescue.get` gives it at the next opening of the project.
+    #[command(name = "editor.rescue.get_kept", effect = observe, example(args = "{}"))]
+    pub(crate) fn rescue_get_kept(
+        _args: &NoArgs,
+        ctx: &ObserveCtx<'_>,
+    ) -> Result<RescueKept, CommandError> {
+        let editor = &observed(ctx).ok_or_else(session_missing)?.editor;
+        let rescue = &editor.rescue;
+        let state = rescue
+            .keeping
+            .state(rescue.restored.as_ref(), &editor.history);
+        Ok(RescueKept {
+            copy: state
+                .copy
+                .map(|copy| copy.display().to_string())
+                .unwrap_or_default(),
+            whole: state.whole,
+            refused: state.refused.unwrap_or_default().to_owned(),
+        })
+    }
+
     /// Restore the rescue copy offered.
     ///
     /// Its scene is shown in place of the one open, with changes not saved: its file is written
     /// only by a saving, and the copy stays until then. Refused without a copy
     /// (`editor.no_rescue`), and while the scene shown has changes not saved (`editor.unsaved`),
     /// unless `discard` asks to forget them: called by a program, a person agrees to it first.
+    /// Called by a command, a scene out of the project is not saved in its place until the person
+    /// in front of the editor agrees to it: the saving asks her.
     #[command(name = "editor.rescue.restore", effect = control,
               errors(codes::NO_RESCUE, codes::MAKING, codes::UNSAVED),
               example(args = "{}"))]
@@ -2925,9 +2965,14 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let discard = Discard::called(args.discard, ctx);
+        let call = ctx.site().invocation();
         let editor = &mut session(ctx)?.editor;
+        // Taken whatever comes of the call: refused, it gives no right to the next one.
+        let by_person = editor.rescue.persons_call.take_if(|by| *by == call);
         rescue_restorable(editor, discard)?;
-        editor.rescue.asked = Some(crate::rescue::Asked::Restore);
+        editor.rescue.asked = Some(crate::rescue::Asked::Restore {
+            by_person: by_person.is_some(),
+        });
         editor
             .kept_mut(writ())
             .documents
@@ -2947,7 +2992,7 @@ pub mod commands {
     ///
     /// Of the class that loses something for good (DEC-270): called by name, a person agrees
     /// first, as the question of the window asks. Refused without a copy (`editor.no_rescue`).
-    #[command(name = "editor.rescue.remove", effect = destroy, errors(codes::NO_RESCUE),
+    #[command(name = "editor.rescue.remove", effect = destroy, no_way_back(reason = "the changes the rescue copy keeps", loses_work), errors(codes::NO_RESCUE),
               example(args = "{}"))]
     pub(crate) fn rescue_remove(
         _args: &NoArgs,
@@ -5160,7 +5205,7 @@ pub mod commands {
     ///
     /// Its folder leaves File › Recent projects and the window of the projects; no file is removed.
     /// Refused for a folder that is not among them (`editor.unknown_name`).
-    #[command(name = "editor.recent_project.remove", effect = control,
+    #[command(name = "editor.recent_project.remove", effect = control, no_way_back(reason = "the place of the project among those opened"),
               errors(codes::NO_NAME, codes::UNKNOWN_NAME),
               example(args = r#"{"folder": "Games/Castle"}"#))]
     pub(crate) fn recent_project_remove(
@@ -6022,7 +6067,7 @@ pub mod commands {
     }
 
     /// Clear every line of the log; its filters stay as they are.
-    #[command(name = "editor.log.clear", effect = control, example(args = "{}"))]
+    #[command(name = "editor.log.clear", effect = control, no_way_back(reason = "the lines of the log"), example(args = "{}"))]
     pub(crate) fn log_clear(
         _args: &NoArgs,
         ctx: &mut ControlCtx<'_>,
@@ -6075,7 +6120,7 @@ pub mod commands {
     /// something for good (DEC-270): called by name, a person agrees first, as the alert of the
     /// window asks; its answer done says it cannot be undone. Refused when there is nothing to
     /// forget.
-    #[command(name = "editor.history.clear", effect = destroy, errors(codes::NOTHING_TO_UNDO),
+    #[command(name = "editor.history.clear", effect = destroy, no_way_back(reason = "the steps of undo and redo of the scene"), errors(codes::NOTHING_TO_UNDO),
               example(args = "{}"))]
     pub(crate) fn history_clear(
         _args: &NoArgs,
@@ -6899,7 +6944,7 @@ pub mod commands {
     /// Put back the keys of the profile of the navigation for every action.
     ///
     /// The keys a person gave are forgotten. Unchanged when none was given.
-    #[command(name = "editor.shortcut.restore", effect = control, example(args = "{}"))]
+    #[command(name = "editor.shortcut.restore", effect = control, no_way_back(reason = "the keys a person gave"), example(args = "{}"))]
     pub(crate) fn shortcut_restore(
         _args: &NoArgs,
         _result: &mut NoResult,

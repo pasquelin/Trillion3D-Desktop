@@ -281,6 +281,7 @@ mod set {
     #[command(
         name = "window.destroy",
         effect = control,
+        undone_by = result,
         scope = global,
         errors(STALE_HANDLE, PROGRAM_CLOSES, BUSY, LOOP_FAILED),
         example(args = "{\"id\":\"0v1\"}"),

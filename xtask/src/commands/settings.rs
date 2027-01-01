@@ -409,6 +409,7 @@ pub mod commands {
     /// of the file kept, the former version kept in the reserve of the tooling. Takes effect at
     /// the next call of the tool that reads it.
     #[command(name = "dev.setting.set", effect = persist, phase = immediate,
+              no_way_back(reason = "the former file, but for its copy in the reserve of the tooling"),
               scope = global, idempotent, errors = AUTHOR_CODES,
               example(args = r#"{"name":"dev.check.tail_lines","value":"40"}"#))]
     pub fn set(
@@ -440,6 +441,7 @@ pub mod commands {
     /// Each removed line goes with its comment, the others kept; the former version kept in the
     /// reserve of the tooling. The answer speaks only of the settings the file held.
     #[command(name = "dev.setting.clear", effect = persist, phase = immediate,
+              no_way_back(reason = "the former file, but for its copy in the reserve of the tooling"),
               scope = global, idempotent, errors = AUTHOR_CODES,
               example(args = r#"{"names":["dev.check.tail_lines"]}"#))]
     pub fn clear(
@@ -462,6 +464,7 @@ pub mod commands {
     /// `setting.project.set` judges it, those of one set together. A name given twice is
     /// refused; no value answers `unchanged`.
     #[command(name = "dev.setting.save", effect = persist, phase = immediate,
+              no_way_back(reason = "the former file, but for its copy in the reserve of the tooling"),
               scope = global, idempotent, errors = AUTHOR_CODES,
               example(args = r#"{"values":[{"name":"dev.check.tail_lines","value":"40"}]}"#))]
     pub fn save(
@@ -494,6 +497,7 @@ pub mod commands {
     /// given, the former file kept in the reserve of the tooling; `unchanged` when the file
     /// holds the schema already.
     #[command(name = "dev.setting.schema.generate", effect = persist, phase = immediate,
+              no_way_back(reason = "the former file, but for its copy in the reserve of the tooling"),
               scope = global, idempotent, errors = SCHEMA_CODES, example(args = "{}"))]
     pub fn schema_generate(
         args: &SchemaGenerateArgs,
