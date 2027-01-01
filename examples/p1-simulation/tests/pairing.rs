@@ -222,6 +222,10 @@ const ACTIONS_FROM: u64 = 150;
 /// Fixed (test): the steps between two actions, no divisor of the interval of the fingerprints.
 const ACTION_EVERY: u64 = 7;
 
+/// Fixed (test): the step every replay starts at, which the record counts its steps from: before the
+/// first step an action aims at.
+const REPLAYS_FROM: u64 = 100;
+
 /// Fixed (test): how far ahead an action is dated: past every step a lot in flight may play.
 const DATED_AHEAD: u64 = 30;
 
@@ -342,14 +346,14 @@ impl Game {
         }
     }
 
-    /// The same, both sources for the first player: a script, and the interface.
+    /// The same, both sources for the first player: the interface, and a script.
     fn shared(registry: Arc<Registry>) -> Self {
         let script = CallSource::replay(source_number(&registry), Grants::interface().grant_all());
         let mut game = Self::new(registry);
-        // Two sources of one player in one step apply in the order of their numbers: the record, in
-        // the order given, is then in the order applied.
-        assert!(script.id() < game.players[1].id());
-        game.players[0] = script;
+        // The sources of one player in one step apply in their order, a script after the interface:
+        // the record, in the order given, is then in the order applied.
+        assert!(game.players[0].id() < script.id());
+        game.players[1] = script;
         game.shared = true;
         game
     }
@@ -399,7 +403,7 @@ impl Game {
                 self.give(world, tick)?;
             }
             for replay in &mut self.replays {
-                let next = replay.step_now(&self.registry);
+                let next = replay.step_now(&self.registry).max(TickIndex(REPLAYS_FROM));
                 replay.at_step(next);
                 // The record holds no checkpoint.
                 while replay.submit_due(&self.registry, next).is_some() {}
@@ -481,7 +485,8 @@ impl Game {
                 f64::from(self.given) * 0.25
             );
             self.record.push(format!(
-                r#"{{"call": "demo.move", "args": {args}, "track": 0, "tick": {at}}}"#
+                r#"{{"call": "demo.move", "args": {args}, "track": 0, "tick": {}}}"#,
+                at - REPLAYS_FROM
             ));
             let action = CallRequest::json("demo.move", &args).at(DateTarget::Tick(TickIndex(at)));
             match self.registry.call(&mut self.players[player], action) {
@@ -790,12 +795,14 @@ fn part(commands: &Registry) -> bool {
             *phase = Parted::Pauses;
         }
         Parted::Pauses if authority == mirror => {
-            while commands.take_outbound().is_some() {}
             asked(commands, "frame.resume", "{}");
             *phase = Parted::Resumes(authority);
         }
         Parted::Resumes(from) => {
-            if let Some(said) = commands.take_outbound() {
+            // The answers of the calls before come first.
+            let resume = commands.find("frame.resume");
+            let mut answers = std::iter::from_fn(|| commands.take_outbound());
+            if let Some(said) = answers.find(|said| said.command == resume) {
                 *phase = Parted::Answered(format!("{:?}", said.error), [authority, mirror], from);
                 return true;
             }
@@ -840,7 +847,9 @@ fn reach(commands: &Registry) {
         let name = "frame.pairing.destroy";
         let waits = answer(commands, name, r#"{"pair": 0}"#);
         assert_eq!(waits, None, "{name}");
-    } else if let Some(said) = commands.take_outbound() {
+    } else if reached.len() == 2
+        && let Some(said) = commands.take_outbound()
+    {
         let code = said
             .error
             .map_or_else(|| "done".to_owned(), |error| error.0.code.to_string());
@@ -886,17 +895,15 @@ enum NewRate {
 
 static NEW_RATE: Mutex<NewRate> = Mutex::new(NewRate::Plays);
 
-/// Whether the rate of each world, asked another, waits for its clock.
-fn rate_waits(commands: &Registry) -> [bool; 2] {
-    let names = r#"{"names": ["frame.sim.rate_hz@0", "frame.sim.rate_hz@1"]}"#;
-    let said = answer(commands, "setting.get", names)
-        .unwrap_or_else(|| panic!("the settings are read at once"));
-    let states = &said["result"]["states"];
-    [0, 1].map(|world: usize| {
-        let state = &states[world];
-        assert!(state.is_object(), "{said}");
-        !state["waits_for"].is_null()
-    })
+/// Whether the clock of each world steps at `rate`.
+fn both_step_at(commands: &Registry, rate: &str) -> bool {
+    let said = answer(commands, "frame.track.list", "{}")
+        .unwrap_or_else(|| panic!("the tracks are read at once"));
+    let tracks = said["result"]["tracks"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the tracks: {said}"));
+    assert_eq!(tracks.len(), 2, "{said}");
+    tracks.iter().all(|track| track["rate"] == rate)
 }
 
 /// One phase at a time, at each look; whether the pair played on with its new rate.
@@ -914,11 +921,11 @@ fn change_rate(commands: &Registry) -> bool {
             *phase = NewRate::Waits(authority);
         }
         NewRate::Waits(from) if authority >= from + PLAYED => {
-            assert_eq!(rate_waits(commands), [true; 2], "no pause came");
+            assert!(both_step_at(commands, "120"), "no pause came");
             asked(commands, "frame.pause", "{}");
             *phase = NewRate::Pauses;
         }
-        NewRate::Pauses if authority == mirror && rate_waits(commands) == [false; 2] => {
+        NewRate::Pauses if authority == mirror && both_step_at(commands, "60") => {
             asked(commands, "frame.resume", "{}");
             *phase = NewRate::Resumes(authority);
         }
