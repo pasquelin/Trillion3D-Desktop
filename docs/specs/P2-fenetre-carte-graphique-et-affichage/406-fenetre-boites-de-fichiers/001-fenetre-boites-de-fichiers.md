@@ -104,7 +104,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 23. **Un dossier demande la version 3 du portail.** Un portail plus ancien ferait choisir un fichier : le moteur passe alors à `zenity`.
 24. **Les filtres se choisissent un à la fois sous Linux**, par leur nom. Une extension vaut en minuscules et en majuscules. Un filtre sans nom prend ses extensions pour nom (`*.png, *.jpg`) : le portail refuse un nom vide.
 25. **Le nom `zenity` n'est pas un réglage** : une commande qui l'écrirait lancerait n'importe quel programme. Le système le trouve comme tout programme de la personne.
-26. **`ashpd` gardé à côté de `zbus`.** Il accepte la version 6.10.0 déjà là, avec le même moteur d'attente, sans `tokio`. Il ajoute un seul paquet (MIT, 136 Ko). L'appel direct suffirait sous X11. Sous Wayland, il demanderait un `unsafe` à nous pour nommer la fenêtre.
+26. **`ashpd` gardé à côté de `zbus`.** Il accepte la version 6.12.0 déjà là, avec le même moteur d'attente, sans `tokio`. Il ajoute un seul paquet (MIT, 136 Ko). L'appel direct suffirait sous X11. Sous Wayland, il demanderait un `unsafe` à nous pour nommer la fenêtre.
 
 ### La part Windows
 
