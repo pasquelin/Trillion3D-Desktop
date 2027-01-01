@@ -814,7 +814,11 @@ fn part(commands: &Registry) -> bool {
             // The answers of the calls before come first.
             let resume = commands.find("frame.resume");
             let mut answers = std::iter::from_fn(|| commands.take_outbound());
-            if let Some(said) = answers.find(|said| said.command == resume) {
+            // The resume of a group is judged on the return of its lots: it is said to be under way
+            // first.
+            if let Some(said) =
+                answers.find(|said| said.command == resume && said.status != Status::Pending)
+            {
                 *phase = Parted::Answered(format!("{:?}", said.error), [authority, mirror], from);
                 return true;
             }
