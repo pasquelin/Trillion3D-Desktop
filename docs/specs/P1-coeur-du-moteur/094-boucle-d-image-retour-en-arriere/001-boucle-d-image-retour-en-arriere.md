@@ -120,6 +120,8 @@ Ce texte répond à la question ouverte de la ligne. Le choix vient de la consig
 3. **Un seul pas.** Le conducteur date les tampons d'une paire au retour du lot de service : au plus grand des
    premiers pas non planifiés des deux pistes. Une boîte déjà pleine se vide au lot suivant, d'un pas au moins :
    la date recule alors d'un pas. Une seule date, prise à un seul endroit, remplace une marge.
+   Les deux tampons attendent encore : le conducteur les date de nouveau. Un seul attend, et son pas est déjà joué : la
+   paire le compte dans `differing` et le journal le dit. La reprise compare alors les deux mondes.
 4. **La cadence.** `frame.sim.rate_hz` change la durée d'un pas quand l'horloge se recharge, hors de tout pas. Dans une
    paire en marche, la nouvelle valeur attend la pause de la paire : les deux pistes sont alors au même pas.
 5. **Les pas d'un lot.** La marche suit `frame.sim.max_ticks_per_job` de l'autorité à chaque cycle. L'avance et la file
@@ -127,6 +129,36 @@ Ce texte répond à la question ouverte de la ligne. Le choix vient de la consig
 6. **La file datée pleine (A13.79).** Une piste sans pas à jouer, dont la file datée est pleine et n'a rien de dû, ne
    lance plus de lot pour sa boîte de réglages : ce lot ne pourrait rien y prendre.
 7. **La fin d'une paire** rend à chaque piste ses propres sources, à la version suivante.
+8. **Quand une commande répond.** `frame.pairing.create` et `frame.pairing.status` répondent tout de suite.
+   `frame.pairing.destroy` répond à la frontière du pas suivant.
+9. **La graine.** La façade donne sa graine à chaque monde, avant le pas 0 : le rang de création du monde, puis la graine
+   de la session. Le monde principal a le rang 0. L'autorité d'une paire reçoit la graine de son miroir.
+10. **Les crochets d'une paire finie** partent quand leur piste est chez elle. Celui de l'autorité part après la dernière
+    action copiée.
+
+## Précisions (second temps, 2027-01-01) : le retour d'une piste
+
+1. **Quand et où.** `frame.resim.enable`, `frame.resim.disable` et `frame.rollback.restore` répondent à la frontière du
+   pas suivant. Elles agissent sur la piste de l'appel, comme `frame.pause`. Le conducteur applique l'acte quand le
+   lot revient. L'ouverture de la fenêtre alloue à cette frontière : c'est un acte rare, hors du régime établi.
+2. **La fenêtre.** Son nombre de pas vient de `window_ms`. Sans lui, il vient de `ecs.rollback.window_ticks`. Sans ces
+   deux valeurs, il vient de `command.play.max_lead_ms` à la cadence de la piste. Il est borné à 4 096 pas. Une fenêtre de
+   0 pas est refusée (`frame.no_rollback_window`).
+3. **Le pas demandé** est celui dont la piste retrouve la fin. Un pas que la piste n'a pas joué est refusé. L'état
+   d'avant le pas 0 n'est pas atteignable.
+4. **Ce qui revient ensemble** : le monde, l'horloge, le journal des actions et l'état de chaque famille
+   (`MemberLap`, `FamilySteps`).
+5. **L'anneau des publications.** Il range ses places par le rang du pas dans tous les pas joués, et non par le numéro du
+   pas. Ce rang ne recule jamais. Les places déjà publiées restent, avant celles des pas rejoués.
+6. **Un seul ordre par frontière.** Un retour coupe le lot comme un ordre de contrôle. Il est refusé pendant un
+   `frame.step` (`frame.control_in_progress`).
+7. **Le rôle.** Le tableau d'état émet `frame.track.role_changed`, pour toute cause de changement.
+8. **La part de mémoire.** Le conducteur compte les pistes qui prédisent. Chacune reçoit une part égale de
+   `ecs.rollback.max_bytes` (A62.1).
+9. **Limites, dites dans la page d'aide.** Le retour défait aussi les actions de jeu de sa propre frontière. Le journal ne
+   garde pas un changement de joueurs : il note le pas comme incomplet. Une commande envoyée par un système et non
+   encore jouée n'est pas dans la photo. Un réglage changé après le pas repris garde sa nouvelle valeur. Les
+   échéances des systèmes non prédits ne reviennent pas. Une piste en pause publie de nouveau à son pas suivant.
 
 **Reste à faire.**
 
