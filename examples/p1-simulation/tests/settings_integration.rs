@@ -43,7 +43,8 @@ use t3dd_tasks::{
 };
 
 use self::common::{
-    Folder, PASSED, Served, ask_stop, nothing_at_stop, person, present, run_to_its_stop, started,
+    Folder, PASSED, Served, answer, ask_stop, nothing_at_stop, person, present, run_to_its_stop,
+    started,
 };
 
 /// Fixed (test): the pause between two looks at what must come.
@@ -425,11 +426,19 @@ impl Caller {
                     CallTicket::Queued(invocation) => invocation,
                 };
                 let mut came = None;
-                wait_for(&name, || {
+                until_within(TEST_WAIT_LIMIT, LOOK, &mut || {
                     came = self.answers.take_final(&self.registry, invocation);
                     came.is_some()
                 });
-                came.unwrap_or_else(|| panic!("{name} answers"))
+                // What the engine does then, and the calls it applied: why no answer comes.
+                let now = |name| answer(&self.registry, name, "{}").unwrap_or_default();
+                came.unwrap_or_else(|| {
+                    let (status, calls) = (now("frame.status"), now("session.list_calls"));
+                    panic!(
+                        "{name} does not answer: {} {}",
+                        status["result"]["tracks"], calls["result"]["calls"]
+                    )
+                })
             }
         };
         let mut said = envelope_json(&self.registry, &envelope);
