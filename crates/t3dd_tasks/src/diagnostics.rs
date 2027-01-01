@@ -268,6 +268,12 @@ pub(crate) struct TaskSignals {
     /// Held by the one writer of the place of the stop: the thread that stops and one that
     /// detaches after may both catch a panic (`stop_caught_panic`). Never taken without a panic.
     stop_panic_writer: Mutex<()>,
+    /// Tests only: while this is set, a writer of the place of the stop is held in its turn.
+    #[cfg(test)]
+    hold_stop_writer: AtomicBool,
+    /// Tests only: a writer of the place of the stop is held now.
+    #[cfg(test)]
+    held_stop_writer: AtomicBool,
 }
 
 /// The stack of a panic the frontier of a worker caught, kept for the pump, which resolves and
@@ -300,6 +306,10 @@ impl TaskSignals {
             // One more than the places: the last is the stop's own (`stop_caught_panic`).
             stopping_panic_kept: (0..=places).map(|_| KeptPanic::new()).collect(),
             stop_panic_writer: Mutex::new(()),
+            #[cfg(test)]
+            hold_stop_writer: AtomicBool::new(false),
+            #[cfg(test)]
+            held_stop_writer: AtomicBool::new(false),
         };
         signals.configure(config);
         signals
@@ -423,6 +433,8 @@ impl TaskSignals {
         let kind = kind_word(STOP_FAMILY_WORD, PanicSource::Application);
         let word = t3dd_base::word_of_pair([t3dd_base::saturated_u32(place), kind]);
         let _writer = self.stop_panic_writer.locked();
+        #[cfg(test)]
+        crate::participant::hold_at_point(&self.hold_stop_writer, &self.held_stop_writer);
         self.keep_stopping_panic(place, word, name_head(message));
         self.stopping_panics.raise_released(word);
     }
@@ -2539,34 +2551,32 @@ mod tests {
         );
     }
 
-    /// The thread that stops and one that detaches after may both catch a panic: every write of
-    /// the place of the stop is kept whole and counted, none lost under another. Fault posed: no
-    /// lock between the writers — two of them number their write alike, and writes are lost.
+    /// The thread that stops and one that detaches after may both catch a panic: the one that
+    /// writes the place of the stop keeps the other out until its write is whole, and both are
+    /// counted. Fault posed: no lock held over the write — the place is open to another writer.
     #[test]
     fn two_threads_that_catch_a_panic_at_the_stop_write_its_place_in_turn() {
         const PLACES: usize = 2;
-        const WRITERS: usize = 2;
-        const WRITES: usize = 100_000;
         let signals = TaskSignals::new(&SchedulerConfig::default(), PLACES);
-        let together = std::sync::Barrier::new(WRITERS);
+        let write = || signals.stop_caught_panic("a destructor fails");
         std::thread::scope(|threads| {
-            for _ in 0..WRITERS {
-                threads.spawn(|| {
-                    together.wait();
-                    for _ in 0..WRITES {
-                        signals.stop_caught_panic("a destructor fails");
-                    }
-                });
-            }
+            let held = t3dd_base::test_support::Lift::holding(&signals.hold_stop_writer);
+            threads.spawn(write);
+            assert!(
+                crate::participant::until(|| signals.held_stop_writer.load(Ordering::Acquire)),
+                "the first writer never took its turn"
+            );
+            assert!(
+                signals.stop_panic_writer.try_lock().is_err(),
+                "the place of the stop is open to a second writer during a write"
+            );
+            threads.spawn(write);
+            drop(held);
         });
         let (count, word) = signals.read_stopping_panics();
-        assert_eq!(count, (WRITERS * WRITES) as u64);
+        assert_eq!(count, 2);
         let kept = &signals.stopping_panic_kept[PLACES];
-        assert_eq!(
-            kept.written.load(Ordering::Relaxed),
-            count,
-            "a write of the place of the stop was lost"
-        );
+        assert_eq!(kept.written.load(Ordering::Relaxed), count);
         assert_eq!(kept.read(), (word, name_head("a destructor fails")));
     }
 }
