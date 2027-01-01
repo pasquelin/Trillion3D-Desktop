@@ -1,4 +1,4 @@
-//! The cases of the paired tracks.
+//! The cases of the paired tracks and of the tracks that go back.
 
 /// How the commands of the boundary of the tests read a setting of a world.
 pub(crate) use crate::l2_common::settings::{as_u32, world_value};
@@ -40,3 +40,5 @@ mod bench;
 mod holder;
 
 mod pair;
+#[cfg(feature = "rollback")]
+mod rewind;

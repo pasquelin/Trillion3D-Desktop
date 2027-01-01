@@ -234,6 +234,23 @@ impl Bench {
         service: Service,
         systems: &[StepSystem],
     ) -> (TrackId, WorldId) {
+        let mut world = world_of(&tally_registry(), &t3dd_ecs::test_support::test_rules());
+        // The tally a system of the tests may write.
+        if let Err(error) = world.insert_resource(Tally::default()) {
+            panic!("the tally: {error}");
+        }
+        self.track_in(name, paused, service, systems, world)
+    }
+
+    /// Adds a track `name` as `track_of` does, of the world `world`.
+    pub(super) fn track_in(
+        &mut self,
+        name: &str,
+        paused: bool,
+        service: Service,
+        systems: &[StepSystem],
+        world: World,
+    ) -> (TrackId, WorldId) {
         let template =
             StepTemplate::ordinary().with_commands(Arc::clone(&self.registry), self.reader);
         let service: ServiceGraph = match service {
@@ -315,11 +332,6 @@ impl Bench {
                 ))
             }
         };
-        let mut world = world_of(&tally_registry(), &t3dd_ecs::test_support::test_rules());
-        // The tally a system of the tests may write.
-        if let Err(error) = world.insert_resource(Tally::default()) {
-            panic!("the tally: {error}");
-        }
         let (track, world) = add_track_in(
             &mut self.rig,
             name,

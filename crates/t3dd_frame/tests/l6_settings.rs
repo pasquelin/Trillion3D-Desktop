@@ -255,16 +255,25 @@ const COMMANDS_LATER: [(&str, &str); 10] = [
         "frame.pairing.status",
         "t3dd_engine, with the births of the tracks",
     ),
-    ("frame.resim.enable", "frame-L9"),
-    ("frame.resim.disable", "frame-L9"),
+    (
+        "frame.resim.enable",
+        "this crate, under the option `rollback`",
+    ),
+    (
+        "frame.resim.disable",
+        "this crate, under the option `rollback`",
+    ),
     ("frame.resim.run", "frame-L9"),
     ("frame.resim.status", "frame-L9"),
-    ("frame.rollback.restore", "frame-L9"),
+    (
+        "frame.rollback.restore",
+        "this crate, under the option `rollback`",
+    ),
     ("frame.rollback.replay", "frame-L9"),
 ];
 
 /// The topics of the surface this crate declares.
-const TOPICS_HERE: [&str; 23] = [
+const TOPICS_HERE: [&str; 24] = [
     "frame.paused",
     "frame.resumed",
     "frame.stepped",
@@ -272,6 +281,7 @@ const TOPICS_HERE: [&str; 23] = [
     "frame.woke",
     "frame.time_dropped",
     "frame.rate_changed",
+    "frame.track.role_changed",
     "frame.cadence_changed",
     "frame.stage_failed",
     "frame.state_published",
@@ -291,15 +301,14 @@ const TOPICS_HERE: [&str; 23] = [
 ];
 
 /// Its other topics, each with the work that declares it.
-const TOPICS_LATER: [(&str, &str); 7] = [
+const TOPICS_LATER: [(&str, &str); 6] = [
     ("frame.image_skipped", "frame-images-sautees"),
     (
         "frame.ui_over_budget",
         "the work of P3b that counts the time of the interface",
     ),
-    ("frame.track.role_changed", "frame-L9"),
     ("frame.resimulated", "frame-L9"),
-    ("frame.rewound", "frame-L9"),
+    ("frame.rewound", "this crate, under the option `rollback`"),
     ("frame.pairing.created", "frame-L9"),
     ("frame.pairing.destroyed", "frame-L9"),
 ];
