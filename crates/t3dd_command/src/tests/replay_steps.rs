@@ -113,6 +113,41 @@ fn a_track_born_during_a_replay_is_held_at_the_step_of_its_version() -> Outcome 
     Ok(())
 }
 
+/// The file of a script may be damaged: `applied` that is no step for a number of a track, or that
+/// names the main track, refuses the script. Fault posed: what does not read left out → the replay
+/// runs without the step it lost. A track nobody opens, a step nobody reaches, hold nothing back.
+#[test]
+fn applied_steps_that_do_not_read_refuse_the_script() -> Outcome {
+    let line = |applied: &str| {
+        script_text(&[&format!(
+            r#"{{"call":"demo.set","args":{{"value":3}},"track":0,"tick":0,"applied":{applied}}}"#
+        )])
+    };
+    for applied in [
+        "6",
+        "[6]",
+        r#"{"0":6}"#,
+        r#"{"one":6}"#,
+        r#"{"65536":6}"#,
+        r#"{"1":-6}"#,
+        r#"{"1":"6"}"#,
+    ] {
+        assert!(Script::parse(&line(applied)).is_err(), "{applied}");
+    }
+
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let script = line(r#"{"1":18446744073709551615,"65535":1}"#);
+    let args = serde_json::json!({ "script": script }).to_string();
+    let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
+    let answer = run_until_answered(&registry, &runner, &mut main, pending.invocation, ROUNDS)
+        .ok_or("a report")?;
+    let report = answer.result_as::<ScriptReport>().ok_or("the report")?;
+    assert_eq!((report.status.as_str(), report.lines_late), ("done", 0));
+    Ok(())
+}
+
 /// The step before a line plays while the replay falls asleep until it: the boundary of that step,
 /// which reads the sleepers before the replay is among them, wakes nobody, and a track held at the line
 /// plays no other. The replay reads the step again and gives its line. Fault posed: that step not read

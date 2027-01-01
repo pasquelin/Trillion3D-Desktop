@@ -29,6 +29,9 @@ use crate::settings::LiveSettings;
 pub(crate) struct ScriptInboxes {
     /// How many run: zero, and an envelope goes out without a lock.
     active: core::sync::atomic::AtomicU32,
+    /// How many wait for the answer of a line whose version they force on other tracks
+    /// (`Registry::version_hold`).
+    pub(crate) versions_given: core::sync::atomic::AtomicU32,
     inboxes: Mutex<Vec<ScriptInbox>>,
     /// How many marks are owed: zero, and nothing more is looked at.
     owed: core::sync::atomic::AtomicU32,
@@ -310,18 +313,24 @@ impl Registry {
         }
     }
 
-    /// The step the replays hold `track` at when its table opens, `NO_REPLAY_HOLD` for none: never
-    /// one for the main track, whose holds count on the steps of the table before.
-    pub(crate) fn hold_at_birth(&self, track: TrackId) -> u64 {
-        if track == TrackId::MAIN || self.scripts.active.load(Ordering::Acquire) == 0 {
-            return NO_REPLAY_HOLD;
+    /// The table of `track`, another than the main one, opens: the step the replays hold it at is
+    /// published again, under the lock of the inboxes, so that a hold that goes or moves meanwhile is
+    /// never written over by the one read before it.
+    pub(crate) fn hold_at_birth(&self, track: TrackId) {
+        if let Ok(inboxes) = self.scripts.inboxes.lock() {
+            self.swap_replay_hold(track, ScriptInboxes::smallest_hold(&inboxes, track));
         }
-        self.scripts
-            .inboxes
-            .lock()
-            .map_or(NO_REPLAY_HOLD, |inboxes| {
-                ScriptInboxes::smallest_hold(&inboxes, track)
-            })
+    }
+
+    /// The step the version of the settings a lot of service makes is dated at on `track`, another
+    /// than the main one: the step a replay holds it at, while the line of a version that replay
+    /// forces is given and not answered (`ScriptRun`). `None` the rest of the time: a setting a person
+    /// writes during a replay applies at once, as without one. One atomic read without a replay.
+    pub fn version_hold(&self, track: TrackId) -> Option<TickIndex> {
+        if self.scripts.versions_given.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        self.replay_hold(track)
     }
 
     /// The hold of a replay that ended goes: the main track holds at the smallest hold of the
@@ -635,9 +644,10 @@ pub struct ScriptReport {
     /// The ends of jobs that came at an earlier step than their line of end: not held back,
     /// counted; the lines after such an end may have run before their recorded order.
     pub ends_early: u32,
-    /// The call lines given once their step had begun on the track that paces them: they
-    /// applied late (a game action as `command.play.late_policy` says). The main track waits for
-    /// its lines `script.hold_max_ms` at most; another track does not wait.
+    /// The call lines that applied late: given once their step had begun on the track that paces
+    /// them (a game action as `command.play.late_policy` says), or global and answered once a track
+    /// had played past the step it took their change at. The main track waits for its lines
+    /// `script.hold_max_ms` at most, another track for the settings it applied in the session.
     pub lines_late: u32,
 }
 
@@ -1161,7 +1171,7 @@ pub(crate) fn script_run(
         if state.run.starts_now() {
             registry.hold_for_replay(state.number, Some(TickIndex(0)));
         }
-        if let Some(holds) = state.run.track_holds(registry) {
+        if let Some(holds) = state.run.track_holds() {
             registry.hold_tracks_for_replay(state.number, holds);
         }
         while state.run.submit_due(registry, given_at.0).is_some() {

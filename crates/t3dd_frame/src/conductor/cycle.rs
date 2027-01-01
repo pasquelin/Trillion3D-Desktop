@@ -8264,7 +8264,7 @@ impl FrameConductor {
             entry.version_hold = registry
                 .as_ref()
                 .filter(|_| id != main)
-                .and_then(|registry| registry.replay_hold(id));
+                .and_then(|registry| registry.version_hold(id));
             if let Some(case) = load.first_unplanned.get_mut(usize::from(id.to_raw())) {
                 *case = entry.version_hold.map_or(first, |hold| hold.max(first));
             }

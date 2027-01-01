@@ -1672,6 +1672,8 @@ struct Awaited {
     /// For a global line given at its recorded step, until its first answer: that step, on the
     /// main track, which opens no step after it meanwhile (`main_hold`).
     global_at: Option<u64>,
+    /// Whether it was given late, counted then (`lines_late`).
+    late: bool,
 }
 
 /// The steps of a track other than the main one, for a replay at its recorded steps: the lines
@@ -1731,8 +1733,7 @@ pub struct ScriptRun {
     ended: Vec<(usize, Option<u64>)>,
     /// The ends of jobs that came earlier than their line of end: not held back, counted.
     ends_early: u32,
-    /// The call lines given once their step had begun on the track that paces them: they
-    /// applied late, counted.
+    /// The call lines that applied late, counted (`ScriptRun::lines_late`).
     lines_late: u32,
     /// The rank in `script.lines` the look for the next dated line the main track paces starts
     /// from (`main_hold`): never before `next`, so that each line is looked at once in a replay.
@@ -1741,6 +1742,9 @@ pub struct ScriptRun {
     /// theirs (`ScriptCall::applied`) and that is not answered, as `track_holds` last saw it; `None`
     /// before its first look.
     version_line: Option<usize>,
+    /// Whether that line is given and not answered, as the registry counts it
+    /// (`Registry::version_hold`).
+    version_given: bool,
     /// The steps the other tracks are held at for that line and those after it, each track once.
     held_tracks: Vec<crate::version_steps::TrackStep>,
     results: Vec<LineResult>,
@@ -1787,6 +1791,7 @@ impl ScriptRun {
             lines_late: 0,
             hold_from: 0,
             version_line: None,
+            version_given: false,
             held_tracks: Vec::new(),
             results: Vec::new(),
             results_kept: usize::MAX,
@@ -1819,63 +1824,59 @@ impl ScriptRun {
         self.source.id().run
     }
 
-    /// The rank of the first line whose version other tracks apply at a step of theirs and that is
-    /// not answered, the length of the script when none is left.
-    fn next_version_line(&self) -> usize {
-        let from = self.version_line.unwrap_or(0);
-        self.script.lines[from..]
-            .iter()
-            .position(|line| matches!(line, ScriptLine::Call(call) if !call.applied.is_empty()))
-            .map_or(self.script.lines.len(), |after| from + after)
-    }
-
-    /// Whether the line at the rank `rank` was given and answered.
-    fn is_answered(&self, rank: usize) -> bool {
-        rank < self.next && !self.waiting.iter().any(|awaited| awaited.rank == rank)
-    }
-
-    /// Whether the line `track_holds` last gave the holds of is answered: its next look gives those
-    /// of the line after it, which is not given before.
+    /// Whether the line `track_holds` last gave the holds of was given and answered: its next look
+    /// gives those of the line after it, which is not given before.
     pub(crate) fn track_holds_moved(&self) -> bool {
-        self.version_line.is_some_and(|rank| self.is_answered(rank))
+        self.version_line.is_some_and(|rank| {
+            rank < self.next && self.waiting.iter().all(|awaited| awaited.rank != rank)
+        })
     }
 
     /// The steps the tracks other than the main one are held at, each track once: where each applied,
     /// in the session, the next version of the settings it takes from a line not answered. `None`
-    /// when they did not change since the last look. A track past that step already is not held: it
-    /// applies the version at once, as a track that no replay holds does. Nothing for a replay as
-    /// fast as its answers, or whose host holds no track.
-    pub(crate) fn track_holds(
-        &mut self,
-        registry: &Registry,
-    ) -> Option<&[crate::version_steps::TrackStep]> {
+    /// when they did not change since the last look. A track past that step already does not wait
+    /// (`Registry::plan_steps`): it applies the version at once. Nothing for a replay as fast as its
+    /// answers, or whose host holds no track.
+    pub(crate) fn track_holds(&mut self) -> Option<&[crate::version_steps::TrackStep]> {
         if self.asap || !self.holds_main {
             return None;
         }
-        if self.version_line.is_some() && !self.track_holds_moved() {
-            return None;
-        }
-        let mut rank = self.next_version_line();
-        while self.is_answered(rank) {
-            self.version_line = Some(rank + 1);
-            rank = self.next_version_line();
-        }
-        self.version_line = Some(rank);
+        let from = match self.version_line {
+            None => 0,
+            Some(rank) if self.track_holds_moved() => rank + 1,
+            Some(_) => return None,
+        };
+        self.version_line = Some(self.script.lines.len());
         self.held_tracks.clear();
-        for line in &self.script.lines[rank..] {
+        for (rank, line) in self.script.lines.iter().enumerate().skip(from).rev() {
             let ScriptLine::Call(call) = line else {
                 continue;
             };
+            if call.applied.is_empty() {
+                continue;
+            }
+            self.version_line = Some(rank);
             for (track, at) in &call.applied {
-                if self.held_tracks.iter().all(|(held, _)| held != track) {
-                    self.held_tracks.push((*track, *at));
-                }
+                self.held_tracks.retain(|(held, _)| held != track);
+                self.held_tracks.push((*track, *at));
             }
         }
-        self.held_tracks.retain(|(track, at)| {
-            registry.track(*track).is_none() || registry.planned_next(*track) <= *at
-        });
         Some(&self.held_tracks)
+    }
+
+    /// Whether the global line of rank `rank`, given at the step `step` of the main track and
+    /// answered now, changed a track past the step it did in the session: the main one played the step
+    /// after `step` already, or another one the step it applied the version at. `false` once a pause of
+    /// the replay moved the steps since.
+    fn came_past(&self, registry: &Registry, rank: usize, step: u64) -> bool {
+        let past = |track, at| played_next(registry, track).is_some_and(|next| next > at);
+        let Some(ScriptLine::Call(call)) = self.script.lines.get(rank) else {
+            return false;
+        };
+        self.pause_ended.is_none()
+            && self.global_step(registry, rank) == Some(step)
+            && (past(TrackId::MAIN, step.saturating_add(1))
+                || call.applied.iter().any(|(track, at)| past(*track, *at)))
     }
 
     /// Each call given as soon as the one before answered, not at its recorded step.
@@ -2361,13 +2362,11 @@ impl ScriptRun {
                         return None;
                     }
                     // Its step begun already on the track that paces it: given late, counted.
-                    if call
+                    let late = call
                         .tick
                         .zip(elapsed_on)
-                        .is_some_and(|(at, elapsed)| at < elapsed)
-                    {
-                        self.lines_late = self.lines_late.saturating_add(1);
-                    }
+                        .is_some_and(|(at, elapsed)| at < elapsed);
+                    self.lines_late = self.lines_late.saturating_add(u32::from(late));
                     self.next += 1;
                     let track = TrackId::from_raw(call.track);
                     // A line recorded from a provider whose name another now holds: never played
@@ -2414,6 +2413,10 @@ impl ScriptRun {
                     // A game action, the gate says as it stamps it: never a call joined to
                     // another of the same key, which it does not stamp.
                     self.source.stamped_play = false;
+                    let makes_version = self.version_line == Some(rank);
+                    if makes_version {
+                        say_version_given(registry, &mut self.version_given, true);
+                    }
                     let mut ticket = registry.call(&mut self.source, request);
                     if let CallTicket::Ready(envelope) = &mut ticket {
                         let_go_own_wait(&mut self.source, envelope);
@@ -2421,20 +2424,30 @@ impl ScriptRun {
                     let plays = core::mem::take(&mut self.source.stamped_play).then_some(track);
                     match ticket {
                         CallTicket::Queued(invocation) => {
-                            self.await_call(registry, invocation, (rank, plays), None);
+                            self.await_call(registry, invocation, (rank, plays, late), None);
                         }
                         CallTicket::Ready(envelope) if answer_to_come(&envelope) => {
                             // A job started, or a call its handler holds: its final answer is
                             // the result of the line.
                             let job = envelope.job;
-                            self.await_call(registry, envelope.invocation, (rank, plays), job);
+                            self.await_call(
+                                registry,
+                                envelope.invocation,
+                                (rank, plays, late),
+                                job,
+                            );
                         }
                         CallTicket::Ready(envelope) => {
                             // Waiting for a person is not the result of the line: the replay
                             // pauses on it, nothing after it is given.
                             if let Some(token) = token_asked(&envelope) {
                                 let line = call.line;
-                                self.await_call(registry, envelope.invocation, (rank, plays), None);
+                                self.await_call(
+                                    registry,
+                                    envelope.invocation,
+                                    (rank, plays, late),
+                                    None,
+                                );
                                 self.person = Some(PersonWait {
                                     token,
                                     invocation: envelope.invocation,
@@ -2443,6 +2456,9 @@ impl ScriptRun {
                                 });
                                 self.pause_begins(registry);
                                 return None;
+                            }
+                            if makes_version {
+                                say_version_given(registry, &mut self.version_given, false);
                             }
                             self.collect_line(registry, &envelope, rank);
                             // A call refused at once stops the replay there.
@@ -2516,8 +2532,19 @@ impl ScriptRun {
         {
             self.end_pause(registry, true);
         }
+        // The first answer of a global line: node S2 applied it, its version dated.
+        let Awaited { rank, late, .. } = self.waiting[at];
+        if self.version_line == Some(rank) {
+            say_version_given(registry, &mut self.version_given, false);
+        }
+        if let Some(step) = self.waiting[at].global_at.take()
+            && !late
+            && envelope.status != Status::Failed
+            && self.came_past(registry, rank, step)
+        {
+            self.lines_late = self.lines_late.saturating_add(1);
+        }
         if answer_to_come(envelope) {
-            self.waiting[at].global_at = None;
             if let Some(job) = envelope.job {
                 self.waiting[at].job = Some(job);
             }
@@ -2577,6 +2604,7 @@ impl ScriptRun {
         // already, under the lock of its inbox, and this finds nothing left, unless that end
         // found no inbox (none open, or its lock poisoned): then they go here, out of that lock.
         self.hand_over_marks(registry);
+        say_version_given(registry, &mut self.version_given, false);
         // Nothing runs for a replay ended: the jobs it still waits for are stopped. A job ended
         // meanwhile has nothing to stop.
         for awaited in &self.waiting {
@@ -2659,7 +2687,7 @@ impl ScriptRun {
         &mut self,
         registry: &Registry,
         invocation: InvocationId,
-        (rank, plays): (usize, Option<TrackId>),
+        (rank, plays, late): (usize, Option<TrackId>, bool),
         job: Option<JobId>,
     ) {
         let global_at = self.global_step(registry, rank).filter(|_| job.is_none());
@@ -2669,6 +2697,7 @@ impl ScriptRun {
             plays,
             job,
             global_at,
+            late,
         });
         // Closed since the gate gave it the action, the track needs no mark.
         if let Some(track) = plays
@@ -2740,9 +2769,9 @@ impl ScriptRun {
         self.differs
     }
 
-    /// The call lines given once their step had begun on the track that paces them: they
-    /// applied late. At least that many: a step a lot planned and did not open yet counts as
-    /// not begun.
+    /// The call lines that applied late: given once their step had begun on the track that paces
+    /// them, or global and answered once a track had played past the step it took their change at. At
+    /// least that many: a step a lot planned and did not open yet counts as not begun.
     pub fn lines_late(&self) -> u32 {
         self.lines_late
     }
@@ -2761,6 +2790,22 @@ impl ScriptRun {
     /// The origin of its calls.
     pub fn origin(&self) -> CallOrigin {
         CallOrigin::Script
+    }
+}
+
+/// The line of the version a replay holds tracks for is given (`given`), or answered: the registry
+/// dates the version at the steps held meanwhile (`Registry::version_hold`). Nothing when `said`
+/// tells it was said already.
+fn say_version_given(registry: &Registry, said: &mut bool, given: bool) {
+    use core::sync::atomic::Ordering;
+    if core::mem::replace(said, given) == given {
+        return;
+    }
+    let counted = &registry.scripts.versions_given;
+    if given {
+        counted.fetch_add(1, Ordering::AcqRel);
+    } else {
+        counted.fetch_sub(1, Ordering::AcqRel);
     }
 }
 

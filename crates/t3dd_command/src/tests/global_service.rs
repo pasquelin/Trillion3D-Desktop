@@ -4190,10 +4190,13 @@ fn an_export_says_where_another_track_applied_a_version() -> Outcome {
 
 /// A replay holds another track at the step it applied the next version at, one version at a time:
 /// the line of the second version waits for the answer of the first. Fault posed: both given at
-/// once → the track is held for the first alone, and takes the second there too.
+/// once → the track is held for the first alone, and takes the second there too. The step held dates
+/// a version only while the line that makes it is not answered. Fault posed: it always does → a
+/// setting a person writes during the replay waits for the step of a later line.
 #[test]
 fn a_replay_holds_another_track_for_one_version_at_a_time() -> Outcome {
     let mut session = GlobalSession::new()?;
+    let _beside = Track::open(&session.registry, BESIDE)?;
     let line = |value: i64, at: u64| {
         format!(
             r#"{{"call":"gi.set","args":{{"value":{value}}},"track":0,"tick":0,"applied":{{"1":{at}}}}}"#
@@ -4207,11 +4210,15 @@ fn a_replay_holds_another_track_for_one_version_at_a_time() -> Outcome {
     .holding_main();
     for (value, at) in [(7, 6), (8, 9)] {
         assert_eq!(
-            run.track_holds(&session.registry),
+            run.track_holds(),
             Some(&[(BESIDE, at)][..]),
             "held for the version {value}"
         );
+        let held = Some(TickIndex(at));
+        crate::test_support::hold_for_replay(&session.registry, BESIDE, held);
+        assert_eq!(session.registry.version_hold(BESIDE), None, "not given");
         let _ = run.submit_due(&session.registry, TickIndex(session.main.tick));
+        assert_eq!(session.registry.version_hold(BESIDE), held, "given");
         let answers = session.lot();
         assert_eq!(answers.len(), 1, "one line given");
         assert_eq!(session.lent.value, value);
@@ -4219,10 +4226,50 @@ fn a_replay_holds_another_track_for_one_version_at_a_time() -> Outcome {
             run.collect(&session.registry, &envelope);
         }
         assert!(run.track_holds_moved(), "answered");
+        assert_eq!(session.registry.version_hold(BESIDE), None, "answered");
     }
-    assert_eq!(run.track_holds(&session.registry), Some(&[][..]));
+    assert_eq!(run.track_holds(), Some(&[][..]));
     assert!(run.is_done(), "{:?}", run.results());
     run.end(&session.registry);
+    Ok(())
+}
+
+/// The lines a replay counts late for one version, given at the step 0 of the main track and applied
+/// at the step 6 of the track beside in the session: `beside` steps of that track, then `main` steps
+/// of the main one, are played before its answer is read.
+fn late_with(beside: u64, main: u64) -> Outcome<u32> {
+    let mut session = GlobalSession::new()?;
+    let mut track = Track::open(&session.registry, BESIDE)?;
+    let line = r#"{"call":"gi.set","args":{"value":7},"track":0,"tick":0,"applied":{"1":6}}"#;
+    let mut run =
+        super::replay_of(1, &[line], crate::endpoint::Grants::interface())?.holding_main();
+    let _ = run.track_holds();
+    let _ = run.submit_due(&session.registry, TickIndex(session.main.tick));
+    for _ in 0..beside {
+        track.step(&session.registry);
+    }
+    let answers = session.lot();
+    assert_eq!(answers.len(), 1, "one answer");
+    for _ in 0..main {
+        session.main.step(&session.registry);
+    }
+    for envelope in answers {
+        run.collect(&session.registry, &envelope);
+    }
+    assert!(run.is_done(), "{:?}", run.results());
+    run.end(&session.registry);
+    Ok(run.lines_late())
+}
+
+/// A track that played past the step of a version before the version came, `script.hold_max_ms`
+/// passed, makes the line of that version late, and the report counts it once. Fault posed: only the
+/// lines given late counted → 0, and nothing says the replay is not exact.
+#[test]
+fn a_version_a_track_takes_past_its_step_counts_its_line_late() -> Outcome {
+    assert_eq!(late_with(6, 0)?, 0, "each at its step");
+    assert_eq!(late_with(7, 0)?, 1, "the track beside past it");
+    assert_eq!(late_with(6, 1)?, 1, "the main track past it");
+    assert_eq!(late_with(7, 1)?, 1, "both, one line");
     Ok(())
 }
 

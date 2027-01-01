@@ -3049,9 +3049,10 @@ impl Registry {
         // No hold of a replay counted on the steps of the table before: a replay that runs on
         // publishes its hold again at its next turn (`Registry::hold_for_replay`). Another track
         // than the main one is held by its own steps, counted from its birth: that hold stands.
-        inbound
-            .replay_hold
-            .store(self.hold_at_birth(track), Ordering::SeqCst);
+        inbound.replay_hold.store(NO_REPLAY_HOLD, Ordering::SeqCst);
+        if track != TrackId::MAIN {
+            self.hold_at_birth(track);
+        }
         #[cfg(feature = "paired-tracks")]
         inbound.dated_changes.forget(next_generation);
         // Then, in one exchange, from the generation closed to the next one, open: no state of
@@ -3642,7 +3643,9 @@ impl Registry {
         let end = first.0.saturating_add(u64::from(ticks));
         inbound.planned_next.store(end, Ordering::SeqCst);
         let hold = inbound.replay_hold.load(Ordering::SeqCst);
-        (hold < end).then_some(TickIndex(hold))
+        // Another track past the step of a version applies it at once: it waits no more.
+        let ahead = track == TrackId::MAIN || hold >= first.0;
+        (hold < end && ahead).then_some(TickIndex(hold))
     }
 
     /// The lot of `track` that `plan_steps` cut plans the steps before `end` alone: the first
