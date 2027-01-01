@@ -1008,8 +1008,8 @@ pub(super) mod tests {
         assert_eq!(first_scene("", &Project::named(&made.folder())), None);
     }
 
-    /// Several projects are opened one after the other in one loop: each engine is over, its
-    /// registry let go of whole and its entry point gone, before the next serves; the loop turns and
+    /// Several projects are opened one after the other in one loop: each engine is over before the
+    /// next serves, its registry let go of whole and its entry point gone soon after; the loop turns and
     /// answers its commands meanwhile; the session, what is not saved comprised, outlives them all.
     /// Faults posed: the graphs the stop left kept as the thread of the loop detaches → the registry
     /// never let go; the next host started before the end of the one before → refused by the facade.
@@ -1042,7 +1042,7 @@ pub(super) mod tests {
     }
 
     /// Three projects open in tabs, one engine at any time: the registry of each engine before is let
-    /// go of whole when the next serves, a conductor beside each; the first, shown again, has its entity
+    /// go of whole once the next serves, a conductor beside each; the first, shown again, has its entity
     /// not saved. Then a tab opened and closed ten times leaves no engine, and the memory the tags count
     /// no higher than after the first ones. Faults posed: the scene of the project shown not kept in
     /// its tab → its entity gone at the return; the places closed kept → the memory rises each time.
@@ -1077,8 +1077,7 @@ pub(super) mod tests {
                 shows(first, false);
                 held.push(t3dd_alloc::tagged_bytes());
             }
-            let most = held[..WARM].iter().max();
-            assert!(held.last() <= most, "the memory rises: {held:?}");
+            assert_memory_falls_back(&held, WARM);
         });
         assert!(kept, "the first project as it was left");
     }
@@ -1194,6 +1193,18 @@ pub(super) mod tests {
         });
     }
 
+    /// The memory the tags count comes back to no more than the most of the first `warm` readings of
+    /// `held`. Awaited, not read once: the stop of an engine waits for no worker of service at rest,
+    /// which gives its arena back as it leaves, at the first core it gets. What is kept for good never
+    /// comes back.
+    fn assert_memory_falls_back(held: &[u64], warm: usize) {
+        let most = held[..warm].iter().max().copied();
+        assert!(
+            until(|| Some(t3dd_alloc::tagged_bytes()) <= most),
+            "the memory rises: {held:?}"
+        );
+    }
+
     /// The threads of this program, as the system counts them.
     #[cfg(target_os = "macos")]
     fn threads() -> usize {
@@ -1236,9 +1247,8 @@ pub(super) mod tests {
             let most = held[..WARM].iter().map(|(threads, _)| *threads).max();
             // A thread asked to stop ends a moment after.
             assert!(until(|| Some(threads()) <= most), "threads rise: {held:?}");
-            let most = held[..WARM].iter().map(|(_, bytes)| *bytes).max();
-            let last = held.last().map(|(_, bytes)| *bytes);
-            assert!(last <= most, "the memory rises: {held:?}");
+            let held: Vec<_> = held.iter().map(|(_, bytes)| *bytes).collect();
+            assert_memory_falls_back(&held, WARM);
         });
         assert!(kept, "the session as it was");
     }
