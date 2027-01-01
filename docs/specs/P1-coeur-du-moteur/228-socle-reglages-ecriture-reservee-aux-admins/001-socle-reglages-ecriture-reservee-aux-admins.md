@@ -37,7 +37,7 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 - **Choix** : un lien est refusé, pas mis en attente. La porte ne lit pas le disque, donc elle ne peut pas demander à une personne. Le refus vaut aussi pour `admin`.
 - **Choix** : `crates/t3dd_command/src/persist.rs` change, contre la liste des fichiers ci-dessus. Le refus d'un lien se fait là, au moment de l'écriture.
-- **Limites** : la garde ne voit pas un lien physique (deux noms d'un même fichier) ; aucune commande n'en crée. Elle ne voit pas un lien posé ailleurs vers un fichier de `--settings-file`.
+- **Limites** : la garde ne voit pas un lien physique (deux noms d'un même fichier) ; aucune commande n'en crée. Elle ne voit pas un lien posé ailleurs vers un fichier de `--settings-file`. `editor.scene.save_as` écrit une scène dans le dossier du projet seulement, sous un nom en `.scene.toml` : il ne passe pas par la garde.
 - **Écart** : une entrée refusée dit `setting` et `scope = admin` ; son message dit quoi faire, mais elle n'a pas de champ `hint_command`.
 - **Non fait** : `persist.pending.resume {elsewhere}` n'existe pas dans le code. Son lot lui donne la règle.
 - **Essais** : les quatorze essais nommés plus haut, et `a_platform_file_with_a_marked_value_is_removed_by_admin_only`.

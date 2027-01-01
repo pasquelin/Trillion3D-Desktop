@@ -30,7 +30,6 @@
 | 258 | [Boucle d'image : étalonnage de la photo](P1-coeur-du-moteur/100-boucle-d-image-etalonnage-de-la-photo) |
 | 259 | [Boucle d'image : service par piste](P1-coeur-du-moteur/191-boucle-d-image-service-par-piste) |
 | 260 | [Socle : réglages intégration sur l'exemple](P1-coeur-du-moteur/107-socle-reglages-integration-sur-l-exemple) |
-| 261 | [Socle : réglages retours des commandes](P1-coeur-du-moteur/187-socle-reglages-retours-des-commandes) |
 | 262 | [Socle : réglages borne lue sur l'appareil](P1-coeur-du-moteur/215-socle-reglages-borne-lue-sur-l-appareil) |
 | 263 | [Scènes : projection incrémentale](P1-coeur-du-moteur/116-scenes-projection-incrementale) |
 | 264 | [Scènes : fusion à trois voies](P1-coeur-du-moteur/122-scenes-fusion-a-trois-voies) |
