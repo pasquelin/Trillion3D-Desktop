@@ -115,7 +115,8 @@ fn session_set_way_back_round_trips() -> Outcome {
 }
 
 /// A call that changes nothing names no way back: playing one would take away a value the call
-/// never gave. Fault this test is made to see: the way back of the declaration said of such a call.
+/// never gave. Fault this test is made to see: nothing taken away not
+/// said, and the way back of the declaration answered whatever the status.
 #[test]
 fn a_call_that_changes_nothing_names_no_way_back() {
     let mut host = with_player();
