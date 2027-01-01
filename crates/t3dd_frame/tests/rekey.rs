@@ -794,6 +794,8 @@ fn an_exchange_that_waits_holds_its_track_alone_and_ends() {
         );
         assert_eq!(bench.rig.conductor.status().events.rekeys, 0);
         drop(share);
+        bench.advance(A_FEW_STEPS, |_| true);
+        assert_eq!(bench.facade.lent, 0, "the exchange ends");
         let done = bench.outcome(track, call);
         assert!(done.is_ok(), "{done:?}");
         bench.play(WATCHED);
