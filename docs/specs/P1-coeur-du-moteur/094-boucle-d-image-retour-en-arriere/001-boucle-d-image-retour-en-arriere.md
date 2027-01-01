@@ -109,12 +109,28 @@ Ce texte répond à la question ouverte de la ligne. Le choix vient de la consig
 11. **`frame.pairing.create` ne prend pas `authority`** : une seule piste peut porter la session, la piste principale.
     L'argument viendra avec une seconde piste de modules.
 
+## Précisions (second temps, 2027-01-01) : les réglages d'une paire
+
+1. **Une valeur par réglage.** Le nœud S2 impose au miroir les réglages `simulation` de l'autorité, et à l'autorité
+   `frame.time_scale` du miroir. Il le fait dans la version qui les change, avant de la fermer. Il ne lit rien
+   quand aucune version n'est ouverte et qu'aucune paire ne naît ni ne finit. `frame.clock_mode` vaut pour tout
+   l'hôte : il n'a pas à être imposé. `command.play.max_players` est un réglage `simulation` : il suit la règle.
+2. **Une écriture visée** sur la piste qui ne décide pas est refusée (`setting.imposed_by_authority`), dans les
+   deux sens. Une écriture commune change les deux mondes.
+3. **Un seul pas.** Le conducteur date les tampons d'une paire au retour du lot de service : au plus grand des
+   premiers pas non planifiés des deux pistes. Une boîte déjà pleine se vide au lot suivant, d'un pas au moins :
+   la date recule alors d'un pas. Une seule date, prise à un seul endroit, remplace une marge.
+4. **La cadence.** `frame.sim.rate_hz` change la durée d'un pas quand l'horloge se recharge, hors de tout pas. Dans une
+   paire en marche, la nouvelle valeur attend la pause de la paire : les deux pistes sont alors au même pas.
+5. **Les pas d'un lot.** La marche suit `frame.sim.max_ticks_per_job` de l'autorité à chaque cycle. L'avance et la file
+   gardent leur réserve jusqu'à `resize_pair`.
+6. **La file datée pleine (A13.79).** Une piste sans pas à jouer, dont la file datée est pleine et n'a rien de dû, ne
+   lance plus de lot pour sa boîte de réglages : ce lot ne pourrait rien y prendre.
+7. **La fin d'une paire** rend à chaque piste ses propres sources, à la version suivante.
+
 **Reste à faire.**
 
-- **Réglages au même pas.** La paire compare les réglages de simulation à sa naissance seulement. Ensuite, un
-  changement de `frame.sim.rate_hz` ou de `command.play.*` atteint chaque piste à un pas différent et sépare
-  les mondes. Restent à écrire : les versions datées à leur propre pas, la même `command.play.max_players`
-  imposée, et le refus d'un réglage d'horloge écrit sur l'autorité.
+- **Le changement de cadence d'une paire** (point 4) n'a pas encore son essai.
 - **Registre des effets** (`EffectLedger`, clés d'effet, `EffectOutbox`) et **branche abandonnée** du journal
   (A24.1). Une première écriture, sans appelant, est dans l'historique au commit `2f592b4`. La relecture l'a
   sortie du lot : rien ne l'appelle avant le retour d'une piste. Sa branche du journal oubliait qu'un pas
