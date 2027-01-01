@@ -207,7 +207,7 @@ pub use play::{
     Admission, AudioClockId, BoundaryHook, ChangeRoute, DUPLICATE_WINDOW, DateKind, DateTarget,
     DatedPlayerChange, DepositedChange, LatePolicy, PlayBindings, PlayLimits, PlayStamp,
     PlayValues, PlayerChange, PlayerChangeOutcome, PlayerRow, PlayerTable, SourceLeft, StampTarget,
-    StepInputs, TimeBase, TimeBaseIndex, TimeBaseName,
+    StepInputs, TimeBase, TimeBaseIndex, TimeBaseName, steps_within,
 };
 #[cfg(feature = "paired-tracks")]
 pub use play::{PLAY_PAIR_QUEUE_CAPACITY_LEAST, PLAY_PAIR_QUEUE_CAPACITY_MOST};

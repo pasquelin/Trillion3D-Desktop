@@ -1766,6 +1766,8 @@ fn boundary_reader_reads_the_declared_sets() {
         pending_capacity: Some(100),
         seq_sources_per_player: 2,
         held_per_player: 7,
+        pair_queue_capacity: Some(32),
+        log_capacity: Some(48),
     };
     let ntsc = match t3dd_base::Rate::new(30_000, 1001) {
         Ok(rate) => rate,
@@ -1781,6 +1783,8 @@ fn boundary_reader_reads_the_declared_sets() {
         pending_capacity: Some(100),
         seq_sources_per_player: 2,
         held_per_player: 7,
+        pair_queue_capacity: Some(32),
+        log_capacity: Some(48),
     };
     assert_eq!(play, t3dd_command::PlayLimits::from_values(values, ntsc));
     // Left empty, the rules of the commands give the two counts.

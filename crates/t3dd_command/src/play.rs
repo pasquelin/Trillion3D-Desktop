@@ -208,6 +208,12 @@ pub struct PlayLimits {
     pub seq_sources_per_player: u32,
     /// `command.play.held_per_player`.
     pub held_per_player: u32,
+    /// `command.play.pair_queue_capacity`; `None` for `auto`, the rule of the pair
+    /// (`t3dd_frame::pairing::PairSpec::for_actions`).
+    pub pair_queue_capacity: Option<u32>,
+    /// `command.play.log_capacity`; `None` for `auto`: every action the players may give in the
+    /// window of a track that goes back (`log_capacity_of`).
+    pub log_capacity: Option<u32>,
 }
 
 /// The values of the settings `command.play.*` that size the bounds of node 1, as the facade
@@ -237,6 +243,12 @@ pub struct PlayValues {
     pub seq_sources_per_player: u32,
     /// `command.play.held_per_player`.
     pub held_per_player: u32,
+    /// `command.play.pair_queue_capacity`; `None` for `auto`, the rule of the pair
+    /// (`t3dd_frame::pairing::PairSpec::for_actions`).
+    pub pair_queue_capacity: Option<u32>,
+    /// `command.play.log_capacity`; `None` for `auto`: every action the players may give in the
+    /// window of a track that goes back (`log_capacity_of`).
+    pub log_capacity: Option<u32>,
 }
 
 impl Default for PlayValues {
@@ -250,6 +262,8 @@ impl Default for PlayValues {
             pending_capacity: None,
             seq_sources_per_player: defaults::PLAY_SEQ_SOURCES_PER_PLAYER,
             held_per_player: defaults::PLAY_HELD_PER_PLAYER,
+            pair_queue_capacity: None,
+            log_capacity: None,
         }
     }
 }
@@ -312,6 +326,11 @@ pub const PLAY_LOG_CAPACITY_LEAST: u32 = 0;
 /// there.
 pub const PLAY_LOG_CAPACITY_MOST: u32 = 1_048_576;
 
+/// The steps of `rate` that cover `ms` milliseconds, the last one begun counted whole.
+pub fn steps_within(ms: u32, rate: Rate) -> u64 {
+    (u64::from(ms) * u64::from(rate.num())).div_ceil(u64::from(rate.den()) * MS_PER_SECOND)
+}
+
 impl PlayLimits {
     /// The defaults of the settings `command.play.*` at a whole rate of steps, both rules
     /// `auto` played (`from_values`). A rate of steps is at least one a second
@@ -343,6 +362,8 @@ impl PlayLimits {
             pending_capacity,
             seq_sources_per_player,
             held_per_player,
+            pair_queue_capacity,
+            log_capacity,
         } = values;
         // A rate is never zero (`Rate::new` refuses it): its numerator divides.
         let (num, den) = (u64::from(rate.num()), u64::from(rate.den()));
@@ -355,9 +376,7 @@ impl PlayLimits {
                 .max(PLAY_MAX_PER_TICK_LEAST)
         });
         let pending_capacity = pending_capacity.unwrap_or_else(|| {
-            let lead_steps = (u64::from(max_lead_ms) * num)
-                .div_ceil(den * MS_PER_SECOND)
-                .max(1);
+            let lead_steps = steps_within(max_lead_ms, rate).max(1);
             // A count per step given out of its range still sizes a table that holds one.
             let pending = u64::from(max_per_tick.max(PLAY_MAX_PER_TICK_LEAST))
                 .saturating_mul(u64::from(max_players))
@@ -376,7 +395,22 @@ impl PlayLimits {
             pending_capacity,
             seq_sources_per_player,
             held_per_player,
+            pair_queue_capacity,
+            log_capacity,
         }
+    }
+
+    /// The actions the journal of a track that keeps `window` steps holds: `log_capacity`, or its
+    /// rule `auto`, what every player may give in those steps, in the range of the setting.
+    #[cfg(feature = "rollback")]
+    pub fn log_capacity_of(&self, window: u32) -> u32 {
+        self.log_capacity
+            .unwrap_or_else(|| {
+                self.max_per_tick
+                    .saturating_mul(self.max_players)
+                    .saturating_mul(window)
+            })
+            .clamp(PLAY_LOG_CAPACITY_LEAST, PLAY_LOG_CAPACITY_MOST)
     }
 
     /// The first limit out of its range, said with its setting and its range: the limits a
@@ -1669,6 +1703,8 @@ mod tests {
                 pending_capacity: 5 * 64 * 30,
                 seq_sources_per_player: 4,
                 held_per_player: defaults::PLAY_HELD_PER_PLAYER,
+                pair_queue_capacity: None,
+                log_capacity: None,
             }
         );
         assert_eq!(limits, defaults_at(Rate::whole(120), None, None));
@@ -1745,6 +1781,8 @@ mod tests {
                 pending_capacity: PLAY_PENDING_CAPACITY_LEAST,
                 seq_sources_per_player: 1,
                 held_per_player: defaults::PLAY_HELD_PER_PLAYER,
+                pair_queue_capacity: None,
+                log_capacity: None,
             }
         );
         // The table `auto` stops at its upper bound.

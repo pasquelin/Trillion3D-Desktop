@@ -398,6 +398,27 @@ pub struct CommandPlaySettings {
               scope = track, sources = "project, session", writer = author,
               takes_effect = reload(resource("player_table"), reason = "the table is reserved when the world is born"))]
     pub held_per_player: u32,
+
+    /// The places of each action in the queue that gives an authority the actions of its mirror;
+    /// empty: the rule, every action of the steps the mirror may lead by.
+    #[reflect(range(b::PLAY_PAIR_QUEUE_CAPACITY_LEAST..=b::PLAY_PAIR_QUEUE_CAPACITY_MOST),
+              unit = "count(actions)")]
+    #[setting(default = None, machine = none,
+              origin = "reasoning: empty is the rule, everything a mirror copies before the authority reads",
+              scope = track, sources = "project, session", writer = author,
+              takes_effect = reload(resource("play_pair_queue"), reason = "the queue is reserved when the pair forms"))]
+    pub pair_queue_capacity: Option<u32>,
+
+    /// The actions kept of a track that may go back; empty: the rule, every action its players may
+    /// give in the steps it keeps. Too few, and the steps whose actions are gone are not played
+    /// again. 0 keeps none.
+    #[reflect(range(b::PLAY_LOG_CAPACITY_LEAST..=b::PLAY_LOG_CAPACITY_MOST),
+              unit = "count(actions)")]
+    #[setting(default = None, machine = none,
+              origin = "reasoning: empty is the rule, everything the players may give in the steps kept",
+              scope = track, sources = "project, session", writer = author,
+              takes_effect = reload(resource("play_log"), reason = "the journal is reserved when the track begins to keep its steps"))]
+    pub log_capacity: Option<u32>,
 }
 
 /// The settings `command.envelope.*`, fixed by the build.

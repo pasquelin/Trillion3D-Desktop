@@ -109,7 +109,11 @@ pub(crate) fn parts_at_birth(
     let per_step = limits.map_or(0, |limits| {
         limits.max_per_tick.saturating_mul(limits.max_players)
     });
-    PairParts::new(&pair.registry, PairSpec::for_actions(max_ticks, per_step))
+    let mut spec = PairSpec::for_actions(max_ticks, per_step);
+    if let Some(given) = limits.and_then(|limits| limits.pair_queue_capacity) {
+        spec.queue_capacity = given;
+    }
+    PairParts::new(&pair.registry, spec)
 }
 
 /// The state of a pair.

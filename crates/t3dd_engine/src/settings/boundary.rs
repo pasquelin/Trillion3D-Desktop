@@ -84,6 +84,8 @@ pub fn read_boundary(
             .unwrap_or(declared.seq_sources_per_player),
         held_per_player: whole(play, CommandPlaySettings::HELD_PER_PLAYER.field)
             .unwrap_or(declared.held_per_player),
+        pair_queue_capacity: whole(play, CommandPlaySettings::PAIR_QUEUE_CAPACITY.field),
+        log_capacity: whole(play, CommandPlaySettings::LOG_CAPACITY.field),
     };
     (boundary, PlayLimits::from_values(values, rate))
 }

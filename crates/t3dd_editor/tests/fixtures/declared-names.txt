@@ -66,10 +66,12 @@ setting command.max_waiting_calls
 setting command.outbound_capacity
 setting command.play.held_per_player
 setting command.play.late_policy
+setting command.play.log_capacity
 setting command.play.max_lead_ms
 setting command.play.max_per_second
 setting command.play.max_per_tick
 setting command.play.max_players
+setting command.play.pair_queue_capacity
 setting command.play.pending_capacity
 setting command.play.seq_sources_per_player
 setting command.request_keys_bytes

@@ -832,6 +832,12 @@ pub struct DestroyCtx<'a> {
 }
 
 impl<'a> DestroyCtx<'a> {
+    /// What the holder of the boundary of the track lends its handlers, as
+    /// `ControlCtx::owner_state`.
+    pub fn owner_state(&mut self) -> Option<&mut (dyn Any + Send)> {
+        self.site.owner_state.as_deref_mut()
+    }
+
     /// The world of the track.
     pub fn world(&mut self) -> Result<&mut dyn WorldAccess, CommandError> {
         world_or_refuse(&mut self.world)
