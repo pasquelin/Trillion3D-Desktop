@@ -1101,6 +1101,9 @@ fn rewind_from_start_needs_one_command() {
         &[
             "--set=frame.rewind.from_start=true",
             "--set=ecs.rollback.window_ticks=600",
+            // A small swarm: the photos of its steps hold in the bound of the memory of any machine.
+            "--set=demo.spawn_per_step=1",
+            "--set=demo.lifespan_steps=60",
             "--set=frame.idle.sleep=false",
         ],
     );

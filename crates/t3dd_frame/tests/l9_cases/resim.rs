@@ -550,7 +550,7 @@ fn rollback_without_keep_says_no_way_back() {
         let _ = settings.applied(|_, _| {
             named_session_write("frame.rollback.keep_abandoned", SettingValue::Bool(false))
         });
-        let copies = settings.track_born(TrackId::MAIN, "l9.forgets");
+        let copies = settings.track_born(TrackId::MAIN, "l9_forgets");
         let mut forgets = world();
         let installed = forgets.install_settings(copies, settings.decl_index());
         assert!(installed.is_ok(), "{installed:?}");
