@@ -110,6 +110,8 @@ mod declared {
     use crate::registry::Registry;
     use crate::settings::LiveSettings;
 
+    use super::{BACKUP_RESTORE, PLAY_BINDING_SET};
+
     /// The greatest counter given in arguments or in results (an event, a step, a batch, a
     /// gesture, a subscription): the greatest integer a JSON number holds exactly, the one
     /// limit the schema and the reader know, so that a counter is a JSON number. The one bound

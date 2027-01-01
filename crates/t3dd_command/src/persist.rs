@@ -187,7 +187,7 @@ pub(crate) fn lock_attempts_checked(path: &StoragePath, attempts: u32) -> Result
 
 impl StorageError {
     /// A failure on `path`, for `cause`.
-    fn failed(path: &StoragePath, cause: String) -> Self {
+    pub(crate) fn failed(path: &StoragePath, cause: String) -> Self {
         Self {
             path: path.to_text(),
             cause,
@@ -842,6 +842,18 @@ impl<'a> StorageReads<'a> {
     fn pending_names(&self) -> Option<Vec<String>> {
         self.backend.pending_names().and_then(PendingNames::get)
     }
+
+    fn set_pending_names(&self, names: &[String]) {
+        if let Some(kept) = self.backend.pending_names() {
+            kept.set(names);
+        }
+    }
+
+    fn forget_pending_name(&self, name: &str) {
+        if let Some(kept) = self.backend.pending_names() {
+            kept.forget(name);
+        }
+    }
 }
 
 /// Every operation of storage of one handler: its reads, and the writes the one way of a command
@@ -1039,21 +1051,9 @@ impl<'a> StorageCalls<'a> {
         first
     }
 
-    fn set_pending_names(&self, names: &[String]) {
-        if let Some(kept) = self.backend.pending_names() {
-            kept.set(names);
-        }
-    }
-
     fn remember_pending_name(&self, name: &str) {
         if let Some(kept) = self.backend.pending_names() {
             kept.add(name);
-        }
-    }
-
-    fn forget_pending_name(&self, name: &str) {
-        if let Some(kept) = self.backend.pending_names() {
-            kept.forget(name);
         }
     }
 
@@ -1158,7 +1158,7 @@ impl WrittenFiles {
     /// run, refused as the write is when a path is given twice, or when a file of the project
     /// leads out of the project by a link (`storage` only read).
     pub(crate) fn planned(
-        storage: &StorageCalls<'_>,
+        storage: &StorageReads<'_>,
         files: &[FileWrite<'_>],
     ) -> Result<Self, CommandError> {
         written_once(files)?;
@@ -1922,7 +1922,7 @@ impl RemovedFiles {
     /// run, the files that exist without copies, refused as the removal is when a file of the
     /// project leads out of the project by a link (`storage` only read).
     pub(crate) fn planned(
-        storage: &mut StorageCalls<'_>,
+        storage: &mut StorageReads<'_>,
         paths: &[&StoragePath],
     ) -> Result<Self, CommandError> {
         within_project(storage, paths.iter().copied())?;
@@ -2496,7 +2496,7 @@ fn erase_failed_temporary(
 /// received from elsewhere may hold a link to a file of the person; the files of the other roots
 /// are not asked.
 fn within_project<'p>(
-    storage: &StorageCalls<'_>,
+    storage: &StorageReads<'_>,
     paths: impl IntoIterator<Item = &'p StoragePath>,
 ) -> Result<(), CommandError> {
     for path in paths
@@ -3271,9 +3271,9 @@ mod native {
     use t3dd_base::{DiskForm, disk_root};
 
     use super::{
-        PendingNames, StorageAnswer, StorageBackend, StorageError, StorageLock, StorageOp,
-        StoragePath, StorageResult, StorageRoot, StorageStart, StorageTicket, StorageWake,
-        lock_attempts_checked,
+        FileFacts, PendingNames, StorageAnswer, StorageBackend, StorageError, StorageLock,
+        StorageOp, StoragePath, StorageResult, StorageRoot, StorageStart, StorageTicket,
+        StorageWake, lock_attempts_checked,
     };
 
     /// The files of the native platforms, each root at a folder given by the host.

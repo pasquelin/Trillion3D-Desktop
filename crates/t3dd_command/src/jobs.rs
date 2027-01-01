@@ -21,8 +21,8 @@ use crate::error::{CommandError, built};
 use crate::events::CoreTopic;
 use crate::ids::{InvocationId, JobId};
 use crate::persist::{
-    self, FileWrite, PersistOptions, StorageCalls, StorageLog, StoragePath, StorageRoot,
-    StorageWake,
+    self, FileWrite, PersistOptions, StorageCalls, StorageLog, StoragePath, StorageReads,
+    StorageRoot, StorageWake,
 };
 use crate::registry::{NO_SLEEPER_DUE, Registry};
 use crate::settings::{LiveSettings, PERMILLE_WHOLE, PersistSync};
@@ -3801,7 +3801,7 @@ impl Registry {
     /// The checkpoints of the folder `token`, by command, with their paths.
     fn checkpoints_of(
         &self,
-        files: &mut StorageCalls<'_>,
+        files: &mut StorageReads<'_>,
         token: &str,
     ) -> Result<Vec<StoragePath>, CommandError> {
         let mut found = Vec::new();
@@ -3830,7 +3830,7 @@ impl Registry {
     /// nothing erased; none held by this registry nor of one of its jobs that lives.
     pub fn checkpoints(
         &self,
-        files: &mut StorageCalls<'_>,
+        files: &mut StorageReads<'_>,
     ) -> Result<Vec<Checkpoint>, CommandError> {
         let root = folder_lock_path(&self.checkpoint_token)?.folder();
         let mut tokens = vec![self.checkpoint_token.clone()];

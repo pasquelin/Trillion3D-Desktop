@@ -366,6 +366,7 @@ pub mod shader_build {
     #[command(
         name = "shader_build.run",
         effect = persist,
+        undone_by = t3dd_command::BACKUP_RESTORE,
         phase = background,
         scope = global,
         prepared_at_boundary = build_run_prepare,
@@ -701,6 +702,7 @@ pub mod shader_build {
     #[command(
         name = "shader_build.bindings.generate",
         effect = persist,
+        undone_by = t3dd_command::BACKUP_RESTORE,
         phase = background,
         scope = global,
         example(args = "{}"),
@@ -784,6 +786,7 @@ pub mod shader_build {
     #[command(
         name = "shader_build.artifact.export",
         effect = persist,
+        undone_by = t3dd_command::BACKUP_RESTORE,
         phase = background,
         scope = global,
         example(args = r#"{"recipe": "screen.cover", "values": ["profile=1"], "api": "vulkan", "path": "project:cover.spv"}"#),
