@@ -1,7 +1,7 @@
 # 166 — `tasks-destructeurs-panique`
 
 - **Famille** : P1
-- **État** : PAS FAIT
+- **État** : FAIT
 - **Ce que c'est** : un destructeur de l'application qui panique ne laisse rien tenu : (3) la libération des co
 
 ## La ligne du plan, telle qu'écrite
@@ -17,4 +17,25 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 ## Rapport
 
-(à écrire à la fusion : relecture complète, conformité, `tools/check.sh`)
+Le destructeur d'un corps de graphe retiré peut paniquer : rien ne reste tenu. Le code vit dans `crates/t3dd_tasks/src/graph/table.rs`.
+
+- **Le garde.** `RetiredFall` entoure la libération d'un corps (`free_clean`), pour la tâche de retrait et pour l'arrêt. Il agit sur le seul déroulement d'une panique (`retired_unwound`). Il rend la place, compte la panique, puis marque le fil : c'est une panique de l'application.
+- **La liste et son drapeau.** La tâche interrompue avait baissé le drapeau. Un second garde, `RetirementTurns`, poste une autre tâche quand des corps restent dans la liste. Elle libère la suite sans nouveau remplacement.
+- **Le worker.** Sa frontière attrape la panique, l'écrit au journal et le reprend. Sous `task.panic.on_system = stop`, le worker part, comme pour toute panique. Sur un fil attaché, la panique sort de l'appel qui a joué la tâche.
+- **L'arrêt.** `free_retired_at_stop` n'a pas de frontière au-dessus de lui. Il attrape chaque panique, l'écrit au journal et continue. Un fil attaché qui part après l'arrêt emploie la même fonction. La charge de la panique tombe par `let_go_caught` : une seconde panique, venue de cette charge, est attrapée aussi.
+- **La sortie en échec.** Sous `task.panic.on_system = stop`, une panique attrapée par l'arrêt compte parmi celles qui arrêtent le moteur (`TaskSignals::stop_caught_panic`). La sortie échoue pour elle, comme pour celle d'un worker.
+- **Le compte.** `SchedulerStatus::graph_retire_panics`, rendu par la commande `task.status`.
+- **Essais** (`crates/t3dd_tasks/tests/l3_graph.rs`, R1 à R6). Le texte d'origine des essais R1 à R6 n'est plus dans le dépôt : ces essais suivent le « Contenu » ci-dessus.
+
+| Essai | Faute posée, vue rouge |
+|---|---|
+| R1 `a_retired_graph_that_panics_leaves_its_worker_and_the_next_is_freed` | le fil n'est pas marqué |
+| R2 `the_graphs_behind_one_that_panics_are_freed_without_another_replacement` | aucune tâche n'est postée |
+| R3 `a_retired_graph_that_panics_gives_its_place_back` | la place reste prise |
+| R4 `the_stop_frees_the_graphs_past_those_that_panic` | l'arrêt n'attrape rien |
+| R5 `the_stop_survives_the_payload_of_a_retired_graph_that_panics` | la charge tombe hors d'une attrape |
+| R6 `a_retired_graph_that_panics_at_the_stop_fails_the_exit_under_stop` | l'arrêt écrit seulement au journal |
+
+- **Limite.** Deux destructeurs d'un même corps qui paniquent ensemble arrêtent le processus : Rust n'admet pas une seconde panique pendant le déroulement de la première. La page du manuel le dit.
+- **Code machine de `retire_now`**, lu avant et après, en version optimisée, sous Linux x86-64 et aarch64. Le compilateur la met en ligne dans `run_found` et garde `free_clean` à part. `free_clean` a les mêmes instructions, aux décalages des champs près (178 et 184). `run_found` a le même nombre de chaque instruction (3112 et 3017). Rien de plus sans panique : les deux gardes ajoutent seulement du code froid.
+- **Première écriture écartée.** Un seul garde, qui tenait aussi l'état partagé, ajoutait deux lectures à l'entrée de `free_clean`.

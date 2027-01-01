@@ -34,7 +34,6 @@
 | 262 | [Socle : réglages borne lue sur l'appareil](P1-coeur-du-moteur/215-socle-reglages-borne-lue-sur-l-appareil) |
 | 263 | [Scènes : projection incrémentale](P1-coeur-du-moteur/116-scenes-projection-incrementale) |
 | 264 | [Scènes : fusion à trois voies](P1-coeur-du-moteur/122-scenes-fusion-a-trois-voies) |
-| 265 | [Ordonnanceur : destructeurs en panique](P1-coeur-du-moteur/166-ordonnanceur-destructeurs-en-panique) |
 | 266 | [Socle : étalonnage du chronomètre hors démarrage](P1-coeur-du-moteur/172-socle-etalonnage-du-chronometre-hors-demarrage) |
 | 267 | [Commandes : l'arrêt garde le travail non enregistré](P1-coeur-du-moteur/188-commandes-arret-garde-le-travail-non-enregistre) |
 | 241 | [Scènes : commandes et module](P1-coeur-du-moteur/119-scenes-commandes-et-module) |
