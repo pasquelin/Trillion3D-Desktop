@@ -13,7 +13,7 @@ use t3dd_base::{TickIndex, TrackId};
 use t3dd_settings::commands::SettingsService;
 use t3dd_settings::{ImposedSettings, SettingRef};
 
-use super::TrackPair;
+use super::{FormedPair, TrackPair};
 use crate::conductor::{FrameConductor, SettingsRoute};
 use crate::settings::FrameTimeSettings;
 use crate::track::TrackState;
@@ -66,6 +66,23 @@ pub(crate) fn impose_settings(
     }
 }
 
+/// A buffer dated `at` reaches `track` once it planned that step: in a pair, the other track changed
+/// its settings before it, so the worlds may have parted. The pair counts it among what differs, and
+/// the journal says it. Nothing for a track alone.
+pub(crate) fn settings_came_late(pairs: &[FormedPair], track: TrackId, at: TickIndex) {
+    let Some(formed) = pairs.iter().find(|formed| formed.holds(track)) else {
+        return;
+    };
+    formed.link.note_differing(1);
+    t3dd_journal::journal!(
+        warn,
+        crate::CHANNEL,
+        "the settings of the track {} dated at step {} came after it: its mailbox was full, and the worlds of its pair may have parted",
+        track,
+        at.0
+    );
+}
+
 impl FrameConductor {
     /// The pairs formed, for the lot of service that leaves: in `into`, emptied first, which grows
     /// with the pairs only.
@@ -81,15 +98,18 @@ impl FrameConductor {
 
     /// Dates the buffers of `route`, just back, for the tracks of each pair: at the first step
     /// neither has planned. A track whose mailbox is full at home empties it with its next lot, of
-    /// one step at least, and takes its buffer after: one step later then.
-    pub(crate) fn date_settings_of_pairs(&mut self, route: &mut SettingsRoute) {
+    /// one step at least, and takes its buffer after: one step later then. `again` for a route that
+    /// waits since: a pair whose two buffers both wait takes a new date; a buffer whose other one is
+    /// delivered keeps the date both have.
+    pub(crate) fn date_settings_of_pairs(&mut self, route: &mut SettingsRoute, again: bool) {
         for at in 0..self.pairs.len() {
             let formed = &self.pairs[at];
             if formed.link.ended() {
                 continue;
             }
             let sides = [formed.pair.authority, formed.pair.mirror];
-            if !route.waits_for(&sides) {
+            let waits = sides.map(|side| route.waits_for(&[side]));
+            if waits == [false; 2] || (again && waits != [true; 2]) {
                 continue;
             }
             let [authority, mirror] = sides.map(|side| self.planned_end(side));

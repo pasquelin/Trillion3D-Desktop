@@ -6,14 +6,14 @@
 //! facts; the reader its node 1 reads the budget and the bounds of a boundary by, in the copies
 //! of the world.
 
-use t3dd_base::{EngineError, ModuleName, NanoDuration, Rate};
+use t3dd_base::{EngineError, ModuleName, NanoDuration, Rate, SessionSeed};
 use t3dd_command::{BoundaryBudget, PlayLimits};
 use t3dd_ecs::settings::{
     EcsApplySettings, EcsArchetypeSettings, EcsAuthoritySettings, EcsChangeSettings,
     EcsChunkSettings, EcsDeferredSettings, EcsEntitySettings, EcsEventsSettings, EcsLogSettings,
     EcsSettings,
 };
-use t3dd_ecs::{EcsError, EcsFacts, EcsRules, FrozenTypes, TypeRegistry, World};
+use t3dd_ecs::{EcsError, EcsFacts, EcsRules, FrozenTypes, TypeRegistry, World, WorldSeed};
 use t3dd_frame::clock::SimStep;
 use t3dd_frame::publish::DISPLAY_SET_TYPES;
 use t3dd_frame::settings::FrameSimSettings;
@@ -169,6 +169,14 @@ pub(crate) fn main_rules(registry: &SettingsRegistry, facts: &WorldFacts<'_>) ->
     } else {
         rules
     }
+}
+
+/// The seed of the world of rank `rank` among those the session of seed `session` made, the main
+/// world of rank 0: the same at each replay of the session, and another for each world
+/// (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md`).
+/// The draws of the world mix its 128 bits, so the two words stay as they are.
+pub(crate) const fn world_seed(session: SessionSeed, rank: u64) -> WorldSeed {
+    WorldSeed([rank, session.0])
 }
 
 /// The main world, made with `types` and `rules`.

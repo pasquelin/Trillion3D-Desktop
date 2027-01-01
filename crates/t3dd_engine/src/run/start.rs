@@ -42,7 +42,7 @@ use super::pressure::PressureTimer;
 use super::role::{self, RoleMeans};
 use super::sink::{CoreSink, TaskValues, WaitFollow, WaitOut, post_retry_ns};
 use super::source::{ConductorRest, FacadeServices, FacadeSorter, RecipeCompiler};
-use super::world::{WorldFacts, main_rate, main_rules, main_world};
+use super::world::{WorldFacts, main_rate, main_rules, main_world, world_seed};
 use super::{ExitCause, LocalEngine, Running};
 use crate::boot::facts::{LevelsGiven, frame_worker_facts};
 use crate::boot::{StartParts, apply_facts, error};
@@ -490,6 +490,9 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         },
     );
     let mut world = main_world(&types, &rules)?;
+    world
+        .set_world_seed(world_seed(commands.host().session_seed, 0))
+        .map_err(|refused| error::part("the main world", &refused))?;
     // The costs of the propagation on this machine, every main world propagating (`docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/001-ecs-sommaire-et-validation.md`
     // `007-placement-hierarchie-replication-et-reflexion.md` precision 27 point 6): the measure the process keeps, or one posted on the workers of the
     // frame now, off every step.

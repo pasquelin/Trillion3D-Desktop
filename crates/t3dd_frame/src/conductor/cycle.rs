@@ -6381,7 +6381,7 @@ impl FrameConductor {
             // said reloaded with a value no longer waiting.
             self.follow_told_waits(&mut load.clock_waits);
             #[cfg(feature = "paired-tracks")]
-            self.date_settings_of_pairs(&mut load.route);
+            self.date_settings_of_pairs(&mut load.route, false);
             self.follow_history_waits(&mut load.history_waits);
             self.take_image_rings(&mut load.image_rings);
             self.follow_limit_wait(&mut load.limit_wait, services);
@@ -7678,6 +7678,18 @@ impl FrameConductor {
     /// Moves the buffers of the route into the mailboxes of their targets at home; a target in
     /// flight takes its buffer when it comes back. A sleeping track that receives one wakes.
     fn deliver_route(&mut self, now: Nanos) {
+        // A pair whose buffers still wait for a place: dated anew, past the steps played since.
+        #[cfg(feature = "paired-tracks")]
+        if !self.pairs.is_empty()
+            && let Some(load) = self.main_load.as_deref_mut()
+            && !load.route.is_empty()
+        {
+            let mut route = core::mem::take(&mut load.route);
+            self.date_settings_of_pairs(&mut route, true);
+            if let Some(load) = self.main_load.as_deref_mut() {
+                load.route = route;
+            }
+        }
         let Some(load) = self.main_load.as_deref_mut() else {
             return;
         };
@@ -7690,6 +7702,8 @@ impl FrameConductor {
         let status = &mut self.status;
         let rest = &mut self.rest;
         let touched = &mut self.touched;
+        #[cfg(feature = "paired-tracks")]
+        let pairs = &self.pairs;
         load.route.deliver(|entry: RouteEntry| match entry.target {
             PublishTarget::Track(track) => {
                 let Some(lot) =
@@ -7699,6 +7713,12 @@ impl FrameConductor {
                 };
                 match lot.mailbox.push(entry.delta, entry.at) {
                     Ok(()) => {
+                        #[cfg(feature = "paired-tracks")]
+                        if let Some(sim) = tracks.get(track)
+                            && entry.at < sim.clock.next_tick()
+                        {
+                            crate::pairing::settings_came_late(pairs, track, entry.at);
+                        }
                         if let Some(sim) = tracks.get_mut(track)
                             && matches!(sim.state, TrackState::Asleep { .. })
                         {

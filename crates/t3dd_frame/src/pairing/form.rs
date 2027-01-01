@@ -191,6 +191,8 @@ pub(crate) struct FormedPair {
     pub(super) link: Arc<PairLink>,
     /// `frame.sim.max_ticks_per_job` of the authority, as its clock last had it.
     max_ticks: Option<u32>,
+    /// Ended, the step after the last one whose actions the authority may still have to play.
+    copied_until: TickIndex,
 }
 
 impl FrameConductor {
@@ -278,6 +280,7 @@ impl FrameConductor {
             group,
             link,
             max_ticks,
+            copied_until: TickIndex(0),
         });
         Ok(group)
     }
@@ -289,7 +292,7 @@ impl FrameConductor {
     ///
     /// Those of `pair_tracks` for the mirror.
     pub(crate) fn prepare_pair(&mut self, birth: &mut TrackBirth) -> Result<(), FrameError> {
-        let Some(pair) = birth.pair.as_mut() else {
+        let Some(pair) = birth.pair.as_ref() else {
             return Ok(());
         };
         self.may_pair(pair.mirror)?;
@@ -300,7 +303,7 @@ impl FrameConductor {
             .world
             .resource::<WorldSeed>()
             .map_err(|error| of_world(&error))?;
-        pair.seed = Some(*seed);
+        birth.seed = Some(*seed);
         Ok(())
     }
 
@@ -460,9 +463,10 @@ impl FrameConductor {
     /// The pair of `track`, if it is of one, ends, its mirror left as a view; `track` may be gone
     /// already.
     pub(crate) fn forget_pair_of(&mut self, track: TrackId) {
-        let Some(formed) = self.pairs.iter().find(|formed| formed.holds(track)) else {
+        let Some(at) = self.pairs.iter().position(|formed| formed.holds(track)) else {
             return;
         };
+        let formed = &self.pairs[at];
         let (pair, group, link) = (formed.pair, formed.group, Arc::clone(&formed.link));
         link.end();
         if let Some(board) = self.status_board() {
@@ -478,15 +482,13 @@ impl FrameConductor {
         // A lot of the mirror still out may have copied actions of a step the authority plays next.
         let mirror_out =
             self.track_slots(pair.mirror).is_some() && self.lot_home(pair.mirror).is_none();
-        let nothing_left = link.advance() == 0 && !mirror_out;
-        for (side, done) in [(pair.authority, nothing_left), (pair.mirror, true)] {
-            // A track gone has no hook left.
+        let out = if mirror_out { link.max_ticks() } else { 0 };
+        self.pairs[at].copied_until =
+            TickIndex(link.next(Side::Mirror).0.saturating_add(u64::from(out)));
+        for side in [pair.authority, pair.mirror] {
+            // A track gone has no hook left. That of its boundary goes at the next cycle that finds
+            // it with nothing left to apply (`mark_pairs`).
             let _ = self.set_track_hook(side, None);
-            // At home with nothing left to apply, nothing of the pair stays; out, what stays is
-            // without effect.
-            if done && let Some(lot) = self.lot_home(side) {
-                lot.boundary.hook = None;
-            }
         }
     }
 
@@ -496,7 +498,8 @@ impl FrameConductor {
     /// switch of a system, which one world alone would take. A pair whose authority takes another
     /// `frame.sim.max_ticks_per_job` marches by it from now on, its lead as it was reserved. Called
     /// at each cycle before its launches, so that no lot leaves with a mark out of date; nothing
-    /// without a pair.
+    /// without a pair. Of a pair that ended, the hooks of the boundaries go here, each once its track
+    /// is home with nothing left to apply.
     pub(crate) fn mark_pairs(&mut self) {
         for at in 0..self.pairs.len() {
             let max_ticks = self.max_ticks_of(self.pairs[at].pair.authority);
@@ -512,21 +515,36 @@ impl FrameConductor {
         while let Some(formed) = self.pairs.get(at) {
             let sides = [formed.pair.authority, formed.pair.mirror];
             let ended = formed.link.ended();
+            let copied_until = formed.copied_until;
             let running = !ended
                 && sides.into_iter().any(|side| {
                     self.tracks()
                         .get(side)
                         .is_some_and(|sim| !matches!(sim.state, TrackState::Paused { .. }))
                 });
-            let mut out = false;
+            let mut left = false;
             for side in sides {
+                // The authority keeps its hook until it played every action copied.
+                let plays_copies = side == sides[0]
+                    && self
+                        .tracks()
+                        .get(side)
+                        .is_some_and(|sim| sim.clock.next_tick() < copied_until);
+                let paired_anew = self.pairs.iter().any(|formed| formed.holds(side));
                 match self.lot_home(side) {
-                    Some(lot) => lot.world.set_pair_running(running),
-                    None => out |= self.track_slots(side).is_some(),
+                    Some(lot) => {
+                        lot.world.set_pair_running(running);
+                        if ended && !plays_copies && !paired_anew {
+                            lot.boundary.hook = None;
+                        }
+                        left |= plays_copies;
+                    }
+                    None => left |= self.track_slots(side).is_some(),
                 }
             }
-            if ended && !out {
-                self.pairs.swap_remove(at);
+            if ended && !left {
+                // In their order: a pair formed anew on a track marks it after the one that ended.
+                self.pairs.remove(at);
             } else {
                 at += 1;
             }
@@ -569,7 +587,7 @@ impl FrameConductor {
 
 impl FormedPair {
     /// Whether `track` is one of the two, the pair not ended.
-    fn holds(&self, track: TrackId) -> bool {
+    pub(super) fn holds(&self, track: TrackId) -> bool {
         (self.pair.authority == track || self.pair.mirror == track) && !self.link.ended()
     }
 }

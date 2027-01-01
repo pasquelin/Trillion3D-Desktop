@@ -36,7 +36,8 @@ use t3dd_command::{
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
-    ComponentFilter, EcsError, EntityHandle, IdentityKeys, ResourceRead, SystemDecl, World, system,
+    ComponentFilter, EcsError, EntityHandle, IdentityKeys, ResourceRead, SystemDecl, World,
+    WorldSeed, system,
 };
 use t3dd_engine::Engine;
 use t3dd_frame::clock::SimClock;
@@ -276,6 +277,8 @@ struct Game {
     played: u32,
     /// The prints, by the step they were taken at: first of the main world, then of the other.
     prints: [BTreeMap<u64, WorldPrint>; 2],
+    /// The seed of the main world, then of the other.
+    seeds: [Option<WorldSeed>; 2],
     /// What went wrong first.
     refused: Option<String>,
     /// Whose writes change the settings while the game plays, if they do, and the error of each
@@ -321,6 +324,9 @@ fn mover_alive_at(world: &mut World, tick: u64) -> Result<Option<EntityHandle>, 
     Ok(found)
 }
 
+/// Fixed (test): the seed of the session of the games.
+const SESSION_SEED: u64 = 42;
+
 /// The head of the script of a record, of the seed of the session of the games.
 const RECORD_HEAD: &str = r#"{"format": "t3dd.script.v1", "api_level": 0, "catalog": "", "modules": ["demo"], "seed": "000000000000002a", "next": 0}"#;
 
@@ -351,6 +357,7 @@ impl Game {
             given: 0,
             played: 0,
             prints: [BTreeMap::new(), BTreeMap::new()],
+            seeds: [None; 2],
             refused: None,
             author: None,
             rules: [None; 2],
@@ -406,6 +413,7 @@ impl Game {
         }
         if tick == STEPS {
             self.rules[usize::from(!main)] = Some(*world.resource::<DemoRules>()?);
+            self.seeds[usize::from(!main)] = Some(*world.resource::<WorldSeed>()?);
         }
         if main {
             self.answers();
@@ -616,7 +624,7 @@ fn play_game(worlds: u32, role: &str, make: fn(Arc<Registry>) -> Game) -> Game {
         &GAME_PRESENT,
         &[
             &role,
-            "--set=id.session_seed=42",
+            &format!("--set=id.session_seed={SESSION_SEED}"),
             "--set=frame.idle.sleep=false",
         ],
     );
@@ -631,7 +639,8 @@ fn play_game(worlds: u32, role: &str, make: fn(Arc<Registry>) -> Game) -> Game {
 
 /// The same game gives the same world alone and in a pair, in the authority and in the mirror.
 /// Faults caught: an action copied one step late, a draw or a resource of the simulation that is not
-/// the same in both worlds, a system missing from the world of the authority.
+/// the same in both worlds, a system missing from the world of the authority, a world whose seed is
+/// not that of the session.
 #[test]
 fn solo_matches_paired() {
     let _alone = ENGINES.locked();
@@ -642,6 +651,12 @@ fn solo_matches_paired() {
         assert!(game.given > 0, "{name}: the players played");
         assert_eq!(game.played, game.given, "{name}: every action at its step");
     }
+    let seed = Some(WorldSeed([0, SESSION_SEED]));
+    assert_eq!(solo.seeds, [seed, None], "of the session, the first world");
+    assert_eq!(
+        pair.seeds, [seed; 2],
+        "the authority has the seed of its mirror"
+    );
     let [solo, _] = solo.prints;
     let [mirror, authority] = pair.prints;
     let taken: Vec<u64> = solo.keys().copied().collect();
@@ -819,7 +834,11 @@ fn part(commands: &Registry) -> bool {
             if let Some(said) =
                 answers.find(|said| said.command == resume && said.status != Status::Pending)
             {
-                *phase = Parted::Answered(format!("{:?}", said.error), [authority, mirror], from);
+                let error = said
+                    .error
+                    .as_ref()
+                    .map(|error| format!("{}: {error}", error.code().as_str()));
+                *phase = Parted::Answered(error.unwrap_or_default(), [authority, mirror], from);
                 return true;
             }
         }

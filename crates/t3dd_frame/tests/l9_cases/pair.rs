@@ -719,6 +719,40 @@ fn pairing_destroy_equal_loses_nothing() {
     });
 }
 
+/// A pair ended on the march: the authority plays the last copies, then no hook of the pair stays on
+/// either track. Faults caught: a hook left on a track that was out when the pair ended, called at
+/// each step for nothing; the hook of the authority taken before it played the last copies.
+#[test]
+fn a_pair_ended_on_the_march_leaves_no_hook() {
+    within(|| {
+        let mut bench = bench_of(WORKERS);
+        let pair = paired(&mut bench, "l9.ended_marching", SPEC);
+        resume(&mut bench, pair.mirror);
+        press(&mut bench, pair.mirror, 7);
+        while status(&bench, pair.mirror).copied == 0 {
+            bench.step();
+        }
+        bench
+            .rig
+            .conductor
+            .unpair_tracks(pair.authority)
+            .unwrap_or_else(|error| panic!("the pair ends: {error:?}"));
+        bench.steps_of_time(TO_LEVEL);
+        let copied = tally(&mut bench, pair.mirror);
+        assert_eq!(tally(&mut bench, pair.authority), copied);
+        for side in [pair.authority, pair.mirror] {
+            pause(&mut bench, side);
+            bench.cycle();
+            let lot = bench
+                .rig
+                .conductor
+                .track_lot(side)
+                .unwrap_or_else(|| panic!("the track is home, paused"));
+            assert!(lot.boundary.hook.is_none(), "{side}");
+        }
+    });
+}
+
 /// A call left for the authority while a lot of the mirror is out is played at its next lot of
 /// steps, without waiting for more cycles than that lot takes to leave: the conductor asks each
 /// track again as soon as the lot it waits for is back.

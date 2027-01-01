@@ -33,6 +33,7 @@ use t3dd_frame::track::TrackSpec;
 use t3dd_module::{GraphRecipe, ModuleBoard, ModuleDemand, ModuleHost};
 
 use super::source::RecipeCompiler;
+use super::world::world_seed;
 use crate::engine_commands::pairing::{CREATED, DESTROYED};
 use crate::engine_commands::tracks::codes::{TRACK_NAME_TAKEN, TRACK_NAMES_FULL};
 use crate::engine_commands::tracks::{CLOSED, OPENED, OpenAsk, TrackAsks};
@@ -146,7 +147,6 @@ impl PrepareJob {
                     mirror: TrackId::MAIN,
                     registry: Arc::clone(&recipes.commands),
                     resume: pair.resume,
-                    seed: None,
                 });
                 (birth, target)
             })
@@ -192,6 +192,9 @@ pub(crate) struct WorldBirths {
     /// Whether the journal said that a new name was refused for want of one left: once in the life
     /// of a host.
     names_full_said: bool,
+    /// The worlds made ready to be born, the rank of the last one among those of the session
+    /// (`world_seed`); the main world is of rank 0.
+    made: u64,
     /// The birth taken from the asks whose preparation was not posted: a post refused for a
     /// while keeps it for the next.
     waiting: Option<OpenAsk>,
@@ -234,6 +237,7 @@ impl WorldBirths {
             unnamed,
             new_names: NewNames::at_most(names_limit),
             names_full_said: false,
+            made: 0,
             waiting: None,
             preparing: None,
             names: Vec::new(),
@@ -280,7 +284,9 @@ impl WorldBirths {
         if let Some(prepared) = self.out.pop() {
             self.preparing = None;
             match prepared.made {
-                Ok((birth, target)) => {
+                Ok((mut birth, target)) => {
+                    self.made += 1;
+                    birth.seed = Some(world_seed(commands.host().session_seed, self.made));
                     bundle.births.push(birth);
                     self.carried.push(Carried {
                         ask: prepared.ask,

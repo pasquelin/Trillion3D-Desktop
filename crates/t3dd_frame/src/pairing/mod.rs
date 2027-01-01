@@ -37,7 +37,7 @@ pub(crate) use form::{FormedPair, SharedPair, parts_at_birth};
 #[cfg(feature = "paired-tracks")]
 pub use form::{PairParts, PairSpec, PairStatus, TrackPair};
 #[cfg(feature = "paired-tracks")]
-pub(crate) use settings::impose_settings;
+pub(crate) use settings::{impose_settings, settings_came_late};
 
 /// The marker of the option in the binary: read by the entry of its code.
 #[cfg(feature = "paired-tracks")]

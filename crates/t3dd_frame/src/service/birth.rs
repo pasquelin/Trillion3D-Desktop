@@ -56,8 +56,6 @@ pub struct PairBirth {
     pub registry: Arc<Registry>,
     /// Whether the pair plays as soon as it is formed; else it waits paused.
     pub resume: bool,
-    /// The seed of the world of the mirror, written by the conductor when the lot leaves.
-    pub seed: Option<WorldSeed>,
 }
 
 /// A track to be born at node S2 of the main track's lot of service, as the work of the
@@ -85,6 +83,9 @@ pub struct TrackBirth {
     /// The settings of the clock every track reads, written by the conductor: what its copies
     /// do not say.
     pub clock: Option<TrackClockSettings>,
+    /// The seed of its world, whoever asks it; for the authority of a pair, that of its mirror,
+    /// written by the conductor when the lot leaves. None: the seed 0.
+    pub seed: Option<WorldSeed>,
     /// The pair it forms once it is added.
     pub pair: Option<PairBirth>,
     /// Why it was not born; with its place, it was, and its pair was refused.
@@ -111,6 +112,7 @@ impl TrackBirth {
             graphs,
             place: None,
             clock: None,
+            seed: None,
             pair: None,
             refused: None,
         }
@@ -210,7 +212,7 @@ fn complete(
     world
         .install_settings(copies, index)
         .map_err(|error| step_errors::of_world(&error))?;
-    if let Some(seed) = birth.pair.as_ref().and_then(|pair| pair.seed) {
+    if let Some(seed) = birth.seed {
         world
             .set_world_seed(seed)
             .map_err(|error| step_errors::of_world(&error))?;
