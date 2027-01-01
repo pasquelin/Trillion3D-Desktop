@@ -123,7 +123,7 @@ fn order(_: &dyn Reflect, _: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> Hand
 #[test]
 fn a_replay_gives_one_order_to_the_loop_at_a_boundary() -> Outcome {
     static ORDER: CommandDecl = CommandDecl::new(
-        "gi.order",
+        "gi.pause",
         "Leave an order to the loop.",
         desc!(crate::commands::NoArgs),
         desc!(crate::commands::NoResult),
@@ -143,7 +143,7 @@ fn a_replay_gives_one_order_to_the_loop_at_a_boundary() -> Outcome {
         builder.add_set(&ORDER_SET)
     })?;
     let mut main = Track::open(&registry, TrackId::MAIN)?;
-    let line = r#"{"call":"gi.order","args":{},"track":0,"tick":0}"#;
+    let line = r#"{"call":"gi.pause","args":{},"track":0,"tick":0}"#;
     let mut run = replay_of(REPLAY_RUN, &[line, line], Grants::interface())?;
     let _ = run.submit_due(&registry, TickIndex(main.tick));
     main.step(&registry);
@@ -154,7 +154,7 @@ fn a_replay_gives_one_order_to_the_loop_at_a_boundary() -> Outcome {
 
     let mut person = interface();
     for _ in 0..2 {
-        let request = crate::gate::CallRequest::json("gi.order", "{}");
+        let request = crate::gate::CallRequest::json("gi.pause", "{}");
         let _queued = registry.call(&mut person, request);
     }
     main.step(&registry);

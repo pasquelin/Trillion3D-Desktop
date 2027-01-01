@@ -418,7 +418,13 @@ impl Caller {
     /// (`pending`) is followed by its final one.
     fn done_by(&mut self, request: CallRequest<'_>) -> Value {
         let name = request.name.to_owned();
-        let envelope = match self.registry.call(&mut self.source, request) {
+        let ticket = self.registry.call(&mut self.source, request);
+        self.ended(&name, ticket)
+    }
+
+    /// The result of the call of `name` that gave `ticket`, as [`Caller::done_by`] gives it.
+    fn ended(&mut self, name: &str, ticket: CallTicket) -> Value {
+        let envelope = match ticket {
             CallTicket::Ready(envelope) if envelope.status != Status::Pending => envelope,
             ticket => {
                 let invocation = match ticket {
@@ -639,10 +645,14 @@ fn declared_default_is_running_value() {
     );
 }
 
-/// Opens the track `second`, which is born paused, and lets it play: its number, once it began
-/// steps.
-fn open_second(caller: &mut Caller) -> TrackId {
+/// Opens the track `second` and lets it play.
+fn open_second(caller: &mut Caller) {
     caller.done("world.track.open", &json!({"name": "second"}));
+    resume_second(caller);
+}
+
+/// Lets the track `second`, which is born paused, play, until it began steps.
+fn resume_second(caller: &mut Caller) {
     let mut second = None;
     wait_for("the birth of the second track", || {
         second = track(caller, "second");
@@ -654,7 +664,6 @@ fn open_second(caller: &mut Caller) -> TrackId {
     let second = TrackId::from_raw(number);
     caller.done_by(CallRequest::json("frame.resume", "{}").on(second));
     wait_for("the steps of the second track", || next_step(caller) > 2);
-    second
 }
 
 /// Two tracks take the same version each at its own step, and neither waits for the other: the
@@ -771,11 +780,10 @@ const WRITES: usize = 3;
 
 /// The session of a person beside whose main track a second one plays: a write in a pause of the
 /// main track, `BETWEEN_WRITES` steps, a write in another pause, as many steps, a write while both
-/// play. Its script, the lines of the second track put where that track is open, and the steps the
-/// versions were applied at.
+/// play. The export of its main track, and the steps the versions were applied at.
 fn recorded_session() -> (String, Applied) {
     after_steps(2, &[SESSION_SEED, SLEEP_OFF], |caller| {
-        let second_track = open_second(caller);
+        open_second(caller);
         let first = write_in_a_pause(caller, "7");
         play(BETWEEN_WRITES);
         let second = write_in_a_pause(caller, "8");
@@ -789,34 +797,23 @@ fn recorded_session() -> (String, Applied) {
             "a write made in a pause takes effect at the step the track plays next"
         );
         let beside = taken_by_second(caller);
-        let mut export = |track: TrackId| {
-            let export = caller.done("session.export_script", &json!({"track": track.to_raw()}));
-            export["script"].as_str().unwrap_or_default().to_owned()
-        };
-        let main = export(TrackId::MAIN);
-        let of_second = export(second_track);
-        // The resume of the second track, after the line that opens it.
-        let mut script = String::new();
-        for line in main.lines() {
-            script.push_str(line);
-            script.push('\n');
-            if line.contains("world.track.open") {
-                for line in of_second.lines().skip(1) {
-                    script.push_str(line);
-                    script.push('\n');
-                }
-            }
-        }
+        let export = caller.done("session.export_script", &json!({}));
+        let script = export["script"].as_str().unwrap_or_default().to_owned();
         (script, (taken, beside))
     })
 }
 
 /// Replays `script` in an engine started with `more`, once it played `before` steps: the steps the
-/// versions were applied at.
+/// versions were applied at. The script opens the second track; the person lets it play by hand, at
+/// any step of the main one.
 fn replay(script: &str, before: u64, more: &[&str]) -> Applied {
     let call = json!({"script": script, "stop_on_error": true});
     after_steps(before, more, move |caller| {
-        let report = caller.done("script.run", &call);
+        let args = call.to_string();
+        let request = CallRequest::json("script.run", &args);
+        let running = caller.registry.call(&mut caller.source, request);
+        resume_second(caller);
+        let report = caller.ended("script.run", running);
         assert_eq!(report["status"], "done", "{report}");
         let lines = report["lines"].as_array().into_iter().flatten();
         let paused = lines
