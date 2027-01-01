@@ -686,6 +686,30 @@ fn the_conflicts_kept_are_merged_like_the_rest() -> Outcome {
     Ok(())
 }
 
+/// The same inclusion, or the same variant, taken away on both sides: the others keep their place,
+/// each once.
+#[test]
+fn what_both_sides_took_away_moves_nothing_else() -> Outcome {
+    for table in ["include", "variant"] {
+        let write = |ranks: &[u64]| {
+            let block = |&rank: &u64| match table {
+                "include" => format!("\n[[include]]\ndocument = \"{}\"\n", id(rank)),
+                _ => format!("\n[[variant]]\nname = \"v{rank}\"\n"),
+            };
+            scene(&ranks.iter().map(block).collect::<String>())
+        };
+        for left in [&[2, 3][..], &[1, 3], &[1, 2], &[3]] {
+            let (base, side) = (write(&[1, 2, 3]), write(left));
+            let (text, report) = merged([&base, &side, &side])?;
+            assert_eq!((text, report.conflicts), (side, Vec::new()));
+        }
+        // And another one on one side alone.
+        let (text, report) = merged([&write(&[1, 2, 3, 4]), &write(&[2, 3, 4]), &write(&[2, 4])])?;
+        assert_eq!((text, report.conflicts), (write(&[2, 4]), Vec::new()));
+    }
+    Ok(())
+}
+
 /// A file cut to nothing is no scene whose objects were all removed: git merges its lines.
 #[test]
 fn a_version_cut_to_nothing_is_refused() {

@@ -1,6 +1,6 @@
-//! What a merge owes whatever the documents hold: every sort of table, comments, identities
-//! written twice, versions, conflicts kept. Checked leaf by leaf on what the files say, without
-//! the rules of the merge written again.
+//! What a merge owes whatever the documents hold: header, inclusions, variants, tracks, metadata
+//! and comments. Checked leaf by leaf on what the files say, without the rules of the merge written
+//! again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -143,6 +143,8 @@ fn places(report: &MergeReport) -> BTreeSet<String> {
 fn a_merge_loses_nothing_and_invents_nothing() -> Outcome {
     let mut draws = Draws::new(SEED);
     let mut clean = 0;
+    // The first case each law fails on.
+    let mut broken: BTreeMap<&str, String> = BTreeMap::new();
     for case in 0..MERGES {
         let mut base = Draft::new();
         change(&mut draws, &mut base, 30);
@@ -153,25 +155,32 @@ fn a_merge_loses_nothing_and_invents_nothing() -> Outcome {
         change(&mut draws, &mut theirs, times);
         let [b, o, t] = [&base, &ours, &theirs].map(text_of);
         let (text, report) = merged([&b, &o, &t])?;
-        let said =
-            || format!("case {case}\n{b}\n---- ours\n{o}\n---- theirs\n{t}\n---- merged\n{text}");
+        let mut owes = |law: &'static str, held: bool, found: &str| {
+            if !held && !broken.contains_key(law) {
+                let said = format!(
+                    "case {case}: {found}\n{b}\n---- ours\n{o}\n---- theirs\n{t}\n---- merged\n{text}"
+                );
+                broken.insert(law, said);
+            }
+        };
 
-        // A side that changed nothing, or the same change twice.
-        for (texts, wanted) in [([&b, &o, &b], &o), ([&b, &b, &t], &t), ([&b, &o, &o], &o)] {
+        for (law, texts, wanted) in [
+            ("ours alone changed", [&b, &o, &b], &o),
+            ("theirs alone changed", [&b, &b, &t], &t),
+            ("the same change twice", [&b, &o, &o], &o),
+        ] {
             let (one, none) = merged(texts.map(String::as_str))?;
-            assert_eq!((&one, &none.conflicts), (wanted, &Vec::new()), "{}", said());
+            owes(law, one == *wanted && none.conflicts.is_empty(), &one);
         }
-        // The line ends of another system change nothing.
         let (windows, _) = merged([&b, &o.replace('\n', "\r\n"), &t])?;
-        assert_eq!(windows, text, "{}", said());
-        // Merged again, nothing moves.
+        owes("the line ends of Windows", windows == text, &windows);
         let (again, _) = merged([&b, &text, &t])?;
         let sorted = |text: &str| {
             let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
             lines.sort();
             lines
         };
-        assert_eq!(sorted(&again), sorted(&text), "again: {}", said());
+        owes("merged again", sorted(&again) == sorted(&text), &again);
 
         let [lb, lo, lt] = [&b, &o, &t].map(|text| tree_of(text).map(|tree| leaves(&tree)));
         let (lb, lo, lt, lm) = (lb?, lo?, lt?, leaves(&tree_of(&text)?));
@@ -188,21 +197,30 @@ fn a_merge_loses_nothing_and_invents_nothing() -> Outcome {
             let [vb, vo, vt, vm] = [&lb, &lo, &lt, &lm].map(|all| all.get(leaf));
             let wanted = if vb == vo { vt } else { vo };
             let differ = vo != vt && vb != vo && vb != vt;
-            assert!([vb, vo, vt].contains(&vm), "{leaf:?} invented: {}", said());
-            assert!(
-                (vm == wanted && !differ) || listed.contains(&leaf.0),
-                "{leaf:?} lost: {}",
-                said()
-            );
+            let found = format!("{leaf:?}");
+            owes("nothing invented", [vb, vo, vt].contains(&vm), &found);
+            let held = (vm == wanted && !differ) || listed.contains(&leaf.0);
+            owes("nothing lost", held, &found);
         }
-        // The other way round: the same places, and the same document without a conflict.
+        // The other way round: the same document, when nothing is to settle.
         let (other, turned) = merged([&b, &t, &o])?;
         if report.conflicts.is_empty() {
             clean += 1;
-            assert_eq!(leaves(&tree_of(&other)?), lm, "turned: {}", said());
+            owes("turned", leaves(&tree_of(&other)?) == lm, &other);
         }
-        assert_eq!(places(&turned).len(), turned.conflicts.len(), "{}", said());
+        let once = places(&turned).len() == turned.conflicts.len();
+        owes(
+            "a place listed once",
+            once,
+            &format!("{:?}", places(&turned)),
+        );
     }
+    let said = |(law, case): (&&str, &String)| format!("======== {law}\n{case}\n");
+    assert!(
+        broken.is_empty(),
+        "{}",
+        broken.iter().map(said).collect::<String>()
+    );
     assert!(clean > MERGES / 20, "{clean} clean");
     Ok(())
 }

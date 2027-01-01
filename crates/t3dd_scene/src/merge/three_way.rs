@@ -951,7 +951,13 @@ impl<'t> Merging<'t, '_> {
             .iter()
             .filter_map(|&at| units.get(at).copied())
             .collect();
-        for (slot, unit) in units.iter_mut().zip(ordered) {
+        // What the base alone still holds has no place in that order: after the rest.
+        let mut left = units.to_vec();
+        left.retain(|unit| {
+            let held = |side: Side| unit.iter().any(|row| row.rank(side).is_some());
+            !held(Side::Ours) && !held(Side::Theirs)
+        });
+        for (slot, unit) in units.iter_mut().zip(ordered.into_iter().chain(left)) {
             *slot = unit;
         }
     }
