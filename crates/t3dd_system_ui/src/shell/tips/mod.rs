@@ -10,6 +10,8 @@
 pub(crate) mod appkit;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+pub(crate) mod win32;
 
 use core::sync::atomic::Ordering;
 use std::sync::Arc;

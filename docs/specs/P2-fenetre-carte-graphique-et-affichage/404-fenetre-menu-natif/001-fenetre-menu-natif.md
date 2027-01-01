@@ -1,7 +1,7 @@
 # 404 — `fenetre-menu-natif`
 
 - **Famille** : P2
-- **État** : PAS FAIT
+- **État** : EN COURS. Les menus de macOS et de Windows sont écrits. Restent `drawn_titles`, les menus de Linux et les essais devant une personne.
 - **Ce que c'est** : le temps de la fenêtre pour le service « menus (la barre et le menu du clic droit du système, d'une seule table) » de `system_ui` (contenu écrit ci-dessous)
 
 ## La ligne du plan, telle qu'écrite
@@ -72,7 +72,7 @@ Les renvois 14.x nomment des parties validées de la présentation (`011-afficha
 7. **Le choix arrive par deux voies** : une file bornée que lit l'interface (`next_menu_choice`), et un événement. L'anneau d'entrée du fil principal (`entrees-porte`) n'existe pas encore : le choix y passera quand il existera. Un choix que personne ne lit à temps est perdu : `system_ui.status` le compte (`menu_choices_lost`).
 8. **L'origine** dit une personne ou une commande. Une commande choisit une ligne par `system_ui.menu.simulate`. Une ligne grisée est refusée, comme à une personne.
 9. **Les images des lignes** se donnent en Rust seulement. Une commande ne les porte pas. Une image dont les pixels ne remplissent pas le carré est refusée.
-10. **Le temps du fil principal** est dit par `system_ui.status` (`context_menu_held_ms`), et non par `window.main_busy_ms` (14.7) : cette mesure n'existe pas, et le module `window` appartient à un autre lot. **Limite** : `context_menu_held_ms` compte les menus ouverts sur une fenêtre : ceux du clic droit, et sous Windows celui de l'application. Le temps tenu par un menu de la barre de macOS n'est pas compté. La promesse de 14.7 (« Ce temps est compté ») reste due par cette spec, pour cette barre.
+10. **Le temps du fil principal** est dit par `system_ui.status` (`context_menu_held_ms`), et non par `window.main_busy_ms` (14.7) : cette mesure n'existe pas, et le module `window` appartient à un autre lot. Il compte aussi les menus de la barre de macOS (2026-12-31). La boucle tourne pendant qu'un tel menu est ouvert : à chaque tour, le module demande à AppKit si une ligne est choisie (`highlightedItem`). Cette mesure n'est pas encore lue devant une vraie barre.
 11. **Le réglage `system_ui.app_menu.layout`** (14.8) vient avec la part Windows (précision 47). Il ne sert pas macOS.
 12. **Aucun `unsafe` neuf.** `muda` ouvre un menu en un point par un appel `unsafe`. Le service reprend donc le menu à AppKit : il le pose comme barre, le relit, puis remet la barre d'avant, dans le même tour. AppKit l'ouvre ensuite par un appel sûr.
 13. **Le menu reste sur l'écran** qui contient le point demandé : son coin est ramené dans la partie visible.
@@ -118,11 +118,7 @@ Cette part sert `system_ui.context_menu.*` sous Windows. Le menu de l'applicatio
     - **Ce qui est écrit** : `pop_up_menu` de `t3dd_win32_bridge` prend un `&muda::Menu`. `t3dd_system_ui` fabrique ce menu dans `src/shell/menu/made.rs`.
     - **La raison** : une seule écriture des lignes sert macOS et Windows (DEC-265). Chaque système a sa crate de frontière. Avec `NativeMenu`, chacune fabriquerait les lignes de son côté.
     - **Ce qui reste tenu** : la frontière ne nomme aucun type du moteur, et garde seule l'`unsafe`. Fabriquer un menu par `muda` est sûr.
-40. **Sous Windows, l'essai du clic droit lance PowerShell.** C'est un écart à « Tout en Rust ». Pour les menus, il touche `tests/context_menu.rs` : rien de livré ne lance PowerShell.
-    - **Ce qu'il fait** : il cherche la fenêtre et lui poste deux touches. Il demande une peinture de la fenêtre, puis lit le temps de processeur du programme.
-    - **Ce que la frontière sait déjà faire** : `test_support.rs` de `t3dd_win32_bridge` trouve une fenêtre par son titre et lui poste une touche (`Hand::over_title`, `Hand::key`). L'essai du clic droit ne les emploie pas encore.
-    - **Ce qui manque** : ce fichier ne sait pas demander la peinture (`InvalidateRect`, un appel `unsafe`).
-    - **Ce qui lèvera l'écart** : employer ces aides, et en ajouter une pour la peinture, avec son dossier (DEC-083).
+40. **L'essai du clic droit ne lance plus PowerShell** (2026-12-31). Il emploie les aides de `test_support.rs` de `t3dd_win32_bridge` : la touche postée, la peinture demandée (`InvalidateRect`) et le temps du processeur (`GetProcessTimes`). Ces deux appels sont `unsafe` et servent aux essais seulement. `windows` est la voie déjà prise ; `winit` demande la peinture par sa propre file, ce qui ne joue pas la demande de Windows.
 
 ### Part Windows : le menu de l'application derrière l'icône
 
@@ -266,6 +262,8 @@ La part macOS n'écrit aucun code pour Windows ni pour Linux. La part Windows é
 - Ce lot et `apple-pont-L1` et `win32-pont-L1` se partagent `src/shell/**` des deux ponts (`002-boucle-d-image` A14, selon le tableau des fichiers possédés).
 
 ## Rapport
+
+- **Suite du 2026-12-31** : `the_time_of_a_menu_of_the_bar_is_counted` est vu rouge sous Linux (52967550040). `context_menu_keeps_presenting` et `an_open_menu_keeps_the_images_presented` sont verts sous Windows sans PowerShell (52967588136).
 
 **La part macOS est codée. Des menus se sont ouverts et fermés dans une vraie fenêtre, sur une machine macOS de GitHub.** Aucune image n'est encore allée à l'écran par Metal pendant qu'un menu était ouvert. La part Windows sert le menu du clic droit et le menu de l'application (« Rapport de la part Windows », « Rapport du menu de l'application »). La part Linux n'est pas faite : le mainteneur a choisi sa forme le 2026-12-24 (« Choix du mainteneur »). Là, le service répond « non disponible » par son nom.
 
@@ -477,7 +475,7 @@ Depuis cette tête, la relecture a changé le moment de l'appel : à la vraie fi
 
 - La passe à la main sous macOS, dont les images à l'écran par Metal ; la passe à la main sur un vrai Windows.
 - La faute de `context_menu_keeps_presenting`, à voir rouge sous macOS. Elle est vue rouge sous Windows.
-- Le temps tenu par un menu de la barre, à compter.
+- Le temps tenu par un menu de la barre, à lire devant une vraie barre.
 - Sous Windows : la valeur `drawn_titles` de `system_ui.app_menu.layout` (précision 47). Les deux menus sont écrits.
 - L'icône à gauche de l'en-tête de l'éditeur, quand l'éditeur tournera sous Windows (spec 358).
 - Sous Linux : les menus que nous dessinons, selon « Choix du mainteneur ».

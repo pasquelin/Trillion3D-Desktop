@@ -553,12 +553,20 @@ mod real_window {
                     .ok_or_else(|| "a press in the surface took the keyboard".into())
             }
 
-            /// The surface shown at `placed`: a window the manager does not list.
+            /// Waits until the surface is shown at `placed`: a window the manager does not list. The engine
+            /// says it shown once it asked it of the server, which does it after, and may answer the
+            /// test, another of its programs, before. Fault seen failing: one look alone.
             fn surface(&self, placed: &RaisedWindowPlaced) -> Done<u32> {
-                self.surface_at(&placed.rect_px)
+                let mut read = Err("the surface was not looked for".into());
+                until("the surface is on the screen", || {
+                    read = self.surface_at(&placed.rect_px);
+                    read.is_ok()
+                })
+                .map_err(|error| format!("{error}: {:?}", placed.rect_px))?;
+                read
             }
 
-            /// As [`Server::surface`], by its rectangle on the screen.
+            /// The surface shown at `rect` of the screen now.
             fn surface_at(&self, rect: &Rect) -> Done<u32> {
                 for window in self.x11.query_tree(self.root)?.reply()?.children {
                     // One gone meanwhile is not it.
@@ -891,7 +899,7 @@ mod real_window {
                     [desktop, x11rb::CURRENT_TIME, 0, 0, 0],
                 )?;
                 until("the chooser follows its desktop", || {
-                    server.surface(&placed).is_ok() == in_sight
+                    server.surface_at(&placed.rect_px).is_ok() == in_sight
                 })
                 .map_err(|error| {
                     format!("{error}: {desktop}, {:?}", client.window(placed.window))
@@ -1040,7 +1048,7 @@ mod real_window {
             asked(client.request_changes(second, &[WindowChange::Minimized(true)]))?;
             closes(ui, list, "its owner minimised closes the surface")?;
             until("no surface stays on the screen", || {
-                server.surface(&placed).is_err()
+                server.surface_at(&placed.rect_px).is_err()
             })?;
             eprintln!("{}", hosted.call("system_ui.popup.list", "{}"));
             eprintln!("{}", hosted.call("system_ui.status", "{}"));

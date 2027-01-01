@@ -2,20 +2,28 @@
 //! header and of the surfaces (`t3dd_system_ui`, `caption_buttons` and `window_popup`), which hold no
 //! `unsafe`.
 
+use core::time::Duration;
+
 use raw_window_handle::WindowHandle;
 use t3dd_math::{PAIR_PARTS, Rect};
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CLR_INVALID, ClientToScreen, GetDC, GetPixel, ReleaseDC};
+use windows::Win32::Foundation::{FILETIME, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CLR_INVALID, ClientToScreen, GetDC, GetPixel, InvalidateRect, ReleaseDC,
+};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+use windows::Win32::UI::Controls::TOOLTIPS_CLASSW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_MOUSE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+    MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GW_HWNDPREV, GW_OWNER, GetLayeredWindowAttributes, GetMenuItemCount, GetMenuState,
-    GetMenuStringW, GetWindow, GetWindowRect, HMENU, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible,
-    MF_BYPOSITION, MF_GRAYED, MN_GETHMENU, PostMessageW, SMTO_ABORTIFHUNG, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, SetWindowPos,
-    WHEEL_DELTA, WM_KEYDOWN, WM_KEYUP, WM_NCHITTEST, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    FindWindowExW, FindWindowW, GW_HWNDNEXT, GW_HWNDPREV, GW_OWNER, GetLayeredWindowAttributes,
+    GetMenuItemCount, GetMenuState, GetMenuStringW, GetWindow, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, HMENU, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, MF_BYPOSITION,
+    MF_GRAYED, MN_GETHMENU, PostMessageW, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SendMessageTimeoutW, SetCursorPos, SetForegroundWindow, SetWindowPos, WHEEL_DELTA, WM_KEYDOWN,
+    WM_KEYUP, WM_NCHITTEST, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -32,6 +40,8 @@ pub enum MouseButton {
     Main,
     /// The second one.
     Second,
+    /// The one of the middle.
+    Middle,
 }
 
 /// A key, as a keyboard of Windows says it.
@@ -71,6 +81,56 @@ impl Key {
     }
 }
 
+/// The words of the bubble of help Windows shows for a window of this program; none while it shows none.
+pub fn bubble_shown() -> Option<String> {
+    /// Fixed (test): the longest words read, in units of 16 bits.
+    const WORDS_MOST: usize = 512;
+    let mut after = None;
+    loop {
+        // SAFETY: the class is a name of the system; the call takes numbers beside it.
+        let bubble = unsafe { FindWindowExW(None, after, TOOLTIPS_CLASSW, PCWSTR::null()) }.ok()?;
+        after = Some(bubble);
+        let mut program = 0;
+        // SAFETY: the system checks the number of the window; `program` lives through the call.
+        unsafe { GetWindowThreadProcessId(bubble, Some(&raw mut program)) };
+        // SAFETY: the call reads a number, which the system checks.
+        let shown = unsafe { IsWindowVisible(bubble) }.as_bool();
+        if program == std::process::id() && shown {
+            let mut words = [0; WORDS_MOST];
+            // SAFETY: the system writes in `words` alone, whose length it is given, during the call.
+            let read = unsafe { GetWindowTextW(bubble, &mut words) };
+            let read = usize::try_from(read).unwrap_or(0);
+            return Some(String::from_utf16_lossy(words.get(..read)?));
+        }
+    }
+}
+
+/// The time of the processor this program took since it started; none when the system does not say it.
+pub fn processor_time() -> Option<Duration> {
+    /// Fixed (unit): the nanoseconds of one step of a time of Windows.
+    const STEP_NS: u64 = 100;
+    let [mut made, mut left, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: the call gives a number that stands for this program, valid while it runs.
+    let own = unsafe { GetCurrentProcess() };
+    // SAFETY: the four times live through the call, which writes in them alone.
+    unsafe {
+        GetProcessTimes(
+            own,
+            &raw mut made,
+            &raw mut left,
+            &raw mut kernel,
+            &raw mut user,
+        )
+    }
+    .ok()?;
+    let steps = |time: FILETIME| {
+        (u64::from(time.dwHighDateTime) << u32::BITS) | u64::from(time.dwLowDateTime)
+    };
+    Some(Duration::from_nanos(
+        (steps(kernel) + steps(user)) * STEP_NS,
+    ))
+}
+
 /// The hand over one window, from any thread.
 #[derive(Clone, Copy, Debug)]
 pub struct Hand(isize);
@@ -93,6 +153,12 @@ impl Hand {
         HWND(core::ptr::with_exposed_provenance_mut(
             self.0.cast_unsigned(),
         ))
+    }
+
+    /// Asks the system to have the whole window painted again: whether it does.
+    pub fn repaints(self) -> bool {
+        // SAFETY: the system checks the number of the window; no rectangle is given.
+        unsafe { InvalidateRect(Some(self.window()), None, false) }.as_bool()
     }
 
     /// Puts the window before the others.
@@ -137,6 +203,8 @@ impl Hand {
             (MouseButton::Main, false) => MOUSEEVENTF_LEFTUP,
             (MouseButton::Second, true) => MOUSEEVENTF_RIGHTDOWN,
             (MouseButton::Second, false) => MOUSEEVENTF_RIGHTUP,
+            (MouseButton::Middle, true) => MOUSEEVENTF_MIDDLEDOWN,
+            (MouseButton::Middle, false) => MOUSEEVENTF_MIDDLEUP,
         };
         sends(MOUSEINPUT {
             dwFlags: flags,
@@ -204,6 +272,26 @@ impl Hand {
             let shown = unsafe { IsWindowVisible(at) }.as_bool();
             if shown && owner.is_ok_and(|owner| owner == self.window()) {
                 return Some(Self(at.0.expose_provenance().cast_signed()));
+            }
+        }
+    }
+
+    /// Whether the window is over another one of this program that is on the screen.
+    pub fn over_another(self) -> bool {
+        let mut at = self.window();
+        loop {
+            // SAFETY: the system checks the number of the window, and answers a number; none after the last.
+            let Ok(under) = (unsafe { GetWindow(at, GW_HWNDNEXT) }) else {
+                return false;
+            };
+            at = under;
+            let mut program = 0;
+            // SAFETY: the system checks the number of the window; `program` lives through the call.
+            unsafe { GetWindowThreadProcessId(at, Some(&raw mut program)) };
+            // SAFETY: the system checks the number of the window.
+            let shown = unsafe { IsWindowVisible(at) }.as_bool();
+            if shown && program == std::process::id() {
+                return true;
             }
         }
     }

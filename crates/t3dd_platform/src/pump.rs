@@ -18,7 +18,7 @@ use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::{EngineError, HasErrorCode, MonotonicClock, NanoDuration, Nanos, PERMILLE};
-use t3dd_input::{InputKind, ProducerRing};
+use t3dd_input::{InputKind, ProducerRing, TouchPhase};
 use t3dd_math::PAIR_PARTS;
 use t3dd_module::{EngineEnd, FactOutbox, ModuleOpener, OfferLease, TopicEmitter};
 use t3dd_settings::FactValue;
@@ -60,6 +60,10 @@ struct OverHeader {
     menu_due: Option<NativeWindowId>,
     /// The window whose header took the press of the second button.
     second_taken: Option<NativeWindowId>,
+    /// The window whose header took the press of the middle button.
+    middle_taken: Option<NativeWindowId>,
+    /// The finger whose touch a header took, and in which window.
+    finger: Option<(NativeWindowId, u64)>,
     /// The window its header puts under the pointer, which waits for it before the drag.
     put_under: Option<NativeWindowId>,
 }
@@ -85,6 +89,8 @@ impl OverHeader {
         self.cursor = self.cursor.filter(|(of, _)| *of != window);
         self.menu_due = self.menu_due.filter(|of| *of != window);
         self.second_taken = self.second_taken.filter(|of| *of != window);
+        self.middle_taken = self.middle_taken.filter(|of| *of != window);
+        self.finger = self.finger.filter(|(of, _)| *of != window);
         self.put_under = self.put_under.filter(|of| *of != window);
     }
 
@@ -252,6 +258,7 @@ pub struct LoopTraits {
     waker: Arc<dyn LoopWaker>,
     floats_children: bool,
     hides_windows: bool,
+    takes_close_away: bool,
 }
 
 impl LoopTraits {
@@ -261,6 +268,7 @@ impl LoopTraits {
             waker: backend.waker(),
             floats_children: backend.floats_children(),
             hides_windows: backend.hides_windows(),
+            takes_close_away: backend.takes_close_away(),
         }
     }
 
@@ -486,6 +494,8 @@ impl PumpCore {
             .store(!traits.floats_children, Ordering::Release);
         link.no_hiding
             .store(!traits.hides_windows, Ordering::Release);
+        link.close_stays
+            .store(!traits.takes_close_away, Ordering::Release);
         // The waker set, a fence, then the request to leave read: one of the two sides sees the
         // other (`LoopLink::ask_leave` stores, fences, then reads the waker).
         let _set = link.waker.set(Arc::clone(&traits.waker));
@@ -830,7 +840,8 @@ impl PumpCore {
         let Some((of, said)) = self.over_header.at_px else {
             return;
         };
-        if of != native || !self.over_header.window_moved {
+        // A finger says its own place, each time: the window goes with it.
+        if of != native || !self.over_header.window_moved || self.over_header.finger.is_some() {
             return;
         }
         let now = out
@@ -903,10 +914,14 @@ impl PumpCore {
                 out.drag(native)
             }
             HeaderPress::MoveTo(place_px) => {
-                self.over_header.put_under = Some(native);
+                // Under a finger, the next move says the place again.
+                if self.over_header.finger.is_none() {
+                    self.over_header.put_under = Some(native);
+                }
                 out.change(native, &WindowChange::Position(place_px))
             }
             HeaderPress::Resize(edge) => out.drag_edge(native, edge),
+            HeaderPress::Lower => out.lower(native),
             HeaderPress::WindowMenu if out.window_menu_on_release() => {
                 self.over_header.menu_due = Some(native);
                 return;
@@ -982,6 +997,81 @@ impl PumpCore {
         let taken = asked != HeaderPress::Passed;
         self.over_header.second_taken = taken.then_some(native);
         taken
+    }
+
+    /// The middle button went down in the window `native`, or came up: whether its header has it.
+    fn header_middle(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        native: NativeWindowId,
+        down: bool,
+    ) -> bool {
+        if !down {
+            self.open_menu_due(out, native);
+            return self.over_header.middle_taken.take() == Some(native);
+        }
+        let asked = self.header_asked(out, native, |line, id, window| {
+            line.middle_pressed(id, window)
+        });
+        let taken = asked != HeaderPress::Passed;
+        self.over_header.middle_taken = taken.then_some(native);
+        taken
+    }
+
+    /// A touch of the window `native` by `finger`, at `at_px`: whether its header has it, and what it
+    /// asks as the touch ends. The first finger the header takes is the only one it hears until it goes.
+    fn header_touch(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        native: NativeWindowId,
+        finger: u64,
+        phase: TouchPhase,
+        at_px: [f64; PAIR_PARTS],
+    ) -> (bool, HeaderPress) {
+        const NOT_OURS: (bool, HeaderPress) = (false, HeaderPress::Passed);
+        const HELD: (bool, HeaderPress) = (true, HeaderPress::Taken);
+        let held = self.over_header.finger == Some((native, finger));
+        match phase {
+            TouchPhase::Start => {
+                if self.over_header.finger.is_some() || self.header_of(out, native).is_none() {
+                    return NOT_OURS;
+                }
+                let found = self.table.find(native);
+                self.over_header.finger = Some((native, finger));
+                if let Some((_, id)) = found {
+                    self.with_header(|line| line.by_finger(id, true));
+                }
+                self.header_pointer(out, native, Some(at_px));
+                let asked = self.header_pressed(out, native);
+                if asked == HeaderPress::Passed {
+                    self.finger_gone(out, native);
+                    return NOT_OURS;
+                }
+                (true, asked)
+            }
+            _ if !held => NOT_OURS,
+            TouchPhase::Move => {
+                self.header_pointer(out, native, Some(at_px));
+                HELD
+            }
+            TouchPhase::End | TouchPhase::Cancel => {
+                // One the system takes back presses nothing: its release is out of every button.
+                let at_px = (phase == TouchPhase::End).then_some(at_px);
+                self.header_pointer(out, native, at_px);
+                let asked = self.header_released(out, native);
+                self.finger_gone(out, native);
+                (true, asked)
+            }
+        }
+    }
+
+    /// No finger is over the header of the window `native` any more: nothing is under the pointer.
+    fn finger_gone(&mut self, out: &mut dyn NativeWindows, native: NativeWindowId) {
+        self.header_pointer(out, native, None);
+        self.over_header.finger = None;
+        if let Some((_, id)) = self.table.find(native) {
+            self.with_header(|line| line.by_finger(id, false));
+        }
     }
 
     /// Takes the line of the headers registered since the last batch, if one: the one before
@@ -1293,6 +1383,7 @@ impl PumpCore {
                     self.displays_dirty = true;
                 }
             }
+            PlatformEvent::CloseRequested { window } if self.close_refused(window) => {}
             PlatformEvent::CloseRequested { window } => {
                 if let Some((_, id)) = self.table.find(window) {
                     self.tell(facts::Topic::CloseRequested, id, 0);
@@ -1317,6 +1408,17 @@ impl PumpCore {
             | PlatformEvent::AppearanceChanged { .. } => {}
             PlatformEvent::Resumed => self.revoke_surfaces(false),
         }
+    }
+
+    /// Whether the project takes the button that closes from `window`, and the system left it there.
+    fn close_refused(&mut self, window: NativeWindowId) -> bool {
+        let shared = &self.shared;
+        shared.link.close_stays.load(Ordering::Acquire)
+            && !shared.line_values.rights().close
+            && self.table.find(window).is_some_and(|(_, id)| {
+                let parent = self.parents.get(index_of(id)).copied().flatten();
+                parent.is_none()
+            })
     }
 
     /// The system took back (`revoked`) or gave back the surfaces of every window open: each line
@@ -2549,6 +2651,28 @@ impl PumpHost for RunningHost<'_> {
         down: bool,
     ) -> bool {
         self.core.header_second(out, window, down)
+    }
+
+    fn header_middle(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        window: NativeWindowId,
+        down: bool,
+    ) -> bool {
+        self.core.header_middle(out, window, down)
+    }
+
+    fn header_touch(
+        &mut self,
+        out: &mut dyn NativeWindows,
+        window: NativeWindowId,
+        finger: u64,
+        phase: TouchPhase,
+        at_px: [f64; PAIR_PARTS],
+    ) -> bool {
+        let (taken, asked) = self.core.header_touch(out, window, finger, phase, at_px);
+        self.closed_by_header(out, window, asked);
+        taken
     }
 
     fn displays_notified(&mut self) {

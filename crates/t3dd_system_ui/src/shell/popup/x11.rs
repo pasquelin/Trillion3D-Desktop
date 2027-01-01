@@ -8,6 +8,8 @@
 
 use core::cell::RefCell;
 
+use std::sync::Arc;
+
 use t3dd_math::{PAIR_PARTS, RECT_PARTS, Rect};
 use t3dd_platform::{HeaderWindow, WindowClient};
 use x11rb::connection::{Connection as _, RequestConnection as _};
@@ -15,6 +17,7 @@ use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, Window};
 use x11rb::rust_connection::RustConnection;
 
 use super::DesktopSystem;
+use crate::state::Shared;
 
 /// Fixed (format): X11 counts the desktop in pixels, whatever the scale of a screen.
 const UNIT_PX: f64 = 1.0;
@@ -240,14 +243,16 @@ impl Server {
 /// The desktop of X11, counted in pixels.
 pub(crate) struct X11Desktop {
     windows: WindowClient,
+    shared: Arc<Shared>,
     /// Kept from the first reading: the work areas are read again each time a surface opens or closes.
     server: RefCell<Option<Server>>,
 }
 
 impl X11Desktop {
-    pub(crate) const fn new(windows: WindowClient) -> Self {
+    pub(crate) const fn new(windows: WindowClient, shared: Arc<Shared>) -> Self {
         Self {
             windows,
+            shared,
             server: RefCell::new(None),
         }
     }
@@ -284,9 +289,9 @@ impl DesktopSystem for X11Desktop {
         false
     }
 
-    /// No property of the desktop says it.
+    /// The portal of the settings says it, X11 or Wayland.
     fn bars_hide(&self) -> Option<bool> {
-        None
+        self.shared.desktop.choices().bars_hide
     }
 
     /// `winit` shows it: the manager never gives the focus to a window out of its hands.

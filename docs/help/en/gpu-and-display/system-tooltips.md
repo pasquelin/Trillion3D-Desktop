@@ -5,13 +5,11 @@ A bubble of help is a short text over a control, shown while the pointer rests o
 
 | System | Who draws the bubbles (`path` of `system_ui.tooltip.list`) |
 |--------|------------------------------------------------------------|
-| macOS | `system` |
-| Windows | `blocked`: it has some, the engine does not ask them yet; your interface draws its own |
+| macOS, Windows | `system` |
 | Linux and the others | `interface`: the system has none, your interface draws its own |
 
-Where the answer is not `system`, `system_ui.tooltip.set` refuses with `system_ui.unavailable`, and
-its message says which of the two reasons. To draw a bubble yourself, raise a surface with `passes_pointer`: [lists and bubbles over a
-window](system-popups.md).
+Where the answer is not `system`, `system_ui.tooltip.set` refuses with `system_ui.unavailable`. To draw a
+bubble yourself, raise a surface with `passes_pointer`: [lists and bubbles over a window](system-popups.md).
 
 ## Ask one
 
@@ -25,8 +23,8 @@ t3dd call system_ui.tooltip.set --args '{"window":"0v1","rect_px":[40,80,120,24]
 | `rect_px` | the part of the window it belongs to: left, top, width, height, in pixels from the top left corner of the inside of the window |
 | `text` | what it says, already in the language of the person |
 
-The system chooses its place, its look and its delay: about a second and a half on macOS. No setting of the
-engine changes them.
+The system chooses its place, its look and its delay: about a second and a half on macOS, half a second on
+Windows. No setting of the engine changes them. Windows folds a long text at a quarter of the screen.
 
 A window has one bubble at most. Asking another replaces the one before. Other words for the same part
 change where they show.
@@ -75,11 +73,11 @@ The same bubble asked again does nothing. With no bubble asked, the module asks 
 
 ## In the editor
 
-`editor.tooltip.host` chooses who draws the bubbles: `system`, the default on macOS, or `own`, the default
+`editor.tooltip.host` chooses who draws the bubbles: `system`, the default on macOS and Windows, or `own`, the default
 elsewhere. Choose `own` to set the delay (`controls.look.tooltip_delay_ms`) and to have the look of the
 editor. The bubble of the readout has curves: the editor always draws it.
 
-With `system` on macOS, the editor still draws its own where the system would show none:
+With `system` on macOS or Windows, the editor still draws its own where the system would show none:
 
 - while the module `system_ui` is off;
 - over a window the module `window` does not hold;

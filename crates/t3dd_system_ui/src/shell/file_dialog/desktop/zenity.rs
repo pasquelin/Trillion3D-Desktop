@@ -1,4 +1,5 @@
-//! A box of files shown by the program `zenity`, for a desktop without a portal.
+//! The program `zenity`, which shows a box: of files, for a desktop without a portal; an alert, when the
+//! person chose it (`shell::alert::zenity`).
 
 use std::ffi::OsString;
 use std::io::Read as _;
@@ -22,7 +23,7 @@ const PROGRAM: &str = "zenity";
 /// box.
 const CLOSED_ENDS_WITH: [&str; 2] = ["ZENITY_CANCEL", "ZENITY_ESC"];
 /// Fixed (format): what it is told: its own number is that of its failures too.
-const CLOSED: i32 = 10;
+pub(crate) const CLOSED: i32 = 10;
 
 /// Fixed (format): what cuts two paths: no whole path has it.
 const BETWEEN: &str = "//";
@@ -42,8 +43,13 @@ pub(super) fn is_here() -> bool {
 
 /// Starts the program that shows `dialog` over the window `hold`; none where it is not here.
 pub(super) fn started(dialog: &FileDialogRequest, hold: &WindowKeepAlive) -> Option<Child> {
+    run(arguments(dialog, x11_window(hold)))
+}
+
+/// Starts the program with `arguments`; none where it is not here.
+pub(crate) fn run(arguments: Vec<OsString>) -> Option<Child> {
     Command::new(PROGRAM)
-        .args(arguments(dialog, x11_window(hold)))
+        .args(arguments)
         .envs(CLOSED_ENDS_WITH.map(|name| (name, CLOSED.to_string())))
         // A group of its own, ended whole.
         .process_group(0)
@@ -55,7 +61,18 @@ pub(super) fn started(dialog: &FileDialogRequest, hold: &WindowKeepAlive) -> Opt
 }
 
 /// Waits for the end of `program`, whose box lets choose `many` files; none once the box is closed.
-pub(super) fn ended(mut program: Child, many: bool, closing: &Closing) -> Option<Ended> {
+pub(super) fn ended(program: Child, many: bool, closing: &Closing) -> Option<Ended> {
+    let (said, code) = waited(program, closing)?;
+    Some(match code {
+        Some(0) => paths_in(&said, many).map_or(FAILED, Ended::Chosen),
+        Some(CLOSED) => Ended::GivenUp,
+        _ => FAILED,
+    })
+}
+
+/// Waits for the end of `program`: what it wrote, and the number it ended with, none when it was ended or
+/// could not be read; nothing once the box is closed.
+pub(crate) fn waited(mut program: Child, closing: &Closing) -> Option<(Vec<u8>, Option<i32>)> {
     let written = program.stdout.take();
     closing.holds(program);
     let mut said = Vec::new();
@@ -69,18 +86,14 @@ pub(super) fn ended(mut program: Child, many: bool, closing: &Closing) -> Option
         (Some(Ok(_)), Some(Ok(status))) => status.code(),
         _ => None,
     };
-    Some(match code {
-        Some(0) => paths_in(&said, many).map_or(FAILED, Ended::Chosen),
-        Some(CLOSED) => Ended::GivenUp,
-        _ => FAILED,
-    })
+    Some((said, code))
 }
 
 /// The end of a box whose program failed.
 const FAILED: Ended = Ended::Lost(codes::FILE_DIALOG_ZENITY_FAILED);
 
 /// The number of the window `hold` under X11; none under Wayland, where the program takes no window.
-fn x11_window(hold: &WindowKeepAlive) -> Option<u64> {
+pub(crate) fn x11_window(hold: &WindowKeepAlive) -> Option<u64> {
     match hold.window_handle().ok()?.as_raw() {
         RawWindowHandle::Xlib(xlib) => Some(xlib.window),
         RawWindowHandle::Xcb(xcb) => Some(u64::from(xcb.window.get())),
@@ -88,13 +101,18 @@ fn x11_window(hold: &WindowKeepAlive) -> Option<u64> {
     }
 }
 
+/// What puts a box over the window `window` of X11; nothing without one.
+pub(crate) fn over(window: Option<u64>) -> Vec<OsString> {
+    window.map_or_else(Vec::new, |window| {
+        // A newer program ignores the window, and says so to nobody.
+        vec!["--modal".into(), format!("--attach={window}").into()]
+    })
+}
+
 /// What the program is asked for `dialog`, over the window `window` of X11.
 pub(super) fn arguments(dialog: &FileDialogRequest, window: Option<u64>) -> Vec<OsString> {
     let mut asked: Vec<OsString> = vec!["--file-selection".into()];
-    if let Some(window) = window {
-        // A newer program ignores the window, and says so to nobody.
-        asked.extend(["--modal".into(), format!("--attach={window}").into()]);
-    }
+    asked.extend(over(window));
     if !dialog.title.is_empty() {
         asked.push(format!("--title={}", dialog.title).into());
     }

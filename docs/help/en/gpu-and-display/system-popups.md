@@ -116,7 +116,9 @@ closed: read it at each turn, or follow the event.
 
 The fact `platform.appearance.scrollbars` says when the system shows its bars of scrolling: `always` or
 `while_scrolling`. It is read as the module starts, and each time the person comes back to the program. It is
-absent under Linux, on the systems not served, and before Windows 10 version 1903.
+absent on the systems not served, and before Windows 10 version 1903. Under Linux, the desktop says it by its
+portal (`org.gnome.desktop.interface`, `overlay-scrolling`), and says each change; it is absent where the
+desktop has no such key.
 
 ## Settings
 

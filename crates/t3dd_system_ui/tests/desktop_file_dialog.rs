@@ -1,4 +1,4 @@
-//! The boxes of files of the desktop of Linux over a real window, X11 or Wayland, without the harness:
+//! The boxes of files of the desktop of Linux, and the alerts of the program `zenity`, over a real window, X11 or Wayland, without the harness:
 //! the test plays the portal of the desktop on the bus of the session, and the program `zenity`
 //! (`docs/specs/P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers/001-fenetre-boites-de-fichiers.md`).
 //!
@@ -47,7 +47,7 @@ mod desktop {
         HeaderLine, HeaderMoment, HeaderPress, HeaderWindow, HeaderWindows, WindowClient,
         WindowHeader, WindowId, WindowKeepAlive,
     };
-    use t3dd_system_ui::codes;
+    use t3dd_system_ui::{LinuxAlert, OsDialogSettings, codes};
     use x11rb::connection::Connection as _;
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
     use zbus::message::Header;
@@ -440,6 +440,73 @@ mod desktop {
         boxes.lost(request, reason)
     }
 
+    /// An alert asked by `fields`, chosen to be shown by the program: how it ended has each of `words`.
+    fn alert_ends(boxes: &mut Boxes, fields: &str, words: &[&str]) -> Done<()> {
+        let args = format!(
+            "{{\"parent\":\"{}\",\"level\":\"warning\",\"title\":\"Close?\",\
+             \"message\":\"C:\\\\n is not saved.\",\"buttons\":[\
+             {{\"words\":\"Save_all\"}},{{\"words\":\"Leave\",\"role\":\"destructive\"}},\
+             {{\"words\":\"Cancel\",\"role\":\"cancel\"}}]{fields}}}",
+            boxes.window
+        );
+        let request = request_of(&boxes.hosted.call("system_ui.alert.create", &args))?;
+        let args = format!("{{\"request\":\"{request}\",\"timeout_ms\":1000}}");
+        let mut said = String::new();
+        until("the alert ends", || {
+            said = if words.contains(&LEFT) {
+                boxes.hosted.call("system_ui.alert.list", "{}")
+            } else {
+                boxes.hosted.call("system_ui.alert.wait", &args)
+            };
+            has(&said, words).is_ok()
+        })
+        .map_err(|error| format!("{error}: {said}"))?;
+        // One left to the interface waits for it, and holds the window.
+        let args = format!("{{\"request\":\"{request}\"}}");
+        boxes.hosted.call("system_ui.alert.destroy", &args);
+        Ok(())
+    }
+
+    /// Fixed (test): how the list says an alert the interface shows.
+    const LEFT: &str = "\"state\":\"absent\"";
+
+    /// The alerts, shown by the program the person chose: each button, the box closed, a program that shows
+    /// nothing; one a person alone answers is never given to it.
+    fn alerts_by_the_program(boxes: &mut Boxes, programs: &Path) -> Done<()> {
+        let person = "\"origin\":\"person\"";
+        zenity(programs, "exit 0")?;
+        alert_ends(boxes, "", &["\"answered\"", "\"button\":2", person])?;
+        let asked = std::fs::read_to_string(programs.join("asked"))?;
+        has(
+            &asked,
+            &[
+                "--warning\n",
+                "--no-markup\n",
+                "--text=Close?\n\nC:\\n is not saved.\n",
+                "--extra-button=Save__all\n",
+                "--extra-button=Leave\n",
+                "--ok-label=Cancel\n",
+            ],
+        )?;
+        zenity(programs, "echo Save__all; exit 1")?;
+        alert_ends(boxes, "", &["\"button\":0", person])?;
+        zenity(programs, "echo Leave; exit 1")?;
+        alert_ends(boxes, "", &["\"button\":1", person])?;
+        zenity(programs, "exit \"$ZENITY_ESC\"")?;
+        alert_ends(boxes, "", &["\"button\":2", person])?;
+        zenity(programs, "exit 1")?;
+        alert_ends(boxes, "", &[LEFT])?;
+
+        std::fs::remove_file(programs.join("asked"))?;
+        zenity(programs, "exit 0")?;
+        alert_ends(boxes, ",\"person_only\":true", &[LEFT])?;
+        if programs.join("asked").exists() {
+            return Err("an alert for a person alone was given to the program".into());
+        }
+        std::fs::remove_file(programs.join("zenity"))?;
+        alert_ends(boxes, "", &[LEFT])
+    }
+
     /// A portal too old for the folders, then one that refuses: said, or the program shows the box.
     fn refused_by_the_portal(boxes: &mut Boxes, portal: &Portal, programs: &Path) -> Done<()> {
         portal.version.store(BEFORE_FOLDERS, Ordering::Relaxed);
@@ -526,10 +593,18 @@ mod desktop {
 
     /// Each box; gives back a hold of its window, which outlives the loop.
     fn drive(client: WindowClient, programs: &Path) -> Done<WindowKeepAlive> {
-        let mut hosted = Hosted::new(&SYSTEM_UI, client.clone(), &[]);
+        let mut hosted = Hosted::new(
+            &SYSTEM_UI,
+            client.clone(),
+            &[Box::new(OsDialogSettings {
+                linux_alert: LinuxAlert::Zenity,
+                ..OsDialogSettings::default()
+            })],
+        );
         let window = hosted.window(WindowHeader::System);
         let mut boxes = Boxes { hosted, window };
         without_a_portal(&mut boxes, programs)?;
+        alerts_by_the_program(&mut boxes, programs)?;
 
         let portal = Portal::default();
         portal.version.store(NOW, Ordering::Relaxed);

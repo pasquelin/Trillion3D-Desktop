@@ -1,25 +1,9 @@
 //! An alert in a box whose buttons have the words of the system: which button of the request each one
 //! is, and the text that says so.
 
+use super::fitting;
 use crate::alert::{AlertRequest, AlertRole};
 use crate::settings::OsDialogSettings;
-use crate::shell::cut::cut;
-
-/// The start of `words` within `lines` lines and `signs` signs, which says when words are left out; the
-/// blanks around them take no room. Such a box neither scrolls nor stops at the edge of the screen: longer
-/// words would push its buttons out.
-fn fitting(words: &str, lines: u32, signs: u32) -> String {
-    let signs = usize::try_from(signs).unwrap_or(usize::MAX);
-    let mut lines_left = lines;
-    let (kept, mark) = cut(words.trim(), signs, |sign| {
-        if sign.starts_with(['\r', '\n']) {
-            lines_left = lines_left.saturating_sub(1);
-        }
-        // Past the last line, no sign has room.
-        if lines_left == 0 { usize::MAX } else { 1 }
-    });
-    format!("{kept}{mark}")
-}
 
 /// An alert as such a box shows it.
 #[derive(Clone, PartialEq, Eq, Debug)]

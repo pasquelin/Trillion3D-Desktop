@@ -82,7 +82,7 @@ if let Some(drawn) = ui.buttons(window).drawn {
 
 The component `t3dd_controls::widgets::WindowButton::draw` draws one, light or dark by its look.
 `drawn.dark` says what the person prefers. Without a row, the window has no button. A window of a
-fixed size has no maximise button.
+fixed size has no maximise button, nor has one the project refuses it to (`window.allow_maximize`).
 
 | Gesture | Effect |
 |---------|--------|
@@ -92,6 +92,10 @@ fixed size has no maximise button.
 | press on a `drag` zone, then move | the manager of the windows moves the window |
 | double click on a `drag` zone | what the desktop says, else the window is maximised |
 | second button on a `drag` or `window_menu` zone | what the desktop says, else the menu of the window |
+| middle button on a `drag` zone | what the desktop says, else nothing: the interface then receives it |
+| a finger on a button, or on a `drag` zone | the button acts as the finger goes up over it; the window follows the finger, but under Wayland |
+
+A list raised over the window puts its edges to rest: the press closes the list. A bubble of help does not.
 
 **What the desktop says.** The module reads the portal of the settings
 (`org.freedesktop.portal.Settings`) and follows its changes. `system_ui.desktop.get` says what it
@@ -105,9 +109,14 @@ When no portal answers, the source is `refused`, its reason is said, and
 `header_press_refusal: window.menu_unavailable`. The entries of that menu are the commands of the
 window (`window.set`). A Wayland compositor without a menu says nothing: the press then does nothing.
 
-**Not served.** A finger or a pen on the header, the middle button, the action `lower`, and an
-interface written from right to left (the ends are not swapped). A window without a frame has no
-shadow of its own.
+`system_ui.header.get` says it before the press: `window_menu` is `system`, `absent`, or `unknown` under
+Wayland, whose compositor does not say it.
+
+**From right to left.** Call `ui.say_runs_right_to_left(true)` when your interface is written so: the two
+ends of the buttons are swapped.
+
+**Not served.** `lower` under Wayland, which has no such request. A finger pulls no edge. A window without a
+frame has no shadow of its own.
 
 ## Under Windows
 
@@ -144,8 +153,12 @@ buttons of every window, as under [Linux](#under-linux): the same row, zones, ge
   button opens it at the pointer. `Alt` and `F10` open it once the program gave its menus
   ([The menus of the system](system-menus.md)). `Alt`+`Space` opens the menu of the window alone.
 
-**Not served.** The double click time and the light or dark choice of Windows are not read: the
-settings below and the interface say them. A finger or a pen on the header is not served.
+- **The hand of the person.** The time between two clicks and the width of the edges are those Windows says;
+  `drawn.dark` too. Switch `system_ui.header.follow_system` off to use the settings below instead.
+- **A finger.** It presses a button, and pulls the window by a `drag` zone.
+
+**Not served.** Windows gives the signs of its buttons to no program: ours are drawn by the interface. The
+readers of a screen do not see the buttons the interface draws.
 
 ## Settings
 
@@ -158,13 +171,15 @@ settings below and the interface say them. A finger or a pen on the header is no
 | `system_ui.buttons.fallback_layout` | text | `:minimize,maximize,close` | Linux, Windows: the same, where the desktop does not say |
 | `system_ui.buttons.drawn_size_pt` | 12 to 64 | 24 | Linux, Windows: the side of a button; never above the height of the row |
 | `system_ui.buttons.drawn_gap_pt` | 0 to 32 | 6 | Linux, Windows: the gap between two buttons |
-| `system_ui.header.second_click` | `system`, `window_menu`, `none` | `system` | Linux, Windows: the second button on the header |
+| `system_ui.header.second_click` | as `double_click` | `system` | Linux, Windows: the second button on the header |
+| `system_ui.header.middle_click` | as `double_click` | `system` | Linux, Windows: the middle button on the header |
+| `system_ui.header.follow_system` | yes, no | yes | Windows: the time between two clicks and the width of the edges are those of the system |
 | `system_ui.header.double_click_ms` | 100 to 2000 | 400 | Linux, Windows: the longest time between the two presses |
 | `system_ui.header.double_click_distance_pt` | 0 to 32 | 5 | Linux, Windows: the farthest the pointer goes between them; a press held on a `drag` zone moves the window once the pointer goes further |
 | `system_ui.header.resize_border_pt` | 1 to 32 | 6 | Linux, Windows: how far inside the window its edges resize it |
 | `system_ui.header.resize_corner_pt` | 1 to 64 | 16 | Linux, Windows: how far from a corner the corner is taken |
 | `system_ui.header.desktop_answer_ms` | 100 to 60000 | 5000 | Linux: how long the desktop has to answer; taken by the next start of the module |
-| `system_ui.header.double_click` | `system`, `maximize`, `minimize`, `none` | `system` | the double click on a `drag` zone |
+| `system_ui.header.double_click` | `system`, `maximize`, `minimize`, `lower`, `window_menu`, `none` | `system` | the double click on a `drag` zone; under macOS, `lower` and `window_menu` do nothing |
 | `system_ui.header.zones_max` | 4 to 256 | 32 | the most zones of a header; taken by the next writer |
 | `system_ui.header.map_slots` | 2 to 8 | 3 | the maps reserved for a header; taken by the next writer |
 | `system_ui.full_screen.hold_head` | yes, no | yes | off, the full screen of the system, its title bar and its buttons |
@@ -223,7 +238,7 @@ system until you ask a new row.
 
 ## Cost
 
-Nothing at rest: no timer, no thread; under Linux, from the first window with your header, one thread
+Nothing at rest: no timer, no thread; under Linux, from the first turn of the loop, one thread
 that sleeps until the desktop says a change. A move of the pointer and a publication allocate nothing
 once warm. The loop of the windows wakes for the header only while a full screen settles, or an entry or an exit
 waits for its answer.

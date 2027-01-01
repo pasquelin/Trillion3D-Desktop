@@ -1,6 +1,6 @@
 [package]
 name = "t3dd_win32_bridge"
-description = "Boundary crate to the windows of Windows: the three buttons of the system in a header of ours, and its menu of places over a button of ours; a menu, an alert or a box of files of the system opened over a window, and closed from another thread; the window of a surface put over another window, never activated, and the work area of a screen."
+description = "Boundary crate to the windows of Windows: the three buttons of the system in a header of ours, and its menu of places over a button of ours; a menu, an alert or a box of files of the system opened over a window, and closed from another thread; the window of a surface put over another window, never activated, and the work area of a screen; the bubble of help of the system over a window; what the system says of the hand of the person."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -30,12 +30,14 @@ test-support = []
 # docs/specs/P2-fenetre-carte-graphique-et-affichage/406-fenetre-boites-de-fichiers/001-fenetre-boites-de-fichiers.md,
 # « Dossier de l'`unsafe` des boîtes de Windows »); the windows of the surfaces
 # (docs/specs/P2-fenetre-carte-graphique-et-affichage/407-fenetre-surfaces/001-fenetre-surfaces.md,
-# « Dossier de l'`unsafe` des surfaces de Windows »). Every other system builds an empty crate.
+# « Dossier de l'`unsafe` des surfaces de Windows »); the bubbles of help
+# (docs/specs/P2-fenetre-carte-graphique-et-affichage/408-fenetre-bulles-du-systeme/001-fenetre-bulles-du-systeme.md,
+# « Dossier de l'`unsafe` des bulles de Windows »). Every other system builds an empty crate.
 [target.'cfg(windows)'.dependencies]
 muda = { workspace = true }
 raw-window-handle = { workspace = true }
 t3dd_math = { path = "../t3dd_math" }
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 
 # The workspace's lints, but `unsafe_code`, which a boundary crate admits
 # (tools/frontieres-autorisees.txt): every `unsafe` block is documented and holds one

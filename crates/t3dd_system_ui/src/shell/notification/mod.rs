@@ -51,6 +51,8 @@ pub(crate) trait NotificationBridge {
     );
     /// Takes `request` away.
     fn withdraw(&mut self, request: u64);
+    /// Takes off what the system keeps of the program: nothing where it registers none.
+    fn clear(&mut self) {}
     /// Asks nothing more, without waiting: whether those withdrawn are gone, or are waited for no longer.
     /// Asked again until then.
     fn finish(&mut self, _now: Nanos) -> bool {
@@ -128,12 +130,13 @@ impl SystemPart for NotificationsLine {
             return;
         }
         let read = self.notifications.take_read();
-        if !self.notifications.asked.take_changed() && !read {
+        let clear = self.notifications.take_clear();
+        if !self.notifications.asked.take_changed() && !read && !clear {
             return;
         }
         self.withdraw_ended();
         let pending = self.notifications.asked.pending();
-        if !self.opened && (read || !pending.is_empty()) {
+        if !self.opened && (read || clear || !pending.is_empty()) {
             if let Err(why) = self.bridge.open() {
                 for kept in pending {
                     self.notifications.refuse(kept.request, why);
@@ -141,6 +144,10 @@ impl SystemPart for NotificationsLine {
                 return;
             }
             self.opened = true;
+        }
+        if clear {
+            // Before the next ones, which register the program again.
+            self.bridge.clear();
         }
         if read {
             self.bridge.read_authorization();

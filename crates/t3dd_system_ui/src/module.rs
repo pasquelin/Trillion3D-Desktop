@@ -471,7 +471,7 @@ fn program_file() -> String {
 
 /// The name the notifications show the program under: the one chosen, else that of its file.
 #[cfg(any(target_os = "linux", windows))]
-fn program_name(settings: &SystemUiSettings) -> String {
+pub(crate) fn program_name(settings: &SystemUiSettings) -> String {
     if settings.app_name.is_empty() {
         program_file()
     } else {
@@ -479,14 +479,19 @@ fn program_name(settings: &SystemUiSettings) -> String {
     }
 }
 
-/// Whether a window of `windows` is in front, read at each call.
+/// Whether the program is in front, read at each call: a window of `windows` has the focus, or, under
+/// Windows, a box of the system it opened has it.
 #[cfg(any(target_os = "linux", windows))]
 fn in_front(windows: WindowClient) -> Box<dyn Fn() -> bool> {
     Box::new(move || {
         let mut views = Vec::new();
         // One the loop is writing is not counted: the notification then shows.
         let _busy = windows.windows(&mut views);
-        views.iter().any(|window| window.focused)
+        #[cfg(windows)]
+        let box_in_front = t3dd_win32_bridge::program_in_use();
+        #[cfg(not(windows))]
+        let box_in_front = false;
+        box_in_front || views.iter().any(|window| window.focused)
     })
 }
 
@@ -572,7 +577,7 @@ fn serve(
 }
 
 /// Hands the loop the line of the headers, whose buttons Windows draws or the interface, of the alerts,
-/// of the boxes of files, of the notifications, of the surfaces and of the menus; nothing else is served.
+/// of the boxes of files, of the notifications, of the surfaces, of the bubbles of help and of the menus.
 #[cfg(windows)]
 fn serve(
     client: &WindowClient,
@@ -591,12 +596,13 @@ fn serve(
     use crate::shell::notification::{NotificationsLine, asker::ThreadCenter, win32};
     use crate::shell::popup::{PopupsLine, desk::SystemDesk, win32::Win32Desktop};
     use crate::shell::sheet::SheetsLine;
+    use crate::shell::tips::{TipsLine, win32::Win32Tips};
     use crate::shell::win32::{BoxThreads, Win32Sheets};
 
     let (shared, menus) = (Arc::clone(&ui.shared), Arc::clone(&ui.menus));
     let file_dialogs = Arc::clone(&ui.file_dialogs);
     let (alerts, notifications) = (Arc::clone(&ui.alerts), Arc::clone(&ui.notifications));
-    let popups = Arc::clone(&ui.popups);
+    let (popups, tips) = (Arc::clone(&ui.popups), Arc::clone(&ui.tips));
     let windows = client.clone();
     let system = shared.values.load().system.clone();
     let name = program_name(&system);
@@ -619,6 +625,7 @@ fn serve(
                 Box::new(Win32Sheets::new(&threads)),
             );
             let desk = SystemDesk::new(Win32Desktop, windows.clone(), facts);
+            let raised = Arc::clone(&popups);
             let popups =
                 PopupsLine::new(popups, Arc::clone(&shared), windows.clone(), Box::new(desk));
             let known = notifications.identity.clone().unwrap_or_default();
@@ -633,6 +640,7 @@ fn serve(
             );
             let notifications =
                 NotificationsLine::new(notifications, Arc::clone(&shared), Box::new(center));
+            let tips = TipsLine::new(tips, Arc::clone(&shared), Box::<Win32Tips>::default());
             let menus = MenusLine::new(
                 menus,
                 Arc::clone(&shared),
@@ -649,13 +657,14 @@ fn serve(
             );
             Box::new(SystemLine {
                 pointer_px: None,
-                header: Box::new(header.over(Box::new(Win32Caption::default()))),
+                header: Box::new(header.under(raised).over(Box::new(Win32Caption::default()))),
                 // The menus last: one that opens holds the main thread.
                 parts: vec![
                     Box::new(alerts),
                     Box::new(file_dialogs),
                     Box::new(notifications),
                     Box::new(popups),
+                    Box::new(tips),
                     Box::new(menus),
                 ],
             })
@@ -663,8 +672,8 @@ fn serve(
         .map_err(|error| error.0)
 }
 
-/// Hands the loop the line of the headers whose buttons the interface draws, of the boxes of files and
-/// of the notifications of the desktop, and of the surfaces; nothing else is served.
+/// Hands the loop the line of the headers whose buttons the interface draws, of the alerts, of the boxes
+/// of files and of the notifications of the desktop, and of the surfaces; nothing else is served.
 #[cfg(target_os = "linux")]
 fn serve(
     client: &WindowClient,
@@ -678,6 +687,7 @@ fn serve(
 
     use crate::desktop::{DesktopChoices, DesktopSource};
     use crate::drawn::{line::DrawnLine, portal};
+    use crate::shell::alert::zenity::ZenityAlerts;
     use crate::shell::file_dialog::desktop::{DesktopBoxes, look::WaysLine};
     use crate::shell::line::SystemLine;
     use crate::shell::notification::{NotificationsLine, asker::ThreadCenter, desktop};
@@ -688,13 +698,21 @@ fn serve(
     const THREAD_NAME: &str = "system_ui.desktop";
 
     let (shared, windows) = (Arc::clone(&ui.shared), client.clone());
-    let popups = Arc::clone(&ui.popups);
+    let (popups, alerts) = (Arc::clone(&ui.popups), Arc::clone(&ui.alerts));
     let (file_dialogs, notifications) =
         (Arc::clone(&ui.file_dialogs), Arc::clone(&ui.notifications));
     let system = shared.values.load().system.clone();
     let (buttons_changed, desktop_changed) = (events.buttons_changed, events.desktop_changed);
     client
         .serve_headers(Box::new(move || {
+            let woken = windows.clone();
+            let bridge = ZenityAlerts::new(
+                Arc::clone(&shared),
+                Arc::clone(&alerts),
+                Arc::new(move || woken.wake_loop()),
+                opener.clone(),
+            );
+            let alerts = SheetsLine::new(alerts, Arc::clone(&shared), Box::new(bridge));
             let asked = Arc::clone(&file_dialogs);
             let boxes = DesktopBoxes::new(Arc::clone(&shared), asked, opener.clone());
             let file_dialogs = SheetsLine::new(file_dialogs, Arc::clone(&shared), Box::new(boxes));
@@ -719,8 +737,9 @@ fn serve(
             );
             let notifications =
                 NotificationsLine::new(notifications, Arc::clone(&shared), Box::new(center));
-            let system = X11Desktop::new(windows.clone());
+            let system = X11Desktop::new(windows.clone(), Arc::clone(&shared));
             let desk = SystemDesk::new(system, windows.clone(), facts);
+            let raised = Arc::clone(&popups);
             let popups =
                 PopupsLine::new(popups, Arc::clone(&shared), windows.clone(), Box::new(desk));
             let followed = Arc::clone(&shared);
@@ -752,8 +771,9 @@ fn serve(
             );
             Box::new(SystemLine {
                 pointer_px: None,
-                header: Box::new(header),
+                header: Box::new(header.under(raised)),
                 parts: vec![
+                    Box::new(alerts),
                     Box::new(file_dialogs),
                     Box::new(ways),
                     Box::new(notifications),

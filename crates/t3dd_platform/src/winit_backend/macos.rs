@@ -21,6 +21,9 @@ pub(super) const FLOATS_CHILDREN: bool = true;
 /// put it over everything.
 pub(super) const FULL_SCREEN_HAS_ITS_LEVEL: bool = true;
 
+/// Whether winit takes the button that closes away from a window.
+pub(super) const TAKES_CLOSE_AWAY: bool = true;
+
 /// Whether a place on the desktop is in points: macOS places its windows in points, one measure for displays of different
 /// scales, and winit opens a window there by the corner of its inner area.
 pub(super) const DESKTOP_IN_POINTS: bool = true;
@@ -112,6 +115,20 @@ pub(super) fn menu_on_release(_event_loop: &ActiveEventLoop) -> bool {
 /// `window.menu_unavailable`, always.
 pub(super) fn window_menu(_window: &Window, _at_px: [f64; PAIR_PARTS]) -> Result<(), WindowError> {
     Err(no_window_menu("this system has none"))
+}
+
+/// No menu of a window here.
+pub(super) fn has_window_menu(_window: &Window) -> Option<bool> {
+    Some(false)
+}
+
+/// This system puts no window under the others.
+///
+/// # Errors
+///
+/// `window.system_refused`, always.
+pub(super) fn lower(_window: &Window) -> Result<(), WindowError> {
+    Err(super::system_refused(&"it puts no window under the others"))
 }
 
 /// Not asked here: AppKit says the place of the pointer with each press.

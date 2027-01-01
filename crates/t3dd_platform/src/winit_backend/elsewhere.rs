@@ -20,6 +20,9 @@ pub(super) const FLOATS_CHILDREN: bool = false;
 /// written here.
 pub(super) const FULL_SCREEN_HAS_ITS_LEVEL: bool = false;
 
+/// Whether winit takes the button that closes away from a window.
+pub(super) const TAKES_CLOSE_AWAY: bool = true;
+
 /// Whether a place on the desktop is in points: no window is placed here.
 pub(super) const DESKTOP_IN_POINTS: bool = false;
 
@@ -85,6 +88,20 @@ pub(super) fn menu_on_release(_event_loop: &ActiveEventLoop) -> bool {
 /// `window.menu_unavailable`, always.
 pub(super) fn window_menu(_window: &Window, _at_px: [f64; PAIR_PARTS]) -> Result<(), WindowError> {
     Err(no_window_menu("this system has none"))
+}
+
+/// No menu of a window here.
+pub(super) fn has_window_menu(_window: &Window) -> Option<bool> {
+    Some(false)
+}
+
+/// This system puts no window under the others.
+///
+/// # Errors
+///
+/// `window.system_refused`, always.
+pub(super) fn lower(_window: &Window) -> Result<(), WindowError> {
+    Err(super::system_refused(&"it puts no window under the others"))
 }
 
 /// The attributes of a window whose header is the interface's: no frame of the system.

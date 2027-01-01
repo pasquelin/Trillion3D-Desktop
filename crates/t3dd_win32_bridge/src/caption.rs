@@ -278,7 +278,7 @@ fn extend(window: HWND, [top, bottom]: [i32; PAIR_PARTS]) -> Result<(), CaptionR
     clippy::cast_possible_truncation,
     reason = "the structures of the system take some tens of bytes"
 )]
-const fn size_of_u32<T>() -> u32 {
+pub(crate) const fn size_of_u32<T>() -> u32 {
     size_of::<T>() as u32
 }
 
@@ -299,7 +299,7 @@ fn point_of(long: LPARAM) -> POINT {
     clippy::cast_possible_truncation,
     reason = "the system packs two halves of 16 bits in the word"
 )]
-fn word_of(point: POINT) -> LPARAM {
+pub(crate) fn word_of(point: POINT) -> LPARAM {
     let (low, high) = (point.x as u16, point.y as u16);
     LPARAM((u32::from(low) | (u32::from(high) << 16)) as isize)
 }
@@ -419,8 +419,8 @@ fn by_ours(
 }
 
 /// `point` of the screen, in pixels of the content of `window`.
-fn in_content(window: HWND, mut point: POINT) -> POINT {
-    // SAFETY: `window` is alive: the system sends it a message; `point` lives through the call.
+pub(crate) fn in_content(window: HWND, mut point: POINT) -> POINT {
+    // SAFETY: the system checks the number of `window`; `point` lives through the call.
     // Refused, the point stays the one of the screen.
     let _done = unsafe { ScreenToClient(window, &raw mut point) };
     point

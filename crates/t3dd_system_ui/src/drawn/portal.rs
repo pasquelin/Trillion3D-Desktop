@@ -174,6 +174,7 @@ fn value_of(value: &Variant<'_>) -> Option<DesktopValue> {
         // The older read wraps its answer once more.
         Variant::Variant(inner) => value_of(inner),
         Variant::Str(text) => Some(DesktopValue::Text(text.as_str().to_owned())),
+        Variant::Bool(flag) => Some(DesktopValue::Flag(*flag)),
         Variant::U32(number) => Some(DesktopValue::Number(*number)),
         Variant::Structure(ends) => match ends.fields() {
             [left, right] => Some(DesktopValue::Ends(names(left)?, names(right)?)),

@@ -13,6 +13,7 @@ use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, OnceLock};
 
+use arc_swap::ArcSwap;
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{BuiltDetail, NanoDuration, define_handle};
 use t3dd_collections::BoundedQueue;
@@ -524,6 +525,9 @@ pub(crate) struct LoopLink {
     /// Whether the system of the loop hides no window (`WindowBackend::hides_windows`): written as
     /// the loop starts.
     pub(crate) no_hiding: AtomicBool,
+    /// Whether a button that closes stays on a window the project refuses it to
+    /// (`WindowBackend::takes_close_away`): written as the loop starts.
+    pub(crate) close_stays: AtomicBool,
 }
 
 /// Fixed (structure): the lines the loop takes at once: the one of a life of the module that
@@ -551,6 +555,7 @@ impl LoopLink {
             event_makers: BoundedQueue::new(NonZeroUsize::MIN),
             no_floating: AtomicBool::new(false),
             no_hiding: AtomicBool::new(false),
+            close_stays: AtomicBool::new(false),
         }
     }
 
@@ -772,6 +777,8 @@ pub(crate) struct LineValues {
     pub(crate) poll_ms: AtomicU32,
     /// `window.sight_settle_ms`, which the loop alone reads.
     pub(crate) sight_settle_ms: AtomicU32,
+    /// What the person may do of a window (`window.allow_*`), which the loop alone reads.
+    rights: ArcSwap<WindowRights>,
     /// `window.menus_follow_desktop`, which the loop alone reads.
     pub(crate) menus_follow_desktop: AtomicBool,
     /// `window.focus_settle_ms`, which the loop alone reads.
@@ -819,6 +826,45 @@ impl LineValues {
         self.focus_settle_ms
             .store(focus_settle_ms, Ordering::Relaxed);
     }
+
+    /// Keeps `window.allow_*`: whether they changed.
+    fn set_rights(&self, rights: WindowRights) -> bool {
+        *self.rights.swap(Arc::new(rights)) != rights
+    }
+
+    /// `window.allow_*`, as last applied.
+    pub(crate) fn rights(&self) -> WindowRights {
+        **self.rights.load()
+    }
+}
+
+/// What the person may do of a window over no other (`window.allow_*`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct WindowRights {
+    /// Close it.
+    pub(crate) close: bool,
+    /// Maximise it.
+    pub(crate) maximize: bool,
+    /// Minimise it.
+    pub(crate) minimize: bool,
+    /// Resize it.
+    pub(crate) resize: bool,
+}
+
+impl Default for WindowRights {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+impl WindowRights {
+    /// Fixed (structure): what a window opens with, before the settings are written over it.
+    pub(crate) const ALL: Self = Self {
+        close: true,
+        maximize: true,
+        minimize: true,
+        resize: true,
+    };
 }
 
 /// The sizes of the state of one life.
@@ -850,6 +896,7 @@ impl PumpShared {
             size_permille: AtomicU32::new(0),
             pixels_per_line: AtomicU32::new(1.0_f32.to_bits()),
             line_values: LineValues {
+                rights: ArcSwap::from_pointee(base.rights()),
                 menus_follow_desktop: AtomicBool::new(base.menus_follow_desktop),
                 focus_settle_ms: AtomicU32::new(base.focus_settle_ms),
                 ..LineValues::default()
@@ -865,6 +912,14 @@ impl PumpShared {
     pub(crate) fn wake(&self) {
         if !self.wake_posted.swap(true, Ordering::SeqCst) {
             self.link.wake();
+        }
+    }
+
+    /// Applies `window.allow_*`, at the start or as they change. The loop, which may rest, is woken by a
+    /// change: it gives them to the system at its next turn.
+    pub(crate) fn apply_rights(&self, rights: WindowRights) {
+        if self.line_values.set_rights(rights) {
+            self.wake();
         }
     }
 
@@ -1120,6 +1175,11 @@ impl WindowClient {
     /// (`window.focus_settle_ms`).
     pub(crate) fn focus_settle(&self) -> NanoDuration {
         self.shared.line_values.focus_settle()
+    }
+
+    /// What the project lets the person do of a window over no other (`window.allow_*`).
+    pub(crate) fn rights(&self) -> WindowRights {
+        self.shared.line_values.rights()
     }
 
     /// Whether the menus and the tooltips over a window left on another virtual desktop are hidden with
