@@ -29,7 +29,6 @@
 | 257 | [Boucle d'image : regel des types](P1-coeur-du-moteur/099-boucle-d-image-regel-des-types) |
 | 258 | [Boucle d'image : étalonnage de la photo](P1-coeur-du-moteur/100-boucle-d-image-etalonnage-de-la-photo) |
 | 259 | [Boucle d'image : service par piste](P1-coeur-du-moteur/191-boucle-d-image-service-par-piste) |
-| 260 | [Socle : réglages intégration sur l'exemple](P1-coeur-du-moteur/107-socle-reglages-integration-sur-l-exemple) |
 | 269 | [Commandes : destruction annulable](P1-coeur-du-moteur/186-commandes-destruction-annulable) |
 | 261 | [Socle : réglages retours des commandes](P1-coeur-du-moteur/187-socle-reglages-retours-des-commandes) |
 | 262 | [Socle : réglages borne lue sur l'appareil](P1-coeur-du-moteur/215-socle-reglages-borne-lue-sur-l-appareil) |

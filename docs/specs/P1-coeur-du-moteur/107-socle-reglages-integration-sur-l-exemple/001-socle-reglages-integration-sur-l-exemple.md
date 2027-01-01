@@ -1,7 +1,7 @@
 # 107 — `reglages-L6`
 
 - **Famille** : P1
-- **État** : FAIT EN PARTIE : quatre des cinq essais sont faits ; le cinquième, le rejeu, attend le moteur (« Ce qui reste »)
+- **État** : FAIT
 - **Ce que c'est** : intégration sur l'exemple : réglages du projet (dont ceux de frame-L7), test de bout en bo
 
 ## La ligne du plan, telle qu'écrite
@@ -30,7 +30,7 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 
 ### Les cinq essais d'intégration
 
-Quatre sont faits, dans `tests/settings_integration.rs`. Le cinquième ne l'est pas.
+Les cinq sont faits, dans `tests/settings_integration.rs`.
 
 | Essai | Ce qu'il prouve | Faute qui le rend rouge |
 |---|---|---|
@@ -38,11 +38,7 @@ Quatre sont faits, dans `tests/settings_integration.rs`. Le cinquième ne l'est 
 | `tracks_apply_version_concurrently` | La seconde piste applique la version pendant que la piste principale est retenue dans son pas. | une seconde piste qui attend la principale |
 | `render_slot_keeps_its_settings` | L'image N garde ses réglages ; l'image N+1 prend les nouveaux. | une image qui lit les copies du monde |
 | `no_work_when_nothing_changes` | Sur 1 000 pas sans écriture : aucune version, aucun événement de réglage, aucune relecture du budget. | une écriture de plus pendant ces pas |
-| `version_applied_at_recorded_tick_on_replay` | **Pas fait** : voir « Ce qui reste ». | |
-
-`a_session_done_again_applies_each_version_at_the_same_step` prouve la part qui tient sans rejeu. Une
-session refaite, en temps réel puis au plus vite, applique chaque version au même pas. Une écriture faite
-un pas plus tard le rend rouge.
+| `version_applied_at_recorded_tick_on_replay` | Une vraie session est exportée : deux écritures en pause, une en jeu, et une seconde piste. Son rejeu applique chaque version au pas relevé, sur les deux pistes. Il le fait en temps réel sur un worker, puis au plus vite sur quatre. | une ligne jouée à la frontière d'avant ; un export qui ne dit pas le pas de la seconde piste |
 
 ### Choix pris
 
@@ -55,21 +51,22 @@ un pas plus tard le rend rouge.
 - **L'essai du repos n'écoute pas `setting.fact.changed`.** La machine peut redire un fait sans qu'aucun
   réglage soit écrit.
 
-### Ce qui reste
+### Ce que le rejeu a demandé au moteur
 
-L'essai `version_applied_at_recorded_tick_on_replay` attend ces trois points du moteur. Leurs fichiers ne
-sont pas à ce lot. Aucune promesse n'est retirée.
+Les règles sont dans `docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md`
+(« Le pas exact d'une ligne et d'une version de réglage au rejeu »).
 
-1. **Le pas d'application n'est ni relevé ni forcé.** La promesse est dans
-   `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/167-reglages-lire-sans-cout.md`
-   (« Ce que le relevé de session écrit, pour le rejeu »). Une écriture faite pendant que la piste joue
-   tombe donc à un pas qui dépend de la charge.
-2. **Un export inverse une pause et l'écriture qui la suit.** Une commande globale donnée en pause est
-   datée du pas `T-1` (`crates/t3dd_frame/src/service/nodes.rs`), et la pause du pas `T`. L'export trie par
-   pas : il écrit le réglage avant la pause.
-3. **`script.run` n'est pas fiable après une pause.** Le script essayé était : pause, écriture, reprise.
-   Répété sur GitHub (Linux), il échoue de deux façons, en temps réel comme au plus vite :
-   - il reste endormi plus de 60 s, la piste en pause et la ligne suivante jamais donnée ;
-   - il donne la reprise avant que l'ordre de pause soit pris, et s'arrête sur
-     `frame.control_in_progress`.
-   La cause n'est pas prouvée. Un essai écrit sur ce chemin serait instable : il n'est pas livré.
+| Défaut | Cause | Correction |
+|---|---|---|
+| Le pas d'application n'était ni relevé ni forcé | Aucune piste ne le notait | Chaque piste le note, l'export l'écrit, le rejeu tient la piste à ce pas |
+| L'export inversait une pause et l'écriture qui la suit | Le tri suivait le pas, et l'écriture en pause porte le pas d'avant | Le tri suit d'abord l'ordre des passages |
+| `script.run` restait endormi après une pause | La frontière d'avant jouait la pause un pas trop tôt ; la ligne suivante attendait un pas qui ne venait jamais | Chaque ligne porte son pas, et une frontière plus ancienne la garde |
+| `script.run` restait endormi, même sans pause | Le pas d'avant la ligne passait pendant que le rejeu s'endormait ; personne ne le réveillait | Le rejeu relit le pas une fois son sommeil écrit |
+| `script.run` s'arrêtait sur `frame.control_in_progress` | La reprise arrivait avant que la boucle prenne la pause | Un rejeu donne un seul ordre à la boucle par frontière |
+| L'historique perdait la marque d'une version | La version était appliquée dans un lot sans pas | La marque est gardée pour le pas qui suit |
+
+### Limite connue, hors de ce lot
+
+L'export n'écrit pas la version fermée par un fichier relu, par un fait de la machine ou par la fin d'un
+travail. La spec `docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/167-reglages-lire-sans-cout.md`
+promet aussi l'empreinte du fichier et la valeur du fait. Cette promesse reste entière.
