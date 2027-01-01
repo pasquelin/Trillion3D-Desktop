@@ -1,0 +1,174 @@
+# Les commandes qui agissent et ne retirent rien : ni travail, ni fichier, ni valeur qu'une personne
+# a donnée. Source du contrôle `every_command_says_what_it_takes_away` (`xtask/src/ways_back.rs`).
+# Règle : docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md,
+# §3.3. Une commande qui n'est pas de la classe `observe` déclare son retour (`way_back`, `undone_by`),
+# sa marque (`no_way_back`), ou elle a sa ligne ici. Une ligne de trop est refusée aussi.
+#
+# Colonnes séparées par une tabulation : commande, raison (anglais). Ordre des noms.
+command.provider.disable	a switch, and the other command takes it back
+command.provider.enable	a switch, and the other command takes it back
+component.disable	a switch, and the other command takes it back
+component.enable	a switch, and the other command takes it back
+confirmation.approve	an answer to a call that waits
+confirmation.session.remove	an approval, which a person gives again at the next call
+debug_panel.visibility.set	a state of the running program, which the same command sets again
+dev.bare_graph.check	it reads again
+dev.bench.check	it reads again
+dev.bench.run	files of the tooling, made again by the same command
+dev.build_settings.check	it reads again
+dev.build_time.measure	it reads again
+dev.build_time.run_series	files of the tooling, made again by the same command
+dev.changed_crates.list	it checks, and writes nothing of the project
+dev.check.run	it checks, and writes nothing of the project
+dev.crate_graph.check	it reads again
+dev.crate_map.generate	files of the tooling, made again by the same command
+dev.crate_skeleton.create	files of the tooling, made again by the same command
+dev.features.list	it checks, and writes nothing of the project
+dev.ignored_test.run	it checks, and writes nothing of the project
+dev.notification_bundle.clear	files of the tooling, made again by the same command
+dev.notification_bundle.create	files of the tooling, made again by the same command
+dev.settings_coverage.check	it reads again
+dev.shipped_build.check	it reads again
+dev.target.check	it reads again
+dev.test_shaders.generate	files of the tooling, made again by the same command
+editor.app.cancel_close	it keeps the editor open
+editor.calibrator.close	a state of the view, which the same command sets again
+editor.calibrator.layout.set	a state of the view, which the same command sets again
+editor.calibrator.open	a state of the view, which the same command sets again
+editor.calibrator.program.launch	a state of the view, which the same command sets again
+editor.calibrator.set_chosen	a state of the view, which the same command sets again
+editor.calibrator.settings.open	a state of the view, which the same command sets again
+editor.calibrator.split.set	a state of the view, which the same command sets again
+editor.calibrator.view.move	a state of the view, which the same command sets again
+editor.camera.move	a state of the view, which the same command sets again
+editor.camera.move_across	a state of the view, which the same command sets again
+editor.camera.move_around	a state of the view, which the same command sets again
+editor.camera.move_head	a state of the view, which the same command sets again
+editor.camera.restore	a state of the view, which the same command sets again
+editor.camera.step	a state of the view, which the same command sets again
+editor.camera_speed.set	a state of the view, which the same command sets again
+editor.camera_target.set	a state of the view, which the same command sets again
+editor.camera_target.set_chosen	a state of the view, which the same command sets again
+editor.camera_view.set	a state of the view, which the same command sets again
+editor.camera_walk.set	a state of the view, which the same command sets again
+editor.collection.create	it adds a collection
+editor.debug.set	a state of the window, which the same command sets again
+editor.document.open	it shows a document, every other one left as it is
+editor.document.set_chosen	it shows a document, every other one left as it is
+editor.entity.create	it adds an object, which `editor.edit.undo` takes back
+editor.field.set	data of example of a panel, kept by no file
+editor.files_view.set	a state of the window, which the same command sets again
+editor.filter.set	a state of the window, which the same command sets again
+editor.fold.set	a state of the window, which the same command sets again
+editor.folder.set	a state of the window, which the same command sets again
+editor.folder_branch.set	a state of the window, which the same command sets again
+editor.fullscreen.set	a state of the window, which the same command sets again
+editor.layout.size.set	a state of the window, which the same command sets again
+editor.log_filter.set	a state of the window, which the same command sets again
+editor.mcp_config.copy	it writes on the clipboard, which every copy replaces
+editor.module.set	it is always refused: the engine has not it yet
+editor.panel.move	a state of the window, which the same command sets again
+editor.panel.open	a state of the window, which the same command sets again
+editor.panel.set	a state of the window, which the same command sets again
+editor.panel_rail.set	a state of the window, which the same command sets again
+editor.project.open_files	it shows a folder in the program of the files of the system
+editor.project.open_next	the project shown stays in its tab, its changes kept
+editor.readout.set	a state of the window, which the same command sets again
+editor.sample.clear	a line of example of the window of settings, kept by no file
+editor.sample.set	a line of example of the window of settings, kept by no file
+editor.scene.save	the version of the file it replaces stays in the folder `.t3dd/backup` beside it, as `editor.scene_file.copies_kept` says
+editor.scene.save_as	the version of the file it replaces stays in the folder `.t3dd/backup` beside it, as `editor.scene_file.copies_kept` says
+editor.scene_part.set	it is always refused: the engine has not it yet
+editor.scene_root.set	a state of the window, which the same command sets again
+editor.scroll.move	a state of the window, which the same command sets again
+editor.selection.add	what is chosen, which the same commands choose again
+editor.selection.clear	what is chosen, which the same commands choose again
+editor.selection.remove	what is chosen, which the same commands choose again
+editor.selection.set	what is chosen, which the same commands choose again
+editor.selection.set_all	what is chosen, which the same commands choose again
+editor.selection.set_to	what is chosen, which the same commands choose again
+editor.selection.set_within	what is chosen, which the same commands choose again
+editor.setting.copy_name	it writes on the clipboard, which every copy replaces
+editor.settings.close	a state of the window, which the same command sets again
+editor.settings.open	a state of the window, which the same command sets again
+editor.snapping.set	a state of the window, which the same command sets again
+editor.sort.set	a state of the window, which the same command sets again
+editor.tool.set	a state of the window, which the same command sets again
+editor.view_maximized.set	a state of the window, which the same command sets again
+editor.view_tool.set	a state of the window, which the same command sets again
+editor.window.part.run	it plays the part of a window: the command that part plays says its own way back
+editor.window.set	a state of the window, which the same command sets again
+editor.world.pause	time stops or goes on, and the other command takes it back
+editor.world.resume	time stops or goes on, and the other command takes it back
+engine.loading.open	it adds, or it plays
+entity.create	it adds, or it plays
+frame.idle.check	it reads again
+frame.output.request_image	it adds, or it plays
+frame.pause	a switch, and the other command takes it back
+frame.resume	a switch, and the other command takes it back
+frame.step	it adds, or it plays
+gesture.close	a switch, and the other command takes it back
+gesture.open	a switch, and the other command takes it back
+gpu.adapter.reread	it reads again
+gpu.memory.trim	what a memory or a cache holds, made again when it is needed
+gpu.validate.clear	it moves a mark of reading: nothing is erased
+history.restore	it puts steps of undo back
+host.launch	it adds, or it plays
+http.enable	a switch, and the other command takes it back
+input.event.simulate	it adds, or it plays
+job.pause	a switch, and the other command takes it back
+job.resume	a switch, and the other command takes it back
+journal.clear	it moves a mark of reading: nothing is erased
+memory.trim	what a memory or a cache holds, made again when it is needed
+module.background.cancel	work that is done again when it is asked
+module.enable	a switch, and the other command takes it back
+play.player.add	it adds, or it plays
+present.output.reread	it reads again
+present.output.run	it adds, or it plays
+project.create	it makes a folder, and never writes over one
+render.helpers.add	it adds, or it plays
+render.mesh.create	it adds, or it plays
+render.policy.set	a state of the running program, which the same command sets again
+render.scene.trim	what a memory or a cache holds, made again when it is needed
+render.view.open	it adds, or it plays
+render.view.set	a state of the running program, which the same command sets again
+render_graph.memory.trim	what a memory or a cache holds, made again when it is needed
+render_graph.pass.disable	a switch, and the other command takes it back
+render_graph.pass.enable	a switch, and the other command takes it back
+render_graph.policy.set	a state of the running program, which the same command sets again
+shader.package.load	the packages of the running program: the other command takes it back
+shader.package.unload	the packages of the running program: the other command takes it back
+shader.prepare.pause	a switch, and the other command takes it back
+shader.prepare.resume	a switch, and the other command takes it back
+shader.prepare.run	work that is done again when it is asked
+shader.trim	what a memory or a cache holds, made again when it is needed
+shader_build.cancel	work that is done again when it is asked
+shader_build.job_cache.trim	what a memory or a cache holds, made again when it is needed
+shader_build.key.create	it makes a key when there is none, and never replaces one
+system.disable	a switch, and the other command takes it back
+system.enable	a switch, and the other command takes it back
+system_ui.alert.create	it shows a part of the window of the system
+system_ui.alert.destroy	it closes what it shows, which the program shows again
+system_ui.app_menu.close	it closes what it shows, which the program shows again
+system_ui.app_menu.open	it shows a part of the window of the system
+system_ui.app_menu.set	a state of the window of the system, which the same command sets again
+system_ui.buttons.set	a state of the window of the system, which the same command sets again
+system_ui.context_menu.create	it shows a part of the window of the system
+system_ui.context_menu.destroy	it closes what it shows, which the program shows again
+system_ui.file_dialog.create	it shows a part of the window of the system
+system_ui.file_dialog.destroy	it closes what it shows, which the program shows again
+system_ui.menu.simulate	a state of the window of the system, which the same command sets again
+system_ui.notification.create	it shows a part of the window of the system
+system_ui.popup.create	it shows a part of the window of the system
+system_ui.popup.destroy	it closes what it shows, which the program shows again
+system_ui.popup.set	a state of the window of the system, which the same command sets again
+system_ui.tooltip.clear	it closes what it shows, which the program shows again
+system_ui.tooltip.set	a state of the window of the system, which the same command sets again
+task.system.resume	a switch, and the other command takes it back
+task.topology.reread	it reads again
+window.create	it adds, or it plays
+window.display.reread	it reads again
+window.set	a state of the running program, which the same command sets again
+world.event.add	it adds, or it plays
+world.track.open	it adds, or it plays
+world.types.reload	it reads again
