@@ -59,7 +59,7 @@ fn each_sort_of_place_takes_either_side() -> Outcome {
         ))
     };
     settles_to_each_side([&meta("a"), &meta("b"), &meta("c")])?;
-    let setting = |value: &str| format!("{}[settings.values]\n\"a.b\" = {value}\n", scene(""));
+    let setting = |value: &str| scene(&format!("[settings.values]\n\"a.b\" = {value}\n"));
     settles_to_each_side([&setting("1"), &setting("2"), &setting("3")])?;
     // A component at two versions: the whole block is the place.
     let version = |version: u32, mass: &str| {

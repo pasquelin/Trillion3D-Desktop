@@ -411,7 +411,9 @@ fn track_merged_by_target() -> Outcome {
         .first()
         .and_then(|one| one.theirs.as_deref());
     assert!(
-        theirs.is_some_and(|text| text.contains("[object.track.curve]") && text.contains(three))
+        theirs.is_some_and(
+            |text| text.contains("[object.track.curve]") && text.contains("[0.0, 3.0]")
+        )
     );
     Ok(())
 }

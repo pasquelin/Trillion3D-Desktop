@@ -362,15 +362,17 @@ fn settled(tree: &SourceTree, [ours, theirs]: [&String; 2]) -> Outcome {
 
 #[test]
 fn merge3_random_against_oracle() -> Outcome {
+    /// Each side makes fewer changes than this: enough that the two often meet.
+    const CHANGES_BELOW: usize = 12;
     let mut draws = Draws::new(SEED);
     let (mut clean, mut listed, mut kinds) = (0, 0, BTreeSet::new());
     for case in 0..MERGES {
         let mut base = Model::new();
         change(&mut draws, &mut base, 24);
         let (mut ours, mut theirs) = (base.clone(), base.clone());
-        let times = draws.below(5);
+        let times = draws.below(CHANGES_BELOW);
         change(&mut draws, &mut ours, times);
-        let times = draws.below(5);
+        let times = draws.below(CHANGES_BELOW);
         change(&mut draws, &mut theirs, times);
         let texts = [text_of(&base), text_of(&ours), text_of(&theirs)];
         let (text, report) = merged([&texts[0], &texts[1], &texts[2]])?;
