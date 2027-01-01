@@ -588,7 +588,7 @@ fn declared_default_is_running_value() {
         let name = machine.name;
         let (project, platform, waiting, rate) = during_run(engine, |caller| {
             play(2);
-            let of = |source: &str| {
+            let mut of = |source: &str| {
                 listed(
                     caller,
                     json!({"changed_only": true, "winning_source": source}),
