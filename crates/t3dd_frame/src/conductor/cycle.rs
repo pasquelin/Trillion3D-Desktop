@@ -8364,10 +8364,14 @@ impl FrameConductor {
         // Ends of calls of control to give back: a lot of no step first, whatever the state of
         // the track; read only while some track has some.
         let finishing = self.finishes_due > 0 && entry.finish_due;
-        // Its steps wait for the lot of another track, never the calls in its table: that other may
-        // be paused by a fault, and the call the one that resumes both.
+        // Whether its mailbox holds buffers, as `launch_tracks` read it: nothing here moves the
+        // buffers of the mailbox. A track without its input never reaches here (`steps_rule`).
+        let mail = home.lot.is_some_and(|lot| lot.mail);
+        // Its steps wait for the lot of another track, never the calls in its table nor its
+        // mailbox: that other may be paused by a fault, the call be the one that resumes both, and a
+        // mailbox left full would hold back the service of the main track.
         let waits = entry.waits_on.is_some();
-        if waits && !finishing && !calls_at_home(entry, track) {
+        if waits && !finishing && !mail && !calls_at_home(entry, track) {
             return StepsLaunch::Nothing;
         }
         // A ring reserved when a stage was added in lockstep: a move,
@@ -8377,9 +8381,6 @@ impl FrameConductor {
             say_reloaded(track, entry, &mut self.reloaded);
             reloaded_due(&self.reloaded, &mut self.service_due, now);
         }
-        // Whether its mailbox holds buffers, as `launch_tracks` read it: nothing here moves the
-        // buffers of the mailbox. A track without its input never reaches here (`steps_rule`).
-        let mail = home.lot.is_some_and(|lot| lot.mail);
         let mut calls = false;
         // In lockstep, a track plays in its turn only, never after the image of the turn left;
         // without a stage it waits, as a paused track, its game time still, until a stage is
@@ -8489,7 +8490,7 @@ impl FrameConductor {
                 LotChoice::NotYet { wake_on } => {
                     wait_on(entry, &mut self.waiting, Some(wake_on));
                     calls = calls_at_home(entry, track);
-                    if !calls {
+                    if !calls && !mail {
                         return StepsLaunch::Nothing;
                     }
                     due = false;

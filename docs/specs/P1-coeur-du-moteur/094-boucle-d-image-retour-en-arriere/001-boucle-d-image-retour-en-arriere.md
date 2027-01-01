@@ -55,6 +55,7 @@ change ses bornes par `set_pair_max_ticks` et `resize_pair`. Aucune commande ne 
     pistes, une faute et la fin d'une paire comprises. Un monde marqué n'est pas prêté.
 13. **Les appels d'une piste qui attend l'autre** se jouent dans un lot sans pas (`LotChoice::NotYet`). Sans cela, un
     `frame.resume` envoyé au miroir ne recevait aucune réponse quand une faute avait mis l'autorité en pause.
+    Ce lot sans pas vide aussi sa boîte de réglages : pleine, elle retenait le lot de service de la piste principale.
 
 **Fichiers touchés hors de la ligne** : `t3dd_command` (`pair_queue.rs`, `play.rs`, `boundary.rs`,
 `decl.rs`, `lib.rs`, essais) et `t3dd_frame/src/conductor/{hook,cycle}.rs`, par de petites lignes.
@@ -112,7 +113,8 @@ vert sous Linux et macOS. La relecture a corrigé cinq défauts :
 
 **Essais ajoutés à la relecture** : `the_mirror_waits_at_its_lead`, `a_pair_resumes_after_a_step_of_one_side_failed`,
 `a_pair_ends_with_one_of_its_tracks`, `the_hooks_of_a_pair_allocate_nothing`,
-`the_pair_mark_follows_resume_and_pause`, `a_pair_that_plays_lends_neither_world`. `pair_lockstep_never_deadlocks` ne
+`the_pair_mark_follows_resume_and_pause`, `a_pair_that_plays_lends_neither_world`,
+`a_mirror_that_waits_empties_its_mailbox` (seconde relecture). `pair_lockstep_never_deadlocks` ne
 rougit pas pour une avance sans borne : l'autorité y rattrape son miroir à chaque tour. Le premier de ces essais
 retient un lot de l'autorité, et rougit.
 

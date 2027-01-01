@@ -13,6 +13,7 @@ use t3dd_frame::conductor::{
 use t3dd_frame::pairing::{PairParts, PairSpec, PairStatus, TrackPair, codes};
 use t3dd_frame::step::StepSystem;
 use t3dd_frame::track::{TrackRole, TrackState};
+use t3dd_settings::PublishTarget;
 
 use super::bench::{
     AWAKE, BREAKER, Bench, DIRECTORY, Service, WORKERS, assert_failed, detail, paused_at,
@@ -20,6 +21,7 @@ use super::bench::{
 use super::commands::commands_on;
 use super::holder::{GATE, holds};
 use super::tally::{Row, Tally, calls};
+use crate::l2_common::settings::TrialSettings;
 use crate::l2_common::{step_lots, wait_for, within, within_alone};
 
 /// Fixed (test): the most steps of a lot of the pairs of the tests, and the places of the queue of
@@ -428,6 +430,36 @@ fn a_pair_resumes_after_a_step_of_one_side_failed() {
             pause(&mut bench, pair.mirror);
             assert_equal(&mut bench, pair);
         }
+    });
+}
+
+/// The mirror that waits for an authority stopped by a fault still empties its mailbox. Fault caught: a
+/// mailbox left full, whose next buffer waits on the route and holds back the service of the main
+/// track, settings and global commands with it, until a resume.
+#[test]
+fn a_mirror_that_waits_empties_its_mailbox() {
+    within(|| {
+        let systems = [StepSystem::core(&AWAKE), StepSystem::core(&BREAKER)];
+        let mut bench = bench_of(WORKERS);
+        let (pair, [truth, _]) = paired_of(&mut bench, "l9.mail", &systems);
+        resume(&mut bench, pair.mirror);
+        bench.steps_of_time(TO_LEVEL);
+        Bench::break_next(truth);
+        bench.steps_of_time(TO_LEVEL);
+        let before = bench.steps(pair.mirror);
+        let mut settings = TrialSettings::new();
+        let _ = settings.track_born(pair.mirror, "waits");
+        let delta = settings
+            .written("trial.track.weight@waits", 1)
+            .take_delta(PublishTarget::Track(pair.mirror));
+        let Some(delta) = delta else {
+            panic!("a buffer for the mirror");
+        };
+        let mailbox = &mut bench.rig.home_lot(pair.mirror).mailbox;
+        assert!(mailbox.push(delta, TickIndex(before)).is_ok());
+        bench.step();
+        assert!(bench.rig.home_lot(pair.mirror).mailbox.is_empty());
+        assert_eq!(bench.steps(pair.mirror), before, "no step played");
     });
 }
 
