@@ -223,7 +223,7 @@ fn variable_of(name: &str) -> String {
 }
 
 /// The names the tool knows, published with its registry.
-fn index<'r>(registry: &'r t3dd_command::Registry) -> Result<&'r DeclIndex, CommandError> {
+fn index(registry: &t3dd_command::Registry) -> Result<&DeclIndex, CommandError> {
     t3dd_command::published::<SettingsCatalog>(registry)
         .map(SettingsCatalog::index)
         .ok_or_else(|| {

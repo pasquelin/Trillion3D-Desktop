@@ -399,6 +399,8 @@ const TEXT_MARKS: &[(&str, &str, bool)] = &[
     ("setting.selector_row", "name", false),
     ("setting.selector_row", "profiles", true),
     ("setting.selector_row", "source", true),
+    ("setting.session_value", "name", false),
+    ("setting.session_value", "value", true),
     ("setting.state", "derived_reads", false),
     ("setting.state", "limit", true),
     ("setting.state", "name", false),

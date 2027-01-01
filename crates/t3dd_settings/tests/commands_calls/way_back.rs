@@ -12,10 +12,14 @@ use t3dd_settings::commands::commands::{
 
 use crate::host::{Host, Start};
 
-/// Runs `name`, which must be done.
+/// Runs `name`, which must be done, its job too.
 #[track_caller]
 fn done(host: &mut Host, name: &str, args: &str) -> Envelope {
-    let answer = host.run(name, args);
+    let mut answer = host.run(name, args);
+    if answer.status == Status::Pending {
+        host.settle();
+        answer = host.answer(answer.invocation);
+    }
     assert_eq!(answer.status, Status::Done, "{name} {args}: {answer:?}");
     answer
 }
@@ -179,8 +183,12 @@ fn import_way_back_round_trips() -> Outcome {
 #[test]
 fn fact_simulate_and_clear_undo_each_other() -> Outcome {
     let simulate = FactSimulateCommand::NAME;
+    let mut host = Host::new(Start::default());
+    // A fact that gives back means applies at once, so that each state is read as soon as it is made.
+    let at_once = r#"{"name":"setting.fact_settle_ms","value":"0"}"#;
+    done(&mut host, SetCommand::NAME, at_once);
     round_trips(
-        &mut Host::new(Start::default()),
+        &mut host,
         &[
             (
                 simulate,
