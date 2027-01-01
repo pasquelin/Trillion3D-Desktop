@@ -11,9 +11,6 @@ t3dd call engine.info
 t3dd call engine.stop
 ```
 
-The terminal tool `t3dd` has no program yet (lot `commandes-L8` writes it): the two calls above
-say what it will send once it has one.
-
 Built without features, it is the output "production" of the game: no `link`, no door for the
 commands. The option `multiplayer-test` builds it with the options of the multiplayer of the
 crates of the foundation.
@@ -48,6 +45,12 @@ cargo test -p p1-simulation
   stage of trial is there) played on one worker then on eight, the duration of each step drawn
   at random, shows the same fingerprint for each image, skips none and drops no time. The test
   plays the 10⁵ images of the design at each run.
+- `tests/settings_integration.rs`: the settings of the example from end to end. On each synthetic
+  machine, the value declared is the value that runs. Two tracks take a version of the settings
+  each at a step of its own, and neither waits. An image keeps the settings it began with. A
+  thousand steps without a write do no work of settings. A session exported then replayed applies
+  each version at the step recorded, on both tracks. The script `scripts/reglages-demo.jsonl` saves
+  a setting of the player, found again at the next launch.
 - `tests/commands_end_to_end.rs` and `tests/shipped_outputs.rs`: empty until the lot
   `commandes-L8` writes them (the commands from end to end by the terminal, MCP and UTCP; what
   each output ships of the commands).
