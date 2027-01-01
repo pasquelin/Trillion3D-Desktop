@@ -248,7 +248,7 @@ retient un lot de l'autorité, et rougit.
 **Second temps (2027-01-01), étapes 1 à 6.** Tout le code est écrit : la naissance d'une paire et ses réglages, le retour
 en arrière, les pas rejoués, le registre des effets, la branche du journal, la partie à rembobiner dès son début et le
 banc `bench/resimulation`. Les étapes 3 à 6 sont parties ensemble : elles tiennent par le même code. Les essais ont
-trouvé quatre défauts, corrigés dans ce lot :
+trouvé cinq défauts, corrigés dans ce lot :
 
 - une fenêtre fermée gardait la place de ses listes et de ses photos : elle la rend (passage 53191427009, rouge dans
   `resim_enable_changes_nothing`) ;
@@ -256,7 +256,9 @@ trouvé quatre défauts, corrigés dans ce lot :
   (même passage, rouge dans `rewind_from_start_needs_one_command`) ;
 - ses interrupteurs d'affichage n'étaient pas `predicted` : même refus (passage 53196476383, même essai) ;
 - le journal d'une piste disait perdus les pas joués avant sa première action : une rafale partie de l'un d'eux était
-  refusée à tort (passage 53196476383, rouge dans `dated_cell_entry_replays_under_rewind`).
+  refusée à tort (passage 53196476383, rouge dans `dated_cell_entry_replays_under_rewind`) ;
+- `frame.rollback.replay` perdait l'action jouée à la frontière même où la piste était repartie en arrière : la branche
+  la rend au pas qui s'ouvre (vu à la relecture des fautes ; `an_action_of_the_boundary_of_the_going_back_goes_with_it`).
 
 **Sans essai** : `settings_came_late`, qui compte un réglage arrivé trop tard dans une paire ; sa route n'est pas publique.
 **Hors du contrôle d'un lot** : `bench/resimulation` se compile seulement au contrôle complet.

@@ -18,7 +18,6 @@ use t3dd_ecs::{
     system,
 };
 use t3dd_frame::commands::{FRAME_SET, FramePauseCommand, FrameResumeCommand, TRACK_STEPPED};
-use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::pairing::{PairParts, PairSpec, TrackPair};
 use t3dd_frame::resim::codes;
 use t3dd_frame::resim::commands::{
@@ -34,11 +33,10 @@ use t3dd_reflect::Reflect;
 use t3dd_settings::SettingValue;
 
 use super::bench::{AWAKE, Bench, Service, WORKERS, assert_failed, paused_at, result_of};
-use super::commands::commands_on;
 use super::rewind::actions::MarkCommand;
 use super::rewind::{
-    DIRECTORY, HASTEN, MARCH, MEDDLE, MarkArgs, Marks, RESOURCES, Speed, TYPES, actions, asked, at,
-    bench, done, enable, held, mark, play, restore, track, track_of, world,
+    DIRECTORY, HASTEN, MARCH, MEDDLE, MarkArgs, Marks, RESOURCES, Speed, TYPES, asked, at, bench,
+    bench_on, done, enable, held, mark, play, restore, track, track_of, world,
 };
 use crate::l2_common::facts::named_session_write;
 use crate::l2_common::settings::TrialSettings;
@@ -430,15 +428,22 @@ fn an_action_of_the_boundary_of_a_burst_comes_after_it() {
             play(&mut bench, track, 3);
         }
         assert_eq!(held(&mut bench, one), held(&mut bench, other));
-        // And a track that plays goes on.
+        // And a track that plays goes on: the action, applied at the very boundary of the call, is
+        // applied again at its step.
+        let order = held(&mut bench, one).0.order;
         done(&mut bench, one, FrameResumeCommand::NAME, "{}");
         bench.steps_of_time(4);
         let (now, _) = at(&bench, one);
-        run(&mut bench, one, now - 4);
+        let args = format!("{{\"from_tick\":\"{}\"}}", now - 4);
+        let call = bench.call(one, FrameResimRunCommand::NAME, &args);
+        mark(&mut bench, one, 7);
+        assert_eq!(bench.final_answer(call).status, Status::Done);
         bench.steps_of_time(4);
         let pause = bench.call(one, FramePauseCommand::NAME, "{}");
         let at = paused_at(&bench.final_answer(pause));
-        assert_eq!(held(&mut bench, one).0.steps, at);
+        let marks = held(&mut bench, one).0;
+        assert_eq!(marks.steps, at);
+        assert_ne!(marks.order, order, "the action of the boundary is lost");
     });
 }
 
@@ -622,8 +627,7 @@ fn a_burst_from_a_step_not_kept_is_refused() {
 fn a_burst_gives_the_same_world_on_any_count_of_workers() {
     within(|| {
         let [alone, shared] = [1, WORKERS].map(|workers| {
-            let registry = commands_on(None, DIRECTORY, &[&actions::SET, &FRAME_SET, &SET]);
-            let mut bench = Bench::played_by(workers, &FrameSettings::default(), registry);
+            let mut bench = bench_on(workers);
             let track = track(&mut bench, "l9.workers");
             enable(&mut bench, track);
             play_marked(&mut bench, track);
@@ -641,7 +645,8 @@ fn a_burst_gives_the_same_world_on_any_count_of_workers() {
 #[test]
 fn a_track_that_predicts_allocates_nothing() {
     within(|| {
-        let mut bench = bench();
+        // No worker: this thread plays the steps, and its count holds them.
+        let mut bench = bench_on(0);
         let track = track(&mut bench, "l9.frugal");
         enable(&mut bench, track);
         play(&mut bench, track, 40);
@@ -663,12 +668,16 @@ fn a_track_that_predicts_allocates_nothing() {
         bench.steps_of_time(100);
         let count = allocations_of!(|| bench.steps_of_time(400));
         assert_eq!(count, 0, "the steps kept");
-        let (next, _) = at(&bench, track);
-        let args = format!("{{\"from_tick\":\"{}\"}}", next - 10);
-        let call = bench.call(track, FrameResimRunCommand::NAME, &args);
-        let bursts = allocations_of!(|| bench.steps_of_time(20));
-        assert_eq!(bench.final_answer(call).status, Status::Done);
-        assert_eq!(bursts, 0, "the steps played again");
+        // The call and its answer allocate, whatever the steps it plays again.
+        let bursts = [4, 10].map(|back| {
+            let (next, _) = at(&bench, track);
+            let args = format!("{{\"from_tick\":\"{}\"}}", next - back);
+            let call = bench.call(track, FrameResimRunCommand::NAME, &args);
+            let count = allocations_of!(|| bench.steps_of_time(20));
+            assert_eq!(bench.final_answer(call).status, Status::Done);
+            count
+        });
+        assert_eq!(bursts[0], bursts[1], "the steps played again");
     });
 }
 

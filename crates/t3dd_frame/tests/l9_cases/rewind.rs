@@ -16,8 +16,8 @@ use t3dd_frame::commands::{FRAME_SET, FramePauseCommand, FrameStepCommand, TRACK
 use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::resim::codes;
 use t3dd_frame::resim::commands::{
-    FrameResimDisableCommand, FrameResimEnableCommand, FrameRollbackRestoreCommand, REWOUND,
-    ResimEnableResult, RollbackRestoreResult, SET,
+    FrameResimDisableCommand, FrameResimEnableCommand, FrameRollbackReplayCommand,
+    FrameRollbackRestoreCommand, REWOUND, ResimEnableResult, RollbackRestoreResult, SET,
 };
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem};
 use t3dd_frame::track::{TrackRole, TrackState};
@@ -165,8 +165,14 @@ pub(super) static DIRECTORY: &[KnownModule] = &[
 const DIGITS: u32 = 6;
 
 pub(super) fn bench() -> Bench {
+    bench_on(WORKERS)
+}
+
+/// The bench of these tests on `workers` workers of the frame; on none, the thread of the test plays
+/// the steps itself.
+pub(super) fn bench_on(workers: u32) -> Bench {
     let registry = commands_on(None, DIRECTORY, &[&actions::SET, &FRAME_SET, &SET]);
-    Bench::played_by(WORKERS, &FrameSettings::default(), registry)
+    Bench::played_by(workers, &FrameSettings::default(), registry)
 }
 
 /// A world of the types of the tests, of three entities.
@@ -386,7 +392,7 @@ fn rewind_all_scope_restores_births_and_deaths() {
 
 /// A track that plays goes back at a boundary where game actions wait: they do not reach the world
 /// gone back to, and the track plays on. Fault caught: an action of the step left applied to the
-/// step gone back to.
+/// step gone back to, or lost for the branch.
 #[test]
 fn an_action_of_the_boundary_of_the_going_back_goes_with_it() {
     within(|| {
@@ -409,6 +415,11 @@ fn an_action_of_the_boundary_of_the_going_back_goes_with_it() {
         // A step of this world is one more in its marks: it played every one since.
         assert_eq!(now.steps, at, "{marks:?}");
         assert_eq!(now.order, 0, "the action stayed");
+        // The branch brings it back: applied at the step that opens where the branch was left.
+        let replay = bench.call(track, FrameRollbackReplayCommand::NAME, "{}");
+        assert_eq!(bench.final_answer(replay).status, Status::Done);
+        play(&mut bench, track, 1);
+        assert_ne!(held(&mut bench, track).0.order, 0, "the action is lost");
     });
 }
 

@@ -878,7 +878,8 @@ impl Rig {
         }
     }
 
-    /// Cycles at `now` as `settle` does, `source` the facade of the lots of service.
+    /// Cycles at `now` as `settle` does, `source` the facade of the lots of service. Without a worker of
+    /// the frame, this thread plays their tasks between two cycles, as the loop does.
     pub fn settle_with(
         &mut self,
         source: &mut dyn t3dd_frame::conductor::ServiceSource,
@@ -888,7 +889,12 @@ impl Rig {
         let back =
             t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, Duration::ZERO, &mut || {
                 cycle_with(&mut self.conductor, &self.scheduler, source, now);
-                self.conductor.in_flight() == 0
+                let back = self.conductor.in_flight() == 0;
+                if !back && self.scheduler.worker_counts().frame == 0 {
+                    let played = self.conductor.help_service(&self.scheduler);
+                    assert!(played.is_ok(), "{played:?}");
+                }
+                back
             });
         assert!(back, "the lots never came back");
     }

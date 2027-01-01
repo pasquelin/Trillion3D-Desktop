@@ -358,9 +358,8 @@ impl BoundaryHook for ActionJournal {
 }
 
 /// The end of a boundary of `lot` where a handler left a turn: what it changes in the lot, before
-/// the lot goes home. `acted` says that game actions were applied at this boundary, which come
-/// after the calls: a world that went back loses them again, and their step is not one the
-/// journal holds whole.
+/// the lot goes home. `acted` says that game actions were applied at this boundary, before the calls:
+/// a world that went back has lost them, and a journal that begins here does not hold them.
 #[cold]
 pub(crate) fn settle_turn(lot: &mut TrackLot, acted: bool) -> Result<(), EcsError> {
     let tick = lot.plan.first;
@@ -400,10 +399,6 @@ pub(crate) fn settle_turn(lot: &mut TrackLot, acted: bool) -> Result<(), EcsErro
         }
         Some(Turn::Back { next, .. }) => {
             let to = TickIndex(next.0.saturating_sub(1));
-            if acted {
-                lot.world.rollback_to(to)?;
-                lot.world.mark_rollback_jumps()?;
-            }
             crate::effects::forget_after(&mut lot.world, to);
             if let Some(journal) = lot.boundary.journal.as_deref_mut() {
                 let until = TickIndex(tick.0.saturating_sub(1));
@@ -414,16 +409,15 @@ pub(crate) fn settle_turn(lot: &mut TrackLot, acted: bool) -> Result<(), EcsErro
             }
         }
         Some(Turn::Again(again)) => {
-            if acted {
-                lot.world.rollback_to(again.from)?;
-                lot.world.mark_rollback_jumps()?;
-            }
             let Some(rewind) = lot.control.rewind.as_deref_mut() else {
                 return Ok(());
             };
             if again.branch {
                 if let Some(journal) = lot.boundary.journal.as_deref_mut() {
-                    journal.log.swap_branch(TickIndex(tick.0.saturating_sub(1)));
+                    let swapped = journal.log.swap_branch(TickIndex(tick.0.saturating_sub(1)));
+                    // The actions of the boundary the branch was left at were applied, and their step
+                    // never played: they come back with it.
+                    rewind.owed = swapped.map(|(_, end)| TickIndex(end.0.saturating_add(1)));
                 }
                 core::mem::swap(&mut rewind.steps, &mut rewind.branch);
             } else if acted {
@@ -437,4 +431,23 @@ pub(crate) fn settle_turn(lot: &mut TrackLot, acted: bool) -> Result<(), EcsErro
         None => {}
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use t3dd_base::test_support::allocations_of;
+    use t3dd_ecs::rollback::RollbackScope;
+
+    use super::Rewind;
+
+    /// Fixed (test): the steps the track keeps.
+    const WINDOW: u32 = 64;
+
+    /// A going back takes how the steps left were opened in the places reserved when the window opened.
+    /// Fault caught: a branch copied in a new buffer.
+    #[test]
+    fn a_branch_takes_the_places_reserved() {
+        let mut rewind = Rewind::new(RollbackScope::All, WINDOW, true);
+        assert_eq!(allocations_of!(|| rewind.part()), 0);
+    }
 }
