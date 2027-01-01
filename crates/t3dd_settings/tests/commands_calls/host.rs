@@ -1070,7 +1070,6 @@ impl Host {
     }
 
     /// Writes `text` at `path`, as a person editing the file by hand.
-    #[cfg(feature = "author-files")]
     pub fn put(&self, path: &StoragePath, text: &str) {
         t3dd_settings::test_support::put_text(&self.storage, path, text);
     }
