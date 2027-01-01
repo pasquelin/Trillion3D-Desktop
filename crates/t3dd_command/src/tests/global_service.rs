@@ -73,6 +73,7 @@ static GI_REMOVE: CommandDecl = CommandDecl::new(
 )
 .examples(ONE)
 .plan(plan)
+.destructive(VALUE_LOST)
 .global();
 
 static GI_SET_OF: CommandSet = CommandSet {

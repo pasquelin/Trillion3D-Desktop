@@ -1366,6 +1366,7 @@ static GI_STOP_PREPARED: CommandDecl = CommandDecl::new(
 )
 .examples(STOP_EXAMPLES)
 .plan(gi_set_plan)
+.destructive(VALUE_LOST)
 .global()
 .prepared_at_boundary(stop_prepared);
 
