@@ -46,6 +46,24 @@ Les choix et leurs sources sont dans `006-scenes-et-sauvegarde/005-projection-ch
 - **(a)** Un paquet voyage comme une suite interne, `scene.projection.set`, et une cible s'ajoute par `scene.projection.add` (`006-editions-annulation-et-reglages-de-scene.md` §3.15). Ces deux commandes sont à `scene-L7`. Sans elles, une boîte sortante ne se vide jamais : ce serait du code que rien n'appelle. Ce qui sert déjà : `Projection` (`src/edit/projection.rs`) possède les valeurs qu'elle porte, et s'applique à tout monde par sa carte. Il manque l'envoi, la borne `scene.projection.outbox_max_bytes`, la reprojection depuis un instantané et `scene.play.live_edit`.
 - **(e)** Le format ne dit pas comment un document écrit un lien et sa cible. Forme proposée, à valider avant le code : `target = "<identité>"` et les champs de la valeur, pour un type à une cible ; `links = [{ target = "<identité>", … }]`, pour un type à plusieurs cibles. Elle touche la lecture, l'écriture, les surcharges, la comparaison et la fusion. D'ici là, un tel composant est compté et laissé hors du plan (A27.6).
 
+### Essais vus rouges
+
+Chaque faute ci-dessous a été posée sur une branche temporaire, supprimée depuis. L'essai a échoué sur le contrôle Linux.
+
+| Faute posée | Essai qui échoue |
+|---|---|
+| le lot de création annulé rendu d'un bloc | `a_cancelled_batch_gives_its_handles_back_by_slices`, `a_cancelled_batch_goes_back_by_slices` |
+| une tranche qui cède encore après son dernier bloc | `decode_steps_yield_between_blocks` |
+| le rapport perdu pour une tranche prise, compté deux fois pour une tranche relue | `slices_give_the_document_of_a_reading_in_one_piece`, `slices_never_hold_two_shard_files` |
+| l'entrée périmée de l'index gardée | `rename_during_session_keeps_links` |
+| l'écart d'une cellule oublié | `cell_projection_is_pure` |
+| le remplissage lancé quand toutes les poignées sont réservées | `the_filling_follows_the_reservation_one_slice_behind` |
+| la fin d'un remplissage en panique jamais dite | `a_filling_that_panics_says_it_ended` |
+| un gros bloc laissé aux autres par la famille de service | `only_a_frame_worker_leaves_long_steps_to_the_service`, `decode_steps_yield_between_blocks` |
+| les poignées relevées à la place des groupes | `each_slice_is_recorded_with_its_step` |
+| la demande d'un nœud du programme oubliée | `the_work_of_a_node_of_the_program_asks_its_lot` |
+| le nœud S4 absent du graphe de la piste principale | `an_addition_is_projected_by_the_node_the_facade_lays` |
+
 ### À mesurer
 
 - `scene.load.large_block_bytes` : `bench/scene-document` B10.
