@@ -789,7 +789,7 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<TypesReloadResult, CommandError> {
         let freeze = write::declared_freeze(ctx.registry())?;
-        let invocation = ctx.invocation();
+        let invocation = ctx.site().invocation();
         write::types_reload(write_world(ctx.world()?)?, &freeze, invocation)
     }
 
