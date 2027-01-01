@@ -549,6 +549,15 @@ them:
   of the mode of authority) goes on from the last step published: no display receives the whole
   scene again.
 
+**How many threads publish.** `frame.publish.threads` is `auto` by default: as many workers of the
+frame as a copy of memory gains from on this machine. The engine measures that number once, at its
+first start on a machine. It copies memory between the steps and stops as soon as a frame opens. It
+keeps the answer in the cache folder of the person (`t3dd/copy-saturation-…`), so the next start
+reads it. `engine.info` gives it (`copy_saturation_threads`), absent until it is known. A cache file
+that is damaged, missing or from another machine is measured again. `frame.publish.probe.*` shapes
+the measure, and `--fact=memory.copy_saturation_threads=<n>` replaces it. A game too busy to leave
+time between its steps is measured at a later start.
+
 Nothing of this costs anything to a step where no display was added or is late.
 
 ## Slot consumers
