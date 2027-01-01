@@ -164,6 +164,9 @@ pub(crate) struct WorldBirths {
     again: Vec<(TrackBirth, Carried)>,
     /// The tracks the conductor removed whose world the host has not let go yet: it was lent.
     removed: Vec<TrackId>,
+    /// The removals asked behind a call that waits for the world of their track
+    /// (`Registry::world_awaited`): handed again once that call ended, never before it.
+    behind: Vec<TrackId>,
 }
 
 impl WorldBirths {
@@ -192,6 +195,7 @@ impl WorldBirths {
             carried: Vec::new(),
             again: Vec::new(),
             removed: Vec::new(),
+            behind: Vec::new(),
         }
     }
 
@@ -203,7 +207,8 @@ impl WorldBirths {
 
     /// The lot of the main track takes what waits: the births a lot refused gave back, the birth
     /// prepared, the removals asked since (read only when `ModuleDemand::TRACKS` was raised, and
-    /// a removal asked twice handed once). Off a step: the lists grow only with births and
+    /// a removal asked twice handed once), but those of a track whose world a call waits for, which
+    /// that call goes before. Off a step: the lists grow only with births and
     /// removals asked.
     pub(crate) fn take(
         &mut self,
@@ -212,9 +217,13 @@ impl WorldBirths {
         bundle: &mut ServiceBundle,
     ) {
         if board.take(ModuleDemand::TRACKS) {
-            let removals = &mut bundle.removals;
+            let (removals, behind) = (&mut bundle.removals, &mut self.behind);
             board.take_track_closes(&mut |track| {
-                removals.push(TrackRemoval::new(track));
+                if commands.world_awaited(track) {
+                    behind.push(track);
+                } else {
+                    removals.push(TrackRemoval::new(track));
+                }
             });
         }
         for (birth, carried) in self.again.drain(..) {
@@ -292,7 +301,7 @@ impl WorldBirths {
                 }
             }
         }
-        self.removals_refused(commands, bundle);
+        self.follow_removals(commands, bundle);
     }
 
     /// The lot of the main track is back without the host, which another lot keeps: the births
@@ -320,7 +329,7 @@ impl WorldBirths {
                 }
             }
         }
-        self.removals_refused(commands, bundle);
+        self.follow_removals(commands, bundle);
     }
 
     /// The conductor removed `track`: its world is let go now if the host is home, else at the
@@ -350,8 +359,17 @@ impl WorldBirths {
     }
 
     /// Each removal the lot of `bundle` refused is said, and may be asked again; each it
-    /// brought back neither accepted nor refused is handed again to the next lot.
-    fn removals_refused(&mut self, commands: &Registry, bundle: &ServiceBundle) {
+    /// brought back neither accepted nor refused is handed again to the next lot, and so is each
+    /// that waited behind a call this lot ended.
+    fn follow_removals(&mut self, commands: &Registry, bundle: &ServiceBundle) {
+        let board = self.asks.board();
+        self.behind.retain(|&track| {
+            let waits = commands.world_awaited(track);
+            if !waits {
+                board.track_close_again(track);
+            }
+            waits
+        });
         for removal in &bundle.removals {
             match &removal.refused {
                 Some(refused) => self.close_ended(removal.track, commands, Some(refused.code)),

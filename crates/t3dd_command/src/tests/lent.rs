@@ -537,6 +537,7 @@ fn a_waiting_move_does_not_hold_back_the_calls_that_need_none_of_its_worlds() ->
     assert_eq!(lent.order, ["note"]);
     assert_eq!(report.deferred_by_budget, 0);
     assert!(registry.lends_waiting());
+    assert!(registry.world_awaited(SECOND) && !registry.world_awaited(THIRD));
     assert!(!registry.global_work(), "a wait is no work of a lot");
     let out = drain(&registry);
     assert_eq!(answer_of(&out, after)?.status, Status::Done);
@@ -545,7 +546,7 @@ fn a_waiting_move_does_not_hold_back_the_calls_that_need_none_of_its_worlds() ->
     service(&registry, &mut main, &mut lent, &mut global);
     assert_eq!(lent.order, ["note", "move"]);
     assert_eq!(answer_of(&drain(&registry), moved)?.status, Status::Done);
-    assert!(!registry.lends_waiting());
+    assert!(!registry.lends_waiting() && !registry.world_awaited(SECOND));
     Ok(())
 }
 

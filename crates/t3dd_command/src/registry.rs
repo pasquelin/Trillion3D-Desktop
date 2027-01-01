@@ -3733,6 +3733,21 @@ impl Registry {
         !self.lend_waits.is_empty()
     }
 
+    /// Whether a call the last pass of node S2 left waiting needs the world of `track`. What a host
+    /// reads between two passes before it lets go of a track, at the demand of a call that came
+    /// after that one (`world.track.close`): the two keep their order. None waiting: one look at a
+    /// list.
+    pub fn world_awaited(&self, track: TrackId) -> bool {
+        self.lends_waiting()
+            && self
+                .tracks
+                .get(usize::from(track.to_raw()))
+                .is_some_and(|inbound| {
+                    inbound.lend_awaited_at.load(Ordering::Relaxed)
+                        == self.service_passes.load(Ordering::Relaxed)
+                })
+    }
+
     /// Whether a pass of node S2 that lends no world any more could end calls that wait for worlds
     /// (`lends_waiting`), its waiting table holding a place for their answers: what a host that
     /// closes reads to pass again. Two atomic reads.

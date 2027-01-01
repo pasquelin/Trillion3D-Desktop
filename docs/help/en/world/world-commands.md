@@ -267,7 +267,9 @@ in its order, and the service of the main track plays it, once both worlds are l
   need none of its worlds go on; those that need one of them keep their order behind it. As many
   calls may wait as the global queue holds (`command.inbound_capacity`); past that, the call
   answers `command.busy`.
-- A track closed while the call waits ends it with `command.not_found`; a track the host will
+- `world.track.close` keeps its order too: asked while a call waits for the world of that track, the
+  removal comes after the call. Entities moved out, then the track closed: none is lost.
+- A track closed otherwise while the call waits ends it with `command.not_found`; a track the host will
   never lend, with `command.unavailable`.
 - The stop of the host never waits for a world: it ends each call that waits, with
   `command.cancelled`, or `command.unavailable` once the loop has ended.
