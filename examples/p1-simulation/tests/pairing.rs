@@ -21,19 +21,23 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use p1_simulation::world_demo::{self, DemoRules, Lifespan, OutputLook};
 use t3dd_base::sync::MutexThroughPoison;
 use t3dd_base::{EngineError, HostKind, HostSet, ModuleName, TickIndex};
 use t3dd_collections::{ContentHash, name_head};
-use t3dd_command::{CallRequest, CallSource, CallTicket, DateTarget, Grants, Registry, Status};
+use t3dd_command::{
+    CallRequest, CallSource, CallTicket, DateTarget, Grants, Registry, Script, ScriptRun, Status,
+};
 use t3dd_ecs::change::WorldVersion;
 use t3dd_ecs::query::QueryState;
 use t3dd_ecs::{
     ComponentFilter, EcsError, EntityHandle, IdentityKeys, ResourceRead, SystemDecl, World, system,
 };
+use t3dd_engine::Engine;
 use t3dd_frame::clock::SimClock;
 use t3dd_module::{
     ModuleDeclarations, ModuleDefinition, PrepareContext, PreparedModule, PresentModule,
@@ -47,8 +51,50 @@ use self::common::{
 /// Held by each test that runs an engine: what the modules of the tests keep is one per process.
 static ENGINES: Mutex<()> = Mutex::new(());
 
-/// Fixed (test): the services the test waits for, over all its phases, before it gives up.
-const GIVE_UP_AFTER: u32 = 3000;
+/// Fixed (test): how often the hand of the host looks at a run.
+const HAND_PERIOD: Duration = Duration::from_millis(1);
+
+/// Fixed (test): how long a run may last before the hand gives up, which its test sees.
+const RUN_DEADLINE: Duration = Duration::from_secs(120);
+
+/// Ends the run of an engine whatever becomes of its hand, a test that fails in it included: the
+/// track resumed, should it stand paused, then the stop asked.
+struct EndsTheRun(Arc<Registry>);
+
+impl Drop for EndsTheRun {
+    fn drop(&mut self) {
+        let _resumed = answer(&self.0, "frame.resume", "{}");
+        ask_stop(&self.0);
+    }
+}
+
+/// Runs `engine` to its stop under the hand of the host, a thread that calls `look` until it says the
+/// run is over: while the main track stands paused no lot of service runs.
+fn run_under_a_hand(engine: Engine, commands: Arc<Registry>, look: fn(&Registry) -> bool) {
+    let stopped = Arc::new(AtomicBool::new(false));
+    let hand = std::thread::spawn({
+        let stopped = Arc::clone(&stopped);
+        move || {
+            let ends = EndsTheRun(commands);
+            let limit = Instant::now() + RUN_DEADLINE;
+            while !stopped.load(Ordering::Acquire) && Instant::now() < limit && !look(&ends.0) {
+                std::thread::sleep(HAND_PERIOD);
+            }
+        }
+    });
+    run_to_its_stop(engine);
+    stopped.store(true, Ordering::Release);
+    if let Err(failed) = hand.join() {
+        std::panic::resume_unwind(failed);
+    }
+}
+
+/// A module of the tests that only lends the registry of commands.
+fn nothing_at_service(_commands: &Registry) {}
+
+static IDLE: Served = Served(nothing_at_service, nothing_at_stop);
+
+static IDLE_ENTRY: PresentModule = present(&IDLE);
 
 /// Fixed (test): the steps the pair plays before its pause, and again after its resume.
 const PLAYED: u64 = 30;
@@ -70,8 +116,6 @@ enum Phase {
 
 static PHASE: Mutex<Phase> = Mutex::new(Phase::Plays);
 
-static SERVICES: AtomicU32 = AtomicU32::new(0);
-
 /// What `frame.pairing.status` answers.
 fn pairs(commands: &Registry) -> Vec<serde_json::Value> {
     let said = answer(commands, "frame.pairing.status", "{}")
@@ -89,19 +133,15 @@ fn asked(commands: &Registry, name: &str, args: &str) {
     }
 }
 
-/// One phase at a time, at each service.
-fn play(commands: &Registry) {
-    if SERVICES.fetch_add(1, Ordering::Relaxed) >= GIVE_UP_AFTER {
-        return ask_stop(commands);
-    }
+/// One phase at a time, at each look; whether the last one came.
+fn play(commands: &Registry) -> bool {
     let pairs = pairs(commands);
     let mut phase = PHASE.locked();
     let Some(pair) = pairs.first() else {
         if *phase == Phase::Ends {
             *phase = Phase::Alone;
-            ask_stop(commands);
         }
-        return;
+        return *phase == Phase::Alone;
     };
     assert_eq!(pair["mirror"], 0, "the main track is the mirror: {pair}");
     assert_eq!(pair["differing"], 0, "{pair}");
@@ -129,11 +169,8 @@ fn play(commands: &Registry) {
         }
         _ => {}
     }
+    false
 }
-
-static SERVED: Served = Served(play, nothing_at_stop);
-
-static ENTRY: PresentModule = present(&SERVED);
 
 static GAME: PresentModule = PresentModule::new(
     world_demo::MODULE_NAME,
@@ -142,12 +179,11 @@ static GAME: PresentModule = PresentModule::new(
     &world_demo::MODULE,
 );
 
-static PRESENT: [&PresentModule; 2] = [&GAME, &ENTRY];
+static PRESENT: [&PresentModule; 2] = [&GAME, &IDLE_ENTRY];
 
 #[test]
 fn local_pair_role_starts_a_pair() {
     let _alone = ENGINES.locked();
-    SERVICES.store(0, Ordering::Relaxed);
     let folder = Folder::new();
     let (engine, commands) = started(
         &folder,
@@ -157,8 +193,7 @@ fn local_pair_role_starts_a_pair() {
             "--set=frame.pairing.compare=true",
         ],
     );
-    drop(commands);
-    run_to_its_stop(engine);
+    run_under_a_hand(engine, commands, play);
     assert_eq!(
         *PHASE.locked(),
         Phase::Alone,
@@ -208,8 +243,14 @@ type WorldPrint = Vec<(&'static str, ContentHash)>;
 /// The game being played: what it gives and what it saw.
 struct Game {
     registry: Arc<Registry>,
-    /// The two players of the main world.
+    /// The two sources of the actions of the main world: two players, or one.
     players: [CallSource; 2],
+    /// Whether both act for the first player.
+    shared: bool,
+    /// The lines of a script of the actions given, in their order.
+    record: Vec<String>,
+    /// The replays of such a record, in place of the sources.
+    replays: Vec<ScriptRun>,
     /// The actions given, and those answered as done at their step.
     given: u32,
     played: u32,
@@ -260,6 +301,19 @@ fn mover_alive_at(world: &World, tick: u64) -> Result<Option<EntityHandle>, EcsE
     Ok(found)
 }
 
+/// The head of the script of a record, of the seed of the session of the games.
+const RECORD_HEAD: &str = r#"{"format": "t3dd.script.v1", "api_level": 0, "catalog": "", "modules": ["demo"], "seed": "000000000000002a", "next": 0}"#;
+
+/// The script of the actions replayed.
+static RECORD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// A number of `registry` no source has.
+fn source_number(registry: &Registry) -> u32 {
+    registry
+        .take_source_number()
+        .unwrap_or_else(|| panic!("a number of source is left"))
+}
+
 impl Game {
     /// The game of `registry`, nothing given yet.
     fn new(registry: Arc<Registry>) -> Self {
@@ -271,12 +325,39 @@ impl Game {
         Self {
             registry,
             players,
+            shared: false,
+            record: Vec::new(),
+            replays: Vec::new(),
             given: 0,
             played: 0,
             prints: [BTreeMap::new(), BTreeMap::new()],
             refused: None,
             author: None,
             rules: [None; 2],
+        }
+    }
+
+    /// The same, both sources for the first player: the interface, and a script.
+    fn shared(registry: Arc<Registry>) -> Self {
+        let script = CallSource::replay(source_number(&registry), Grants::interface().grant_all());
+        let mut game = Self::new(registry);
+        game.players[1] = script;
+        game.shared = true;
+        game
+    }
+
+    /// The same, played by two replays at once of the actions of `RECORD`.
+    fn replayed(registry: Arc<Registry>) -> Self {
+        let text = RECORD.locked().join("\n");
+        let replays = [(); 2].map(|()| {
+            let script = Script::parse(&text)
+                .unwrap_or_else(|error| panic!("the record reads as a script: {error}"));
+            let grants = Grants::interface().grant_all();
+            ScriptRun::new(script, source_number(&registry), grants, true)
+        });
+        Self {
+            replays: replays.into(),
+            ..Self::new(registry)
         }
     }
 
@@ -306,7 +387,15 @@ impl Game {
         if main {
             self.answers();
             self.write(tick);
-            self.give(world, tick)?;
+            if self.replays.is_empty() {
+                self.give(world, tick)?;
+            }
+            for replay in &mut self.replays {
+                let next = replay.step_now(&self.registry);
+                replay.at_step(next);
+                // The record holds no checkpoint.
+                while replay.submit_due(&self.registry, next).is_some() {}
+            }
         }
         Ok(())
     }
@@ -320,11 +409,11 @@ impl Game {
                 answered.push(said.error.map(|error| error.0.code.to_string()));
                 continue;
             }
-            let of_a_player = self
-                .players
-                .iter()
-                .any(|player| player.id() == said.invocation.source);
-            if !of_a_player {
+            for replay in &mut self.replays {
+                replay.collect(&self.registry, &said);
+            }
+            // An action of a player: no other call has its stamp.
+            if said.stamp.is_none() {
                 continue;
             }
             if said.status == Status::Done && said.late_by == 0 {
@@ -353,11 +442,12 @@ impl Game {
     /// What the players do at the step `tick`, which a world equal to this one would do too.
     fn give(&mut self, world: &World, tick: u64) -> Result<(), EcsError> {
         if tick == SECOND_PLAYER_AT
+            && !self.shared
             && let Some(said) = answer(&self.registry, "play.player.add", "{}")
         {
             self.refuse(format!("the second player waits for a boundary: {said}"));
         }
-        if tick == ACTIONS_FROM {
+        if tick == ACTIONS_FROM && !self.shared {
             let binding = CallRequest::json("play.binding.set", r#"{"player": 1}"#);
             match self.registry.call(&mut self.players[1], binding) {
                 CallTicket::Ready(said) if said.status == Status::Done => {}
@@ -382,6 +472,9 @@ impl Game {
                 r#"{{"entity": "{mover}", "metres_per_second": [{speed}, 0.0, {}]}}"#,
                 f64::from(self.given) * 0.25
             );
+            self.record.push(format!(
+                r#"{{"call": "demo.move", "args": {args}, "track": 0, "tick": {at}}}"#
+            ));
             let action = CallRequest::json("demo.move", &args).at(DateTarget::Tick(TickIndex(at)));
             match self.registry.call(&mut self.players[player], action) {
                 CallTicket::Queued(_) => self.given += 1,
@@ -538,6 +631,30 @@ fn solo_matches_paired() {
     }
 }
 
+/// One player acted for by the interface and by a script in the same steps of a pair: each action
+/// applies in both worlds, in one order. The record of the game, replayed twice at once in a new pair,
+/// gives the same worlds: neither replay is taken for a duplicate of the other. Faults caught: two
+/// sources whose numbers clash in the authority, a copy that loses its source.
+#[test]
+fn script_and_ui_same_player_in_pair() {
+    let _alone = ENGINES.locked();
+    let game = play_game(2, "local_pair", Game::shared);
+    *RECORD.locked() = [RECORD_HEAD.to_owned()]
+        .into_iter()
+        .chain(game.record.iter().cloned())
+        .collect();
+    let again = play_game(2, "local_pair", Game::replayed);
+    for (name, game) in [("played", &game), ("replayed", &again)] {
+        assert_eq!(game.refused, None, "{name}");
+        let [mirror, authority] = &game.prints;
+        assert_eq!(mirror, authority, "{name}");
+    }
+    assert!(game.given > 0);
+    assert_eq!(game.played, game.given, "every action at its step");
+    assert_eq!(again.played, 2 * game.given, "each replay gave each action");
+    assert_eq!(game.prints, again.prints);
+}
+
 /// The settings of simulation written while the pair plays change both worlds at the same step: their
 /// prints stay equal, and both end with the rules written. A world takes no write of a value the other
 /// decides. Faults caught: a version each track applies at the first step it has not begun, apart by
@@ -582,25 +699,21 @@ static READER_ENTRY: PresentModule = PresentModule::new(
 /// The payload of the birth of the pair, once told.
 static TOLD: Mutex<Option<[u64; 6]>> = Mutex::new(None);
 
-/// At each service of a pair to be refused: its stop, once the end of the birth is told.
-fn hear_birth(commands: &Registry) {
+/// The end of the birth of a pair to be refused, once told; whether it was.
+fn hear_birth(commands: &Registry) -> bool {
     let Some(topic) = commands.topic("frame.pairing.created") else {
         panic!("the topic of the pairs is declared");
     };
-    if let Some(told) = commands.read_events(&[topic], 0, 1).events.first() {
-        *TOLD.locked() = Some(told.payload);
-        assert!(pairs(commands).is_empty(), "no pair is formed");
-        ask_stop(commands);
-    } else if SERVICES.fetch_add(1, Ordering::Relaxed) >= GIVE_UP_AFTER {
-        ask_stop(commands);
-    }
+    let read = commands.read_events(&[topic], 0, 1);
+    let Some(told) = read.events.first() else {
+        return false;
+    };
+    *TOLD.locked() = Some(told.payload);
+    assert!(pairs(commands).is_empty(), "no pair is formed");
+    true
 }
 
-static HEARD: Served = Served(hear_birth, nothing_at_stop);
-
-static HEARD_ENTRY: PresentModule = present(&HEARD);
-
-static READER_PRESENT: [&PresentModule; 3] = [&GAME, &READER_ENTRY, &HEARD_ENTRY];
+static READER_PRESENT: [&PresentModule; 3] = [&GAME, &READER_ENTRY, &IDLE_ENTRY];
 
 /// A system of the simulation that reads a resource of the session refuses the pair, whose event
 /// says it: the world of the authority holds no such resource. Fault caught: the system left out of
@@ -608,11 +721,9 @@ static READER_PRESENT: [&PresentModule; 3] = [&GAME, &READER_ENTRY, &HEARD_ENTRY
 #[test]
 fn a_pair_is_refused_for_a_resource_of_the_session() {
     let _alone = ENGINES.locked();
-    SERVICES.store(0, Ordering::Relaxed);
     let folder = Folder::new();
     let (engine, commands) = started(&folder, &READER_PRESENT, &["--set=engine.role=local_pair"]);
-    drop(commands);
-    run_to_its_stop(engine);
+    run_under_a_hand(engine, commands, hear_birth);
     let told = TOLD.locked().take();
     let refused = name_head("ecs.session_resource_in_simulation");
     assert_eq!(told.map(|words| words[3]), Some(refused), "{told:?}");
@@ -648,14 +759,11 @@ enum Parted {
 
 static PARTED: Mutex<Parted> = Mutex::new(Parted::Plays);
 
-/// One phase at a time, at each service.
-fn part(commands: &Registry) {
-    if SERVICES.fetch_add(1, Ordering::Relaxed) >= GIVE_UP_AFTER {
-        return ask_stop(commands);
-    }
+/// One phase at a time, at each look; whether the resume was answered.
+fn part(commands: &Registry) -> bool {
     let pairs = pairs(commands);
     let Some(pair) = pairs.first() else {
-        return;
+        return false;
     };
     let [authority, mirror] =
         ["authority_tick", "mirror_tick"].map(|side| pair[side].as_u64().unwrap_or(u64::MAX));
@@ -673,29 +781,24 @@ fn part(commands: &Registry) {
         Parted::Resumes(from) => {
             if let Some(said) = commands.take_outbound() {
                 *phase = Parted::Answered(format!("{:?}", said.error), [authority, mirror], from);
-                ask_stop(commands);
+                return true;
             }
         }
         _ => {}
     }
+    false
 }
 
-static PARTS: Served = Served(part, nothing_at_stop);
-
-static PARTS_ENTRY: PresentModule = present(&PARTS);
-
-static PARTED_PRESENT: [&PresentModule; 3] = [&GAME, &PARTING_ENTRY, &PARTS_ENTRY];
+static PARTED_PRESENT: [&PresentModule; 3] = [&GAME, &PARTING_ENTRY, &IDLE_ENTRY];
 
 /// A resource of the simulation that differs between the two worlds keeps the pair paused: the
 /// resume is refused, and names the resource. Fault caught: a comparison of the components alone.
 #[test]
 fn a_pair_whose_resources_differ_does_not_resume() {
     let _alone = ENGINES.locked();
-    SERVICES.store(0, Ordering::Relaxed);
     let folder = Folder::new();
     let (engine, commands) = started(&folder, &PARTED_PRESENT, &["--set=engine.role=local_pair"]);
-    drop(commands);
-    run_to_its_stop(engine);
+    run_under_a_hand(engine, commands, part);
     let Parted::Answered(said, steps, from) = PARTED.locked().clone() else {
         panic!("the resume was answered: {:?}", PARTED.locked());
     };
