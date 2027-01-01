@@ -20,7 +20,8 @@ pub enum LotChoice {
         /// The most steps of the lot.
         max_ticks: u32,
     },
-    /// Launch nothing; ask again when a lot of steps of `wake_on` ends.
+    /// Launch no step; ask again when a lot of `wake_on` ends. The calls in the table of the track
+    /// are still played meanwhile, in a lot of no step.
     NotYet {
         /// The track whose lots of steps wake the question again.
         wake_on: TrackId,

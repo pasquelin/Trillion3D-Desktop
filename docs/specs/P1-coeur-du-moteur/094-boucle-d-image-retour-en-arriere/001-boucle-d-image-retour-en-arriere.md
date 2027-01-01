@@ -53,6 +53,8 @@ change ses bornes par `set_pair_max_ticks` et `resize_pair`. Aucune commande ne 
 12. **La marque « paire en marche »** (A40.2 (c)) est sur les deux mondes tant qu'une des deux pistes n'est pas
     en pause. Le conducteur la pose avant chaque départ de lot, et non au nœud S2 : il connaît l'état des deux
     pistes, une faute et la fin d'une paire comprises. Un monde marqué n'est pas prêté.
+13. **Les appels d'une piste qui attend l'autre** se jouent dans un lot sans pas (`LotChoice::NotYet`). Sans cela, un
+    `frame.resume` envoyé au miroir ne recevait aucune réponse quand une faute avait mis l'autorité en pause.
 
 **Fichiers touchés hors de la ligne** : `t3dd_command` (`pair_queue.rs`, `play.rs`, `boundary.rs`,
 `decl.rs`, `lib.rs`, essais) et `t3dd_frame/src/conductor/{hook,cycle}.rs`, par de petites lignes.
@@ -92,8 +94,10 @@ https://eecs.ceas.uc.edu/~paw/classes/ece975/sp2011/papers/west-88.pdf), princip
 ## Rapport
 
 **Premier temps (2027-01-01), relu en entier.** Le contrôle du passage 53102272963 (`ec4c33d`, avant la relecture) est
-vert sous Linux et macOS. La relecture a corrigé quatre défauts :
+vert sous Linux et macOS. La relecture a corrigé cinq défauts :
 
+- une piste qui attendait l'autre ne jouait plus aucun appel : après une faute de l'autorité, le miroir, piste
+  principale, ne répondait plus à `frame.resume` ;
 - les deux mondes d'une paire ne portaient pas la marque que A40.2 (c) demande à ce lot : un prêt pouvait
   déplacer des entités d'un seul des deux mondes ;
 - le miroir d'une autorité retirée gardait le rôle de miroir d'une piste disparue ;
@@ -123,6 +127,7 @@ retient un lot de l'autorité, et rougit.
 | une allocation dans la marche | `paired_forward_allocates_nothing` |
 | l'autorité suit sa propre horloge : vrai défaut du lot, trouvé par l'essai à double vitesse, puis corrigé (passage 53099416467) | `pair_follows_mirror_clock` |
 | l'avance du miroir sans borne (passage 53105810962, comme les lignes suivantes) | `the_mirror_waits_at_its_lead`, `a_pair_resumes_after_a_step_of_one_side_failed` |
+| les appels d'une piste qui attend non joués : vrai défaut, trouvé par l'essai, puis corrigé (passage 53108573547) | `a_pair_resumes_after_a_step_of_one_side_failed` |
 | une allocation dans le crochet du miroir | `the_hooks_of_a_pair_allocate_nothing` |
 | le rôle du miroir gardé au retrait de l'autorité | `a_pair_ends_with_one_of_its_tracks` |
 | les mondes d'une paire sans marque | `the_pair_mark_follows_resume_and_pause`, `a_pair_that_plays_lends_neither_world` |

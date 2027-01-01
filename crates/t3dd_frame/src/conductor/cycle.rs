@@ -1352,6 +1352,11 @@ fn steps_rule(main_held: bool, home: HomeRead) -> StepsRule {
     }
 }
 
+/// Whether calls wait in the table of `track`, its lot at home.
+fn calls_at_home(entry: &mut TrackEntry, track: TrackId) -> bool {
+    track_lot(&mut entry.carrier).is_some_and(|lot| lot.boundary.calls_waiting(track))
+}
+
 /// Sets the track whose lot of steps `entry` waits on, `waiting` counting the tracks that wait
 /// on one.
 #[inline]
@@ -8353,12 +8358,18 @@ impl FrameConductor {
         let Some(entry) = entry_in(&mut self.entries, track) else {
             return StepsLaunch::Nothing;
         };
-        if entry.waits_on.is_some() || entry.step_retired {
+        if entry.step_retired {
             return StepsLaunch::Nothing;
         }
         // Ends of calls of control to give back: a lot of no step first, whatever the state of
         // the track; read only while some track has some.
         let finishing = self.finishes_due > 0 && entry.finish_due;
+        // Its steps wait for the lot of another track, never the calls in its table: that other may
+        // be paused by a fault, and the call the one that resumes both.
+        let waits = entry.waits_on.is_some();
+        if waits && !finishing && !calls_at_home(entry, track) {
+            return StepsLaunch::Nothing;
+        }
         // A ring reserved when a stage was added in lockstep: a move,
         // no allocation.
         if take_raised_ring(sim, entry) {
@@ -8375,10 +8386,10 @@ impl FrameConductor {
         // added (`007-temps-du-film-et-horloges.md`, A42.8).
         let in_turn = lockstep_phase == LockstepPhase::Steps && !entry.lockstep_done && stages_held;
         // What the track would play: steps due, or a lot of no step to apply its settings.
-        let due = match sim.state {
+        let mut due = match sim.state {
             // Its mailbox holds buffers: `steps_rule` says `MailOnly` for no other.
             _ if mail_only => false,
-            _ if finishing => {
+            _ if finishing || waits => {
                 calls = true;
                 false
             }
@@ -8386,8 +8397,7 @@ impl FrameConductor {
             TrackState::Paused { .. } => {
                 // Calls that wait for a track in pause: a lot of no step plays them at once.
                 // Read for a track in pause only.
-                calls = track_lot(&mut entry.carrier)
-                    .is_some_and(|lot| lot.boundary.calls_waiting(track));
+                calls = calls_at_home(entry, track);
                 if !calls {
                     return StepsLaunch::Nothing;
                 }
@@ -8478,7 +8488,11 @@ impl FrameConductor {
                 }
                 LotChoice::NotYet { wake_on } => {
                     wait_on(entry, &mut self.waiting, Some(wake_on));
-                    return StepsLaunch::Nothing;
+                    calls = calls_at_home(entry, track);
+                    if !calls {
+                        return StepsLaunch::Nothing;
+                    }
+                    due = false;
                 }
             }
         }
@@ -8554,9 +8568,7 @@ impl FrameConductor {
                     // plays the steps once the line is given. The calls in its table still go,
                     // in a lot of no step, as for a track paused: a person never waits for the
                     // line of a replay.
-                    calls = calls
-                        || track_lot(&mut entry.carrier)
-                            .is_some_and(|lot| lot.boundary.calls_waiting(track));
+                    calls = calls || calls_at_home(entry, track);
                     sim.clock = clock_before;
                     plan =
                         LotPlan::none(sim.clock.next_tick(), sim.clock.anchor(), sim.clock.step());
