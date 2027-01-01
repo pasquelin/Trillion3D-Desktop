@@ -167,6 +167,8 @@ pub trait DocumentAccess: Send + Sync {
     fn check_expectations(&self, expect: &EditExpectations) -> Result<(), CommandError>;
     /// The document, for the entries of its kind to recover its type.
     fn as_any_mut(&mut self) -> &mut dyn Any;
+    /// The document, to read: what a command that changes nothing reads of it.
+    fn as_any(&self) -> &dyn Any;
     /// Follows a batch all or nothing. A document that keeps by itself what its redos need keeps it
     /// aside while the batch edits it: the history gives back what could be redone before a batch
     /// put back (`BatchMoment::PutBack`), and the document must be able to redo it. One whose
@@ -259,6 +261,14 @@ impl OpenDocuments {
             .iter()
             .position(|(open, _)| *open == document)?;
         Some(self.documents.swap_remove(rank).1)
+    }
+
+    /// The document, to read.
+    pub fn get(&self, document: DocumentId) -> Option<&dyn DocumentAccess> {
+        self.documents
+            .iter()
+            .find(|(open, _)| *open == document)
+            .map(|(_, access)| access.as_ref())
     }
 
     /// The document, to write.

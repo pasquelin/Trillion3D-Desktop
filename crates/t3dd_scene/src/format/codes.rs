@@ -68,7 +68,9 @@ mod tests {
     /// Every code list of the crate, side by side: a new list of codes joins it.
     #[test]
     fn scene_codes_are_distinct_and_in_their_domain() {
-        let every: Vec<&ErrorCode> = [&[super::ALL][..], ENGINE_LISTS].concat().concat();
+        let every: Vec<&ErrorCode> = [&[super::ALL, crate::merge::codes::ALL][..], ENGINE_LISTS]
+            .concat()
+            .concat();
         t3dd_base::test_support::codes_are_distinct_in(&every, "scene");
     }
 }

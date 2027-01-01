@@ -1180,6 +1180,7 @@ setting scene.load.read_peak_ratio
 setting scene.load.reserve_chunk
 setting scene.load.resume
 setting scene.load.reveal
+setting scene.merge.max_conflicts
 setting scene.play.stable_ids
 setting scene.query.ancestor_window
 setting scene.save.migrate

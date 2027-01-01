@@ -332,7 +332,10 @@ pub(crate) fn passed_sets() -> &'static [&'static SettingSetDecl] {
                     .iter()
                     .copied(),
             )
-            .chain([t3dd_scene::settings::SceneEditSettings::DECL])
+            .chain([
+                t3dd_scene::settings::SceneEditSettings::DECL,
+                t3dd_scene::settings::SceneMergeSettings::DECL,
+            ])
             .chain([t3dd_mcp::McpSettings::DECL])
             .chain(t3dd_shader_build::settings::SETTING_SETS.iter().copied())
             .chain(t3dd_project_settings::SETTING_SETS.iter().copied())

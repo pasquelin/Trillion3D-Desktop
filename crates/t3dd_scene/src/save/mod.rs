@@ -24,6 +24,7 @@ mod shards;
 
 pub use crate::document::{Released, SaveSnapshot};
 pub use error::{SaveError, codes};
+pub(crate) use files::{OnDisk, check_path_length, into_text, on_disk};
 pub use files::{ReadSceneFile, SaveFile, check_unchanged, play_snapshot_path, read_scene_file};
 pub use reload::{
     ReloadApplied, ReloadOptions, ReloadWork, Reloaded, ReloadedDocument, begin_reload,
@@ -34,3 +35,4 @@ pub use run::{
 };
 pub use serialize::{SaveLimits, SaveSerializer};
 pub use shards::{ShardStamp, read_shards, shard_count_in, shard_count_of, shard_path};
+pub(crate) use shards::{shard_count_of_head, shard_paths};

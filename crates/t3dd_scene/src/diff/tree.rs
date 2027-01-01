@@ -10,7 +10,7 @@
 //!   them: a component by its stable type name (its version is a property of the pairing,
 //!   not of its name), an override or a track by its target, component and field, an
 //!   inclusion by its document, a variant by its name, a conflict of a merge by its kind,
-//!   object, component and field, another table by its path; a table named twice by its rank
+//!   object, component, field and target, another table by its path; a table named twice by its rank
 //!   among those of that name. A curve goes with its track, the overrides of a variant with
 //!   their variant, and each comes right after it;
 //! - **the entries** of each table, by key.
@@ -25,7 +25,7 @@ use t3dd_base::StableId;
 use t3dd_collections::FastMap;
 
 use crate::format::syntax::tree::{
-    ADDRESS_KEYS, COMPONENT, Entry, FIELD, ObjectNode, SourceTree, Span32, Table, TableKind,
+    ADDRESS_KEYS, COMPONENT, Entry, FIELD, ObjectNode, SourceTree, Span32, TARGET, Table, TableKind,
 };
 use crate::format::syntax::value::{NONE, to_u32};
 
@@ -37,9 +37,9 @@ pub const MAX_SIDES: usize = 3;
 #[cfg(feature = "engine")]
 pub(crate) const COMPARED_SIDES: usize = 2;
 
-/// Fixed (structure): the most texts that name a table: the path, kind, object, component and
-/// field of a conflict of a merge.
-pub const NAME_PARTS: usize = 5;
+/// Fixed (structure): the most texts that name a table: the path, kind, object, component,
+/// field and target of a conflict of a merge.
+pub const NAME_PARTS: usize = 6;
 
 /// The path of the tables that keep the conflicts of a merge in a document.
 pub const MERGE_CONFLICT_PATH: &str = "merge_conflict";
@@ -57,7 +57,7 @@ pub(crate) const CONFLICT_KIND: &str = "kind";
 pub(crate) const CONFLICT_OBJECT: &str = "object";
 
 /// Fixed (format): the keys that name a conflict of a merge, after its path.
-const CONFLICT_KEYS: [&str; 4] = [CONFLICT_KIND, CONFLICT_OBJECT, COMPONENT, FIELD];
+const CONFLICT_KEYS: [&str; 5] = [CONFLICT_KIND, CONFLICT_OBJECT, COMPONENT, FIELD, TARGET];
 
 /// Whether `table` of `tree` keeps a conflict of a merge: written as a list of tables or, by
 /// hand, as one table.
@@ -94,7 +94,7 @@ impl<'t> TableAddress<'t> {
     /// stable type name of a component; the header line of a block kept; the document of an
     /// inclusion; the name of a variant; the target, component and field of an override, a
     /// track or its curve (an override of a variant: its variant first); the path of another
-    /// table (a conflict of a merge: then its kind, object, component and field). An absent
+    /// table (a conflict of a merge: then its kind, object, component, field and target). An absent
     /// text is empty.
     pub fn names(&self) -> &[&'t str; NAME_PARTS] {
         &self.names

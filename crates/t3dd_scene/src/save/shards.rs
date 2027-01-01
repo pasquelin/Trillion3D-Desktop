@@ -41,7 +41,7 @@ const BITS_PER_HEX_DIGIT: u32 = 4;
 /// The count of shards a header read by syntax names, from its key `shards`, which its reading
 /// checked (an integer, a power of two in its range: `1_024` as well as `1024`); `None` for a
 /// document of one file. The one answer of the module, for a document and for a file.
-fn shard_count_of_head(head: &SourceTree) -> Option<u32> {
+pub(crate) fn shard_count_of_head(head: &SourceTree) -> Option<u32> {
     let keys = head.head_tables().first()?;
     let entry = head.entry(keys, SHARDS_KEY)?;
     head.value(entry).parse().ok()

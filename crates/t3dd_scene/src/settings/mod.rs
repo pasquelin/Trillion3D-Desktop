@@ -27,6 +27,7 @@ pub use edit::SceneEditSettings;
 pub use load::{
     OnError, Resume, Reveal, SceneLoadSettingSets, SceneLoadSettings, ScenePlaySettings, StableIds,
 };
+pub use merge::SceneMergeSettings;
 pub use save::{
     SaveMigrate, SceneFileSettings, SceneInlineArraySettings, SceneSaveSettingSets,
     SceneSaveSettings,
