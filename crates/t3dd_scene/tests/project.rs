@@ -35,7 +35,8 @@ use t3dd_scene::document::{
 use t3dd_scene::format::syntax::{Blocks, SceneText, cut_scene_text};
 use t3dd_scene::format::{ReadReport, RecordReader, codes as format_codes};
 use t3dd_scene::load::{
-    IssueDocument, LoadAdmission, LoadJob, LoadReport, LoadRequest, ModulesNotHosted, estimate_peak,
+    DecodeSlices, IssueDocument, LoadAdmission, LoadJob, LoadReport, LoadRequest, ModulesNotHosted,
+    estimate_peak,
 };
 use t3dd_scene::migrate::{
     BlockValue, MigrationError, MigrationRegistry, MigrationStep, StepAction,
@@ -1725,6 +1726,7 @@ fn a_loading_cancelled_between_two_stages_says_it_ended() -> Outcome {
         options: options(ProjectionMode::Play),
         on_error: OnError::Fail,
         max_reported_errors: SceneLoadSettings::MAX_REPORTED_ERRORS_DEFAULT,
+        slices: None,
         not_hosted: Arc::new(ModulesNotHosted::new()),
         admission: None,
         partial: None,
@@ -2018,6 +2020,15 @@ fn load_admitted(
         options: options(mode),
         on_error,
         max_reported_errors: SceneLoadSettings::MAX_REPORTED_ERRORS_DEFAULT,
+        slices: Some(DecodeSlices {
+            // One slice per block: each object crosses from one document to the other.
+            chunk_bytes: 1,
+            ..DecodeSlices::from_settings(
+                &SceneLoadSettings::default(),
+                scheduler.job_spawner(),
+                JobPriority::Normal,
+            )
+        }),
         not_hosted: Arc::new(ModulesNotHosted::new()),
         admission,
         partial: None,

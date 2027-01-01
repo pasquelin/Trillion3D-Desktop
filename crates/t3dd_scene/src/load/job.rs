@@ -1,11 +1,12 @@
 //! The loading of a document, a job in steps (docs/specs/P1-coeur-du-moteur/006-scenes-et-sauvegarde/005-projection-chargement-et-enregistrement.md §3.12, steps 3 to 6): the
-//! text cut into blocks, the header read, then the blocks read **one at a time**, the job giving
-//! way as soon as the scheduler asks (`should_yield`, looked at after each block, never inside
-//! one); then the documents its compositions read, one per step; then the hierarchy built, the
-//! document resolved, its projection planned, each a step of its own. It owns its inputs and
-//! its outputs, touches no world, does no input or output — the texts are read before it, by a
-//! task of the service family, or copied by the node for a partial projection — and reads
-//! `is_cancelled` between two steps. Its end goes to the track it projects into
+//! text cut into blocks, the header read, then the blocks read by slices of the file, each by a
+//! job that helps this one (`load::slices`) or by this one, **one at a time**, giving way as soon
+//! as the scheduler asks (`should_yield`, looked at after each block, never inside one); then
+//! the documents its compositions read, the same way one after the other; then the hierarchy
+//! built, the document resolved, its projection planned, each a step of its own. It owns its
+//! inputs and its outputs, touches no world, does no input or output — the texts are read before
+//! it, by a task of the service family, or copied by the node for a partial projection — and
+//! reads `is_cancelled` between two steps. Its end goes to the track it projects into
 //! (`WorkReturn`), whose scene node reserves the handles.
 
 use std::sync::Arc;
@@ -22,6 +23,7 @@ use crate::format::{ReadReport, RecordReader, SceneError};
 use crate::load::estimate::{LoadAdmission, admit_loading};
 use crate::load::hosts::ModulesNotHosted;
 use crate::load::report::{IssueDocument, LoadReport};
+use crate::load::slices::{DecodeSlices, Decoded, ReadingTo, SliceInputs, Slices};
 use crate::migrate::MigrationRegistry;
 use crate::project::{
     PartialLoad, PlanOptions, PreparedProjection, ProjectionError, ProjectionMode,
@@ -51,6 +53,8 @@ pub struct LoadRequest {
     pub on_error: OnError,
     /// The most errors reported in detail (`scene.load.max_reported_errors`).
     pub max_reported_errors: u32,
+    /// How the reading of its texts is shared between workers; `None`: the job reads them alone.
+    pub slices: Option<DecodeSlices>,
     /// The modules the host does not take, shared.
     pub not_hosted: Arc<ModulesNotHosted>,
     /// For a document read from its files, what it is admitted against before anything is
@@ -62,16 +66,20 @@ pub struct LoadRequest {
     pub partial: Option<PartialLoad>,
 }
 
-/// Where a loading stands.
+/// Where a loading stands. The texts are read one after the other, by their rank: 0 is the
+/// document, the others those its compositions read.
 #[derive(Clone, Copy)]
 enum Stage {
-    /// The text to cut and its header to read.
-    Head,
-    /// The blocks of the objects, from `next`.
-    Blocks { next: usize, format: DocumentFormat },
-    /// The documents its compositions read, from `next`.
-    Sources { next: usize },
-    /// Every block read: the hierarchy and the report.
+    /// The text `rank` to cut and its header to read.
+    Head { rank: usize },
+    /// The slice `at` of its blocks to read, then to take.
+    Slice { rank: usize, at: usize },
+    /// The slice `at`, which the blocks before it change, to read again in its place, from its
+    /// block `next`.
+    InPlace { rank: usize, at: usize, next: usize },
+    /// Every block of the text `rank` read: its hierarchy.
+    Ended { rank: usize },
+    /// Every text read: the report.
     Finish,
     /// The document read: its resolution.
     Resolve,
@@ -85,11 +93,20 @@ enum Stage {
 pub struct LoadJob {
     request: LoadRequest,
     stage: Stage,
+    /// The texts, by their rank, shared with the jobs that read their slices.
+    texts: Vec<Arc<SceneText>>,
+    /// The document being read.
     document: Document,
     reading: DocumentReading,
     reader: RecordReader,
+    /// What the reading of the document met.
     read: ReadReport,
-    blocks: Blocks,
+    /// What the reading of the source under way met.
+    source_read: ReadReport,
+    /// The slices of the text being read.
+    slices: Option<Arc<Slices>>,
+    /// Whether the slice due is read by another job now: the step ends.
+    waits: bool,
     /// What the steps after the reading carry.
     key: Option<DocumentKey>,
     /// The documents read, while their sources are read.
@@ -112,7 +129,7 @@ pub struct LoadJob {
 
 impl LoadJob {
     /// The loading of `request`, its end given by `back`.
-    pub fn new(request: LoadRequest, back: Box<dyn WorkReturn>) -> Self {
+    pub fn new(mut request: LoadRequest, back: Box<dyn WorkReturn>) -> Self {
         // Objects of a document already open: its frozen version is read as it is, no text.
         let partial_of = request.partial.as_ref().map(|partial| partial.document);
         let (stage, key, sources) = match request.partial.as_ref() {
@@ -121,16 +138,23 @@ impl LoadJob {
                 partial.sources.main().and_then(Document::key),
                 Some(Arc::clone(&partial.sources)),
             ),
-            None => (Stage::Head, None, None),
+            None => (Stage::Head { rank: 0 }, None, None),
         };
+        let texts = core::iter::once(core::mem::take(&mut request.text))
+            .chain(core::mem::take(&mut request.source_texts))
+            .map(Arc::new)
+            .collect();
         Self {
             request,
             stage,
+            texts,
             document: Document::new(),
             reading: DocumentReading::new(),
             reader: RecordReader::new(),
             read: ReadReport::new(),
-            blocks: Blocks::new(),
+            source_read: ReadReport::new(),
+            slices: None,
+            waits: false,
             key,
             building: None,
             sources,
@@ -146,113 +170,42 @@ impl LoadJob {
     /// Moves the loading on one stage at a time, giving way between two stages and between
     /// two blocks. Whether it is done.
     fn advance(&mut self, ctx: &TaskContext<'_>) -> Result<bool, ProjectionError> {
+        let mut yields = || ctx.should_yield() || ctx.is_cancelled();
         loop {
-            let next = self.stage_once()?;
+            self.waits = false;
+            let next = self.stage_once(&mut yields)?;
             self.stage = next;
             if matches!(next, Stage::Done) {
                 return Ok(true);
             }
             // A cancellation stops it at the next stage, not at the end of the step.
-            if ctx.should_yield() || ctx.is_cancelled() {
+            if self.waits || yields() {
                 return Ok(false);
             }
         }
     }
 
-    /// One stage, or one block, or one source: the stage after it.
-    fn stage_once(&mut self) -> Result<Stage, ProjectionError> {
-        let request = &self.request;
-        let context = DocumentRead {
-            types: &request.types,
-            migrations: &request.migrations,
-            limits: request.document_limits,
-        };
-        let text = &request.text;
-        Ok(match self.stage {
-            Stage::Head => {
-                // A text past 4 GiB is refused before it is cut, as the reading would.
-                if u32::try_from(text.text.len()).is_err() {
-                    return Err(SceneError::FileTooLarge.into());
-                }
-                // Its peak, estimated from the texts, holds in its margin before anything is
-                // decoded (`scene.memory_insufficient` otherwise).
-                if let Some(admission) = request.admission.as_ref() {
-                    let bytes = request
-                        .source_texts
-                        .iter()
-                        .fold(text.text.len(), |sum, source| {
-                            sum.saturating_add(source.text.len())
-                        });
-                    admit_loading(
-                        u64::try_from(bytes).unwrap_or(u64::MAX),
-                        admission.memory_left,
-                        &admission.settings,
-                    )?;
-                }
-                cut_scene_text(text, &mut self.blocks);
-                let format = self.document.begin_reading(
-                    (text, &self.blocks),
-                    &mut self.reading,
-                    &context,
-                    (&mut self.reader, &mut self.read),
-                )?;
-                Stage::Blocks { next: 0, format }
+    /// One stage, or the blocks of one slice until `yields`: the stage after it.
+    fn stage_once(&mut self, yields: &mut dyn FnMut() -> bool) -> Result<Stage, ProjectionError> {
+        if let Stage::Head { rank }
+        | Stage::Slice { rank, .. }
+        | Stage::InPlace { rank, .. }
+        | Stage::Ended { rank } = self.stage
+        {
+            let read = self.read_once(rank, yields);
+            if read.is_err() && rank > 0 {
+                // What it met is kept before the fault goes up: the refusal reports it.
+                self.keep_source_report(rank);
             }
-            Stage::Blocks { next, format } => match self.blocks.objects.get(next..=next) {
-                Some(block) => {
-                    self.document.read_blocks(
-                        (text, block, format),
-                        &mut self.reading,
-                        &context,
-                        (&mut self.reader, &mut self.read),
-                    )?;
-                    Stage::Blocks {
-                        next: next + 1,
-                        format,
-                    }
-                }
-                None => {
-                    self.document
-                        .finish_reading(&mut self.reading, &context, &mut self.read)?;
-                    self.key = Some(self.document.key().ok_or(ProjectionError::Unidentified)?);
-                    // A document played that fails is refused before its sources are read.
-                    self.judge()?;
-                    self.building =
-                        Some(ProjectionSources::new(core::mem::take(&mut self.document)));
-                    Stage::Sources { next: 0 }
-                }
-            },
-            Stage::Sources { next } => match request.source_texts.get(next) {
-                Some(source) => {
-                    // Its remarks go to the report of the loading: they are said, and count for
-                    // `scene.load.on_error`.
-                    let mut document = Document::new();
-                    let mut read = ReadReport::new();
-                    let outcome =
-                        document.read_scene_text(source, &context, &mut self.reader, &mut read);
-                    // What it met is kept before a fault goes up: the refusal reports it.
-                    self.sources_read.push((
-                        IssueDocument::Source {
-                            rank: t3dd_base::saturated_u32(next),
-                            key: document.key(),
-                        },
-                        read,
-                    ));
-                    outcome?;
-                    if let Some(building) = self.building.as_mut() {
-                        building.push(document);
-                    }
-                    Stage::Sources { next: next + 1 }
-                }
-                None => Stage::Finish,
-            },
+            return read;
+        }
+        let request = &self.request;
+        Ok(match self.stage {
             Stage::Finish => {
                 self.judge()?;
                 self.sources = self.building.take().map(Arc::new);
                 // The reading is over: its memory goes back before the resolution and the plan.
-                self.request.text = SceneText::default();
-                self.request.source_texts = Vec::new();
-                self.blocks = Blocks::new();
+                self.texts = Vec::new();
                 self.reading = DocumentReading::new();
                 self.reader = RecordReader::new();
                 // What they met is in the report now.
@@ -287,8 +240,132 @@ impl LoadJob {
                 self.give_prepared()?;
                 Stage::Done
             }
-            Stage::Done => Stage::Done,
+            _ => Stage::Done,
         })
+    }
+
+    /// One step of the reading of the text `rank`: the stage after it.
+    fn read_once(
+        &mut self,
+        rank: usize,
+        yields: &mut dyn FnMut() -> bool,
+    ) -> Result<Stage, ProjectionError> {
+        let request = &self.request;
+        let context = DocumentRead {
+            types: &request.types,
+            migrations: &request.migrations,
+            limits: request.document_limits,
+        };
+        let report = if rank == 0 {
+            &mut self.read
+        } else {
+            &mut self.source_read
+        };
+        if matches!(self.stage, Stage::Head { .. }) {
+            let Some(text) = self.texts.get(rank) else {
+                return Ok(Stage::Finish);
+            };
+            // A text past 4 GiB is refused before it is cut, as the reading would.
+            if u32::try_from(text.text.len()).is_err() {
+                return Err(SceneError::FileTooLarge.into());
+            }
+            // The peak of the loading, estimated from all its texts, holds in its margin before
+            // anything is decoded (`scene.memory_insufficient` otherwise).
+            if let (0, Some(admission)) = (rank, request.admission.as_ref()) {
+                let bytes = self
+                    .texts
+                    .iter()
+                    .fold(0_usize, |sum, text| sum.saturating_add(text.text.len()));
+                admit_loading(
+                    u64::try_from(bytes).unwrap_or(u64::MAX),
+                    admission.memory_left,
+                    &admission.settings,
+                )?;
+            }
+            let mut blocks = Blocks::new();
+            cut_scene_text(text, &mut blocks);
+            let format = self.document.begin_reading(
+                (text, &blocks),
+                &mut self.reading,
+                &context,
+                (&mut self.reader, report),
+            )?;
+            let inputs = SliceInputs {
+                text: Arc::clone(text),
+                blocks,
+                format,
+                types: Arc::clone(&request.types),
+                migrations: Arc::clone(&request.migrations),
+                limits: request.document_limits,
+            };
+            self.slices = Some(Slices::start(inputs, request.slices.as_ref()));
+            return Ok(Stage::Slice { rank, at: 0 });
+        }
+        let Some(slices) = self.slices.as_ref() else {
+            return Ok(Stage::Finish);
+        };
+        let mut to = ReadingTo {
+            document: &mut self.document,
+            reading: &mut self.reading,
+            reader: &mut self.reader,
+            report,
+        };
+        match self.stage {
+            Stage::Slice { at, .. } => match slices.carry_on(at, yields) {
+                Decoded::Past => Ok(Stage::Ended { rank }),
+                Decoded::Yielded => Ok(self.stage),
+                Decoded::Elsewhere => {
+                    self.waits = true;
+                    Ok(self.stage)
+                }
+                Decoded::Done if slices.take_into(at, &mut to)? => {
+                    Ok(Stage::Slice { rank, at: at + 1 })
+                }
+                Decoded::Done => Ok(Stage::InPlace { rank, at, next: 0 }),
+            },
+            Stage::InPlace { at, next, .. } => Ok(if slices.read_in_place(at, next, &mut to)? {
+                Stage::InPlace {
+                    rank,
+                    at,
+                    next: next + 1,
+                }
+            } else {
+                Stage::Slice { rank, at: at + 1 }
+            }),
+            _ => {
+                to.document
+                    .finish_reading(to.reading, &context, to.report)?;
+                self.slices = None;
+                if rank == 0 {
+                    self.key = Some(self.document.key().ok_or(ProjectionError::Unidentified)?);
+                    // A document played that fails is refused before its sources are read.
+                    self.judge()?;
+                    self.building =
+                        Some(ProjectionSources::new(core::mem::take(&mut self.document)));
+                } else {
+                    // Its remarks go to the report of the loading: they are said, and count for
+                    // `scene.load.on_error`.
+                    self.keep_source_report(rank);
+                    let document = core::mem::take(&mut self.document);
+                    if let Some(building) = self.building.as_mut() {
+                        building.push(document);
+                    }
+                }
+                Ok(Stage::Head { rank: rank + 1 })
+            }
+        }
+    }
+
+    /// Keeps what the reading of the source of the text `rank` met, for the report.
+    fn keep_source_report(&mut self, rank: usize) {
+        self.sources_read.push((
+            IssueDocument::Source {
+                // The sources follow the document among the texts.
+                rank: t3dd_base::saturated_u32(rank.saturating_sub(1)),
+                key: self.document.key(),
+            },
+            core::mem::take(&mut self.source_read),
+        ));
     }
 
     /// The plan made and given to the track, with what the reading reported.
@@ -375,6 +452,10 @@ impl LoadJob {
             return;
         }
         self.stage = Stage::Done;
+        // The jobs that help it end at their next block.
+        if let Some(slices) = self.slices.take() {
+            slices.stop();
+        }
         if let Some(document) = self.partial_of {
             // What it held goes before its word: nothing of it outlives its end.
             self.request.partial = None;

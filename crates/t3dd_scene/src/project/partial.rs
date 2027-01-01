@@ -113,6 +113,8 @@ pub(crate) fn snapshot(
         // A document edited always opens.
         on_error: OnError::Continue,
         max_reported_errors: request.max_reported_errors,
+        // It reads no text.
+        slices: None,
         not_hosted: Arc::clone(&request.not_hosted),
         admission: None,
         partial: Some(PartialLoad {

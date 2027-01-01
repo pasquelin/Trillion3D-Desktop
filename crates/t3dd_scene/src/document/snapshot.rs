@@ -1212,6 +1212,17 @@ impl MigratedOrigins {
         self.origins.insert(place, origin);
     }
 
+    /// Keeps the blocks `from` keeps, of records that follow these: its record 0 is `first` here.
+    pub(crate) fn absorb(&mut self, from: &Self, first: u32) {
+        for origin in &from.origins {
+            self.keep(
+                first.saturating_add(origin.at),
+                (origin.key, origin.version),
+                from.text(origin),
+            );
+        }
+    }
+
     /// Whether it keeps nothing.
     pub(crate) fn is_empty(&self) -> bool {
         self.origins.is_empty()
