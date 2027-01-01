@@ -2,12 +2,6 @@
 //! what a resimulation or a rewind replays. One lane per `input` command, its places
 //! reserved with the window, plus a ring of the order; full, its oldest steps go. Nothing of
 //! it exists without the option.
-//!
-//! A track that goes back to a step for good keeps what it leaves, one branch at most
-//! (docs/specs/P1-coeur-du-moteur/002-boucle-d-image/006-multijoueur-par-defaut.md A24.1): the
-//! actions of the steps after that one (`PlayLog::abandon_after`). `PlayLog::swap_branch` takes
-//! them back, and the steps played since become the branch. The places of a branch are reserved
-//! with the journal (`PlayLog::keeping_branch`); nothing is allocated after.
 
 use std::collections::VecDeque;
 
@@ -22,17 +16,13 @@ use crate::registry::Registry;
 /// The marker of the option in the binary: read by the entry of its code.
 const MARKER: &str = "t3dd-option:t3dd_command:rollback";
 
-/// Fixed (format): what the places of a journal that keeps a branch hold: the order, and it.
-const TIMELINES: usize = 2;
-
 /// One lane: the places of the arguments of one `input` command, and the place of its
 /// result at a replay, emptied from `blank` before each action.
 struct Lane {
     /// Its declaration, kept: a reload renumbers the commands, never moves a declaration.
     decl: &'static CommandDecl,
     slots: Vec<Box<dyn Reflect>>,
-    /// The places no action of the order nor of the branch holds.
-    free: Vec<usize>,
+    next: usize,
     result: Box<dyn Reflect>,
     blank: Box<dyn Reflect>,
     /// The number its command has in the registry of this number, none when it does not hold its
@@ -49,20 +39,6 @@ struct Logged {
     stamp: PlayStamp,
 }
 
-/// A source that left: its step, how many actions of that step were kept before it, and itself.
-type Leaving = (TickIndex, usize, SourceLeft);
-
-/// What a track left when it went back to a step for good.
-struct Branch {
-    /// The step it went back to, and the last one it had played; none: no branch.
-    span: Option<(TickIndex, TickIndex)>,
-    order: VecDeque<Logged>,
-    left: VecDeque<Leaving>,
-    /// The room a swap goes through, empty but then.
-    order_spare: VecDeque<Logged>,
-    left_spare: VecDeque<Leaving>,
-}
-
 /// The journal of the game actions of one track.
 pub struct PlayLog {
     lanes: Vec<Lane>,
@@ -70,9 +46,7 @@ pub struct PlayLog {
     order: VecDeque<Logged>,
     /// The sources that left, in the order they did: each with its step, and how many actions of that
     /// step were kept before it.
-    left: VecDeque<Leaving>,
-    /// What the track left, when the journal keeps it.
-    branch: Option<Branch>,
+    left: VecDeque<(TickIndex, usize, SourceLeft)>,
     capacity: usize,
     /// The last step that lost something: some of its actions to a full order (it held more than the
     /// capacity alone), or a source that left. `floor` is past it.
@@ -94,15 +68,6 @@ impl PlayLog {
     /// checked, in the range of its setting (the registry of settings judges; checked in a
     /// debug build); 0 keeps nothing.
     pub fn new(registry: &Registry, capacity: u32) -> Self {
-        Self::reserved(registry, capacity, false)
-    }
-
-    /// The journal of `new`, with the places of a branch: as many again.
-    pub fn keeping_branch(registry: &Registry, capacity: u32) -> Self {
-        Self::reserved(registry, capacity, true)
-    }
-
-    fn reserved(registry: &Registry, capacity: u32, branch: bool) -> Self {
         core::hint::black_box(MARKER);
         debug_assert!(
             (crate::play::PLAY_LOG_CAPACITY_LEAST..=crate::play::PLAY_LOG_CAPACITY_MOST)
@@ -110,12 +75,6 @@ impl PlayLog {
             "`command.play.log_capacity` out of its range: {capacity}"
         );
         let capacity = usize::try_from(capacity).unwrap_or(0);
-        // The order and the branch hold `capacity` actions each.
-        let places = if branch {
-            capacity.saturating_mul(TIMELINES)
-        } else {
-            capacity
-        };
         let lanes = registry
             .commands
             .iter()
@@ -125,8 +84,8 @@ impl PlayLog {
                 let result = command.decl.result.default_value?;
                 Some(Lane {
                     decl: command.decl,
-                    slots: (0..places).map(|_| make()).collect(),
-                    free: (0..places).rev().collect(),
+                    slots: (0..capacity).map(|_| make()).collect(),
+                    next: 0,
                     result: result(),
                     blank: result(),
                     held_by: None,
@@ -137,13 +96,6 @@ impl PlayLog {
             lanes,
             order: VecDeque::with_capacity(capacity),
             left: VecDeque::with_capacity(capacity),
-            branch: branch.then(|| Branch {
-                span: None,
-                order: VecDeque::with_capacity(capacity),
-                left: VecDeque::with_capacity(capacity),
-                order_spare: VecDeque::with_capacity(capacity),
-                left_spare: VecDeque::with_capacity(capacity),
-            }),
             capacity,
             broken: None,
         }
@@ -169,32 +121,21 @@ impl PlayLog {
         else {
             return false;
         };
-        // Full: every action of the oldest step goes, never a part of it. Its place first, so that
-        // one is always free.
-        let oldest = (self.order.len() == self.capacity)
-            .then(|| self.order.front().map(|logged| logged.tick))
-            .flatten();
-        if let Some(oldest) = oldest {
-            while self
-                .order
-                .front()
-                .is_some_and(|logged| logged.tick == oldest)
-            {
-                if let Some(gone) = self.order.pop_front() {
-                    self.lanes[gone.lane].free.push(gone.slot);
-                }
+        let lane = &mut self.lanes[lane_rank];
+        let slot = lane.next;
+        if copy_value(lane.slots[slot].as_mut(), args).is_err() {
+            return false;
+        }
+        lane.next = (slot + 1) % self.capacity;
+        if self.order.len() == self.capacity {
+            // Full: every action of the oldest step goes, never a part of it.
+            let oldest = self.order.front().map(|logged| logged.tick);
+            while self.order.front().map(|logged| logged.tick) == oldest {
+                self.order.pop_front();
             }
-            if oldest == tick {
+            if oldest == Some(tick) {
                 self.broken = Some(tick);
             }
-        }
-        let lane = &mut self.lanes[lane_rank];
-        let Some(slot) = lane.free.pop() else {
-            return false;
-        };
-        if copy_value(lane.slots[slot].as_mut(), args).is_err() {
-            lane.free.push(slot);
-            return false;
         }
         self.order.push_back(Logged {
             tick,
@@ -230,67 +171,6 @@ impl PlayLog {
             }
             _ => Some(first),
         }
-    }
-
-    /// The track, at the end of the step `until`, goes back to the end of the step `tick` for good:
-    /// the actions of the steps after it leave the order. They are the branch from now on, in place
-    /// of the one before, when the journal keeps one. Never allocates.
-    pub fn abandon_after(&mut self, tick: TickIndex, until: TickIndex) {
-        self.forget_branch();
-        let first = self.order.partition_point(|logged| logged.tick <= tick);
-        let left = self.left.partition_point(|(at, ..)| *at <= tick);
-        // What a step after it lost is no longer the order's.
-        self.broken = self.broken.filter(|broken| *broken <= tick);
-        match &mut self.branch {
-            Some(branch) => {
-                branch.span = Some((tick, until));
-                branch.order.extend(self.order.drain(first..));
-                branch.left.extend(self.left.drain(left..));
-            }
-            None => {
-                for gone in self.order.drain(first..) {
-                    self.lanes[gone.lane].free.push(gone.slot);
-                }
-                self.left.truncate(left);
-            }
-        }
-    }
-
-    /// Takes the branch back: its actions follow those of the step it parted at, and the actions
-    /// kept since, up to the step `until`, are the branch. The step both part at, where the track
-    /// goes back first, and the last step the branch taken had played. None without a branch.
-    /// Never allocates.
-    pub fn swap_branch(&mut self, until: TickIndex) -> Option<(TickIndex, TickIndex)> {
-        let branch = self.branch.as_mut()?;
-        let (from, end) = branch.span?;
-        let first = self.order.partition_point(|logged| logged.tick <= from);
-        let left = self.left.partition_point(|(at, ..)| *at <= from);
-        branch.order_spare.extend(self.order.drain(first..));
-        branch.left_spare.extend(self.left.drain(left..));
-        self.order.extend(branch.order.drain(..));
-        self.left.extend(branch.left.drain(..));
-        core::mem::swap(&mut branch.order, &mut branch.order_spare);
-        core::mem::swap(&mut branch.left, &mut branch.left_spare);
-        branch.span = Some((from, until));
-        self.broken = self.broken.filter(|broken| *broken <= from);
-        Some((from, end))
-    }
-
-    /// The step the branch kept parted at, and the last one it had played; none without one.
-    pub fn branch(&self) -> Option<(TickIndex, TickIndex)> {
-        self.branch.as_ref()?.span
-    }
-
-    /// The branch goes: its step left the window. Its places are free.
-    pub fn forget_branch(&mut self) {
-        let Some(branch) = &mut self.branch else {
-            return;
-        };
-        branch.span = None;
-        for gone in branch.order.drain(..) {
-            self.lanes[gone.lane].free.push(gone.slot);
-        }
-        branch.left.clear();
     }
 
     /// The actions kept.
