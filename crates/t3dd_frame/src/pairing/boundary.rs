@@ -204,3 +204,121 @@ impl BoundaryHook for AuthorityBoundary {
         self.member.changed(step, outcome);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use core::any::Any;
+    use core::num::NonZeroU32;
+    use std::sync::Arc;
+
+    use t3dd_base::test_support::{Outcome, allocations_of};
+    use t3dd_base::{TickIndex, TrackId};
+    use t3dd_command::test_support::ResourceList;
+    use t3dd_command::{
+        BoundaryBudget, BoundaryHook, CallOrigin, CommandId, PairQueue, PlayArgs, PlayLimits,
+        PlayStamp, PlayerTable, SourceId, SourceLeft, StampTarget, StepInputs,
+    };
+    use t3dd_reflect::Reflect;
+
+    use super::{AuthorityBoundary, Member, MirrorBoundary};
+    use crate::pairing::link::{PairLink, Side};
+    use crate::step::tests::tally::{DigitArgs, Tally, tally_commands};
+
+    /// An action of a digit, as a sampler hands it.
+    struct Digit(CommandId, DigitArgs);
+
+    impl PlayArgs for Digit {
+        fn command(&self) -> CommandId {
+            self.0
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            &self.1
+        }
+
+        fn as_reflect(&self) -> &dyn Reflect {
+            &self.1
+        }
+    }
+
+    /// C-2 on the thread of a worker: what the hooks of a pair do at the boundary of each step, an
+    /// action and a source that leaves copied then played, allocates nothing. Called here on the
+    /// thread of the test, where the allocations are counted.
+    #[test]
+    fn the_hooks_of_a_pair_allocate_nothing() -> Outcome {
+        const STEPS: u64 = 64;
+        let registry = Arc::new(tally_commands());
+        let command = registry.find("tally.action.run").ok_or("the action")?;
+        let limits = PlayLimits::with_rules(NonZeroU32::MIN.saturating_add(119));
+        let (queue, copies) = PairQueue::new(&registry, 16).ok_or("the queue")?;
+        let pair = [TrackId::from_raw(0), TrackId::from_raw(1)];
+        let link = Arc::new(PairLink::new(TickIndex(0), 1, 2));
+        let member = |side, track| Member {
+            side,
+            track,
+            pair,
+            link: Arc::clone(&link),
+            registry: Arc::clone(&registry),
+            next: TickIndex(0),
+        };
+        let mut authority = AuthorityBoundary {
+            member: member(Side::Authority, pair[0]),
+            copies,
+        };
+        let mut mirror = MirrorBoundary {
+            member: member(Side::Mirror, pair[1]),
+            queue,
+            held: None,
+        };
+        let mut players = PlayerTable::new(&limits)?;
+        let player = players.add(true).ok_or("the player")?;
+        let mut of_mirror = ResourceList::default();
+        let mut of_authority =
+            ResourceList::new(vec![Box::new(Tally::default()), Box::new(players)]);
+        let action = Digit(command, DigitArgs { digit: 1 });
+        let source = SourceId::live(1);
+        let mut refused = 0_u32;
+        let allocations = allocations_of!(|| {
+            for tick in (0..STEPS).map(TickIndex) {
+                let stamp = PlayStamp {
+                    player,
+                    source,
+                    seq: 0,
+                    target: StampTarget::tick(tick),
+                    origin: CallOrigin::Local,
+                    sub_step: 0,
+                    sampled: false,
+                    source_left: false,
+                };
+                mirror.open_inputs(&mut StepInputs {
+                    registry: &registry,
+                    world: &mut of_mirror,
+                    tick,
+                    budget: BoundaryBudget::with_defaults(8_333_333),
+                    limits,
+                });
+                refused += u32::from(mirror.before_input(&stamp, command).is_err());
+                mirror.after_input(&stamp, command, &action);
+                // Its number serves again at the next step: the source left.
+                mirror.source_left(
+                    &SourceLeft {
+                        source,
+                        before: None,
+                    },
+                    tick,
+                );
+                authority.open_inputs(&mut StepInputs {
+                    registry: &registry,
+                    world: &mut of_authority,
+                    tick,
+                    budget: BoundaryBudget::with_defaults(8_333_333),
+                    limits,
+                });
+            }
+        });
+        assert_eq!(allocations, 0, "the boundaries of a pair allocate nothing");
+        assert_eq!(refused, 0);
+        assert_eq!(link.counts(), (STEPS, 0, 0), "each action played once");
+        Ok(())
+    }
+}

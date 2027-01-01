@@ -10,9 +10,10 @@
 //!   step, with the same checks. A change of players is dated, in both worlds, at the first step
 //!   neither may have begun;
 //! - a group with a check (`check`): a pause stops both at one step, and they play again only when
-//!   the fingerprints of their two worlds are equal.
+//!   the fingerprints of the components of their two worlds are equal.
 //!
-//! Without the option, its codes alone are compiled, for the table of the codes of the host; a track alone pays what an empty hook costs.
+//! Without the option, its codes alone are compiled, for the table of the codes of the host; a
+//! track alone pays what an empty hook costs.
 
 #[cfg(feature = "paired-tracks")]
 mod boundary;
@@ -38,7 +39,7 @@ const MARKER: &str = "t3dd-option:t3dd_frame:paired-tracks";
 /// each code its foundation declares.
 pub mod codes {
     t3dd_base::error_codes! {
-        /// The two worlds of a pair differ: it does not play again.
+        /// The components or the players of the two worlds of a pair differ: it does not play again.
         pub PAIRING_OUT_OF_STEP = "frame.pairing_out_of_step";
         /// A pair is formed of tracks that played no step, paused at home.
         pub PAIRING_NEEDS_FRESH_TRACK = "frame.pairing_needs_fresh_track";

@@ -1,7 +1,8 @@
 //! The check of a pair before it plays again
 //! (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/006-multijoueur-par-defaut.md` §3.15, A17.153): the
-//! fingerprints of each type of the two worlds, paused at the same step, compared in a lot of
-//! service. A walk of both worlds, once per resume.
+//! fingerprints of each type of component of the two worlds, paused at the same step, and what
+//! their changes of players gave, compared in a lot of service. A walk of both worlds, once per
+//! resume. A resource that differs is not seen: a world gives no fingerprint of them.
 
 use std::sync::Arc;
 

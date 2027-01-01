@@ -1,22 +1,26 @@
 //! A pair of tracks: its bound march, its copied actions, its dated changes of players, its check
 //! before it plays again, its end.
 
-use t3dd_base::test_support::allocations_of;
+use t3dd_base::test_support::{Lift, allocations_of};
 use t3dd_base::{PlayerId, TickIndex, TrackId};
 use t3dd_command::{CORE_SET, PlayerTable, Status};
-use t3dd_ecs::{Component, ReflectedValues, ResourceRead, ResourceWrite, system};
+use t3dd_ecs::{Component, ReflectedValues, ResourceRead, ResourceWrite, WorldId, system};
 use t3dd_frame::clock::SimSpeed;
 use t3dd_frame::commands::{FRAME_SET, FramePauseCommand, FrameResumeCommand, FrameStepCommand};
-use t3dd_frame::conductor::FrameSettings;
+use t3dd_frame::conductor::{
+    FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackRemoval,
+};
 use t3dd_frame::pairing::{PairParts, PairSpec, PairStatus, TrackPair, codes};
 use t3dd_frame::step::StepSystem;
 use t3dd_frame::track::{TrackRole, TrackState};
 
-use super::bench::{AWAKE, Bench, DIRECTORY, Service, WORKERS, assert_failed, detail, paused_at};
+use super::bench::{
+    AWAKE, BREAKER, Bench, DIRECTORY, Service, WORKERS, assert_failed, detail, paused_at,
+};
 use super::commands::commands_on;
-use super::holder::holds;
+use super::holder::{GATE, holds};
 use super::tally::{Row, Tally, calls};
-use crate::l2_common::within;
+use crate::l2_common::{wait_for, within, within_alone};
 
 /// Fixed (test): the most steps of a lot of the pairs of the tests, and the places of the queue of
 /// each command.
@@ -121,23 +125,56 @@ fn count_players(players: ResourceRead<'_, PlayerTable>, mut tally: ResourceWrit
 /// `paired`, each of whose steps writes the number of its players in its tally.
 fn paired_counting(bench: &mut Bench, name: &str) -> TrackPair {
     let systems = [StepSystem::core(&AWAKE), StepSystem::core(&COUNT_PLAYERS)];
-    let mirror = bench
-        .track_of(&format!("{name}.mirror"), true, Service::Idle, &systems)
-        .0;
-    let authority = bench
-        .track_of(
-            &format!("{name}.authority"),
-            true,
-            Service::Checked,
-            &systems,
-        )
-        .0;
+    paired_of(bench, name, &systems).0
+}
+
+/// `paired`, its tracks of `systems`: the pair, the world of its authority and that of its mirror.
+fn paired_of(bench: &mut Bench, name: &str, systems: &[StepSystem]) -> (TrackPair, [WorldId; 2]) {
+    let (mirror, copy) = bench.track_of(&format!("{name}.mirror"), true, Service::Idle, systems);
+    let (authority, truth) = bench.track_of(
+        &format!("{name}.authority"),
+        true,
+        Service::Checked,
+        systems,
+    );
     let pair = TrackPair { authority, mirror };
     let parts = parts(bench, SPEC);
     if let Err(error) = bench.rig.conductor.pair_tracks(pair, parts) {
         panic!("the pair forms: {error}");
     }
-    pair
+    (pair, [truth, copy])
+}
+
+/// A facade that asks the next lot of service of the main track to remove one track.
+struct Remover {
+    main: TrackId,
+    removal: Option<TrackRemoval>,
+    /// The tracks the conductor said removed.
+    removed: Vec<TrackId>,
+}
+
+impl ServiceSource for Remover {
+    fn pending(&self, track: TrackId) -> ServiceDemand {
+        if track == self.main && self.removal.is_some() {
+            ServiceDemand::TRACKS
+        } else {
+            ServiceDemand::NONE
+        }
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        let mut bundle = ServiceBundle::new(track, demand);
+        if track == self.main {
+            bundle.removals.extend(self.removal.take());
+        }
+        bundle
+    }
+
+    fn give_back(&mut self, _bundle: ServiceBundle) {}
+
+    fn track_removed(&mut self, track: TrackId) {
+        self.removed.push(track);
+    }
 }
 
 /// The actions given to the mirror play in the authority at the same step, in the same order: both
@@ -291,6 +328,111 @@ fn pair_lockstep_never_deadlocks() {
                 assert_eq!(bench.steps(pair.authority), at);
                 assert_eq!(bench.steps(pair.mirror), at);
             }
+        }
+    });
+}
+
+/// While a lot of the authority stays out, the mirror plays up to its lead and waits there; that lot
+/// home, both play on. Alone: it raises `GATE`. Fault caught: a mirror without a bound, which the
+/// turns of `pair_lockstep_never_deadlocks` never see, the authority catching up at each.
+#[test]
+fn the_mirror_waits_at_its_lead() {
+    within_alone(|| {
+        let mut bench = bench_of(WORKERS);
+        let pair = paired(&mut bench, "l9.lead", SPEC);
+        resume(&mut bench, pair.mirror);
+        bench.steps_of_time(TO_LEVEL);
+        let gate = Lift::holding(&GATE);
+        let held = bench.call(pair.authority, holds::GateCommand::NAME, "{}");
+        wait_for("the lot of the authority out", || {
+            bench.cycle();
+            bench.rig.conductor.track_lot(pair.authority).is_none()
+        });
+        let lead = u64::from(SPEC.lead());
+        wait_for("the mirror at its lead", || {
+            bench.leap(1);
+            bench.cycle();
+            status(&bench, pair.mirror).advance >= lead
+        });
+        for _ in 0..SPEC.lead() {
+            bench.leap(1);
+            wait_for("the mirror home", || {
+                bench.cycle();
+                bench.rig.conductor.track_lot(pair.mirror).is_some()
+            });
+        }
+        assert_eq!(status(&bench, pair.mirror).advance, lead);
+        let before = (bench.steps(pair.authority), bench.steps(pair.mirror));
+        drop(gate);
+        assert_eq!(bench.final_answer(held).status, Status::Done);
+        bench.steps_of_time(TO_LEVEL);
+        assert!(bench.steps(pair.authority) > before.0);
+        assert!(bench.steps(pair.mirror) > before.1);
+        pause(&mut bench, pair.mirror);
+        assert_equal(&mut bench, pair);
+    });
+}
+
+/// A step that fails on one side stops the pair without a track left waiting for good: a resume
+/// realigns both, which play on, equal.
+#[test]
+fn a_pair_resumes_after_a_step_of_one_side_failed() {
+    within(|| {
+        let systems = [StepSystem::core(&AWAKE), StepSystem::core(&BREAKER)];
+        for side in 0..2 {
+            let mut bench = bench_of(WORKERS);
+            let (pair, worlds) = paired_of(&mut bench, "l9.failed", &systems);
+            resume(&mut bench, pair.mirror);
+            bench.steps_of_time(TO_LEVEL);
+            Bench::break_next(worlds[side]);
+            bench.steps_of_time(TO_LEVEL);
+            let before = (bench.steps(pair.authority), bench.steps(pair.mirror));
+            bench.steps_of_time(TO_LEVEL);
+            let after = (bench.steps(pair.authority), bench.steps(pair.mirror));
+            assert_eq!(before, after, "side {side}: the pair stopped");
+            resume(&mut bench, pair.mirror);
+            bench.steps_of_time(TO_LEVEL);
+            assert!(bench.steps(pair.authority) > after.0, "side {side}");
+            assert!(bench.steps(pair.mirror) > after.1, "side {side}");
+            pause(&mut bench, pair.mirror);
+            assert_equal(&mut bench, pair);
+        }
+    });
+}
+
+/// One track of a pair removed while it plays: the pair ends, and the track left plays on alone, a
+/// mirror as a view. Fault caught: the track left that waits for the one gone, or a mirror that
+/// names an authority gone.
+#[test]
+fn a_pair_ends_with_one_of_its_tracks() {
+    within(|| {
+        for mirror_goes in [false, true] {
+            let mut bench = bench_of(WORKERS);
+            let main = bench.track("l9.main", true);
+            let pair = paired(&mut bench, "l9.removed", SPEC);
+            resume(&mut bench, pair.mirror);
+            bench.steps_of_time(TO_LEVEL);
+            let (gone, left, role) = if mirror_goes {
+                (pair.mirror, pair.authority, TrackRole::Authority)
+            } else {
+                (pair.authority, pair.mirror, TrackRole::View)
+            };
+            let mut remover = Remover {
+                main,
+                removal: Some(TrackRemoval::new(gone)),
+                removed: Vec::new(),
+            };
+            let now = bench.rig.conductor.time();
+            bench.rig.settle_with(&mut remover, now);
+            assert_eq!(remover.removed, [gone]);
+            assert!(bench.rig.conductor.pair_status(left).is_none());
+            assert_eq!(bench.rig.sim(left).role, role);
+            let before = bench.steps(left);
+            bench.steps_of_time(2 * TO_LEVEL);
+            assert!(
+                bench.steps(left) >= before + u64::from(TO_LEVEL),
+                "the track left plays on by its own clock"
+            );
         }
     });
 }
@@ -478,8 +620,8 @@ fn the_group_hook_passes_its_own_track() {
 }
 
 /// C-2 for a pair that plays: the conductor allocates nothing for its march, whether its time goes
-/// on or leaps. The copies of its actions are measured where they are made, in the tests of the
-/// queue (`pair_queue_input_full_and_slot`).
+/// on or leaps. What its hooks do on a worker is measured in the crate
+/// (`the_hooks_of_a_pair_allocate_nothing`).
 #[test]
 fn paired_forward_allocates_nothing() {
     within(|| {

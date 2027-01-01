@@ -101,6 +101,13 @@ impl FrameConductor {
     /// node of the check of a group (`ServiceVariant::CheckedGroup`). Between two cycles; nothing
     /// allocated but the boxes of the hooks.
     ///
+    /// Two things are left to the caller, who is told nothing when they part the worlds:
+    ///
+    /// - the resources: the check reads the components and the changes of players, never a
+    ///   resource. Each module whose resource a step reads must hold the same in both worlds;
+    /// - the settings of simulation: compared here, once. A change of one of them on a pair that
+    ///   plays reaches each track at a step of its own: change it paused, on both tracks.
+    ///
     /// # Errors
     ///
     /// `frame.unknown_track`; `frame.pairing_exists` for a track of a group, or an authority that is
@@ -263,7 +270,8 @@ impl FrameConductor {
     /// Ends the pair of `track`: its group and its march go, each track plays alone again at once,
     /// and the authority takes the actions sent to it. The mirror is left as a view, for the host
     /// to remove. The authority still applies, at their steps, the actions of the steps it had not
-    /// played. The pair.
+    /// played. Of a lot of the mirror still out, it gets those copied so far: pause the pair first
+    /// to lose none. The pair.
     ///
     /// # Errors
     ///
@@ -271,11 +279,11 @@ impl FrameConductor {
     pub fn unpair_tracks(&mut self, track: TrackId) -> Result<TrackPair, FrameError> {
         let (pair, _) = self.formed(track)?;
         self.forget_pair_of(track);
-        self.set_role(pair.mirror, TrackRole::View);
         Ok(pair)
     }
 
-    /// The pair of `track`, if it is of one, ends; `track` may be gone already.
+    /// The pair of `track`, if it is of one, ends, its mirror left as a view; `track` may be gone
+    /// already.
     pub(crate) fn forget_pair_of(&mut self, track: TrackId) {
         let Some(at) = self.pairs.iter().position(|formed| formed.holds(track)) else {
             return;
@@ -283,14 +291,17 @@ impl FrameConductor {
         let FormedPair { pair, group, link } = self.pairs.swap_remove(at);
         link.end();
         let _ = self.dissolve_group(group);
-        for side in [pair.authority, pair.mirror] {
+        self.set_role(pair.mirror, TrackRole::View);
+        // A lot of the mirror still out may have copied actions of a step the authority plays next.
+        let mirror_out =
+            self.track_slots(pair.mirror).is_some() && self.lot_home(pair.mirror).is_none();
+        let nothing_left = link.advance() == 0 && !mirror_out;
+        for (side, done) in [(pair.authority, nothing_left), (pair.mirror, true)] {
             // A track gone has no hook left.
             let _ = self.set_track_hook(side, None);
             // At home with nothing left to apply, nothing of the pair stays; out, what stays is
             // without effect.
-            if link.advance() == 0
-                && let Some(lot) = self.lot_home(side)
-            {
+            if done && let Some(lot) = self.lot_home(side) {
                 lot.boundary.hook = None;
             }
         }
@@ -311,8 +322,8 @@ impl FrameConductor {
         })
     }
 
-    /// The names of the types by which the two worlds of the pair of `track` differ, both at home.
-    /// A walk of both worlds: off the frame.
+    /// The names of the types of component by which the two worlds of the pair of `track` differ,
+    /// both at home; their resources are not compared. A walk of both worlds: off the frame.
     ///
     /// # Errors
     ///
