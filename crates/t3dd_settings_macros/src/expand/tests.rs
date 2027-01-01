@@ -11,6 +11,7 @@ use super::derive;
 use crate::choice;
 use t3dd_macro_support::test_support::{compact, holds, written_by};
 
+mod fact_limit;
 mod key_in_name;
 
 /// The text of the refusal of `input`; a failure when the derivation accepts it.

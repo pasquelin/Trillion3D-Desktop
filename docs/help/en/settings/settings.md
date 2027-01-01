@@ -164,6 +164,33 @@ limits (`[limits]`); a second limit of the same setting in one file (its former 
 current one) is reported as an error, and the first one holds. The project lists its platform files in `[platforms] order`; the later
 file wins.
 
+## Limits of the device
+
+A limit narrows the declared range of a setting on one machine. It never widens it, and never
+empties it. It comes from two places; for each side, the narrower one holds:
+
+- the `[limits]` of a platform file that applies;
+- a fact of the machine that the setting names. `memory.budget_bytes` is at most the fact
+  `memory.allowed_bytes`, the memory the process may use here.
+
+What a limit does:
+
+| Case | Effect |
+|---|---|
+| a command writes a value past it | refused, `setting.beyond_device_limit`: the answer gives the value, the fact and its value here, and what is admitted. No file is written |
+| `--set` gives a value past it | the same refusal; the host does not start |
+| a file gives a value past it | the value stays in its file, and the machine uses the limit (`setting.clamped`). A project made for a large machine starts on a small one |
+| a profile gives a value past it | `setting.profile_limit_policy` decides |
+| the fact falls while the host runs | the value comes down at once, and the journal says it once (`setting.clamped`) |
+| the fact rises | the value of the file comes back after `setting.fact_settle_ms` |
+| the fact is missing | only the declared range holds; `setting.describe` names the fact in `fact_limits_missing` |
+
+`setting.get` gives each side with where it comes from: `max 17179869184 (fact
+memory.allowed_bytes)`. `setting.describe` gives `limit_min`, `limit_max`, `limit_min_from`,
+`limit_max_from` and `fact_limits`. The schema keeps the declared range and names the fact in
+`x-t3dd-fact-limit`. `setting.fact.list` reads the facts, `setting.machine.check` lists the values
+each kind of machine brings to its limit.
+
 ## Defaults that follow the machine
 
 A default that depends on the machine (a number of threads, a size of memory) is a **rule** on

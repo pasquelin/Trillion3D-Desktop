@@ -36,6 +36,7 @@
 //! | `ShadowSettings::CASCADES_RANGE` | the bounds of `range(…)`, both included, a `RangeInclusive` of the field's type (of its item for an optional value, a list or a setting per key), for every number type of the language; a bound is a number or the path of a constant, the two forms the reflection reads (it refuses an expression such as `1 << 30`: name it by a constant); an integer bound of a float is written as a float, a named bound is cast to the type, which the reflection has checked it fits; a written bound the type does not hold (`-1` for a `u32`, `300` for a `u8`) gives no constant, so that the refusal of the reflection is said. None for a field of another type: a `Rate` has no declared range (the reflection refuses one) and no `_RANGE`, its bounds live in the check of its set |
 //! | `ShadowSettings::SPLITS_LENGTH` | the bounds of `length(…)` of a text (its bytes) or a list (its items), both included, a `RangeInclusive<u32>`: a whole number or the path of a constant `u32` |
 //! | `ShadowSettings::DECL_TEXTS` | one `SettingTexts` per field, in their order: the expressions of its default, of its `range(…)` and of its `length(…)`, as written, for a check that reads which constant a declaration names (`001-socle-du-moteur-et-reglages/194-reglages-decision-019-2-reglages-amendement-19-suite-2.md`, points 15 and 16); `SettingSetValue::texts` gives them |
+//! | `ShadowSettings::DECL_FACT_LIMITS` | one `FactLimit` per field that declares `fact_limit(…)`, in their order; `SettingSetValue::fact_limits` gives them |
 //! | `impl Default` | the defaults, each written once, there: the reflection takes it by `#[reflect(default)]`; a host of development's values for `by_host` |
 //! | `impl SettingSetValue` | read, write and swap by rank; `read_keyed` and `write_keyed` for the settings per key |
 //!
@@ -76,6 +77,7 @@
 //! | `rebuilds = ["pipelines", …]` | what a change makes the consumers redo; each one segment, no dot |
 //! | `since = "…"`, `renamed_from = ["domain.former"]`, `deprecated(replaced_by = "…", removed_in = "…")` | its history; a former name holds one `*`, a whole segment, wherever it is (`domain.former.*`), for a setting per key, and only for one; a replacement may be either |
 //! | `only_in = all`, `development` or `test` | in which outputs it exists; `all` when not said (DEC-144) |
+//! | `fact_limit(min = "fact", max = "fact")` | one side at least: a fact of the machine, a number, narrows the bounds of the setting on a device, as `[limits]` of a platform file does; a write past it is refused, a value read past it is brought to it |
 //!
 //! On the reflection of a field, `#[reflect(range(a..=b))]` bounds a number and
 //! `#[reflect(unit = "…")]` gives its unit; `rename` changes the name of the setting with the
@@ -104,7 +106,8 @@
 //! the domain or does not end with the field once its `*` is taken out; a former name of a
 //! setting per key without one `*` that holds a whole segment, or with a segment `*` on another
 //! setting; a replacement of a setting per key with more than one `*`, or a `*` inside a
-//! segment; `#[reflect(skip)]` or a second default in `#[reflect(default …)]`; two constants of
+//! segment; a limit by a fact without a side, with a side given twice, of a family of
+//! facts, on a setting per key or on one fixed by the build; `#[reflect(skip)]` or a second default in `#[reflect(default …)]`; two constants of
 //! the set of one name (a field `decl`, or a field `flag_default` beside a field `flag` whose
 //! default has its constant); a set without domain, without group, generic or not a structure
 //! with named fields.

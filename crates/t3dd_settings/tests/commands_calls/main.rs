@@ -8,6 +8,7 @@ mod all_projects;
 mod author;
 mod choice_lists;
 mod exchange;
+mod fact_limit;
 #[cfg(feature = "author-files")]
 mod files;
 mod host;

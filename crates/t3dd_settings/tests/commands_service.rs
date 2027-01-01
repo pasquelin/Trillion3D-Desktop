@@ -43,7 +43,7 @@ pub struct DemoSettings {
     #[reflect(range(0..=100), unit = "count(items)")]
     #[setting(default = 4, machine = none, origin = "reasoning: a test",
               sources = "project, user, session", writer = player,
-              renamed_from = ["demo.amount"])]
+              renamed_from = ["demo.amount"], fact_limit(max = "memory.allowed_bytes"))]
     pub count: u32,
 
     /// A ratio.
@@ -143,7 +143,12 @@ fn registry(facts: FactSet) -> SettingsRegistry {
 
 /// A registry with the worlds `main` and 1 born.
 fn two_track_registry() -> SettingsRegistry {
-    let mut registry = registry(FactSet::new());
+    two_track_registry_on(FactSet::new())
+}
+
+/// The same registry on a machine of `facts`.
+fn two_track_registry_on(facts: FactSet) -> SettingsRegistry {
+    let mut registry = registry(facts);
     registry.track_born(TrackId::MAIN, None, None);
     registry.track_born(TrackId::from_raw(1), None, None);
     registry
@@ -324,7 +329,17 @@ fn pass_equals_batch() {
 
 #[test]
 fn pass_allocates_nothing_in_steady_state() {
-    let registry = two_track_registry();
+    // The count is written under a limit of the device, which a fact gives.
+    let registry = two_track_registry_on(t3dd_settings::test_support::memory_facts(90));
+    let past = registry.try_write(&write_named(
+        DemoSettings::COUNT_NAME,
+        SettingValue::Unsigned(91),
+        Source::Session,
+    ));
+    assert!(
+        matches!(past, Err(t3dd_settings::Refusal::BeyondDeviceLimit { .. })),
+        "{past:?}"
+    );
     let commands = command_registry();
     let (_, mut sorter) = listen(
         &commands,

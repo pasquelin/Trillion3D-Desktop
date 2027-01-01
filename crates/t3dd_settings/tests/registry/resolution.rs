@@ -5,9 +5,9 @@ use t3dd_base::HostProfile;
 use t3dd_settings::PROJECT_FILE;
 use t3dd_settings::{
     Address, ClearRequest, ClearWhat, ConditionTest, DeclIndex, EntryValue, FactValue,
-    FileCondition, FileLayer, FileLimit, Note, ParsedSettingsFile, Position, ProfileDef,
-    ReplyOutcome, SettingTarget, SettingValue, SettingsBuilder, SettingsEntry, SettingsRegistry,
-    Source, codes,
+    FileCondition, FileLayer, FileLimit, LimitOrigin, Note, ParsedSettingsFile, Position,
+    ProfileDef, ReplyOutcome, SettingTarget, SettingValue, SettingsBuilder, SettingsEntry,
+    SettingsRegistry, Source, codes,
 };
 
 use crate::{
@@ -808,7 +808,12 @@ fn limited_with(
 fn beyond_device_limit_refused_names_file() {
     let mut registry = limited(false);
     let refused = write(&mut registry, "shadow.cascades", SettingValue::Unsigned(5));
-    let Err(t3dd_settings::Refusal::BeyondDeviceLimit { max, at, .. }) = refused else {
+    let Err(t3dd_settings::Refusal::BeyondDeviceLimit {
+        max,
+        origin: LimitOrigin::Platform { at, .. },
+        ..
+    }) = refused
+    else {
         panic!("refused beyond the limit: {refused:?}");
     };
     assert_eq!((max, at.line), (Some(SettingValue::Unsigned(3)), 7));
@@ -1381,7 +1386,11 @@ fn limits_that_only_moved_resolve_nothing_again() {
         out.events
     );
     let refused = write(&mut registry, "shadow.cascades", SettingValue::Unsigned(5));
-    let Err(t3dd_settings::Refusal::BeyondDeviceLimit { at, .. }) = refused else {
+    let Err(t3dd_settings::Refusal::BeyondDeviceLimit {
+        origin: LimitOrigin::Platform { at, .. },
+        ..
+    }) = refused
+    else {
         panic!("refused beyond the limit: {refused:?}");
     };
     assert_eq!(at.line, 8);
@@ -1419,7 +1428,7 @@ fn an_argument_for_an_output_beyond_the_device_fails_the_freeze() {
     };
     assert_eq!(argument, 4);
     assert!(
-        matches!(refusal, t3dd_settings::Refusal::BeyondDeviceLimit { .. }),
+        matches!(*refusal, t3dd_settings::Refusal::BeyondDeviceLimit { .. }),
         "{refusal:?}"
     );
 }

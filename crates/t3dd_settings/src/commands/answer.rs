@@ -22,6 +22,7 @@ use crate::file::{ListCapText, ValueReader, json_value, read_command_line};
 use crate::index::{DeclIndex, SettingKey};
 use crate::own::RegistrySettings;
 use crate::registry::SettingsRegistry;
+use crate::registry::device::LimitOrigin;
 use crate::registry::kind::{ScalarKind, SettingKind, Shape};
 use crate::registry::publish::PublishTarget;
 use crate::registry::types::{Position, Refusal, line_refusal_text};
@@ -101,7 +102,7 @@ pub(crate) fn refusal_error(
     } else {
         Vec::new()
     };
-    let text = refusal_text(refusal, &close);
+    let text = refusal_text(Some(registry), refusal, &close);
     if matches!(refusal, Refusal::Judged { .. }) {
         failure(code, text)
     } else {
@@ -111,8 +112,13 @@ pub(crate) fn refusal_error(
 
 /// The text of a refusal, without the name of its setting: what it admits, or what to do
 /// instead. One text for the commands and the refusals of the freeze; `close` are the names
-/// close to an unknown one. Made only for a refusal.
-pub(crate) fn refusal_text(refusal: &Refusal, close: &[&str]) -> String {
+/// close to an unknown one; without `registry` (the freeze), a platform is named by its rank.
+/// Made only for a refusal.
+pub(crate) fn refusal_text(
+    registry: Option<&SettingsRegistry>,
+    refusal: &Refusal,
+    close: &[&str],
+) -> String {
     match refusal {
         Refusal::Unknown { .. } => {
             if close.is_empty() {
@@ -143,13 +149,31 @@ pub(crate) fn refusal_text(refusal: &Refusal, close: &[&str]) -> String {
         Refusal::ProfileUnknown => {
             String::from("no file declares this profile; setting.profile.list lists them")
         }
-        Refusal::BeyondDeviceLimit { min, max, .. } => format!(
-            "beyond the limit of this device ({} to {}); setting.platform.list says which file sets it",
-            min.as_ref()
-                .map_or_else(|| String::from("-"), ToString::to_string),
-            max.as_ref()
-                .map_or_else(|| String::from("-"), ToString::to_string),
-        ),
+        Refusal::BeyondDeviceLimit {
+            min,
+            max,
+            origin,
+            value,
+        } => {
+            let side = |side: &Option<SettingValue>| {
+                side.as_ref()
+                    .map_or_else(|| String::from("-"), ToString::to_string)
+            };
+            let (why, reader) = match origin {
+                LimitOrigin::Fact { name, value } => {
+                    (format!("{name} is {value} here"), "setting.fact.list")
+                }
+                LimitOrigin::Platform { .. } => (
+                    format!("the {} sets it", limit_origin_text(registry, origin)),
+                    "setting.platform.list",
+                ),
+            };
+            format!(
+                "{value} is past what this machine allows: {why}; it admits {} to {} ({reader})",
+                side(min),
+                side(max)
+            )
+        }
         Refusal::BuildTime => String::from(
             "fixed by the build; project.build_setting.set changes the configuration of the build",
         ),
@@ -179,6 +203,48 @@ pub(crate) fn refusal_text(refusal: &Refusal, close: &[&str]) -> String {
         }
         Refusal::AddressInvalid => crate::address::AddressInvalid.to_string(),
     }
+}
+
+/// Where a side of a limit of the device comes from: `fact memory.allowed_bytes`,
+/// `platform low_end, line 12`.
+pub(crate) fn limit_origin_text(
+    registry: Option<&SettingsRegistry>,
+    origin: &LimitOrigin,
+) -> String {
+    match origin {
+        LimitOrigin::Fact { name, .. } => format!("fact {name}"),
+        LimitOrigin::Platform { platform, at } => {
+            let named = registry.and_then(|registry| {
+                registry
+                    .platforms
+                    .iter()
+                    .find(|state| state.rank == Some(*platform))
+            });
+            match named {
+                Some(state) => format!("platform {}, line {}", state.name, at.line),
+                None => format!("platform of rank {platform}, line {}", at.line),
+            }
+        }
+    }
+}
+
+/// What a note `setting.clamped` says of the value `value` of a setting, in the context of its
+/// target: what its source keeps, and the limit `side` it was brought to.
+pub(crate) fn clamp_text(
+    registry: &SettingsRegistry,
+    (key, target): (SettingKey, Option<PublishTarget>),
+    value: &SettingValue,
+    side: Option<&(SettingValue, LimitOrigin)>,
+) -> String {
+    let mut text = String::from(registry.name(key));
+    text.push_str(&target_text(target));
+    if let Some((bound, origin)) = side {
+        text.push_str(&format!(
+            ": {value} is brought to {bound} ({}); its source keeps it",
+            limit_origin_text(Some(registry), origin)
+        ));
+    }
+    text
 }
 
 /// What a field admits, for a person: `1 to 64`, `a length of 1 to 256`, `a text matching …`,

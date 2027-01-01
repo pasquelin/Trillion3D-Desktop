@@ -463,6 +463,22 @@ pub struct RoomSettings {
 pub const SHELVES_RELOAD: t3dd_settings::ReloadTarget =
     t3dd_settings::ReloadTarget::Resource("room_shelves");
 
+/// The module of the value a fact of the machine limits.
+pub const POOL_MODULE: ModuleName = ModuleName("pool");
+
+/// A budget under the memory allowed to the process, as the memory of the engine is.
+#[derive(Clone, Debug, PartialEq, Settings, Reflect)]
+#[reflect(name = "pool.settings", version = 1, default)]
+#[settings(domain = "pool", group = none)]
+pub struct PoolSettings {
+    /// The budget of the pool.
+    #[reflect(range(64..=1_000_000_000_000_000), unit = "bytes")]
+    #[setting(default = 100, machine = none, origin = "reasoning: a test",
+              sources = "project, platform, user, session", writer = player,
+              fact_limit(max = "memory.allowed_bytes"))]
+    pub budget_bytes: u64,
+}
+
 /// The module of the value and its floor.
 pub const FLOOR_MODULE: ModuleName = ModuleName("floor");
 
@@ -639,6 +655,9 @@ pub struct Start {
     pub forged: bool,
     /// Whether the host declares a value that waits for its reload (`RoomSettings`).
     pub room: bool,
+    /// The memory allowed to the process, for a host that declares a budget under it
+    /// (`PoolSettings`); zero for a machine that does not give the fact.
+    pub pool: Option<u64>,
     /// The profile of the host; development when not said.
     pub profile: Option<HostProfile>,
     /// Whether the system gives a folder of configuration (`os.user_config_dir`): the place of
@@ -726,6 +745,12 @@ impl Host {
         if start.forged {
             builder.add_set(FORGED_MODULE, ForgedSettings::DECL)?;
         }
+        if let Some(allowed) = start.pool {
+            builder.add_set(POOL_MODULE, PoolSettings::DECL)?;
+            if allowed > 0 {
+                builder.add_facts(t3dd_settings::test_support::memory_facts(allowed));
+            }
+        }
         if start.room {
             builder.add_set(ROOM_MODULE, RoomSettings::DECL)?;
         }
@@ -805,6 +830,7 @@ impl Host {
         commands.with_storage(Box::new(Arc::clone(&storage)));
         commands.publish(Box::new(catalog))?;
         commands.publish(Box::new(search))?;
+        commands.publish(Box::new(t3dd_settings::commands::PUT_BACK_READER))?;
         // No root has a folder here: each keeps its own files by their names.
         commands.publish(Box::new(t3dd_command::FilesGuard::of(&[], &[])))?;
         if start.user_place
@@ -830,7 +856,6 @@ impl Host {
                 Box::new(BoundaryReads::new(&main)),
                 Box::new(players),
                 Box::new(OpenDocuments::default()),
-        commands.publish(Box::new(t3dd_settings::commands::PUT_BACK_READER))?;
             ],
         };
         let compiler = registry.profile_compiler();

@@ -145,7 +145,17 @@ pub struct ProbeSettings {
     #[setting(default = None, machine = none, origin = "reasoning: a test",
               sources = "project, session", writer = author)]
     pub motto: Option<String>,
+
+    /// An allowance, at most what a fact of the machine gives.
+    #[reflect(range(1..=4_096), unit = "bytes")]
+    #[setting(default = 16, machine = none, origin = "reasoning: a test",
+              sources = "project, session", writer = author,
+              fact_limit(max = "memory.allowed_bytes"))]
+    pub allowance: u64,
 }
+
+/// What the machine of the probe gives its allowance, within its declared range.
+const ALLOWED: u64 = 100;
 
 /// The stage that leads when nothing chooses.
 const LEAD_STAGE: NameKey = match NameKey::new("main") {
@@ -195,6 +205,9 @@ fn builder_knowing(
     }
     if probe && let Err(error) = builder.add_set(ModuleName("probe"), ProbeSettings::DECL) {
         panic!("the probe set is taken: {error}");
+    }
+    if probe {
+        builder.add_facts(t3dd_settings::test_support::memory_facts(ALLOWED));
     }
     builder
 }
@@ -414,7 +427,11 @@ fn validation_accepts(
         source,
         dry_run: true,
     };
-    Some(registry.try_write(&request).is_ok())
+    // A limit of this device is no rule of the value: the schema holds on every machine.
+    Some(match registry.try_write(&request) {
+        Ok(_) | Err(t3dd_settings::Refusal::BeyondDeviceLimit { .. }) => true,
+        Err(_) => false,
+    })
 }
 
 /// A platform file whose `[limits]` give each `(name, least value)` of `limits`, read; `None` in
@@ -702,6 +719,21 @@ fn schema_matches_validation() {
         assert!(members > 0);
         assert!(capped > 0, "no value past a cap was compared");
         assert_eq!(probe, defs.contains_key("profile:probe.extra"));
+        // A limit a fact gives belongs to the device: the schema and the files admit the whole
+        // declared range, compared above, where a write on this machine is refused.
+        if probe {
+            let past = registry.try_write(&WriteRequest {
+                target: SettingTarget::Name(Box::from(ProbeSettings::ALLOWANCE_NAME)),
+                value: t3dd_settings::EntryValue::Value(SettingValue::Unsigned(ALLOWED + 1)),
+                source: Source::Session,
+                dry_run: true,
+            });
+            assert!(
+                matches!(past, Err(t3dd_settings::Refusal::BeyondDeviceLimit { .. })),
+                "{past:?}"
+            );
+            assert_eq!(defs[ProbeSettings::ALLOWANCE_NAME]["maximum"], 4_096);
+        }
         assert!(compared[0] > 100, "{compared:?} values compared");
         if probe && cfg!(feature = "author-files") {
             assert!(

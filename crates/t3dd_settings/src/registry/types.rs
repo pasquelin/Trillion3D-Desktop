@@ -11,6 +11,7 @@ use crate::codes;
 use crate::decl::{CombinationError, ReloadTarget, SettingRef, Source, SourceSet};
 use crate::fact::{FactSet, FactValue};
 use crate::index::{SettingKey, Suggestions};
+use crate::registry::device::{DeviceLimit, LimitOrigin};
 use crate::registry::kind::SettingKind;
 use crate::registry::publish::{PublishTarget, SettingsVersion, TrackDelta};
 use crate::registry::shape::CompiledShape;
@@ -249,16 +250,16 @@ pub enum Refusal {
     NotInChoices,
     /// `setting.profile_unknown`: a selector given a profile no file declares.
     ProfileUnknown,
-    /// `setting.beyond_device_limit`, with the limit and where it is written.
+    /// `setting.beyond_device_limit`, with the limit, where it comes from and the value.
     BeyondDeviceLimit {
         /// The least value.
         min: Option<SettingValue>,
         /// The greatest value.
         max: Option<SettingValue>,
-        /// Where the limit is written: the rank of its platform, its line.
-        platform: u16,
-        /// The line of the limit.
-        at: FilePosition,
+        /// Where the side the value is past comes from: a platform file, or a fact.
+        origin: LimitOrigin,
+        /// The value refused.
+        value: SettingValue,
     },
     /// `setting.build_time`.
     BuildTime,
@@ -492,8 +493,8 @@ pub struct ProvenanceRow {
     pub candidates: Vec<Candidate>,
     /// The value that would come back if the winning one were removed.
     pub would_return: Option<Candidate>,
-    /// The limit of the device that applies: least, greatest, platform.
-    pub limit: Option<(Option<SettingValue>, Option<SettingValue>, u16)>,
+    /// The limit of the device that applies, each side with where it comes from.
+    pub limit: Option<DeviceLimit>,
     /// Whether the effective value was brought within that limit.
     pub clamped: bool,
     /// For a derived default: what the rule reads.

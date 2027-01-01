@@ -104,6 +104,8 @@ const KEY_SEGMENT: &str = "*";
 const DECL_CONSTANT: &str = "DECL";
 /// The name of the constant that holds the texts of the declaration of the set.
 const TEXTS_CONSTANT: &str = "DECL_TEXTS";
+/// The name of the constant that holds the limits by a fact the set declares.
+const FACT_LIMITS_CONSTANT: &str = "DECL_FACT_LIMITS";
 /// What the name of the constant of the default of a field ends with.
 const DEFAULT_SUFFIX: &str = "_DEFAULT";
 /// What the name of the constant of the bounds of a field ends with.
@@ -685,6 +687,41 @@ fn check_field(
                     format!(
                         "the setting `{name}` is fixed by the build: its default is the one value \
                          a build takes when it says nothing, never by host nor derived"
+                    ),
+                );
+            }
+        }
+    }
+    if let Some(limit) = &attrs.fact_limit {
+        if field.holder == Holder::Keyed {
+            refusals.at(
+                limit.span,
+                format!(
+                    "the setting per key `{name}` takes a limit by a fact: no setting per key has \
+                     one; bound each value with `range(…)`"
+                ),
+            );
+        }
+        if matches!(
+            attrs.takes_effect.as_ref().map(|effect| &effect.value),
+            Some(TakesEffectAttr::Build { .. })
+        ) {
+            refusals.at(
+                limit.span,
+                format!(
+                    "the setting `{name}` is fixed by the build and takes a limit by a fact: a \
+                     build is made before the machine is known; take `fact_limit` out"
+                ),
+            );
+        }
+        for fact in limit.value.sides() {
+            if fact.value().contains('*') {
+                refusals.at(
+                    fact.span(),
+                    format!(
+                        "the limit `{}` of the setting `{name}` is a family of facts: a limit is \
+                         one number, name one whole fact, e.g. `memory.allowed_bytes`",
+                        fact.value()
                     ),
                 );
             }
@@ -1336,11 +1373,18 @@ fn length_constant(field: &SettingField) -> Option<(Ident, TokenStream, TokenStr
 /// of a field, its name, its default and its bounds (the declaration itself is checked by
 /// `check_field`).
 fn check_associated_names(owner: &Ident, fields: &[SettingField], refusals: &mut Refusals) {
-    let mut names: Vec<(String, Span, String)> = vec![(
-        TEXTS_CONSTANT.to_owned(),
-        owner.span(),
-        "the texts of its declaration".to_owned(),
-    )];
+    let mut names: Vec<(String, Span, String)> = vec![
+        (
+            TEXTS_CONSTANT.to_owned(),
+            owner.span(),
+            "the texts of its declaration".to_owned(),
+        ),
+        (
+            FACT_LIMITS_CONSTANT.to_owned(),
+            owner.span(),
+            "the limits by a fact of its declaration".to_owned(),
+        ),
+    ];
     for field in fields {
         let setting = &field.name;
         names.push((
@@ -1840,6 +1884,18 @@ fn write_set(
         "The texts of the declaration of `{owner}`: the expressions of each default and bound, \
          as written, in the order of the settings."
     );
+    let fact_limits = fields.iter().filter_map(|field| {
+        let limit = &field.attrs.fact_limit.as_ref()?.value;
+        let rank = field.rank;
+        let side = |fact: &Option<LitStr>| optional(fact.as_ref().map(ToTokens::to_token_stream));
+        let (min, max) = (side(&limit.min), side(&limit.max));
+        Some(quote!(#s::FactLimit { field: #s::FieldIndex(#rank), min: #min, max: #max }))
+    });
+    let fact_limits_constant = format_ident!("{FACT_LIMITS_CONSTANT}");
+    let fact_limits_doc = format!(
+        "The limits of the settings of `{owner}` that a fact of the machine gives, in the order \
+         of the settings: those that declare one."
+    );
     let decl_constant = format_ident!("{DECL_CONSTANT}");
     let decl_doc = format!(
         "The declaration of the settings of `{owner}`: what its module gives the registry."
@@ -1958,6 +2014,8 @@ fn write_set(
                 #vis const #decl_constant: &'static #s::SettingSetDecl = &#decl;
                 #[doc = #texts_doc]
                 #vis const #texts_constant: &'static [#s::SettingTexts] = &#texts_static;
+                #[doc = #fact_limits_doc]
+                #vis const #fact_limits_constant: &'static [#s::FactLimit] = &[#(#fact_limits),*];
                 #(#constants)*
             }
 
@@ -1967,6 +2025,9 @@ fn write_set(
                 }
                 fn texts(&self) -> &'static [#s::SettingTexts] {
                     Self::#texts_constant
+                }
+                fn fact_limits(&self) -> &'static [#s::FactLimit] {
+                    Self::#fact_limits_constant
                 }
                 fn read(&self, #field: #s::FieldIndex) -> #s::SettingValue {
                     #read
@@ -2165,6 +2226,13 @@ fn text_checks(field: &SettingField, (domain, owner): (&str, &Ident)) -> TokenSt
                 TextOrPath::Declared(path) => named_read_check(path, name),
             });
         }
+    }
+    for fact in attrs
+        .fact_limit
+        .iter()
+        .flat_map(|limit| limit.value.sides())
+    {
+        checks.extend(dotted(fact, NameForm::Plain, "limit by a fact"));
     }
     // The former names of a setting per key are templates, like its name: each key replaces
     // their segment `*`, wherever it is (`journal.former_level.*`, required by `check_field`).

@@ -7,6 +7,7 @@
 //! at most fourteen positions, then the limits. Nothing is done when nothing changes.
 
 mod build;
+pub(crate) mod device;
 mod engine;
 pub(crate) mod kind;
 pub(crate) mod profiles;
@@ -31,15 +32,14 @@ use crate::decl::{
 use crate::fact::{FactSet, FactValue, FactView, SettingLookup};
 use crate::index::{DeclIndex, SettingKey};
 use crate::own::{ProfileLimitPolicy, RegistrySettings};
-use crate::source::{
-    EntryValue, FileLayer, FilePosition, SourceEntry, SourceSnapshot, ValueOrigin,
-};
+use crate::source::{EntryValue, FileLayer, SourceEntry, SourceSnapshot, ValueOrigin};
 use crate::value::SettingValue;
 
 pub use build::{
-    CommandLineSetting, FreezeReport, KeySetFault, SettingsBuilder, SettingsError,
+    CommandLineSetting, FactLimitFault, FreezeReport, KeySetFault, SettingsBuilder, SettingsError,
     value_before_freeze,
 };
+use device::DeviceLimit;
 pub(crate) use engine::{Wait, WaitStep};
 use kind::SettingKind;
 use profiles::ProfileBook;
@@ -237,15 +237,6 @@ pub(crate) struct Pending {
     pub(crate) target: ReloadTarget,
 }
 
-/// A limit of the device on one setting, merged over the platforms that apply.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Limit {
-    pub(crate) min: Option<SettingValue>,
-    pub(crate) max: Option<SettingValue>,
-    pub(crate) platform: u16,
-    pub(crate) at: FilePosition,
-}
-
 /// A platform file.
 #[derive(Clone)]
 pub(crate) struct PlatformState {
@@ -315,9 +306,9 @@ pub struct SettingsRegistry {
     pub(crate) applying: Vec<usize>,
     pub(crate) profile_files: Vec<(FileLayer, SourceSnapshot)>,
     pub(crate) book: ProfileBook,
-    pub(crate) limits: Vec<(SettingKey, Limit)>,
+    pub(crate) limits: Vec<(SettingKey, DeviceLimit)>,
     /// The former limits, kept to merge the next ones in without allocation.
-    pub(crate) limits_spare: Vec<(SettingKey, Limit)>,
+    pub(crate) limits_spare: Vec<(SettingKey, DeviceLimit)>,
     pub(crate) facts: FactSet,
     /// Moved each time an entry of facts, or a fact that matured, changes at least one value.
     pub(crate) facts_generation: u64,
@@ -670,9 +661,7 @@ impl SettingsRegistry {
             .iter()
             .find(|pending| pending.key == key && pending.ctx == ctx)
             .map(|pending| (pending.running.clone(), pending.target));
-        let limit = self
-            .limit_of(key)
-            .map(|limit| (limit.min.clone(), limit.max.clone(), limit.platform));
+        let limit = self.limit_of(key).cloned();
         let derived_reads = match info.decl.default {
             DefaultRule::Derived { reads, .. } => reads,
             _ => &[],
@@ -834,7 +823,7 @@ impl SettingsRegistry {
         )
     }
 
-    pub(crate) fn limit_of(&self, key: SettingKey) -> Option<&Limit> {
+    pub(crate) fn limit_of(&self, key: SettingKey) -> Option<&DeviceLimit> {
         sorted_get(&self.limits, key)
     }
 
@@ -1067,7 +1056,7 @@ impl SettingsRegistry {
         let mut released = Vec::new();
         let (value, _) = self.derive_on(key, (facts, &lookup), &mut released);
         Some(match self.limit_of(key) {
-            Some(limit) => clamp_to_limit(value, limit).0,
+            Some(limit) => limit.clamp(value).0,
             None => value,
         })
     }
@@ -1112,7 +1101,9 @@ impl SettingsRegistry {
             CandidateRef::Value(value, _) => {
                 !(matches!(position, Position::Profile { .. })
                     && self.own.profile_limit_policy == ProfileLimitPolicy::Refuse
-                    && self.limit_of(key).is_some_and(|limit| beyond(value, limit)))
+                    && self
+                        .limit_of(key)
+                        .is_some_and(|limit| limit.crossed(value).is_some()))
             }
             CandidateRef::Auto(_) => self
                 .info(key)
@@ -1146,7 +1137,28 @@ impl SettingsRegistry {
         lookup: &dyn SettingLookup,
         released: &mut Vec<SettingValue>,
     ) -> Resolved {
-        let limit = self.limit_of(key);
+        let (position, value, derived_clamped) = self.first_admitted(key, ctx, lookup, released);
+        let (value, clamped) = match self.limit_of(key) {
+            Some(limit) => limit.clamp(value),
+            None => (value, false),
+        };
+        Resolved {
+            clamped,
+            derived_clamped,
+            ..Resolved::new(value, position)
+        }
+    }
+
+    /// The value of `key` in `ctx` before the limits of the device: the first position the
+    /// resolution admits, its value, and whether the rule of a derived default gave it out of
+    /// its bounds.
+    fn first_admitted(
+        &self,
+        key: SettingKey,
+        ctx: Ctx,
+        lookup: &dyn SettingLookup,
+        released: &mut Vec<SettingValue>,
+    ) -> (Position, SettingValue, bool) {
         let mut found: Option<(Position, SettingValue, bool)> = None;
         self.visit_candidates(key, ctx, &mut |position, candidate| {
             if !self.admits(key, position, &candidate) {
@@ -1161,20 +1173,24 @@ impl SettingsRegistry {
             found = Some((position, value, derived_clamped));
             true
         });
-        let (position, value, derived_clamped) = found.unwrap_or((
+        found.unwrap_or((
             Position::Default { derived: false },
             SettingValue::Empty,
             false,
-        ));
-        let (value, clamped) = match limit {
-            Some(limit) => clamp_to_limit(value, limit),
-            None => (value, false),
+        ))
+    }
+
+    /// What is said once when the value of `key` in `ctx` is brought within a limit of the
+    /// device (`setting.clamped`): the value its source keeps, the limit and where it comes
+    /// from. Made only at that passage.
+    pub(crate) fn clamp_message(&self, key: SettingKey, ctx: Ctx) -> Box<str> {
+        let lookup = LookupAt {
+            registry: self,
+            ctx,
         };
-        Resolved {
-            clamped,
-            derived_clamped,
-            ..Resolved::new(value, position)
-        }
+        let (_, value, _) = self.first_admitted(key, ctx, &lookup, &mut Vec::new());
+        let side = self.limit_of(key).and_then(|limit| limit.crossed(&value));
+        crate::commands::clamp_text(self, (key, self.target_of(ctx)), &value, side).into_boxed_str()
     }
 }
 
@@ -1210,42 +1226,11 @@ pub(crate) fn sorted_get<T>(table: &[(SettingKey, T)], key: SettingKey) -> Optio
         .map(|(_, value)| value)
 }
 
-/// Whether `value` lies beyond `limit`.
-pub(crate) fn beyond(value: &SettingValue, limit: &Limit) -> bool {
-    let below = limit
-        .min
-        .as_ref()
-        .and_then(|min| value.compare_number(min))
-        .is_some_and(core::cmp::Ordering::is_lt);
-    let above = limit
-        .max
-        .as_ref()
-        .and_then(|max| value.compare_number(max))
-        .is_some_and(core::cmp::Ordering::is_gt);
-    below || above
-}
-
-/// `value` brought within `limit`; whether it had to be.
-fn clamp_to_limit(value: SettingValue, limit: &Limit) -> (SettingValue, bool) {
-    if let Some(min) = &limit.min
-        && value
-            .compare_number(min)
-            .is_some_and(core::cmp::Ordering::is_lt)
-    {
-        return (min.clone(), true);
-    }
-    if let Some(max) = &limit.max
-        && value
-            .compare_number(max)
-            .is_some_and(core::cmp::Ordering::is_gt)
-    {
-        return (max.clone(), true);
-    }
-    (value, false)
-}
-
 /// `value` brought within the declared `range`; whether it had to be.
-fn clamp_to_range(value: SettingValue, range: t3dd_reflect::NumericRange) -> (SettingValue, bool) {
+pub(crate) fn clamp_to_range(
+    value: SettingValue,
+    range: t3dd_reflect::NumericRange,
+) -> (SettingValue, bool) {
     use t3dd_reflect::NumericRange;
     match (&value, range) {
         (SettingValue::Signed(number), NumericRange::Signed { min, max }) => {

@@ -5,6 +5,7 @@
 mod all_projects;
 mod allocation;
 mod caused;
+mod fact_limits;
 mod imposed;
 mod judged;
 mod kit;

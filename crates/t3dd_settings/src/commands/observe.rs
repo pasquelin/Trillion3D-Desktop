@@ -11,8 +11,8 @@ use t3dd_command::CommandError;
 use crate::address::{Address, TrackName, split_address};
 use crate::codes;
 use crate::commands::answer::{
-    ValueTexts, effect_text, failure, kind_text, position_text, refusal_error, reload_text,
-    target_text,
+    ValueTexts, effect_text, failure, kind_text, limit_origin_text, position_text, refusal_error,
+    reload_text, target_text,
 };
 use crate::commands::catalog::{SettingsCatalog, schema_words};
 use crate::commands::forms::{
@@ -25,9 +25,10 @@ use crate::commands::forms::{
 };
 use crate::commands::search::{NameOrder, SettingsSearch};
 use crate::commands::service::SettingsService;
-use crate::decl::{GroupName, Selects, Source, TakesEffect, Writer};
+use crate::decl::{FactLimit, GroupName, Selects, Source, TakesEffect, Writer};
 use crate::index::{Lookup, SettingKey};
 use crate::registry::ProfileCompiler;
+use crate::registry::device::{DeviceLimit, LimitOrigin};
 use crate::registry::profiles::{CompiledProfile, file_path, profile_sources, written_rank};
 use crate::registry::types::{
     Candidate, Outweighing, Position, Provenance, ProvenanceRow, Refusal,
@@ -87,9 +88,10 @@ pub(crate) fn state_of(
         Some((running, target)) => (Some(texts.value(key, running)), Some(reload_text(*target))),
         None => (None, None),
     };
-    let limit = row.limit.as_ref().map_or_else(Vec::new, |(min, max, _)| {
-        limit_texts(texts, key, min.as_ref(), max.as_ref())
-    });
+    let limit = row
+        .limit
+        .as_ref()
+        .map_or_else(Vec::new, |limit| limit_texts(registry, texts, key, limit));
     let (outweighed_by, outweighs) = outweighing_texts(registry, texts, &row.outweighing);
     SettingState {
         name: String::from(registry.name(key)),
@@ -514,17 +516,50 @@ pub(crate) fn written_said(
         .unwrap_or_default()
 }
 
-/// The bounds of a limit, as `setting.get` says them: the least, then the greatest; a bound
-/// not given is empty.
+/// The word of the least side of a limit of the device, in the answers.
+pub(crate) const LIMIT_MIN: &str = "min";
+/// The word of the greatest side of a limit of the device.
+pub(crate) const LIMIT_MAX: &str = "max";
+
+/// The sides of a limit of the device, each with where it comes from, as `setting.get` says
+/// them: `max 17179869184 (fact memory.allowed_bytes)`, `min 1024 (platform low_end, line 12)`.
+/// A side the device does not bound is left out.
 pub(crate) fn limit_texts(
+    registry: &SettingsRegistry,
     texts: &mut ValueTexts<'_>,
     key: SettingKey,
-    min: Option<&SettingValue>,
-    max: Option<&SettingValue>,
+    limit: &DeviceLimit,
 ) -> Vec<String> {
-    [min, max]
+    [(LIMIT_MIN, &limit.min), (LIMIT_MAX, &limit.max)]
         .into_iter()
-        .map(|bound| bound.map_or_else(String::new, |bound| texts.value(key, bound)))
+        .filter_map(|(word, side)| {
+            let (bound, origin) = side.as_ref()?;
+            Some(format!(
+                "{word} {} ({})",
+                texts.value(key, bound),
+                limit_origin_text(Some(registry), origin)
+            ))
+        })
+        .collect()
+}
+
+/// The least and the greatest values of the limit `limit` of a [`SettingState`], without where
+/// they come from; empty for a side the device does not bound.
+pub fn limit_bounds(limit: &[String]) -> [&str; 2] {
+    [LIMIT_MIN, LIMIT_MAX].map(|word| {
+        limit
+            .iter()
+            .filter_map(|side| side.strip_prefix(word)?.trim_start().split(" (").next())
+            .next()
+            .unwrap_or_default()
+    })
+}
+
+/// The facts a declaration limits a setting by: `max: memory.allowed_bytes`.
+fn fact_limit_texts(limit: &FactLimit) -> Vec<String> {
+    [(LIMIT_MIN, limit.min), (LIMIT_MAX, limit.max)]
+        .into_iter()
+        .filter_map(|(word, fact)| fact.map(|fact| format!("{word}: {fact}")))
         .collect()
 }
 
@@ -704,9 +739,25 @@ pub(crate) fn describe(
     };
     let mut texts = ValueTexts::new(registry.decl_index());
     let limit = registry.limit_of(key);
-    let value_of = |value: &Option<SettingValue>, texts: &mut ValueTexts<'_>| {
-        value.as_ref().map(|value| texts.value(key, value))
+    let (least, greatest) = limit.map_or((None, None), |limit| {
+        (limit.min.as_ref(), limit.max.as_ref())
+    });
+    let from = |side: Option<&(SettingValue, LimitOrigin)>| {
+        side.map(|(_, origin)| limit_origin_text(Some(registry), origin))
     };
+    // What the declaration says, and that the machine does not say it: such a fact bounds nothing.
+    let fact_limits = registry
+        .decl_index()
+        .fact_limit(key)
+        .map_or_else(Vec::new, fact_limit_texts);
+    let facts_missing = registry
+        .decl_index()
+        .fact_limit(key)
+        .into_iter()
+        .flat_map(|limit| limit.min.into_iter().chain(limit.max))
+        .filter(|fact| registry.facts.get(fact).as_number().is_none())
+        .map(String::from)
+        .collect();
     Ok(Description {
         name: String::from(registry.name(key)),
         kind: kind_text(info.kind),
@@ -722,8 +773,12 @@ pub(crate) fn describe(
             }
             _ => Vec::new(),
         },
-        limit_min: limit.and_then(|limit| value_of(&limit.min, &mut texts)),
-        limit_max: limit.and_then(|limit| value_of(&limit.max, &mut texts)),
+        limit_min: least.map(|(value, _)| texts.value(key, value)),
+        limit_max: greatest.map(|(value, _)| texts.value(key, value)),
+        limit_min_from: from(least),
+        limit_max_from: from(greatest),
+        fact_limits,
+        fact_limits_missing: facts_missing,
         unit: unit_of(registry, key),
         description: String::from(search.description_of(key)),
         sources: decl

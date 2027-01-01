@@ -241,11 +241,14 @@ fn class_of(view: &FactView<'_>) -> Option<DeviceClass> {
         .and_then(|text| DeviceClass::parse(text).ok())
 }
 
-/// `memory.budget.class_cap_bytes`: the cap of the class of the device; none where the facts
-/// give no class.
+/// `memory.budget.class_cap_bytes`: the cap of the class of the device, never past the allowed
+/// memory; none where the facts give no class.
 fn class_cap(view: &FactView<'_>) -> SettingValue {
     match class_of(view).and_then(rules::class_cap_rule) {
-        Some(cap) => SettingValue::Unsigned(cap),
+        Some(cap) => SettingValue::Unsigned(
+            view.unsigned(MEMORY_ALLOWED_BYTES)
+                .map_or(cap, |allowed| allowed.min(cap)),
+        ),
         None => SettingValue::Empty,
     }
 }
@@ -516,16 +519,18 @@ pub struct MemoryPressureSettings {
               sources = "project, session", writer = author)]
     pub psi_critical_percent: f64,
 
-    /// The available memory under which pressure warns (Windows; Linux without PSI). A value
-    /// past the allowed memory is taken as written, neither brought back nor refused: pressure
-    /// then warns as long as the available memory stays at or under it.
+    /// The available memory under which pressure warns (Windows; Linux without PSI).
+    /// At most the memory allowed to the process (`memory.allowed_bytes`): a write past it is
+    /// refused; a value read past it, from a file or because the fact fell, is brought to it,
+    /// and said.
     #[reflect(range(AVAILABLE_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(warning_bytes,
                                 reads = [MEMORY_ALLOWED_BYTES,
                                          MemoryPressureSettings::AVAILABLE_WARNING_FRACTION_NAME,
                                          MemoryPressureSettings::AVAILABLE_WARNING_CAP_BYTES_NAME]),
               origin = "fact: memory.allowed_bytes",
-              sources = "project, session", writer = author)]
+              sources = "project, session", writer = author,
+              fact_limit(max = "memory.allowed_bytes"))]
     pub available_warning_bytes: u64,
 
     /// The available memory under which pressure is critical (Windows; Linux without PSI).
@@ -664,13 +669,15 @@ pub struct MemoryBlockSettings {
 pub struct MemoryBudgetSettings {
     /// The cap of the memory budget on this class of device; empty: no cap. One value, derived
     /// from the class read, for now: a default per class needs a default per key, and
-    /// the modules give this setting its key, one value per class of device. A cap past the
-    /// allowed memory is taken as written, neither brought back nor refused, and changes
-    /// nothing: the budget takes the smaller of the two.
+    /// the modules give this setting its key, one value per class of device.
+    /// At most the memory allowed to the process (`memory.allowed_bytes`): a write past it is
+    /// refused; a value read past it, from a file or because the fact fell, is brought to it,
+    /// and said.
     #[reflect(range(BUDGET_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
-    #[setting(default = derived(class_cap, reads = [DEVICE_CLASS]),
+    #[setting(default = derived(class_cap, reads = [DEVICE_CLASS, MEMORY_ALLOWED_BYTES]),
               origin = "fact: device.class: a phone or a browser stops the largest process first",
-              sources = "project, platform", writer = author)]
+              sources = "project, platform", writer = author,
+              fact_limit(max = "memory.allowed_bytes"))]
     pub class_cap_bytes: Option<u64>,
 }
 
@@ -695,14 +702,17 @@ pub struct MemorySettings {
               takes_effect = reload(host, reason = "the large pages are posed before the launch"))]
     pub huge_pages: HugePages,
 
-    /// The memory budget: the smaller of the allowed memory and the cap of the class. A value
-    /// past the allowed memory is taken as written, neither brought back nor refused: the
+    /// The memory budget: the smaller of the allowed memory and the cap of the class. The
     /// ceiling of a pool (`memory.pool.max_bytes`) follows it.
+    /// At most the memory allowed to the process (`memory.allowed_bytes`): a write past it is
+    /// refused; a value read past it, from a file or because the fact fell, is brought to it,
+    /// and said.
     #[reflect(range(BUDGET_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(budget_bytes,
                                 reads = [MEMORY_ALLOWED_BYTES, MemoryBudgetSettings::CLASS_CAP_BYTES_NAME]),
               origin = "fact: memory.allowed_bytes",
-              sources = "project, platform, session", writer = author)]
+              sources = "project, platform, session", writer = author,
+              fact_limit(max = "memory.allowed_bytes"))]
     pub budget_bytes: u64,
 
     /// The physical memory the rules read where the fact is not read.

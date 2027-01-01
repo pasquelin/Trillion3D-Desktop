@@ -7,7 +7,7 @@ use t3dd_collections::{FastMap, FastSet};
 
 use t3dd_reflect::{FieldDesc, TypeDesc, TypeKind, ValueKind};
 
-use crate::decl::{DefaultContext, FieldIndex, SettingDecl, SettingSetDecl};
+use crate::decl::{DefaultContext, FactLimit, FieldIndex, SettingDecl, SettingSetDecl};
 use crate::value::SettingValue;
 
 /// Fixed (structure): the most names an unknown name is answered with, the places of the
@@ -176,6 +176,8 @@ pub struct DeclIndex {
     /// The sets of keys, each with its keys in order and the defaults its modules give them:
     /// kept after the freeze, for the commands that describe and for a registry made again.
     key_sets: Vec<(&'static str, Box<[DeclaredKey]>)>,
+    /// The settings a fact of the machine limits, sorted by key: fixed at the freeze.
+    fact_limits: Vec<(SettingKey, FactLimit)>,
 }
 
 /// Why a declaration cannot enter the index.
@@ -265,6 +267,22 @@ impl DeclIndex {
     /// The sets of keys, in the order they were declared.
     pub(crate) fn key_sets(&self) -> impl Iterator<Item = (&'static str, &[DeclaredKey])> {
         self.key_sets.iter().map(|(name, keys)| (*name, &**keys))
+    }
+
+    /// Adds the limit by a fact of the setting `key`.
+    pub(crate) fn add_fact_limit(&mut self, key: SettingKey, limit: FactLimit) {
+        let at = self.fact_limits.partition_point(|(held, _)| *held < key);
+        self.fact_limits.insert(at, (key, limit));
+    }
+
+    /// The facts of the machine that limit the setting `key`, when its declaration names one.
+    pub fn fact_limit(&self, key: SettingKey) -> Option<&FactLimit> {
+        crate::registry::sorted_get(&self.fact_limits, key)
+    }
+
+    /// The settings a fact of the machine limits, sorted by key.
+    pub(crate) fn fact_limits(&self) -> &[(SettingKey, FactLimit)] {
+        &self.fact_limits
     }
 
     /// The default a module gives the key of `key`, a setting per key, if any.

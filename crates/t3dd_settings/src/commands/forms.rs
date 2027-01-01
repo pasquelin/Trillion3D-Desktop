@@ -246,12 +246,25 @@ pub struct Description {
     /// The facts and settings its rule reads, for a derived default.
     #[reflect(trusted)]
     pub default_reads: Vec<String>,
-    /// The least value of the device, from a platform file.
+    /// The least value this device admits, from a platform file or a fact of the machine.
     #[reflect(untrusted)]
     pub limit_min: Option<String>,
-    /// The greatest value of the device, from a platform file.
+    /// The greatest value this device admits, from a platform file or a fact of the machine.
     #[reflect(untrusted)]
     pub limit_max: Option<String>,
+    /// Where that least value comes from: `fact <name>`, or `platform <name>, line <line>`.
+    #[reflect(untrusted)]
+    pub limit_min_from: Option<String>,
+    /// Where that greatest value comes from.
+    #[reflect(untrusted)]
+    pub limit_max_from: Option<String>,
+    /// The facts of the machine its declaration limits it by, `max: <fact>` or `min: <fact>`,
+    /// said even when the machine does not give them.
+    #[reflect(trusted)]
+    pub fact_limits: Vec<String>,
+    /// Those of these facts this machine does not give as a number: they bound nothing here.
+    #[reflect(trusted)]
+    pub fact_limits_missing: Vec<String>,
     /// Its unit.
     #[reflect(trusted)]
     pub unit: String,
@@ -380,7 +393,8 @@ pub struct SettingState {
     /// What gives the effective value.
     #[reflect(untrusted)]
     pub position: String,
-    /// The limit of the device, least and greatest.
+    /// The limit of the device, one text per side it bounds, the least first, each with where
+    /// it comes from: `max 1024 (fact <name>)`, `min 8 (platform <name>, line <line>)`.
     #[reflect(untrusted)]
     pub limit: Vec<String>,
     /// Whether the value was brought within that limit.

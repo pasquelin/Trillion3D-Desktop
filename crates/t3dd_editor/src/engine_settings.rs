@@ -6085,7 +6085,10 @@ mod tests {
     /// A state of `name` of the value `words`, its module on, brought within the limit 1 to 16.
     fn clamped_state(name: &str, words: &str) -> SettingState {
         SettingState {
-            limit: vec![String::from("1"), String::from("16")],
+            limit: vec![
+                String::from("min 1 (platform low_end, line 2)"),
+                String::from("max 16 (fact cpu.cores)"),
+            ],
             clamped: true,
             module_on: true,
             ..state_of(name, words)

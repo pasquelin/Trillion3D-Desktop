@@ -755,14 +755,16 @@ pub struct HistorySettings {
               sources = "project, user, session", writer = author)]
     pub max_bytes: u64,
 
-    /// The bytes of every history together: a share of the allowed memory. A value past the
-    /// allowed memory is taken as written, neither brought back nor refused: the histories are
-    /// trimmed only past it.
+    /// The bytes of every history together: a share of the allowed memory.
+    /// At most the memory allowed to the process (`memory.allowed_bytes`): a write past it is
+    /// refused; a value read past it, from a file or because the fact fell, is brought to it,
+    /// and said.
     #[reflect(range(b::HISTORY_MAX_TOTAL_BYTES_LEAST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(history_total_bytes,
                                 reads = [MEMORY_ALLOWED_BYTES, HistorySettings::TOTAL_MEMORY_PERMILLE_NAME]),
               origin = "fact: memory.allowed_bytes: the history never takes the place of the world on a small machine",
-              sources = "project, platform, user", writer = author)]
+              sources = "project, platform, user", writer = author,
+              fact_limit(max = "memory.allowed_bytes"))]
     pub max_total_bytes: u64,
 
     /// The share of the allowed memory of the rule of `max_total_bytes`, in thousandths.

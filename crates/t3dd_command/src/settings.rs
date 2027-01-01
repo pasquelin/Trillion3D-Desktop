@@ -456,7 +456,8 @@ pub mod bounds {
     /// Setting bound (history.max_bytes): 16 GiB per document.
     pub const HISTORY_MAX_BYTES_MOST: u64 = 16 * GIB;
     /// Setting bound (history.max_total_bytes): 4 MiB, the floor of its rule too; its upper
-    /// bound is `memory.allowed_bytes`, checked by the declaration.
+    /// bound is `memory.allowed_bytes`, which the registry of settings holds: the value comes here
+    /// within it.
     pub const HISTORY_MAX_TOTAL_BYTES_LEAST: u64 = 4 * MIB;
     /// Setting bound (history.total_memory_permille): the least share, a thousandth.
     pub const HISTORY_TOTAL_MEMORY_PERMILLE_LEAST: u32 = 1;

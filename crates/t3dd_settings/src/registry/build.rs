@@ -16,7 +16,7 @@ use crate::address::{Address, UserProfileId, split_address};
 use crate::codes;
 use crate::decl::{
     DefaultContext, DefaultRule, FieldBits, FieldIndex, GroupName, MachineRule, OnlyIn, Scope,
-    Selects, SettingDecl, SettingSetDecl, Source, TakesEffect, outweighs_admitted,
+    Selects, SettingDecl, SettingSetDecl, SettingSetValue, Source, TakesEffect, outweighs_admitted,
 };
 use crate::fact::{FactSet, FactView};
 use crate::index::{DeclIndex, DeclaredKey, IndexRefusal, Lookup, SettingKey};
@@ -85,8 +85,8 @@ pub enum SettingsError {
     CommandLine {
         /// The rank of the argument.
         argument: u32,
-        /// What blocked.
-        refusal: Refusal,
+        /// What blocked: boxed, so that an error of the freeze stays small.
+        refusal: Box<Refusal>,
         /// For a name no setting has: the names close to it.
         suggested: Vec<Box<str>>,
     },
@@ -108,6 +108,15 @@ pub enum SettingsError {
         /// Why it is refused: boxed, so that an error of the freeze stays small.
         refusal: Box<Refusal>,
     },
+    /// A limit by a fact (`fact_limit`) no machine can give.
+    BadFactLimit {
+        /// The setting.
+        setting: &'static str,
+        /// The fact it names.
+        fact: &'static str,
+        /// What is wrong.
+        fault: FactLimitFault,
+    },
     /// A set of keys that breaks a rule of its declaration.
     BadKeySet {
         /// The set of keys.
@@ -127,6 +136,25 @@ pub enum SettingsError {
     /// A file for all the projects given to a host of another profile than development, which
     /// never reads one (`001-socle-du-moteur-et-reglages/205-reglages-decision-026-global.md`, point 5): nothing of it posed.
     AllProjectsAbsent(HostProfile),
+}
+
+/// What is wrong with the limit a fact gives to a setting
+/// (`001-socle-du-moteur-et-reglages/198-reglages-decision-020-validation.md`, point 13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FactLimitFault {
+    /// The catalogue of the facts ([`crate::KNOWN_FACTS`]) holds no such fact.
+    UnknownFact,
+    /// The setting is no number: nothing bounds it.
+    NotANumber,
+}
+
+impl fmt::Display for FactLimitFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::UnknownFact => "no machine gives this fact",
+            Self::NotANumber => "the setting is not a number",
+        })
+    }
 }
 
 /// The rule a set of keys breaks (`001-socle-du-moteur-et-reglages/198-reglages-decision-020-validation.md`).
@@ -276,7 +304,7 @@ impl fmt::Display for SettingsError {
                 write!(f, "argument {argument} refused")?;
                 // An absent module refuses no value: nothing is admitted or not, the module that
                 // declares the setting is missing from the project, and the text says which.
-                if let Refusal::ModuleAbsent { module } = refusal {
+                if let Refusal::ModuleAbsent { module } = &**refusal {
                     return write!(
                         f,
                         ": the module `{}` that declares this setting is not in the project",
@@ -310,6 +338,11 @@ impl fmt::Display for SettingsError {
                 )?;
                 write_refusal(f, refusal, &[])
             }
+            Self::BadFactLimit {
+                setting,
+                fact,
+                fault,
+            } => write!(f, "the limit of `{setting}` by the fact `{fact}`: {fault}"),
             Self::BadKeySet { keys, fault } => write!(f, "the set of keys `{keys}`: {fault}"),
             Self::AllProjectsNotAdmitted(name) => write!(
                 f,
@@ -336,7 +369,11 @@ fn write_refusal(f: &mut fmt::Formatter<'_>, refusal: &Refusal, close: &[&str]) 
     if let Some(code) = refusal.code() {
         write!(f, ": {code}")?;
     }
-    write!(f, ": {}", crate::commands::refusal_text(refusal, close))
+    write!(
+        f,
+        ": {}",
+        crate::commands::refusal_text(None, refusal, close)
+    )
 }
 
 impl std::error::Error for SettingsError {}
@@ -638,7 +675,11 @@ impl SettingsBuilder {
                     report.notes.push(Note {
                         code,
                         key: Some(key),
-                        message: Box::from(registry.name(key)),
+                        message: if code == codes::warnings::CLAMPED {
+                            registry.clamp_message(key, Ctx::Common)
+                        } else {
+                            Box::from(registry.name(key))
+                        },
                     });
                 }
             }
@@ -919,6 +960,7 @@ impl SettingsRegistry {
                 group_selector: None,
             });
         }
+        self.take_fact_limits(decl, &*reference, &by_field)?;
         let address = decl.address();
         let at = self
             .set_addresses
@@ -938,6 +980,49 @@ impl SettingsRegistry {
             marked: false,
             scoped,
         });
+        Ok(())
+    }
+
+    /// Takes into the index the limits by a fact the set `decl` declares, its settings of ranks
+    /// `by_field`: each fact is known, each setting a number of one value.
+    fn take_fact_limits(
+        &mut self,
+        decl: &'static SettingSetDecl,
+        reference: &dyn SettingSetValue,
+        by_field: &[Option<SettingKey>],
+    ) -> Result<(), SettingsError> {
+        for limit in reference.fact_limits() {
+            // A setting this host leaves out (`only_in`) has no key, and no limit.
+            let Some(key) = by_field.get(limit.field.index()).copied().flatten() else {
+                continue;
+            };
+            let setting = decl
+                .settings
+                .get(limit.field.index())
+                .map_or(decl.domain, |setting| setting.name);
+            let number = self.info(key).is_some_and(|info| {
+                info.kind.shape != Shape::List
+                    && matches!(
+                        info.kind.scalar,
+                        ScalarKind::Int { .. } | ScalarKind::Float { .. }
+                    )
+            });
+            for fact in limit.min.iter().chain(&limit.max) {
+                let fault = if crate::fact::known_fact(fact).is_none() {
+                    FactLimitFault::UnknownFact
+                } else if !number {
+                    FactLimitFault::NotANumber
+                } else {
+                    continue;
+                };
+                return Err(SettingsError::BadFactLimit {
+                    setting,
+                    fact,
+                    fault,
+                });
+            }
+            self.index.add_fact_limit(key, *limit);
+        }
         Ok(())
     }
 
@@ -1543,7 +1628,7 @@ impl SettingsRegistry {
         for argument in arguments {
             let refused = |refusal| SettingsError::CommandLine {
                 argument: argument.argument,
-                refusal,
+                refusal: Box::new(refusal),
                 suggested: Vec::new(),
             };
             let unknown = |text: &str| {
@@ -1557,7 +1642,7 @@ impl SettingsRegistry {
                 };
                 SettingsError::CommandLine {
                     argument: argument.argument,
-                    refusal,
+                    refusal: Box::new(refusal),
                     suggested,
                 }
             };
@@ -1713,7 +1798,7 @@ impl SettingsRegistry {
         };
         checked.map_err(|refusal| SettingsError::CommandLine {
             argument,
-            refusal,
+            refusal: Box::new(refusal),
             suggested: Vec::new(),
         })
     }

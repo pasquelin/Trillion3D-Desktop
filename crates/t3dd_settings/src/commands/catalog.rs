@@ -25,6 +25,7 @@ use crate::commands::answer::{
     BUILD_TEXT, NAME_KEY_TEXT, NEXT_STEP_TEXT, RELOAD_OF, RESTART_TEXT, reload_effect_text,
 };
 use crate::commands::forms::{SchemaArgs, SchemaFormat, SchemaResult};
+use crate::commands::observe::{LIMIT_MAX, LIMIT_MIN};
 use crate::decl::{
     DefaultOrigin, DefaultRule, GroupName, MachineRule, OnlyIn, ReloadTarget, Selects, SettingDecl,
     Source, TakesEffect, Writer,
@@ -752,6 +753,13 @@ fn annotate(
     if !decl.rebuilds.is_empty() {
         map.insert(schema_words::REBUILDS.to_owned(), json!(decl.rebuilds));
     }
+    if let Some(limit) = registry.decl_index().fact_limit(key) {
+        let sides: Map<String, Value> = [(LIMIT_MIN, limit.min), (LIMIT_MAX, limit.max)]
+            .into_iter()
+            .filter_map(|(side, fact)| Some((side.to_owned(), Value::from(fact?))))
+            .collect();
+        map.insert(schema_words::FACT_LIMIT.to_owned(), Value::Object(sides));
+    }
     if let Some(since) = decl.since {
         map.insert(schema_words::SINCE.to_owned(), Value::from(since));
     }
@@ -888,6 +896,10 @@ pub(crate) mod schema_words {
 
     /// The key of what a new value redoes.
     pub const REBUILDS: &str = "x-t3dd-rebuilds";
+
+    /// The key of the facts of the machine that limit a setting, by side: the bounds beside it
+    /// are the declared ones, and a value within them may be past what one machine allows.
+    pub const FACT_LIMIT: &str = "x-t3dd-fact-limit";
 
     /// The key of the version a setting came in.
     pub const SINCE: &str = "x-t3dd-since";
@@ -1145,8 +1157,9 @@ pub fn settings_manual(catalog: &SettingsCatalog) -> String {
                 .unwrap_or("No description.");
             let marked = field(schema_words::ADMIN).and_then(Value::as_bool) == Some(true);
             notes.push_str(&format!(
-                "- `{name}`: {} Why this default: {}{}\n",
+                "- `{name}`: {}{} Why this default: {}{}\n",
                 description.split_whitespace().collect::<Vec<_>>().join(" "),
+                fact_limit_sentence(field(schema_words::FACT_LIMIT)),
                 text(schema_words::DEFAULT_ORIGIN),
                 if marked { ADMIN_SENTENCE } else { "" }
             ));
@@ -1156,6 +1169,18 @@ pub fn settings_manual(catalog: &SettingsCatalog) -> String {
         out.push('\n');
     }
     out
+}
+
+/// What the manual says of the facts that limit a setting; nothing for one without.
+fn fact_limit_sentence(limit: Option<&Value>) -> String {
+    let fact = |side: &str| limit.and_then(|limit| limit.get(side)?.as_str());
+    let mut text = String::new();
+    for (side, words) in [(LIMIT_MIN, "At least"), (LIMIT_MAX, "At most")] {
+        if let Some(fact) = fact(side) {
+            text.push_str(&format!(" {words} the fact `{fact}` of the machine."));
+        }
+    }
+    text
 }
 
 /// The schema of a setting without the `anyOf` that admits `"auto"`.

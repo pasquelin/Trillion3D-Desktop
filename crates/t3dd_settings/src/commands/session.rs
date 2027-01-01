@@ -82,7 +82,7 @@ pub(crate) fn written(
         .and_then(|(_, address)| registry.context_of(address))
         .map(|ctx| registry.ctx_for(key, ctx));
     let limit = registry.limit_of(key).map_or_else(Vec::new, |limit| {
-        limit_texts(&mut texts, key, limit.min.as_ref(), limit.max.as_ref())
+        limit_texts(registry, &mut texts, key, limit)
     });
     let derived_reads = match registry.info(key).map(|info| &info.decl.default) {
         Some(DefaultRule::Derived { reads, .. }) => derived_reads_of(reads),

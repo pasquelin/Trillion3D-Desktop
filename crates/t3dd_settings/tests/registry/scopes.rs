@@ -220,7 +220,7 @@ fn command_line_value_refused_fails_the_freeze() {
         panic!("refused");
     };
     assert_eq!(argument, 2);
-    assert!(matches!(refusal, Refusal::OutOfRange { .. }));
+    assert!(matches!(*refusal, Refusal::OutOfRange { .. }));
 }
 
 #[test]
@@ -610,7 +610,7 @@ fn command_line_setting_of_the_build_says_build_time() {
     let Err(t3dd_settings::SettingsError::CommandLine { refusal, .. }) = second.freeze() else {
         panic!("refused");
     };
-    assert!(matches!(refusal, Refusal::BuildTime), "{refusal:?}");
+    assert!(matches!(*refusal, Refusal::BuildTime), "{refusal:?}");
     assert_eq!(refusal.code(), Some(t3dd_settings::codes::BUILD_TIME));
 }
 

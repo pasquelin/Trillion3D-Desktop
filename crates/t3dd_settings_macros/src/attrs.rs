@@ -198,6 +198,20 @@ pub(crate) enum SelectsAttr {
     Free(LitStr),
 }
 
+/// The facts of the machine a setting never passes: `fact_limit(min = "…", max = "…")`, one
+/// side at least.
+pub(crate) struct FactLimitAttr {
+    pub(crate) min: Option<LitStr>,
+    pub(crate) max: Option<LitStr>,
+}
+
+impl FactLimitAttr {
+    /// The facts named, the least first.
+    pub(crate) fn sides(&self) -> impl Iterator<Item = &LitStr> {
+        self.min.iter().chain(&self.max)
+    }
+}
+
 /// A value of an attribute, and where it is written.
 pub(crate) struct At<T> {
     pub(crate) value: T,
@@ -228,6 +242,8 @@ pub(crate) struct SettingAttrs {
     pub(crate) renamed_from: Option<Vec<LitStr>>,
     pub(crate) deprecated: Option<(LitStr, LitStr)>,
     pub(crate) only_in: Option<OnlyInWord>,
+    /// The facts of the machine that narrow its bounds on a device.
+    pub(crate) fact_limit: Option<At<FactLimitAttr>>,
     /// Whether the field has a `#[setting(…)]` at all, and where.
     pub(crate) written_at: Option<Span>,
 }
@@ -565,6 +581,32 @@ fn deprecated_value(meta: &ParseNestedMeta) -> syn::Result<(LitStr, LitStr)> {
     }
 }
 
+/// Reads `(min = "…", max = "…")`, one side at least, each once.
+fn fact_limit_value(meta: &ParseNestedMeta) -> syn::Result<At<FactLimitAttr>> {
+    let mut value = FactLimitAttr {
+        min: None,
+        max: None,
+    };
+    meta.parse_nested_meta(|side| {
+        if side.path.is_ident("min") {
+            set_once(&mut value.min, text_value(&side)?, &side)
+        } else if side.path.is_ident("max") {
+            set_once(&mut value.max, text_value(&side)?, &side)
+        } else {
+            Err(side.error("a limit by a fact takes `min` and `max`, each the name of a fact"))
+        }
+    })?;
+    let span = meta.path.span();
+    if value.sides().next().is_none() {
+        return Err(syn::Error::new(
+            span,
+            "a limit by a fact names one fact at least: `fact_limit(max = \"memory.allowed_bytes\")`, \
+             `min = \"…\"` too",
+        ));
+    }
+    Ok(At { value, span })
+}
+
 impl SetAttrs {
     /// Reads the attributes of a set.
     pub(crate) fn read(attrs: &[Attribute]) -> syn::Result<Self> {
@@ -656,11 +698,13 @@ impl SettingAttrs {
         } else if path.is_ident("only_in") {
             let only_in = word_value(meta, OnlyInWord::WORDS, "")?.0;
             set_once(&mut self.only_in, only_in, meta)
+        } else if path.is_ident("fact_limit") {
+            set_once(&mut self.fact_limit, fact_limit_value(meta)?, meta)
         } else {
             Err(meta.error(
                 "a setting takes `default`, `machine`, `origin`, `sources`, `writer`, `scope`, \
                  `simulation`, `admin`, `takes_effect`, `group`, `selects`, `keys`, `name`, `rebuilds`, \
-                 `since`, `renamed_from`, `deprecated` and `only_in`",
+                 `since`, `renamed_from`, `deprecated`, `only_in` and `fact_limit`",
             ))
         }
     }

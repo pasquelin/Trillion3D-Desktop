@@ -230,8 +230,7 @@ impl Live {
                 .as_deref()
                 .map(|running| (running, state.value.as_str())),
         );
-        let bound = |rank: usize| state.limit.get(rank).map_or("", String::as_str);
-        let (least, most) = (bound(0), bound(1));
+        let [least, most] = t3dd_settings::commands::limit_bounds(&state.limit);
         let clamped = state.clamped.then_some(state.value.as_str());
         let same_limit = match &self.limit {
             None => least.is_empty() && most.is_empty(),
@@ -931,7 +930,10 @@ mod tests {
             name: String::from("task.workers"),
             value: String::from(value),
             position: String::from("project"),
-            limit: vec![String::from(least), String::from(most)],
+            limit: vec![
+                format!("min {least} (platform low_end, line 2)"),
+                format!("max {most} (fact cpu.cores)"),
+            ],
             clamped,
             module_on: true,
             ..SettingState::default()

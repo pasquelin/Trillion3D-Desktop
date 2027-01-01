@@ -385,6 +385,19 @@ pub struct SettingTexts {
     pub length: Option<BoundTexts>,
 }
 
+/// The limit a fact of the machine gives to a setting of a set: the declaration names the fact
+/// (`#[setting(…, fact_limit(max = "memory.allowed_bytes"))]`), and the registry narrows the
+/// declared bounds by its value, as a platform file does by `[limits]`. One side at least.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct FactLimit {
+    /// The setting in the set.
+    pub field: FieldIndex,
+    /// The fact the value never goes under.
+    pub min: Option<&'static str>,
+    /// The fact the value never goes past.
+    pub max: Option<&'static str>,
+}
+
 /// What the default of a set is made for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct DefaultContext {
@@ -496,6 +509,11 @@ pub trait SettingSetValue: Reflect {
     /// What the declaration writes for each setting, as text, in the order of its settings;
     /// none for a set declared by hand, which writes no expression.
     fn texts(&self) -> &'static [SettingTexts] {
+        &[]
+    }
+    /// The settings a fact of the machine limits, in their order; none for a set that declares
+    /// no such limit.
+    fn fact_limits(&self) -> &'static [FactLimit] {
         &[]
     }
     /// The value of the setting at `field`, owned: a text or a list is copied. A check of a

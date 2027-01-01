@@ -39,8 +39,8 @@ mod set;
 mod topics;
 mod work;
 
-pub(crate) use answer::refusal_text;
 pub use answer::settings_file_error;
+pub(crate) use answer::{clamp_text, refusal_text};
 pub use catalog::{MANIFEST_ORIGIN_PREFIX, SchemaBytes, SettingsCatalog, settings_manual};
 // The answer of the schema, the defaults of the schema a new file names and the lists of the
 // codes the commands of the files declare, which a tool that serves the settings of its own
@@ -66,7 +66,7 @@ pub use edit::{
     AuthorTarget, AuthorWrite, file_write_plan, project_path_fits, written_not_applied,
 };
 pub use files::{PUT_BACK_READER, push_refused_entries};
-pub use observe::{setting_provenance, settings_page};
+pub use observe::{limit_bounds, setting_provenance, settings_page};
 #[cfg(feature = "author-files")]
 pub use project::{AuthorClear, author_values_to_clear, author_values_to_set};
 // What `setting.pending.list` answers, which the test aids read (`test_support::pending_rows`).

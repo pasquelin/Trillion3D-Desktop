@@ -7,7 +7,7 @@ use core::cmp::Reverse;
 use core::fmt::Write as _;
 
 use t3dd_base::{NameKey, NanoDuration, Nanos, TickIndex, TrackId};
-use t3dd_reflect::{Admitted, Reflect, ReflectError, check_bounds, resolve};
+use t3dd_reflect::{Admitted, NumericRange, Reflect, ReflectError, check_bounds, resolve};
 
 use crate::address::{Address, UserProfileId, split_address};
 use crate::codes;
@@ -18,6 +18,7 @@ use crate::decl::{
 use crate::fact::{FactSet, FactValue, SettingLookup, known_fact, name_matches};
 use crate::index::{Lookup, SettingKey};
 use crate::own::RegistrySettings;
+use crate::registry::device::{DeviceLimit, LimitOrigin, LimitSide, Side, fact_side};
 use crate::registry::kind::{KindRefusal, Shape};
 use crate::registry::publish::{PublishTarget, PublishedCopies, SettingsVersion, TrackDelta};
 use crate::registry::types::{
@@ -26,9 +27,9 @@ use crate::registry::types::{
     SettingsEntry, SettingsReply, SwapOutcome, VersionOut, WriteOutcome, WriteRequest, WriteStatus,
 };
 use crate::registry::{
-    CandidateRef, Context, ContextName, Ctx, ImposedValues, Limit, Pending, RESOLVED_VALUE_FITS,
-    RUNNING_VALUE_FITS, Resolved, SettingsError, SettingsRegistry, WaitingFact, beyond, copies_for,
-    put_at, read_at, release_into, running_of, sorted_get, write_at,
+    CandidateRef, Context, ContextName, Ctx, ImposedValues, Pending, RESOLVED_VALUE_FITS,
+    RUNNING_VALUE_FITS, Resolved, SettingsError, SettingsRegistry, WaitingFact, copies_for, put_at,
+    read_at, release_into, running_of, sorted_get, write_at,
 };
 use crate::source::{
     ConditionTest, EntryValue, FileError, FileLayer, FilePosition, PreparedSource, SourceEntry,
@@ -689,7 +690,7 @@ impl SettingsRegistry {
                 Some(at) => {
                     let (value, _) = self.derive_through(member, &lookup, &mut *released);
                     let (value, _) = match self.limit_of(member) {
-                        Some(limit) => crate::registry::clamp_to_limit(value, limit),
+                        Some(limit) => limit.clamp(value),
                         None => (value, false),
                     };
                     if let Some((_, after)) = tried.get_mut(at) {
@@ -2061,13 +2062,19 @@ impl SettingsRegistry {
         }
         if direct
             && let Some(limit) = self.limit_of(key)
-            && beyond(value, limit)
+            && let Some((_, origin)) = limit.crossed(value)
         {
+            // What the setting admits here: its limits, and its declared bounds where the
+            // device gives none.
+            let (least, greatest) = declared_bounds(info.leaf.range);
+            let side = |side: &LimitSide, declared| {
+                side.as_ref().map(|(value, _)| value.clone()).or(declared)
+            };
             return Err(Refusal::BeyondDeviceLimit {
-                min: limit.min.clone(),
-                max: limit.max.clone(),
-                platform: limit.platform,
-                at: limit.at,
+                min: side(&limit.min, least),
+                max: side(&limit.max, greatest),
+                origin: origin.clone(),
+                value: value.clone(),
             });
         }
         Ok(plan)
@@ -2584,7 +2591,7 @@ impl SettingsRegistry {
             false,
         ));
         let (value, clamped) = match self.limit_of(key) {
-            Some(limit) => crate::registry::clamp_to_limit(value, limit),
+            Some(limit) => limit.clamp(value),
             None => (value, false),
         };
         Resolved {
@@ -3539,6 +3546,17 @@ impl SettingsRegistry {
     pub(crate) fn reshape(&mut self) -> Vec<Note> {
         let mut notes = self.compile_profiles();
         notes.extend(self.rank_platforms());
+        // Room for every limit the platforms and the facts can give at once: a fact or a
+        // platform that changes later allocates nothing.
+        let most = self.index.fact_limits().len()
+            + self
+                .platforms
+                .iter()
+                .map(|platform| platform.snapshot.limits.len())
+                .sum::<usize>();
+        for limits in [&mut self.limits, &mut self.limits_spare] {
+            limits.reserve(most.saturating_sub(limits.len()));
+        }
         self.apply_platforms(false);
         notes
     }
@@ -3598,8 +3616,9 @@ impl SettingsRegistry {
     }
 
     /// Evaluates the conditions of every platform on the facts, and merges the limits of
-    /// those that apply; with `mark`, marks the settings whose platform values or limits may
-    /// have changed. Its lists are kept from one call to the next: nothing is freed.
+    /// those that apply with those the facts give; with `mark`, marks the settings whose platform
+    /// values or limits may have changed. Its lists are kept from one call to the next: nothing is
+    /// freed.
     pub(crate) fn apply_platforms(&mut self, mark: bool) {
         for at in 0..self.platforms.len() {
             let platform = &self.platforms[at];
@@ -3632,33 +3651,53 @@ impl SettingsRegistry {
         for &at in &self.applying {
             let platform = &self.platforms[at];
             for limit in &platform.snapshot.limits {
-                let merged = Limit {
-                    min: limit.min.clone(),
-                    max: limit.max.clone(),
-                    platform: platform.rank.unwrap_or_default(),
-                    at: limit.at,
+                let side = |bound: &Option<SettingValue>| {
+                    let origin = LimitOrigin::Platform {
+                        platform: platform.rank.unwrap_or_default(),
+                        at: limit.at,
+                    };
+                    bound.clone().map(|bound| (bound, origin))
                 };
-                match limits.binary_search_by_key(&limit.key, |(key, _)| *key) {
-                    Ok(found) => narrow(&mut limits[found].1, merged),
-                    Err(found) => limits.insert(found, (limit.key, merged)),
-                }
+                let merged = DeviceLimit {
+                    min: side(&limit.min),
+                    max: side(&limit.max),
+                };
+                narrow_in(&mut limits, limit.key, merged);
+            }
+        }
+        for (key, limit) in self.index.fact_limits() {
+            let Some(info) = self.settings.get(key.index()) else {
+                continue;
+            };
+            let side = |fact: Option<&'static str>, side| {
+                let fact = fact?;
+                let value = self.facts.get(fact);
+                fact_side((fact, value), info.kind.scalar, info.leaf.range, side)
+            };
+            let given = DeviceLimit {
+                min: side(limit.min, Side::Min),
+                max: side(limit.max, Side::Max),
+            };
+            if given != DeviceLimit::default() {
+                narrow_in(&mut limits, *key, given);
             }
         }
         if limits != self.limits {
-            // Limits that differ only by their place in the file are taken for their place,
-            // and resolve nothing again.
-            let same_bounds = limits.len() == self.limits.len()
-                && limits.iter().zip(&self.limits).all(|((a, x), (b, y))| {
-                    a == b && x.min == y.min && x.max == y.max && x.platform == y.platform
-                });
             core::mem::swap(&mut self.limits, &mut limits);
-            if mark && !same_bounds {
-                for (key, _) in &limits {
-                    self.mark_everywhere(*key);
-                }
+            // Only a setting whose limit moved is resolved again: limits that differ by their
+            // place in the file alone are taken for their place.
+            if mark {
                 for at in 0..self.limits.len() {
-                    let key = self.limits[at].0;
-                    self.mark_everywhere(key);
+                    let (key, limit) = &self.limits[at];
+                    let key = *key;
+                    if !sorted_get(&limits, key).is_some_and(|held| held.same_bounds(limit)) {
+                        self.mark_everywhere(key);
+                    }
+                }
+                for (key, _) in &limits {
+                    if self.limit_of(*key).is_none() {
+                        self.mark_everywhere(*key);
+                    }
                 }
             }
         }
@@ -4001,6 +4040,15 @@ impl SettingsRegistry {
                     code: codes::warnings::DERIVED_OUT_OF_BOUNDS,
                     key: Some(key),
                     message: Box::from(name),
+                });
+            }
+            // Said at the passage to "brought within", once per context, whatever made it: a fact
+            // that falls, a platform that starts to apply, a file read again.
+            if fresh.clamped && !previous_from.1 {
+                out.notes.push(Note {
+                    code: codes::warnings::CLAMPED,
+                    key: Some(key),
+                    message: self.clamp_message(key, ctx),
                 });
             }
             if value_changed || moved {
@@ -5792,28 +5840,30 @@ fn sorted_pose(
     }
 }
 
-/// Narrows `held` by `other`: the greater of the least values, the smaller of the greatest;
-/// the platform and the line of the tightest bound are kept.
-fn narrow(held: &mut Limit, other: Limit) {
-    if let Some(min) = other.min
-        && held.min.as_ref().is_none_or(|current| {
-            min.compare_number(current)
-                .is_some_and(core::cmp::Ordering::is_gt)
-        })
-    {
-        held.min = Some(min);
-        held.platform = other.platform;
-        held.at = other.at;
+/// Narrows the limit of `key` in `limits`, sorted by key, by `given`.
+fn narrow_in(limits: &mut Vec<(SettingKey, DeviceLimit)>, key: SettingKey, given: DeviceLimit) {
+    match limits.binary_search_by_key(&key, |(held, _)| *held) {
+        Ok(found) => limits[found].1.narrow(given),
+        Err(found) => limits.insert(found, (key, given)),
     }
-    if let Some(max) = other.max
-        && held.max.as_ref().is_none_or(|current| {
-            max.compare_number(current)
-                .is_some_and(core::cmp::Ordering::is_lt)
-        })
-    {
-        held.max = Some(max);
-        held.platform = other.platform;
-        held.at = other.at;
+}
+
+/// The declared bounds of a number, least then greatest.
+fn declared_bounds(range: Option<NumericRange>) -> (Option<SettingValue>, Option<SettingValue>) {
+    match range {
+        Some(NumericRange::Signed { min, max }) => (
+            Some(SettingValue::Signed(min)),
+            Some(SettingValue::Signed(max)),
+        ),
+        Some(NumericRange::Unsigned { min, max }) => (
+            Some(SettingValue::Unsigned(min)),
+            Some(SettingValue::Unsigned(max)),
+        ),
+        Some(NumericRange::Float { min, max }) => (
+            Some(SettingValue::Float(min)),
+            Some(SettingValue::Float(max)),
+        ),
+        None => (None, None),
     }
 }
 

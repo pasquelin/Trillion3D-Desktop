@@ -267,7 +267,12 @@ A change is read at the next step, unless the last column says otherwise. A valu
 
 The default cap of the memory budget by class of device: no cap on a desktop, a laptop or a
 console (the allowed memory); 2 GiB on a handheld, 1 GiB on a tablet, 768 MiB on a phone,
-512 MiB in a browser.
+512 MiB in a browser; never more than the allowed memory.
+
+`memory.budget_bytes`, `memory.budget.class_cap_bytes`, `memory.pressure.available_warning_bytes`
+and `history.max_total_bytes` are at most the allowed memory (`memory.allowed_bytes`). A write past
+it is refused; a value of a file past it is brought to it (see
+[Limits of the device](../settings/settings.md#limits-of-the-device)).
 
 A pressure threshold that is out of range, or a combination that makes no sense, is refused
 when it is written, with the settings it names and the reason. The critical share and ceiling

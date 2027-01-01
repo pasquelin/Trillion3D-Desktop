@@ -50,9 +50,9 @@ pub use commands::edit::{PLATFORMS_FOLDER, PROFILES_FOLDER, PROJECT_FILE, SETTIN
 pub use containers::{KeyedSetting, SettingList, key_template_parts};
 pub use decl::{
     BoundTexts, CombinationError, DefaultContext, DefaultOrigin, DefaultRule, Deprecation,
-    FieldBits, FieldIndex, GroupName, MachineRule, OnlyIn, ReloadTarget, Scope, Selects, SetCheck,
-    SetOutweighs, SettingDecl, SettingRef, SettingSetDecl, SettingSetValue, SettingTexts, Source,
-    SourceSet, TakesEffect, Writer,
+    FactLimit, FieldBits, FieldIndex, GroupName, MachineRule, OnlyIn, ReloadTarget, Scope, Selects,
+    SetCheck, SetOutweighs, SettingDecl, SettingRef, SettingSetDecl, SettingSetValue, SettingTexts,
+    Source, SourceSet, TakesEffect, Writer,
 };
 pub use fact::{
     CpuLevel, DEVICE_CLASSES, FactMembers, FactSet, FactValue, FactView, KNOWN_FACTS, KnownFact,
@@ -61,6 +61,7 @@ pub use fact::{
 pub use file::{AUTHOR_EXTENSION, AUTHOR_EXTENSION_NAME};
 pub use index::{DeclIndex, DeclaredKey, KeyDefault, Lookup, SettingKey, Suggestions};
 pub use own::{ProfileLimitPolicy, RegistrySettings};
+pub use registry::device::{DeviceLimit, LimitOrigin, LimitSide};
 pub use registry::kind::{ScalarKind, SettingKind, Shape};
 pub use registry::publish::{
     PublishTarget, PublishedCopies, SettingsPublisher, SettingsVersion, TrackDelta,
@@ -72,8 +73,8 @@ pub use registry::types::{
     VersionOut, WriteOutcome, WriteRequest, WriteStatus,
 };
 pub use registry::{
-    CommandLineSetting, CompiledShape, FreezeReport, ImposedValues, KeySetFault, ProfileCompiler,
-    SettingsBuilder, SettingsError, SettingsRegistry, value_before_freeze,
+    CommandLineSetting, CompiledShape, FactLimitFault, FreezeReport, ImposedValues, KeySetFault,
+    ProfileCompiler, SettingsBuilder, SettingsError, SettingsRegistry, value_before_freeze,
 };
 pub use source::{
     ConditionTest, EntryValue, FileCondition, FileEntry, FileError, FileLayer, FileLimit,
