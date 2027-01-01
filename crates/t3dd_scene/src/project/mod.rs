@@ -22,6 +22,7 @@
 mod apply;
 mod error;
 mod expanded;
+mod feed;
 mod jobs;
 mod map;
 mod node;
@@ -32,10 +33,9 @@ mod reserve;
 pub(crate) mod resource;
 mod sources;
 
-pub use apply::{
-    ApplyProgress, FillOrder, ProjectionFinished, SCENE_OWNER, SceneService, apply_pending,
-};
+pub use apply::{ApplyProgress, ProjectionFinished, SCENE_OWNER, SceneService, apply_pending};
 pub use error::{ProjectionError, codes};
+pub use feed::{FillOrder, FillStep};
 pub use jobs::{FillJob, WorkReturn};
 pub use map::ProjectionMap;
 pub use node::{SCENE_NODE, SceneNode};

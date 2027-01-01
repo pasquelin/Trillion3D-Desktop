@@ -82,6 +82,11 @@ impl HandleReservation {
         Ok(done)
     }
 
+    /// The handles reserved so far, in the order of the plan.
+    pub(crate) fn reserved(&self) -> &[EntityHandle] {
+        &self.handles
+    }
+
     /// The handles reserved, taken out: those of a reservation done, for the filling of the
     /// batch; or those of a reservation stopped, to give back to the world.
     pub(crate) fn take(&mut self) -> Vec<EntityHandle> {

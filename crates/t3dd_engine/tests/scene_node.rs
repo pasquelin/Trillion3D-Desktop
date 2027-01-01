@@ -82,7 +82,7 @@ struct Host;
 
 impl SceneService for Host {
     fn fill(&self, _: TrackId, order: FillOrder) {
-        shared().back.locked().push(filled(order));
+        shared().back.locked().extend(filled(order));
         if let Some(requester) = shared().requester.get() {
             requester.request();
         }

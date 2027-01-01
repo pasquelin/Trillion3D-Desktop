@@ -148,8 +148,9 @@ mod tests {
     use super::*;
     use crate::document::DocumentKey;
     use crate::load::{LoadReport, LoadRequest};
-    use crate::project::apply::{FillOrder, ProjectionFinished};
+    use crate::project::apply::ProjectionFinished;
     use crate::project::error::ProjectionError;
+    use crate::project::feed::FillOrder;
     use crate::project::resource::{SCENE_RESOURCES, install};
 
     /// A host that is never asked anything at rest.

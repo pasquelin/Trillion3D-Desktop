@@ -211,14 +211,11 @@ pub enum TrackWork {
     Prepared(Box<PreparedProjection>),
     /// A projection filled: its batch to apply.
     Filled(Box<FilledProjection>),
-    /// The filling of a projection failed off the frame: its reserved handles to give back.
+    /// The filling of a projection ended off the frame without its batch: the node gives back
+    /// the handles it reserved for it.
     FillFailed {
         /// The document.
         document: DocumentKey,
-        /// The handles reserved for it.
-        handles: Vec<EntityHandle>,
-        /// The slice they are given back by (`scene.load.reserve_chunk` of the projection).
-        slice: u32,
     },
     /// Stop the work of that number (`deposit` gave it): what it applied is taken back out of
     /// the world, what it reserved given back.
@@ -253,7 +250,7 @@ impl TrackWork {
         match self {
             Self::Prepared(prepared) => Some(prepared.document),
             Self::Filled(filled) => Some(filled.prepared.document),
-            Self::FillFailed { document, .. }
+            Self::FillFailed { document }
             | Self::PrepareFailed { document, .. }
             | Self::Unload(document)
             | Self::Remove { document, .. } => Some(*document),

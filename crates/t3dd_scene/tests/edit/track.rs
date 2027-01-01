@@ -204,7 +204,7 @@ struct Filler(Mutex<Vec<TrackWork>>);
 
 impl SceneService for Filler {
     fn fill(&self, _track: TrackId, order: FillOrder) {
-        self.0.locked().push(filled(order));
+        self.0.locked().extend(filled(order));
     }
 
     fn prepare(&self, _track: TrackId, _request: t3dd_scene::load::LoadRequest) {}

@@ -308,6 +308,8 @@ struct Heard {
 struct Inline {
     done: Mutex<Vec<ProjectionFinished>>,
     heard: Mutex<Heard>,
+    /// How many times a filling was started, or started again.
+    fills: AtomicU32,
     /// Whether the next fillings fail, as a job in fault would.
     fail_fill: AtomicBool,
     /// Whether the next preparations are stopped as soon as they are started.
@@ -326,6 +328,7 @@ impl Inline {
         Ok(Self {
             done: Mutex::new(Vec::new()),
             heard: Mutex::new(Heard::default()),
+            fills: AtomicU32::new(0),
             fail_fill: AtomicBool::new(false),
             stop_prepare: AtomicBool::new(false),
             spawner: scheduler.job_spawner(),
@@ -371,15 +374,11 @@ impl SceneService for Inline {
 
     fn fill(&self, _track: TrackId, order: FillOrder) {
         if self.fail_fill.load(Ordering::Acquire) {
-            let FillOrder { prepared, handles } = order;
-            self.kept.back.locked().push(TrackWork::FillFailed {
-                document: prepared.document,
-                handles,
-                slice: prepared.options.reserve_chunk,
-            });
+            self.kept.back.locked().push(order.refused());
             return;
         }
-        self.kept.back.locked().push(filled(order));
+        self.fills.fetch_add(1, Ordering::AcqRel);
+        self.kept.back.locked().extend(filled(order));
     }
 
     fn finished(&self, _track: TrackId, finished: &ProjectionFinished, _report: &LoadReport) {
@@ -1930,6 +1929,10 @@ impl WorkReturn for Kept {
         self.failed.locked().push(error);
         self.ended();
     }
+
+    fn parked(&mut self, _track: TrackId) {
+        self.ended();
+    }
 }
 
 /// The host of a loading on a scheduler: the fillings are jobs in steps.
@@ -2054,6 +2057,59 @@ fn load_admitted(
         std::thread::sleep(TEST_PAUSE);
     }
     Err("the loading never ended".into())
+}
+
+/// The filling begins with the first slice of handles and follows the reservation one slice
+/// behind: it never waits for all of them, and the world is the one a single slice gives. An
+/// object that names one further on waits for its slice.
+#[test]
+fn the_filling_follows_the_reservation_one_slice_behind() -> Outcome {
+    let by_slices = |chunk: u32, text: &str| -> Outcome<(World, Vec<u32>)> {
+        let mut options = options(ProjectionMode::Play);
+        options.reserve_chunk = chunk;
+        let mut world = world()?;
+        let service = Inline::new()?;
+        queue(&mut world, text, options)?;
+        let mut fills = Vec::new();
+        for _ in 0..PASSAGES_MOST {
+            for work in service.take_back() {
+                deposit(&mut world, work)?;
+            }
+            if !has_work(&world) {
+                break;
+            }
+            if apply_pending(TRACK, &mut world, NONE, &service)?.reserved > 0 {
+                fills.push(service.fills.load(Ordering::Acquire));
+            }
+        }
+        assert_eq!(service.finished().len(), 1);
+        assert_eq!(world.status()?.reserved, 0);
+        Ok((world, fills))
+    };
+    let text = many(200);
+    let (whole, fills) = by_slices(1_024, &text)?;
+    assert_eq!(fills, [1]);
+    let (sliced, fills) = by_slices(64, &text)?;
+    assert_eq!(fills, [1, 2, 3, 4], "started again with each slice");
+    assert_eq!(
+        whole.fingerprint(FingerprintForm::Content)?,
+        sliced.fingerprint(FingerprintForm::Content)?
+    );
+    // The first object names the last: the filling starts again once, with the last slice.
+    let last = format!("dddd000000000000-{:016x}", 0x1000 + 199);
+    let named = text.replacen(
+        "mass = 0.0\n",
+        &format!("mass = 0.0\ntarget = \"{last}\"\n"),
+        1,
+    );
+    let (world, fills) = by_slices(64, &named)?;
+    assert_eq!(fills, [1, 1, 1, 2]);
+    let first = world.find_stable(id(0x1000)).ok_or("the first")?;
+    assert_eq!(
+        crate_of(&world, first)?.target,
+        world.find_stable(id(0x1000 + 199)).map(EntityHandle::raw)
+    );
+    Ok(())
 }
 
 #[test]

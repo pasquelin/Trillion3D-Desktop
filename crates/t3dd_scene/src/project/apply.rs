@@ -19,6 +19,7 @@ use crate::document::DocumentKey;
 use crate::load::{LoadReport, LoadRequest};
 use crate::project::error::{ProjectionError, codes};
 use crate::project::expanded::{Compaction, Merge};
+use crate::project::feed::{FillOrder, HandleFeed};
 use crate::project::map::{ProjectionMap, Taking};
 use crate::project::partial::{AddRequest, revision_of, snapshot};
 use crate::project::reserve::HandleReservation;
@@ -37,7 +38,8 @@ pub const SCENE_OWNER: ModuleName = ModuleName(SCENE_MODULE);
 /// them to the jobs of the scheduler, to the internal continuations of the commands and to
 /// their answers.
 pub trait SceneService: Send + Sync {
-    /// Starts off the frame the filling of `order` for the track `track` (`FillJob`): its end
+    /// Starts off the frame the filling of `order` for the track `track` (`FillJob`), or starts
+    /// it again once the handles it waited for are reserved (`FillStep::Parked`): its end
     /// comes back to the track as `TrackWork::Filled`, or `TrackWork::FillFailed`, deposited by
     /// its boundary.
     fn fill(&self, track: TrackId, order: FillOrder);
@@ -62,14 +64,6 @@ pub trait SceneService: Send + Sync {
     /// An unloading or a removal of `document` ended at the node of `track`: `entities`
     /// destroyed.
     fn removed(&self, track: TrackId, document: DocumentKey, entities: u32);
-}
-
-/// A projection whose handles are reserved: what the filling off the frame receives.
-pub struct FillOrder {
-    /// The projection.
-    pub prepared: Box<PreparedProjection>,
-    /// The handle of each object of its plan, in its order.
-    pub handles: Vec<EntityHandle>,
 }
 
 /// How a projection ended at the node of its track.
@@ -299,6 +293,42 @@ pub(crate) struct Installation {
     finished: ProjectionFinished,
 }
 
+/// What the node knows of a projection its filling has.
+pub(crate) struct Filling {
+    document: DocumentKey,
+    mode: ProjectionMode,
+    /// The slice its handles are reserved and given back by.
+    slice: u32,
+    feed: Arc<HandleFeed>,
+}
+
+impl Filling {
+    fn of(prepared: &PreparedProjection) -> Self {
+        Self {
+            document: prepared.document,
+            mode: prepared.options.mode,
+            slice: prepared.options.reserve_chunk,
+            feed: Arc::clone(prepared.plan.feed()),
+        }
+    }
+}
+
+impl Drop for Filling {
+    /// The world gone with the work under way, its filling ends, parked or not.
+    fn drop(&mut self) {
+        self.feed.close();
+    }
+}
+
+/// A filling whose end the node waits for.
+pub(crate) struct WaitedFilling {
+    filling: Filling,
+    /// The handles reserved for it, given back when it ends without its batch.
+    handles: Vec<EntityHandle>,
+    /// The fault the world refused the rest of the handles with: what its end says.
+    fault: Option<ProjectionError>,
+}
+
 /// The work under way at the node, with the number it was deposited under.
 pub(crate) type Current = Option<(WorkNumber, UnderWay)>;
 
@@ -306,8 +336,10 @@ pub(crate) type Current = Option<(WorkNumber, UnderWay)>;
 pub(crate) enum UnderWay {
     /// Handles being reserved.
     Reserving {
-        prepared: Box<PreparedProjection>,
+        /// The projection, until its first handles are reserved: its filling has it then.
+        prepared: Option<Box<PreparedProjection>>,
         reservation: HandleReservation,
+        filling: Filling,
     },
     /// A job of the background works for the document (its preparation, or the filling of its
     /// batch); `cancelled` once a cancellation came meanwhile.
@@ -318,6 +350,8 @@ pub(crate) enum UnderWay {
         /// For a partial projection, what it asked: made again when its result comes from a
         /// revision the document has left. `None` while a filling is waited for.
         again: Option<Box<AddRequest>>,
+        /// While a filling is waited for, what the node keeps of it.
+        filling: Option<WaitedFilling>,
     },
     /// The batch being applied.
     Applying {
@@ -335,7 +369,7 @@ impl UnderWay {
     /// The document it works for.
     fn document(&self) -> DocumentKey {
         match self {
-            Self::Reserving { prepared, .. } => prepared.document,
+            Self::Reserving { filling, .. } => filling.document,
             Self::Installing(install) => install.prepared.document,
             Self::Waiting { document, .. } => *document,
             Self::Applying { filled, .. } => filled.prepared.document,
@@ -360,9 +394,10 @@ impl UnderWay {
             (Self::Waiting { again: None, .. }, TrackWork::Filled(filled)) => {
                 filled.prepared.document == document
             }
-            (Self::Waiting { again: None, .. }, TrackWork::FillFailed { document: of, .. }) => {
-                *of == document
-            }
+            (
+                Self::Waiting { again: None, .. } | Self::Reserving { prepared: None, .. },
+                TrackWork::FillFailed { document: of },
+            ) => *of == document,
             (Self::Waiting { again: Some(_), .. }, TrackWork::Prepared(prepared)) => {
                 prepared.document == document && !prepared.roots.is_empty()
             }
@@ -612,21 +647,14 @@ fn start(
             }
             let reservation = HandleReservation::new(prepared.plan.len());
             Some(UnderWay::Reserving {
-                prepared,
+                filling: Filling::of(&prepared),
+                prepared: Some(prepared),
                 reservation,
             })
         }
         TrackWork::Filled(filled) => Some(applying(filled)),
-        // The end of a job whose work is gone: what it holds is given back.
-        TrackWork::FillFailed {
-            document,
-            handles,
-            slice,
-        } => Some(removing(
-            GiveBack::of(handles, slice),
-            Vec::new(),
-            RemovalEnd::Failed(document, ProjectionError::Unfilled),
-        )),
+        // The end of a job whose work is gone: nothing is reserved for it any more.
+        TrackWork::FillFailed { document } => Some(failure(document, ProjectionError::Unfilled)),
         // Nothing under way for them: a cancellation that came after the end, the refusal of a
         // preparation already ended.
         TrackWork::Cancel(_) | TrackWork::PrepareFailed { .. } => None,
@@ -674,6 +702,7 @@ fn start(
                 mode,
                 cancelled: false,
                 again: Some(request),
+                filling: None,
             })
         }
     })
@@ -732,13 +761,40 @@ fn answer(
                 document,
                 mode,
                 cancelled,
+                filling,
                 ..
             },
-            TrackWork::FillFailed { handles, slice, .. },
+            TrackWork::FillFailed { .. },
+        ) => {
+            let (give_back, fault) = match filling {
+                Some(WaitedFilling {
+                    filling,
+                    handles,
+                    fault,
+                }) => (GiveBack::of(handles, filling.slice), fault),
+                None => (GiveBack::default(), None),
+            };
+            Ok(Some(removing(
+                give_back,
+                Vec::new(),
+                waiting_end(
+                    (document, mode, cancelled),
+                    fault.unwrap_or(ProjectionError::Unfilled),
+                ),
+            )))
+        }
+        // The filling ended before every handle was reserved.
+        (
+            UnderWay::Reserving {
+                mut reservation,
+                filling,
+                ..
+            },
+            TrackWork::FillFailed { .. },
         ) => Ok(Some(removing(
-            GiveBack::of(handles, slice),
+            GiveBack::of(reservation.take(), filling.slice),
             Vec::new(),
-            waiting_end((document, mode, cancelled), ProjectionError::Unfilled),
+            RemovalEnd::Failed(filling.document, ProjectionError::Unfilled),
         ))),
         (
             UnderWay::Waiting {
@@ -762,6 +818,7 @@ fn answer(
                 mode,
                 cancelled,
                 again,
+                ..
             },
             TrackWork::Prepared(prepared),
         ) => {
@@ -784,6 +841,7 @@ fn answer(
                     mode,
                     cancelled: false,
                     again: Some(request),
+                    filling: None,
                 }));
             }
             start(world, TrackWork::Prepared(prepared), node)
@@ -793,25 +851,35 @@ fn answer(
                 document,
                 mode,
                 again,
+                filling,
                 ..
             },
             _,
-        ) if cancel => Ok(Some(UnderWay::Waiting {
-            document,
-            mode,
-            cancelled: true,
-            again,
-        })),
+        ) if cancel => {
+            // Its filling stops at its next object: nothing of it is used.
+            if let Some(waited) = &filling {
+                waited.filling.feed.close();
+            }
+            Ok(Some(UnderWay::Waiting {
+                document,
+                mode,
+                cancelled: true,
+                again,
+                filling,
+            }))
+        }
         (
             UnderWay::Reserving {
                 prepared,
-                mut reservation,
+                reservation,
+                filling,
             },
             _,
-        ) if cancel => Ok(Some(removing(
-            GiveBack::of(reservation.take(), prepared.options.reserve_chunk),
-            Vec::new(),
-            cancelled_end(prepared.document, prepared.options.mode),
+        ) if cancel => Ok(Some(reservation_stopped(
+            prepared.is_none(),
+            reservation,
+            filling,
+            None,
         ))),
         (UnderWay::Applying { filled, .. }, _) if cancel => {
             // What was made is taken back out; nothing was installed yet.
@@ -821,6 +889,38 @@ fn answer(
         // Any other pairing: the work under way stays.
         (current, _) => Ok(Some(current)),
     }
+}
+
+/// The work under way once a reservation stops before its end: cancelled, or refused by the world
+/// with `fault`. The handles are given back at once when no job reads them (its filling not
+/// `begun`, or parked), otherwise when the job said its end, which comes soon.
+fn reservation_stopped(
+    begun: bool,
+    mut reservation: HandleReservation,
+    filling: Filling,
+    fault: Option<ProjectionError>,
+) -> UnderWay {
+    let handles = reservation.take();
+    let (document, mode) = (filling.document, filling.mode);
+    let cancelled = fault.is_none();
+    if begun && !filling.feed.close() {
+        return UnderWay::Waiting {
+            document,
+            mode,
+            cancelled,
+            again: None,
+            filling: Some(WaitedFilling {
+                filling,
+                handles,
+                fault,
+            }),
+        };
+    }
+    let end = match fault {
+        Some(error) => RemovalEnd::Failed(document, error),
+        None => cancelled_end(document, mode),
+    };
+    removing(GiveBack::of(handles, filling.slice), Vec::new(), end)
 }
 
 /// The removal of what the projection `filled` applied, which ends with `end`: the handles of
@@ -906,53 +1006,57 @@ fn advance(
 ) -> Result<Next, ProjectionError> {
     match current {
         UnderWay::Reserving {
-            prepared,
+            mut prepared,
             mut reservation,
-        } => {
-            let slice = prepared.options.reserve_chunk;
-            let reserved = match reservation.reserve(world, slice, node.passage.left()) {
+            filling,
+        } => loop {
+            // One slice, then its handles given to the filling, one slice behind.
+            let reserved = match reservation.reserve(world, filling.slice, NanoDuration(0)) {
                 Ok(reserved) => reserved,
                 // A fault: what was reserved is given back by slices, then the fault said.
                 Err(error) => {
-                    return Ok(Next::Go(Some(removing(
-                        GiveBack::of(reservation.take(), slice),
-                        Vec::new(),
-                        RemovalEnd::Failed(prepared.document, error.into()),
+                    return Ok(Next::Go(Some(reservation_stopped(
+                        prepared.is_none(),
+                        reservation,
+                        filling,
+                        Some(error.into()),
                     ))));
                 }
             };
             let progress = &mut node.passage.progress;
             progress.reserved = progress.reserved.saturating_add(reserved.entities);
-            if !reserved.done {
-                return Ok(Next::Stop(Some(UnderWay::Reserving {
-                    prepared,
-                    reservation,
-                })));
-            }
-            if prepared.plan.is_empty() {
+            if let Some(prepared) = prepared.take_if(|prepared| prepared.plan.is_empty()) {
                 // Nothing to make: the document is installed, the projection ended.
-                let mut finished =
-                    ProjectionFinished::begun(prepared.document, prepared.options.mode);
+                let mut finished = ProjectionFinished::begun(filling.document, filling.mode);
                 finished.excluded = prepared.plan.excluded();
                 finished.resume = resumes(&prepared.options);
                 return install(world, (prepared, ProjectionMap::new()), finished, node);
             }
-            let document = prepared.document;
-            let mode = prepared.options.mode;
-            node.service.fill(
-                node.track,
-                FillOrder {
+            let waited = filling.feed.publish(reservation.reserved());
+            if let Some(order) = prepared.take().map(FillOrder::new).or(waited) {
+                node.service.fill(node.track, order);
+            }
+            if reserved.done {
+                return Ok(Next::Stop(Some(UnderWay::Waiting {
+                    document: filling.document,
+                    mode: filling.mode,
+                    cancelled: false,
+                    again: None,
+                    filling: Some(WaitedFilling {
+                        filling,
+                        handles: reservation.take(),
+                        fault: None,
+                    }),
+                })));
+            }
+            if node.passage.spent() {
+                return Ok(Next::Stop(Some(UnderWay::Reserving {
                     prepared,
-                    handles: reservation.take(),
-                },
-            );
-            Ok(Next::Stop(Some(UnderWay::Waiting {
-                document,
-                mode,
-                cancelled: false,
-                again: None,
-            })))
-        }
+                    reservation,
+                    filling,
+                })));
+            }
+        },
         // A job of the background works: the node waits for its end in the inbox.
         waiting @ UnderWay::Waiting { .. } => Ok(Next::Stop(Some(waiting))),
         UnderWay::Applying {
