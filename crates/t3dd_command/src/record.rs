@@ -437,6 +437,9 @@ pub struct ScriptCall {
     pub expect: Option<Value>,
     /// The stamp of a game action, reimposed.
     pub stamp: Option<RecordedStamp>,
+    /// For a global command that made a version of the settings, each track other than the main
+    /// one that took it, with the step it applied it at, counted from the birth of that track.
+    pub applied: Vec<crate::version_steps::TrackStep>,
     /// The provider of a command it did not declare itself, the host's own when absent: a
     /// line that names one is played by that provider alone, or refused before anything runs.
     pub provider: Option<String>,
@@ -668,7 +671,14 @@ impl Script {
                         .to_owned(),
                 ),
             };
+            let applied = match value.get("applied") {
+                None => Vec::new(),
+                Some(applied) => tracks_applied(applied).ok_or_else(|| {
+                    line_error(line, "`applied` gives a step for each number of a track")
+                })?,
+            };
             script.lines.push(ScriptLine::Call(ScriptCall {
+                applied,
                 name: name.to_owned(),
                 args: value
                     .get("args")
@@ -727,6 +737,14 @@ impl Script {
                     if let Some(expect) = &call.expect {
                         map.insert("expect".to_owned(), expect.clone());
                     }
+                    if !call.applied.is_empty() {
+                        let steps: Map<String, Value> = call
+                            .applied
+                            .iter()
+                            .map(|(track, at)| (track.to_raw().to_string(), Value::from(*at)))
+                            .collect();
+                        map.insert("applied".to_owned(), Value::Object(steps));
+                    }
                     if let Some(provider) = &call.provider {
                         map.insert("provider".to_owned(), Value::from(provider.clone()));
                     }
@@ -743,6 +761,21 @@ impl Script {
         }
         text
     }
+}
+
+/// The steps the member `applied` of a line gives, by track, in the order of the tracks: an object
+/// whose names are numbers of tracks other than the main one. `None` when it is anything else.
+fn tracks_applied(applied: &Value) -> Option<Vec<crate::version_steps::TrackStep>> {
+    let mut steps = applied
+        .as_object()?
+        .iter()
+        .map(|(track, at)| {
+            let track = TrackId::from_raw(track.parse().ok()?);
+            (track != TrackId::MAIN).then_some((track, at.as_u64()?))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    steps.sort_unstable();
+    Some(steps)
 }
 
 /// What an export of a script takes (`Registry::export_script`).
@@ -1058,6 +1091,11 @@ impl Registry {
         // 007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md). An end
         // whose call is not exported, or a call of a command no longer named, writes nothing.
         let mut first = u64::MAX;
+        let versions = if main {
+            self.versions.by_pass()
+        } else {
+            t3dd_collections::FastMap::default()
+        };
         // The line of the call of each invocation exported, for the end of its job.
         let mut lines_of: t3dd_collections::FastMap<InvocationId, usize> =
             t3dd_collections::FastMap::default();
@@ -1111,9 +1149,23 @@ impl Registry {
                 What::Call(call) => u64::from(call.late),
                 _ => 0,
             };
+            // The other tracks took the version of the pass that applied the call: said on every
+            // global line of that pass, whose version is one.
+            let mut applied = match item.what {
+                What::Call(call)
+                    if self
+                        .decl(id)
+                        .is_some_and(|decl| decl.scope == crate::decl::Scope::Global) =>
+                {
+                    versions.get(&call.pass).cloned().unwrap_or_default()
+                }
+                _ => Vec::new(),
+            };
+            applied.sort_unstable();
             lines_of.insert(invocation, line);
             first = first.min(item.tick.saturating_sub(late));
             script.lines.push(ScriptLine::Call(ScriptCall {
+                applied,
                 name: name.to_owned(),
                 args,
                 track,
@@ -1685,6 +1737,12 @@ pub struct ScriptRun {
     /// The rank in `script.lines` the look for the next dated line the main track paces starts
     /// from (`main_hold`): never before `next`, so that each line is looked at once in a replay.
     hold_from: usize,
+    /// The rank in `script.lines` of the first line whose version other tracks apply at a step of
+    /// theirs (`ScriptCall::applied`) and that is not answered, as `track_holds` last saw it; `None`
+    /// before its first look.
+    version_line: Option<usize>,
+    /// The steps the other tracks are held at for that line and those after it, each track once.
+    held_tracks: Vec<crate::version_steps::TrackStep>,
     results: Vec<LineResult>,
     /// The results kept at most: those past it are counted, not kept.
     results_kept: usize,
@@ -1728,6 +1786,8 @@ impl ScriptRun {
             ends_early: 0,
             lines_late: 0,
             hold_from: 0,
+            version_line: None,
+            held_tracks: Vec::new(),
             results: Vec::new(),
             results_kept: usize::MAX,
             results_dropped: 0,
@@ -1752,6 +1812,70 @@ impl ScriptRun {
     pub fn holding_main(mut self) -> Self {
         self.holds_main = true;
         self
+    }
+
+    /// The number of the replay.
+    pub(crate) fn number(&self) -> u32 {
+        self.source.id().run
+    }
+
+    /// The rank of the first line whose version other tracks apply at a step of theirs and that is
+    /// not answered, the length of the script when none is left.
+    fn next_version_line(&self) -> usize {
+        let from = self.version_line.unwrap_or(0);
+        self.script.lines[from..]
+            .iter()
+            .position(|line| matches!(line, ScriptLine::Call(call) if !call.applied.is_empty()))
+            .map_or(self.script.lines.len(), |after| from + after)
+    }
+
+    /// Whether the line at the rank `rank` was given and answered.
+    fn is_answered(&self, rank: usize) -> bool {
+        rank < self.next && !self.waiting.iter().any(|awaited| awaited.rank == rank)
+    }
+
+    /// Whether the line `track_holds` last gave the holds of is answered: its next look gives those
+    /// of the line after it, which is not given before.
+    pub(crate) fn track_holds_moved(&self) -> bool {
+        self.version_line.is_some_and(|rank| self.is_answered(rank))
+    }
+
+    /// The steps the tracks other than the main one are held at, each track once: where each applied,
+    /// in the session, the next version of the settings it takes from a line not answered. `None`
+    /// when they did not change since the last look. A track past that step already is not held: it
+    /// applies the version at once, as a track that no replay holds does. Nothing for a replay as
+    /// fast as its answers, or whose host holds no track.
+    pub(crate) fn track_holds(
+        &mut self,
+        registry: &Registry,
+    ) -> Option<&[crate::version_steps::TrackStep]> {
+        if self.asap || !self.holds_main {
+            return None;
+        }
+        if self.version_line.is_some() && !self.track_holds_moved() {
+            return None;
+        }
+        let mut rank = self.next_version_line();
+        while self.is_answered(rank) {
+            self.version_line = Some(rank + 1);
+            rank = self.next_version_line();
+        }
+        self.version_line = Some(rank);
+        self.held_tracks.clear();
+        for line in &self.script.lines[rank..] {
+            let ScriptLine::Call(call) = line else {
+                continue;
+            };
+            for (track, at) in &call.applied {
+                if self.held_tracks.iter().all(|(held, _)| held != track) {
+                    self.held_tracks.push((*track, *at));
+                }
+            }
+        }
+        self.held_tracks.retain(|(track, at)| {
+            registry.track(*track).is_none() || registry.planned_next(*track) <= *at
+        });
+        Some(&self.held_tracks)
     }
 
     /// Each call given as soon as the one before answered, not at its recorded step.
@@ -2230,7 +2354,10 @@ impl ScriptRun {
                         .iter()
                         .any(|awaited| awaited.global_at.is_some())
                         && !is_global(registry, call);
-                    if early || behind_a_global {
+                    // The other tracks are held for one version at a time.
+                    let behind_a_version = !call.applied.is_empty()
+                        && self.version_line.is_some_and(|line| line < rank);
+                    if early || behind_a_global || behind_a_version {
                         return None;
                     }
                     // Its step begun already on the track that paces it: given late, counted.

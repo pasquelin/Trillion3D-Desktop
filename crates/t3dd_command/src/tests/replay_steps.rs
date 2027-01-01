@@ -89,6 +89,27 @@ fn a_line_read_by_the_boundary_before_its_step_waits_for_it() -> Outcome {
     Ok(())
 }
 
+/// A track born during a replay is held from its birth at the step it applied a version at, then let
+/// go when the replay ends. Fault posed: the opening of its table forgets the hold → it plays past
+/// that step before the line of the version.
+#[test]
+fn a_track_born_during_a_replay_is_held_at_the_step_of_its_version() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let line = r#"{"call":"demo.set","args":{"value":3},"track":0,"tick":2,"applied":{"1":6}}"#;
+    let script = script_text(&[line]);
+    let args = serde_json::json!({ "script": script }).to_string();
+    let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
+    runner.run_once(&registry);
+    let _other = Track::open(&registry, OTHER)?;
+    assert_eq!(registry.replay_hold(OTHER), Some(TickIndex(6)));
+    run_until_answered(&registry, &runner, &mut main, pending.invocation, ROUNDS)
+        .ok_or("a report")?;
+    assert_eq!(registry.replay_hold(OTHER), None, "let go");
+    Ok(())
+}
+
 /// Leaves an order to the loop, as a pause or a resume does.
 fn order(_: &dyn Reflect, _: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
     ctx.site().orders_the_track();

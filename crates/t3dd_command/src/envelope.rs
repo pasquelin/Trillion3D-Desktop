@@ -926,6 +926,7 @@ impl Envelope {
             track: self.track,
             generation: self.generation,
             applied_at_tick: self.applied_at_tick,
+            not_before: self.not_before,
             stamp: self.stamp,
             late_by: self.late_by,
             undo: self.undo,

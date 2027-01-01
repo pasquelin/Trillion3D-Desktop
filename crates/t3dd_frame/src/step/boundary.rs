@@ -121,7 +121,9 @@ impl ExclusiveTask for BoundaryNode {
         while lot.queue.free() > 0
             && let Some((delta, at)) = lot.mailbox.pop()
         {
-            lot.queue.push_settings(delta, at.max(tick));
+            let version = delta.version();
+            let at = lot.queue.push_settings(delta, at.max(tick));
+            lot.boundary.note_version_applied(lot.track(), version, at);
         }
         let track = lot.track();
         // The budget and the bounds follow the copies of their settings, then step (a): the

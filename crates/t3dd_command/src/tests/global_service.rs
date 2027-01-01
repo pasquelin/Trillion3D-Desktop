@@ -4157,6 +4157,75 @@ fn a_global_line_holds_the_main_track_until_it_is_answered() -> Outcome {
     Ok(())
 }
 
+/// Fixed (test): a track that lives beside the main one.
+const BESIDE: TrackId = TrackId::from_raw(1);
+
+/// The export of a session says at which step of its own another track applied the version a global
+/// command made, and its text reads back the same. Fault posed: the steps noted left out of the
+/// export → a replay lets that track take the version at any step.
+#[test]
+fn an_export_says_where_another_track_applied_a_version() -> Outcome {
+    let mut session = GlobalSession::new()?;
+    let mut source = interface();
+    queued(
+        session
+            .registry
+            .call(&mut source, CallRequest::json("gi.set", "{\"value\":7}")),
+    )?;
+    session.lot();
+    // The pass of that lot closes the version 4, which the track beside applies at its step 6.
+    session.registry.note_version_closed(4);
+    session
+        .registry
+        .note_version_applied(TrackId::MAIN, 4, TickIndex(1));
+    session
+        .registry
+        .note_version_applied(BESIDE, 4, TickIndex(6));
+    let exported = exported_with(&session.registry, &mut source, "{}")?.script;
+    assert!(exported.contains(r#""applied":{"1":6}"#), "{exported}");
+    let script = crate::record::Script::parse(&exported)?;
+    assert_eq!(script.to_text(), exported);
+    Ok(())
+}
+
+/// A replay holds another track at the step it applied the next version at, one version at a time:
+/// the line of the second version waits for the answer of the first. Fault posed: both given at
+/// once → the track is held for the first alone, and takes the second there too.
+#[test]
+fn a_replay_holds_another_track_for_one_version_at_a_time() -> Outcome {
+    let mut session = GlobalSession::new()?;
+    let line = |value: i64, at: u64| {
+        format!(
+            r#"{{"call":"gi.set","args":{{"value":{value}}},"track":0,"tick":0,"applied":{{"1":{at}}}}}"#
+        )
+    };
+    let mut run = super::replay_of(
+        1,
+        &[&line(7, 6), &line(8, 9)],
+        crate::endpoint::Grants::interface(),
+    )?
+    .holding_main();
+    for (value, at) in [(7, 6), (8, 9)] {
+        assert_eq!(
+            run.track_holds(&session.registry),
+            Some(&[(BESIDE, at)][..]),
+            "held for the version {value}"
+        );
+        let _ = run.submit_due(&session.registry, TickIndex(session.main.tick));
+        let answers = session.lot();
+        assert_eq!(answers.len(), 1, "one line given");
+        assert_eq!(session.lent.value, value);
+        for envelope in answers {
+            run.collect(&session.registry, &envelope);
+        }
+        assert!(run.track_holds_moved(), "answered");
+    }
+    assert_eq!(run.track_holds(&session.registry), Some(&[][..]));
+    assert!(run.is_done(), "{:?}", run.results());
+    run.end(&session.registry);
+    Ok(())
+}
+
 /// A host whose next lot holds a newer prepared command at the head of the global queue for
 /// want of a place for its answer: the end of a job that gives the tool back, then a prepared
 /// command that answers at once, behind them a command waiting for a retry; the outbound

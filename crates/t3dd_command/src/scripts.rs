@@ -64,6 +64,21 @@ struct ScriptInbox {
     /// The step the replay holds the main track at (`Registry::hold_for_replay`):
     /// `NO_REPLAY_HOLD` when it holds none.
     holds_main: u64,
+    /// The steps the replay holds the other tracks at (`Registry::hold_tracks_for_replay`).
+    holds: Vec<crate::version_steps::TrackStep>,
+}
+
+impl ScriptInbox {
+    /// The step the replay holds `track` at, `NO_REPLAY_HOLD` when it holds it at none.
+    fn hold_of(&self, track: TrackId) -> u64 {
+        if track == TrackId::MAIN {
+            return self.holds_main;
+        }
+        self.holds
+            .iter()
+            .find(|(held, _)| *held == track)
+            .map_or(NO_REPLAY_HOLD, |(_, at)| *at)
+    }
 }
 
 impl ScriptInboxes {
@@ -75,6 +90,7 @@ impl ScriptInboxes {
                 answers: Vec::new(),
                 waits_for_person: None,
                 holds_main: NO_REPLAY_HOLD,
+                holds: Vec::new(),
             });
             self.active.fetch_add(1, Ordering::AcqRel);
         }
@@ -115,12 +131,12 @@ impl ScriptInboxes {
         self.of_run(run, |inbox| inbox.waits_for_person = wait);
     }
 
-    /// The smallest step the open inboxes hold the main track at, `NO_REPLAY_HOLD` when none
-    /// does, `inboxes` held under its lock.
-    fn smallest_hold(inboxes: &[ScriptInbox]) -> u64 {
+    /// The smallest step the open inboxes hold `track` at, `NO_REPLAY_HOLD` when none does,
+    /// `inboxes` held under its lock.
+    fn smallest_hold(inboxes: &[ScriptInbox], track: TrackId) -> u64 {
         inboxes
             .iter()
-            .map(|inbox| inbox.holds_main)
+            .map(|inbox| inbox.hold_of(track))
             .min()
             .unwrap_or(NO_REPLAY_HOLD)
     }
@@ -258,7 +274,54 @@ impl Registry {
     /// Publishes the smallest hold of `inboxes`, held under their lock, on the main track:
     /// whether it rose, or went. Nothing for a main track whose place was never opened.
     fn publish_hold(&self, inboxes: &[ScriptInbox]) -> bool {
-        self.swap_replay_hold(TrackId::MAIN, ScriptInboxes::smallest_hold(inboxes))
+        self.swap_replay_hold(
+            TrackId::MAIN,
+            ScriptInboxes::smallest_hold(inboxes, TrackId::MAIN),
+        )
+    }
+
+    /// The replay `run` holds each track of `holds`, other than the main one, before the step given
+    /// with it, and no other: the step where it applied, in the session, the version of the settings
+    /// the next global line of the replay makes. A hold that rose or went wakes the loop. Called by
+    /// the job of the replay before it gives its lines, off a frame: node S2, which dates the version,
+    /// reads the hold of the line it applies. Nothing for a replay whose inbox is closed.
+    pub(crate) fn hold_tracks_for_replay(
+        &self,
+        run: u32,
+        holds: &[crate::version_steps::TrackStep],
+    ) {
+        let Ok(mut inboxes) = self.scripts.inboxes.lock() else {
+            return;
+        };
+        let Some(at) = inboxes.iter().position(|inbox| inbox.run == run) else {
+            return;
+        };
+        if inboxes[at].holds == holds {
+            return;
+        }
+        let before = core::mem::replace(&mut inboxes[at].holds, holds.to_vec());
+        let mut rose = false;
+        for (track, _) in before.iter().chain(holds) {
+            rose |= self.swap_replay_hold(*track, ScriptInboxes::smallest_hold(&inboxes, *track));
+        }
+        drop(inboxes);
+        if rose {
+            self.wake_service_now();
+        }
+    }
+
+    /// The step the replays hold `track` at when its table opens, `NO_REPLAY_HOLD` for none: never
+    /// one for the main track, whose holds count on the steps of the table before.
+    pub(crate) fn hold_at_birth(&self, track: TrackId) -> u64 {
+        if track == TrackId::MAIN || self.scripts.active.load(Ordering::Acquire) == 0 {
+            return NO_REPLAY_HOLD;
+        }
+        self.scripts
+            .inboxes
+            .lock()
+            .map_or(NO_REPLAY_HOLD, |inboxes| {
+                ScriptInboxes::smallest_hold(&inboxes, track)
+            })
     }
 
     /// The hold of a replay that ended goes: the main track holds at the smallest hold of the
@@ -331,6 +394,7 @@ impl Registry {
         // Nothing runs for a replay ended: the jobs the answers it did not read started, noted
         // under the lock, stopped out of it. Nothing allocated when there is none.
         let mut started = Vec::new();
+        self.hold_tracks_for_replay(run.number(), &[]);
         self.scripts.close_job(job, |answers| {
             for envelope in answers {
                 run.forget_answer(envelope.invocation);
@@ -1097,6 +1161,9 @@ pub(crate) fn script_run(
         if state.run.starts_now() {
             registry.hold_for_replay(state.number, Some(TickIndex(0)));
         }
+        if let Some(holds) = state.run.track_holds(registry) {
+            registry.hold_tracks_for_replay(state.number, holds);
+        }
         while state.run.submit_due(registry, given_at.0).is_some() {
             state.unchecked += 1;
         }
@@ -1108,7 +1175,8 @@ pub(crate) fn script_run(
         // A pause that ended by the answers collected gives its lines again, held first, even at
         // the same steps: its start moves at its `submit_due`. So does any answer: a line may have
         // waited for it at the step it is due at (a call of a track behind a global one).
-        if now == given_at && !answered && !state.run.starts_now() {
+        if now == given_at && !answered && !state.run.starts_now() && !state.run.track_holds_moved()
+        {
             break;
         }
         given_at = now;

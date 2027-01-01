@@ -307,6 +307,7 @@ impl ExclusiveTask for SettingsPublication {
         let Some(mut version) = version else {
             return Ok(ExclusiveOutcome::Continue);
         };
+        self.commands.note_version_closed(version.number());
         if let Some(fanout) = fanout.as_deref_mut() {
             for delta in version.deltas() {
                 if let PublishTarget::Track(track) = delta.target() {
