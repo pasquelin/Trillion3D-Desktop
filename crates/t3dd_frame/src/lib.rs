@@ -43,6 +43,10 @@ pub mod track;
 
 pub use settings::{FAMILY_KEYS, SETS_TO_RUN, SETTING_SETS, declare_sets_to_run};
 
+/// Whether this build has the option `paired-tracks`: two tracks play one game, an authority and its
+/// mirror.
+pub const PAIRED_TRACKS_BUILT: bool = cfg!(feature = "paired-tracks");
+
 /// Fixed (format): the channel of the journal of the frame loop, which its crate writes and the
 /// facade lists with its owner: another name than `step::FRAME_MODULE`, a channel of the journal,
 /// that happens to be the same word; one may change without the other.

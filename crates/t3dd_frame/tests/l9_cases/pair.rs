@@ -1,17 +1,21 @@
 //! A pair of tracks: its bound march, its copied actions, its dated changes of players, its check
 //! before it plays again, its end.
 
+use t3dd_base::test_support::allocations_of;
 use t3dd_base::{PlayerId, TickIndex, TrackId};
-use t3dd_command::{PlayerTable, Status};
+use t3dd_command::{CORE_SET, PlayerTable, Status};
 use t3dd_ecs::{Component, ReflectedValues, ResourceRead, ResourceWrite, system};
 use t3dd_frame::clock::SimSpeed;
-use t3dd_frame::commands::{FramePauseCommand, FrameResumeCommand, FrameStepCommand};
+use t3dd_frame::commands::{FRAME_SET, FramePauseCommand, FrameResumeCommand, FrameStepCommand};
+use t3dd_frame::conductor::FrameSettings;
 use t3dd_frame::pairing::{PairParts, PairSpec, PairStatus, TrackPair, codes};
 use t3dd_frame::step::StepSystem;
 use t3dd_frame::track::{TrackRole, TrackState};
 
-use super::bench::{AWAKE, Bench, Service, assert_failed, paused_at};
-use super::tally::{Row, Tally};
+use super::bench::{AWAKE, Bench, DIRECTORY, Service, WORKERS, assert_failed, detail, paused_at};
+use super::commands::commands_on;
+use super::holder::holds;
+use super::tally::{Row, Tally, calls};
 use crate::l2_common::within;
 
 /// Fixed (test): the most steps of a lot of the pairs of the tests, and the places of the queue of
@@ -23,6 +27,14 @@ const SPEC: PairSpec = PairSpec {
 
 /// Fixed (test): the steps of time that bring the authority level with its paused mirror.
 const TO_LEVEL: u32 = 8;
+
+/// The bench of control on `workers` workers, whose tracks also take the commands of the foundation:
+/// those of the players.
+fn bench_of(workers: u32) -> Bench {
+    let sets = [&CORE_SET, &calls::SET, &FRAME_SET, &holds::SET];
+    let registry = commands_on(None, DIRECTORY, &sets);
+    Bench::played_by(workers, &FrameSettings::default(), registry)
+}
 
 /// The parts of a pair bounded by `spec`, its actions those of the bench.
 fn parts(bench: &Bench, spec: PairSpec) -> PairParts {
@@ -133,7 +145,7 @@ fn paired_counting(bench: &mut Bench, name: &str) -> TrackPair {
 #[test]
 fn the_authority_plays_the_actions_of_its_mirror() {
     within(|| {
-        let mut bench = Bench::new();
+        let mut bench = bench_of(WORKERS);
         let pair = paired_counting(&mut bench, "l9.copies");
         resume(&mut bench, pair.mirror);
         for digit in 1..=9 {
@@ -156,7 +168,7 @@ fn the_authority_plays_the_actions_of_its_mirror() {
 #[test]
 fn the_authority_refuses_the_actions_sent_to_it() {
     within(|| {
-        let mut bench = Bench::new();
+        let mut bench = bench_of(WORKERS);
         let pair = paired(&mut bench, "l9.refused", SPEC);
         resume(&mut bench, pair.mirror);
         let sent = bench.call(pair.authority, "tally.action.run", "{\"digit\":1}");
@@ -172,7 +184,7 @@ fn the_authority_refuses_the_actions_sent_to_it() {
 #[test]
 fn pair_player_changes_apply_same_step() {
     within(|| {
-        let mut bench = Bench::new();
+        let mut bench = bench_of(WORKERS);
         let pair = paired_counting(&mut bench, "l9.players");
         resume(&mut bench, pair.mirror);
         for asked_on in [pair.mirror, pair.authority] {
@@ -196,7 +208,7 @@ fn pair_player_changes_apply_same_step() {
 #[test]
 fn pair_resumes_only_when_worlds_match() {
     within(|| {
-        let mut bench = Bench::new();
+        let mut bench = bench_of(WORKERS);
         let pair = paired(&mut bench, "l9.match", SPEC);
         let alone = bench
             .rig
@@ -209,8 +221,7 @@ fn pair_resumes_only_when_worlds_match() {
         let refused = bench.call(pair.mirror, FrameResumeCommand::NAME, "{}");
         let answer = bench.final_answer(refused);
         assert_failed(&answer, codes::PAIRING_OUT_OF_STEP);
-        let said = format!("{answer:?}");
-        assert!(said.contains("tally.row"), "{said}");
+        assert_eq!(detail(&answer, "types").as_deref(), Some("tally.row"));
         assert_eq!(bench.steps(pair.mirror), 0, "nothing played");
         assert!(
             bench
@@ -231,7 +242,7 @@ fn pair_resumes_only_when_worlds_match() {
 #[test]
 fn pair_pause_step_resume_stays_matched() {
     within(|| {
-        let mut bench = Bench::new();
+        let mut bench = bench_of(WORKERS);
         let pair = paired_counting(&mut bench, "l9.control");
         for turn in 1..=3 {
             resume(&mut bench, pair.mirror);
@@ -260,7 +271,7 @@ fn pair_lockstep_never_deadlocks() {
     within(|| {
         for workers in [1, 2, 4] {
             for max_ticks in 1..=5 {
-                let mut bench = Bench::with_workers(workers);
+                let mut bench = bench_of(workers);
                 let spec = PairSpec { max_ticks, ..SPEC };
                 let pair = paired(&mut bench, "l9.march", spec);
                 resume(&mut bench, pair.mirror);
@@ -286,7 +297,7 @@ fn pair_lockstep_never_deadlocks() {
 #[test]
 fn pair_follows_mirror_clock() {
     within(|| {
-        let mut bench = Bench::new();
+        let mut bench = bench_of(WORKERS);
         let pair = paired(&mut bench, "l9.clock", SPEC);
         resume(&mut bench, pair.mirror);
         bench.steps_of_time(TO_LEVEL);
@@ -321,7 +332,7 @@ fn pair_follows_mirror_clock() {
 #[test]
 fn a_pair_forms_of_two_fresh_tracks() {
     within(|| {
-        let mut bench = Bench::new();
+        let mut bench = bench_of(WORKERS);
         let pair = paired(&mut bench, "l9.fresh", SPEC);
         let sim = bench.rig.conductor.tracks().get(pair.mirror);
         assert_eq!(
@@ -359,7 +370,7 @@ fn a_pair_forms_of_two_fresh_tracks() {
 #[test]
 fn pairing_destroy_equal_loses_nothing() {
     within(|| {
-        let mut bench = Bench::new();
+        let mut bench = bench_of(WORKERS);
         let pair = paired_counting(&mut bench, "l9.ended");
         resume(&mut bench, pair.mirror);
         press(&mut bench, pair.mirror, 7);
@@ -391,7 +402,7 @@ fn pairing_destroy_equal_loses_nothing() {
 #[test]
 fn a_call_to_the_other_track_waits_for_no_lot_but_its_own() {
     within(|| {
-        let mut bench = Bench::new();
+        let mut bench = bench_of(WORKERS);
         let pair = paired(&mut bench, "l9.waits", SPEC);
         resume(&mut bench, pair.mirror);
         bench.steps_of_time(TO_LEVEL);
@@ -407,7 +418,7 @@ fn a_call_to_the_other_track_waits_for_no_lot_but_its_own() {
 #[test]
 fn a_paused_pair_takes_other_bounds() {
     within(|| {
-        let mut bench = Bench::new();
+        let mut bench = bench_of(WORKERS);
         let pair = paired(&mut bench, "l9.bounds", SPEC);
         let spec = PairSpec {
             max_ticks: 2,
@@ -427,5 +438,61 @@ fn a_paused_pair_takes_other_bounds() {
         pause(&mut bench, pair.mirror);
         assert_equal(&mut bench, pair);
         assert_eq!(tally(&mut bench, pair.authority).digits, 3);
+    });
+}
+
+/// A change of players asked on either side is answered by the track that received its call, once in
+/// its own table: the hook of each side names its own track. Fault caught: a hook that names the
+/// other track, whose call never ends.
+#[test]
+fn the_group_hook_passes_its_own_track() {
+    within(|| {
+        for of_authority in [false, true] {
+            let mut bench = bench_of(WORKERS);
+            let pair = paired_counting(&mut bench, "l9.own_track");
+            let asked_on = if of_authority {
+                pair.authority
+            } else {
+                pair.mirror
+            };
+            resume(&mut bench, pair.mirror);
+            let before = players(&mut bench, pair.mirror).len();
+            let add = bench.call(asked_on, "play.player.add", "{}");
+            let answer = bench.final_answer(add);
+            assert_eq!(answer.status, Status::Done, "{answer:?}");
+            pause(&mut bench, pair.mirror);
+            assert_eq!(players(&mut bench, pair.mirror).len(), before + 1);
+            assert_equal(&mut bench, pair);
+        }
+    });
+}
+
+/// C-2 for a pair that plays: the conductor allocates nothing for its march, whether its time goes
+/// on or leaps. The copies of its actions are measured where they are made, in the tests of the
+/// queue (`pair_queue_input_full_and_slot`).
+#[test]
+fn paired_forward_allocates_nothing() {
+    within(|| {
+        let mut bench = bench_of(WORKERS);
+        let pair = paired(&mut bench, "l9.allocation", SPEC);
+        resume(&mut bench, pair.mirror);
+        let play = |bench: &mut Bench, turns: u64| {
+            for turn in 0..turns {
+                if turn % 16 == 0 {
+                    bench.leap(3);
+                }
+                bench.step();
+            }
+        };
+        play(&mut bench, 100);
+        let before = bench.steps(pair.authority);
+        let allocations = allocations_of!(|| play(&mut bench, 1_000));
+        assert_eq!(allocations, 0, "the march of a pair allocates nothing");
+        assert!(
+            bench.steps(pair.authority) >= before + 1_000,
+            "the pair played"
+        );
+        pause(&mut bench, pair.mirror);
+        assert_equal(&mut bench, pair);
     });
 }

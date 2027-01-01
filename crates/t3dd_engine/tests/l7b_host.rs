@@ -562,6 +562,7 @@ fn engine_info_says_the_role_the_composition_and_the_options() {
     };
     let solo = info(&[]);
     let built: Vec<&str> = [
+        ("paired-tracks", t3dd_frame::PAIRED_TRACKS_BUILT),
         ("rollback", t3dd_ecs::ROLLBACK_BUILT),
         ("replication", t3dd_ecs::REPLICATION_BUILT),
     ]

@@ -551,11 +551,19 @@ fn pair_queue_input_full_and_slot() -> Outcome {
         source_left: false,
     };
     let at = TickIndex(1);
-    for _ in 1..places {
-        queue
-            .reserve(input)?
-            .commit_erased(at, &stamp, &MoveArgs { dx: 1 })?;
-    }
+    // Copied with nothing allocated.
+    let mut copied = Ok(());
+    let allocations = allocations_of!(|| {
+        for _ in 1..places {
+            copied = copied.and_then(|()| {
+                queue
+                    .reserve(input)?
+                    .commit_erased(at, &stamp, &MoveArgs { dx: 1 })
+            });
+        }
+    });
+    copied?;
+    assert_eq!(allocations, 0);
     // A place dropped after a failure of the action, or refused other arguments than those of
     // its command, is free again.
     drop(queue.reserve(input)?);
@@ -576,7 +584,11 @@ fn pair_queue_input_full_and_slot() -> Outcome {
         queue.reserve(input).err().map(|error| error.code()),
         Some(crate::codes::PAIR_QUEUE_FULL)
     );
-    let limits = PlayLimits::with_rules(STEPS_NONZERO);
+    // The quota of a step holds every copy of the queue.
+    let limits = PlayLimits {
+        max_per_tick: places,
+        ..PlayLimits::with_rules(STEPS_NONZERO)
+    };
     let mut world = TestWorld::lent(&limits);
     let mut play = |tick: u64, report: &mut crate::PairReport| {
         *report = consumer.play_step(&mut crate::StepInputs {
