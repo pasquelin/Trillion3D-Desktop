@@ -7,8 +7,10 @@
 use core::any::{Any, TypeId};
 
 use t3dd_base::{ErrorCode, IdSource, TickIndex, TrackId};
+use t3dd_collections::ContentHash;
 
 use crate::codes;
+use crate::copies::{CopyGroup, KeptCopies};
 use crate::decl::LENT_TRACKS_MOST;
 use crate::endpoint::CallSource;
 use crate::envelope::{UndoRef, Warnings};
@@ -17,10 +19,12 @@ use crate::history::StepSink;
 use crate::ids::{DocumentId, GestureId, StepScope};
 use crate::jobs::JobControl;
 use crate::persist::{
-    FileWrite, RemovedFiles, StorageCalls, StorageLog, StoragePath, WrittenFiles,
+    FileWrite, RemovedFiles, StorageCalls, StorageError, StorageLog, StoragePath, StorageReads,
+    WrittenFiles,
 };
 use crate::play::PlayStamp;
 use crate::registry::Registry;
+use crate::settings::PersistSync;
 
 /// A world, read: implemented by the ECS for `World` and for the view of the node of reads.
 /// A resource lives in a cell whose borrow must last the access: access goes through a
@@ -175,24 +179,42 @@ fn planned_write(
     planned
 }
 
+/// What a removal answers in a dry run, nothing touched (`RemovedFiles::planned`): the files go to
+/// the plan of the prepared command.
+fn planned_removal(
+    prepared: Option<&mut crate::envelope::PreparedCall>,
+    planned: RemovedFiles,
+) -> RemovedFiles {
+    if let Some(prepared) = prepared {
+        prepared
+            .staged_removals
+            .extend(planned.files.iter().map(|file| file.path.clone()));
+    }
+    planned
+}
+
 /// What a write or a removal of files settled on the way, said the one way for every context
 /// that writes: the interrupted writes resumed (a warning, and an event each in the name of
-/// `call`), the resume records that could not be read, the old copies left. The events once:
-/// `first` is false for a run again of the step, which went past this answer already.
+/// `call`), the resume records that could not be read, the old copies left; and the group of the
+/// copies it kept, which the answer of the call names (`way_back`). The events once: `first` is
+/// false for a run again of the step, which went past this answer already.
 fn say_settled(
     settled: &Settled<'_>,
     registry: &Registry,
     (call, first): (&SettledCall, bool),
-    warn: &mut dyn FnMut(ErrorCode),
+    warnings: &mut Warnings,
 ) {
     if !settled.resumed.is_empty() {
-        warn(codes::WRITE_INTERRUPTED);
+        warnings.push(codes::WRITE_INTERRUPTED);
     }
     if !settled.unreadable_records.is_empty() {
-        warn(codes::RECORD_UNREADABLE);
+        warnings.push(codes::RECORD_UNREADABLE);
     }
     if !settled.copies_left.is_empty() {
-        warn(codes::IO_FAILED);
+        warnings.push(codes::IO_FAILED);
+    }
+    if let Some(group) = settled.group {
+        warnings.kept_in(group, settled.file);
     }
     for outcome in settled.resumed.iter().filter(|_| first) {
         registry.write_resumed(call.track, call.tick, call.invocation, outcome);
@@ -207,6 +229,9 @@ struct Settled<'w> {
     unreadable_records: &'w [String],
     /// The old kept copies left.
     copies_left: &'w [StoragePath],
+    /// The group of the copies kept, when it kept one, and one of its files.
+    group: Option<&'w CopyGroup>,
+    file: Option<&'w StoragePath>,
 }
 
 impl<'w> Settled<'w> {
@@ -216,6 +241,10 @@ impl<'w> Settled<'w> {
             resumed: &written.resumed,
             unreadable_records: &written.unreadable_records,
             copies_left: &written.copies_left,
+            group: written.group.as_ref(),
+            file: (written.files.iter())
+                .find(|file| file.backup.is_some())
+                .map(|file| &file.path),
         }
     }
 
@@ -225,6 +254,19 @@ impl<'w> Settled<'w> {
             resumed: &removed.resumed,
             unreadable_records: &removed.unreadable_records,
             copies_left: &removed.copies_left,
+            group: removed.group.as_ref(),
+            file: removed.files.first().map(|file| &file.path),
+        }
+    }
+
+    /// What the copies of `files`, given up, settled.
+    fn of_copies(kept: &'w KeptCopies, files: &[FileWrite<'w>]) -> Self {
+        Self {
+            resumed: &[],
+            unreadable_records: &[],
+            copies_left: &kept.copies_left,
+            group: kept.group.as_ref(),
+            file: files.first().map(|file| file.path),
         }
     }
 }
@@ -370,9 +412,72 @@ impl<'a> CallSite<'a> {
     /// The files (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/009-commandes-troisieme-passe-interface-grand.md §3.18.7). In a job, through the log of this
     /// handler; on a thread of a frame there are none: the call goes on as a job, where the
     /// handler runs again from its start. A handler therefore reaches its files before it
-    /// changes anything or writes its result.
-    pub fn files(&mut self) -> Result<StorageCalls<'_>, CommandError> {
+    /// changes anything or writes its result. They are read only: a file is written, removed or
+    /// given up by `PersistCtx::replace_files`, `remove_files` and `keep_copies`, which keep a copy
+    /// of it.
+    pub fn files(&mut self) -> Result<StorageReads<'_>, CommandError> {
+        match self.files.as_deref_mut() {
+            Some(log) => Ok(StorageReads::new(self.registry.storage(), log)),
+            None => Err(files_in_job()),
+        }
+    }
+
+    /// Every operation on the files, for the one way a context writes them.
+    pub(crate) fn storage(&mut self) -> Result<StorageCalls<'_>, CommandError> {
         storage_calls(self.registry, self.files.as_deref_mut())
+    }
+
+    /// What a write or a removal of files settled on the way, and the group of the copies it kept:
+    /// `first` says whether it is told for the first time.
+    fn files_settled(&mut self, settled: &Settled<'_>, first: bool) {
+        let call = SettledCall {
+            track: self.track,
+            tick: self.tick,
+            invocation: self.invocation,
+        };
+        say_settled(settled, self.registry, (&call, first), self.warnings);
+    }
+
+    /// Writes files the one way a command does: `PersistCtx::replace_files`.
+    fn replace_files(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
+        if self.dry_run {
+            // A dry run writes nothing: what it would write goes to its plan.
+            let planned = WrittenFiles::planned(&self.files()?, files)?;
+            return Ok(planned_write(self.prepared.as_deref_mut(), planned));
+        }
+        let registry = self.registry;
+        let mut storage = self.storage()?;
+        let written = registry.replace_files(&mut storage, files)?;
+        let first = storage.first_said();
+        self.files_settled(&Settled::of_write(&written), first);
+        Ok(written)
+    }
+
+    /// Removes files, a copy of each kept: `PersistCtx::remove_files`.
+    fn remove_files(&mut self, paths: &[&StoragePath]) -> Result<RemovedFiles, CommandError> {
+        if self.dry_run {
+            let planned = RemovedFiles::planned(&mut self.files()?, paths)?;
+            return Ok(planned_removal(self.prepared.as_deref_mut(), planned));
+        }
+        let registry = self.registry;
+        let mut storage = self.storage()?;
+        let removed = registry.remove_files(&mut storage, paths)?;
+        let first = storage.first_said();
+        self.files_settled(&Settled::of_removal(&removed), first);
+        Ok(removed)
+    }
+
+    /// Keeps a copy of what is given up: `PersistCtx::keep_copies`.
+    fn keep_copies(&mut self, files: &[FileWrite<'_>]) -> Result<KeptCopies, CommandError> {
+        if self.dry_run {
+            return Ok(KeptCopies::default());
+        }
+        let options = self.registry.persist_options();
+        let mut storage = self.storage()?;
+        let kept = crate::copies::keep_copies(&mut storage, files, &options)?;
+        let first = storage.first_said();
+        self.files_settled(&Settled::of_copies(&kept, files), first);
+        Ok(kept)
     }
 
     /// The registry, for the commands of the registry itself: for the whole life of the
@@ -400,6 +505,27 @@ impl<'a> CallSite<'a> {
     /// Adds a warning to the envelope.
     pub fn warn(&mut self, code: ErrorCode) {
         self.warnings.push(code);
+    }
+
+    /// Names the call that puts back what this one took away, `args` read after it applied: the
+    /// member `way_back` of its answer (docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/005-commandes-la-porte-unique-et-l-enveloppe.md §3.5.2). Of a
+    /// command that says a way back, never of one that allocates nothing. Said again, the last
+    /// one holds.
+    pub fn undone_by(&mut self, command: &'static str, args: &dyn t3dd_reflect::Reflect) {
+        match serde_json::to_value(t3dd_reflect::ValueToSerde(args)) {
+            Ok(args) => self.warnings.undone_by(command, args),
+            // A value JSON cannot say: the declaration still names the command.
+            Err(_) => self.warnings.push(codes::INTERNAL),
+        }
+    }
+
+    /// Says that nothing puts back what this call took away, `reason` in words: of a command whose
+    /// way back holds under a condition (`undone_by(…, while = …)`) that did not hold.
+    pub fn not_undone(&mut self, reason: String, loses_work: bool) {
+        self.warnings.way_back = Some(Box::new(crate::catalog::GivenWayBack::Never {
+            reason,
+            loses_work,
+        }));
     }
 
     /// Whether the call is a dry run. A preparation, a job or an end applied at the boundary
@@ -772,27 +898,21 @@ impl<'a> PersistCtx<'a> {
     /// folders synced before the first rename, renames, record removed. In a job: a
     /// `persist` command always runs as one.
     pub fn replace_files(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {
-        let registry = self.site.registry;
-        if self.site.dry_run {
-            // A dry run writes nothing: what it would write goes to its plan.
-            let planned = WrittenFiles::planned(&self.site.files()?, files)?;
-            return Ok(planned_write(self.site.prepared.as_deref_mut(), planned));
-        }
-        let mut storage = self.site.files()?;
-        let written = registry.replace_files(&mut storage, files)?;
-        let first = storage.first_said();
-        let call = SettledCall {
-            track: self.site.track,
-            tick: self.site.tick,
-            invocation: self.site.invocation,
-        };
-        say_settled(
-            &Settled::of_write(&written),
-            registry,
-            (&call, first),
-            &mut |code| self.site.warn(code),
-        );
-        Ok(written)
+        self.site.replace_files(files)
+    }
+
+    /// Removes files, the last version of each kept in the reserve (`persist::remove_files`): the
+    /// answer of the call names their group, which `backup.restore` puts back. In a dry run nothing
+    /// is touched: the answer names the files that exist, and so does the plan.
+    pub fn remove_files(&mut self, paths: &[&StoragePath]) -> Result<RemovedFiles, CommandError> {
+        self.site.remove_files(paths)
+    }
+
+    /// Keeps a copy of what the command gives up and is written nowhere else, each under the path
+    /// it would be restored at (`copies::keep_copies`), before it gives it up. In a dry run nothing
+    /// is kept.
+    pub fn keep_copies(&mut self, files: &[FileWrite<'_>]) -> Result<KeptCopies, CommandError> {
+        self.site.keep_copies(files)
     }
 
     /// The case of one file.
@@ -805,8 +925,26 @@ impl<'a> PersistCtx<'a> {
     }
 
     /// The files, to read before writing.
-    pub fn files(&mut self) -> Result<StorageCalls<'_>, CommandError> {
+    pub fn files(&mut self) -> Result<StorageReads<'_>, CommandError> {
         self.site.files()
+    }
+
+    /// Puts the file `path`, which this call wrote or removed, back as it found it: see
+    /// [`JobCtx::take_back`].
+    pub fn take_back(
+        &mut self,
+        path: &StoragePath,
+        left: Option<ContentHash>,
+        copy: Option<&StoragePath>,
+    ) -> Result<(), StorageError> {
+        let sync = self.site.registry.persist_sync() == PersistSync::Full;
+        match self.site.storage() {
+            Ok(mut storage) => crate::persist::take_back(&mut storage, path, left, copy, sync),
+            Err(error) => Err(StorageError::failed(
+                path,
+                crate::envelope::message_text(&error),
+            )),
+        }
     }
 
     /// The world of the track, when the command touches one.
@@ -825,7 +963,9 @@ impl<'a> PersistCtx<'a> {
     }
 }
 
-/// What a `destroy` handler receives: applied at once, all or nothing, never undone.
+/// What a `destroy` handler receives: applied at once, all or nothing. It keeps what it takes away
+/// before it does, and says how it comes back, or the mark that nothing brings it back
+/// (`CommandDecl::way_back`).
 pub struct DestroyCtx<'a> {
     pub(crate) site: CallSite<'a>,
     pub(crate) world: Option<&'a mut dyn WorldAccess>,
@@ -837,9 +977,19 @@ impl<'a> DestroyCtx<'a> {
         world_or_refuse(&mut self.world)
     }
 
-    /// The files, to erase through.
-    pub fn files(&mut self) -> Result<StorageCalls<'_>, CommandError> {
+    /// The files, to read only.
+    pub fn files(&mut self) -> Result<StorageReads<'_>, CommandError> {
         self.site.files()
+    }
+
+    /// Removes files, the last version of each kept: `PersistCtx::remove_files`.
+    pub fn remove_files(&mut self, paths: &[&StoragePath]) -> Result<RemovedFiles, CommandError> {
+        self.site.remove_files(paths)
+    }
+
+    /// Keeps a copy of what the command gives up: `PersistCtx::keep_copies`.
+    pub fn keep_copies(&mut self, files: &[FileWrite<'_>]) -> Result<KeptCopies, CommandError> {
+        self.site.keep_copies(files)
     }
 
     /// The state the preparation of this prepared command handed on.
@@ -968,7 +1118,12 @@ impl<'a> JobCtx<'a> {
 
     /// The files of the job, through the log of this step: an operation that answers later
     /// stops the step, which runs again from its start once the answer is there.
-    pub fn files(&mut self) -> StorageCalls<'_> {
+    pub fn files(&mut self) -> StorageReads<'_> {
+        StorageReads::new(self.registry.storage(), &mut self.control.storage)
+    }
+
+    /// Every operation on the files of the job, for the one way it writes them.
+    pub(crate) fn storage(&mut self) -> StorageCalls<'_> {
         StorageCalls::new(self.registry.storage(), &mut self.control.storage)
     }
 
@@ -992,7 +1147,7 @@ impl<'a> JobCtx<'a> {
             return Ok(planned_write(self.prepared.as_deref_mut(), planned));
         }
         let registry = self.registry;
-        let written = registry.replace_files(&mut self.files(), files)?;
+        let written = registry.replace_files(&mut self.storage(), files)?;
         self.job_settled(&Settled::of_write(&written));
         Ok(written)
     }
@@ -1004,17 +1159,48 @@ impl<'a> JobCtx<'a> {
     pub fn remove_files(&mut self, paths: &[&StoragePath]) -> Result<RemovedFiles, CommandError> {
         if self.dry_run() {
             let planned = RemovedFiles::planned(&mut self.files(), paths)?;
-            if let Some(prepared) = self.prepared.as_deref_mut() {
-                prepared
-                    .staged_removals
-                    .extend(planned.files.iter().map(|file| file.path.clone()));
-            }
-            return Ok(planned);
+            return Ok(planned_removal(self.prepared.as_deref_mut(), planned));
         }
         let registry = self.registry;
-        let removed = registry.remove_files(&mut self.files(), paths)?;
+        let removed = registry.remove_files(&mut self.storage(), paths)?;
         self.job_settled(&Settled::of_removal(&removed));
         Ok(removed)
+    }
+
+    /// Renames the file `path`, which cannot be read, onto `aside`, a free name beside it, so that a
+    /// new one takes its place and nothing of it is lost: `false`, nothing touched, when a file has
+    /// that name. Refused in a dry run, which changes no file.
+    pub fn set_aside(
+        &mut self,
+        path: &StoragePath,
+        aside: &StoragePath,
+    ) -> Result<bool, StorageError> {
+        self.storage().set_aside(path, aside)
+    }
+
+    /// Puts the file `path`, which this job wrote or removed, back as it found it, by its kept copy
+    /// `copy`, or removed when there was none; only what the job left there gives way (`left`, the
+    /// hash of its bytes, none for a file removed): what another program wrote since stays.
+    pub fn take_back(
+        &mut self,
+        path: &StoragePath,
+        left: Option<ContentHash>,
+        copy: Option<&StoragePath>,
+    ) -> Result<(), StorageError> {
+        let sync = self.registry.persist_sync() == PersistSync::Full;
+        crate::persist::take_back(&mut self.storage(), path, left, copy, sync)
+    }
+
+    /// Keeps a copy of what the job gives up and is written nowhere else (`copies::keep_copies`).
+    /// In a dry run nothing is kept.
+    pub fn keep_copies(&mut self, files: &[FileWrite<'_>]) -> Result<KeptCopies, CommandError> {
+        if self.dry_run() {
+            return Ok(KeptCopies::default());
+        }
+        let options = self.registry.persist_options();
+        let kept = crate::copies::keep_copies(&mut self.storage(), files, &options)?;
+        self.job_settled(&Settled::of_copies(&kept, files));
+        Ok(kept)
     }
 
     /// What a write or a removal of files of the job settled on the way (`say_settled`).
@@ -1024,11 +1210,8 @@ impl<'a> JobCtx<'a> {
             tick: t3dd_base::TickIndex(0),
             invocation: self.control.invocation,
         };
-        let first = self.files().first_said();
-        let warnings = &mut *self.warnings;
-        say_settled(settled, self.registry, (&call, first), &mut |code| {
-            warnings.push(code)
-        });
+        let first = self.storage().first_said();
+        say_settled(settled, self.registry, (&call, first), self.warnings);
     }
 
     /// The registry, for the whole life of the context: what a job reads of it (a catalogue

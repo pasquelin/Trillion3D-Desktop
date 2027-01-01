@@ -84,7 +84,7 @@ fn player_text(index: &DeclIndex, values: &[(&str, SettingValue)]) -> String {
 #[test]
 fn settings_round_trip_on_memory_storage() {
     use t3dd_collections::ContentHash;
-    use t3dd_command::persist::copies_of;
+    use t3dd_command::copies::copies_of;
     use t3dd_settings::PROJECT_FILE;
     use t3dd_settings::file::{
         FileEdit, FileSection, check_unchanged, new_settings_file, parse_settings_file,

@@ -74,6 +74,7 @@ pub use storage::{
     PLAYER_FILE_NAME, SettingsText, USER_PROFILES_FOLDER, UserFilePlace, check_unchanged,
     origin_of, read_settings_text, set_aside_unreadable, stamp_of_today, unread_file,
 };
+pub(crate) use storage::{aside_name, aside_or_conflict};
 
 // The one writer of the values of the settings, for the commands (lot L4b): a value answered
 // is written as the player's file writes it, the same text a command, a file and the command

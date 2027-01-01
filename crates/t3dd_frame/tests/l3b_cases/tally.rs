@@ -256,6 +256,10 @@ impl PlayArgs for Press {
     fn as_any(&self) -> &dyn core::any::Any {
         &self.1
     }
+
+    fn as_reflect(&self) -> &dyn t3dd_reflect::Reflect {
+        &self.1
+    }
 }
 
 /// Pushes a press of `command` in `sink`, from one source; whether the sink takes it.

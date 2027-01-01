@@ -882,7 +882,7 @@ fn no_text_shown_is_written_in_the_code() {
 /// draw what they show: each does so by the frame every window shares, and
 /// `every_window_has_the_same_head_column_margins_and_foot` compares each. One more is added there too.
 const WINDOWS_FRAMED: [(&str, usize, &[&str]); 3] = [
-    ("app.rs", 2, &["app.rs", "config.rs"]),
+    ("app.rs", 2, &["app/panel_window.rs", "config.rs"]),
     ("editor_windows.rs", 1, &["editor_windows.rs"]),
     ("picker.rs", 1, &["picker.rs"]),
 ];
@@ -939,11 +939,12 @@ fn the_guard_of_the_frames_sees_a_window_that_lays_itself() {
     let both = format!("{opens}\n{frames}");
     let source = |name: &str, code: &str| (name.to_owned(), code.to_owned());
     let mut sources = vec![
-        source("app.rs", &format!("{opens}\n{both}")),
+        source("app.rs", &format!("{opens}\n{opens}")),
         source("config.rs", frames),
         source("editor_windows.rs", &both),
         source("picker.rs", &both),
     ];
+    sources.push(source("app/panel_window.rs", frames));
     assert!(unframed(&sources).is_empty());
     sources.push(source("projects.rs", opens));
     let given = "Pane::open(turn, PaneKind::Window { title }, place, size, main)";

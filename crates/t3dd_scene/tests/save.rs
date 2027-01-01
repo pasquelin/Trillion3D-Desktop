@@ -19,7 +19,8 @@ use t3dd_base::{
 use t3dd_collections::ContentHash;
 use t3dd_command::persist::{
     COPY_PATH_EXTRA_BYTES, FileWrite, MemoryStorage, PersistOptions, StorageCalls, StorageError,
-    StoragePath, StorageRoot, TEMPORARY_NAME_EXTRA_BYTES, WrittenFiles, replace_files,
+    StoragePath, StorageReads, StorageRoot, TEMPORARY_NAME_EXTRA_BYTES, WrittenFiles,
+    replace_files,
 };
 use t3dd_command::{CommandError, PersistSync};
 use t3dd_ecs::test_support::types_of;
@@ -471,8 +472,8 @@ struct InMemory<'s> {
 }
 
 impl SaveStorage for InMemory<'_> {
-    fn files(&mut self) -> Result<StorageCalls<'_>, CommandError> {
-        Ok(StorageCalls::immediate(self.storage))
+    fn files(&mut self) -> Result<StorageReads<'_>, CommandError> {
+        Ok(StorageReads::immediate(self.storage))
     }
 
     fn replace_files(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError> {

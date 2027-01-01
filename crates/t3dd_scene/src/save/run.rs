@@ -17,7 +17,7 @@
 
 use t3dd_base::{IdSource, NanoDuration, ThreadStopwatch};
 use t3dd_collections::ContentHash;
-use t3dd_command::persist::{FileWrite, StorageCalls, StoragePath, WrittenFiles};
+use t3dd_command::persist::{FileWrite, StoragePath, StorageReads, WrittenFiles};
 use t3dd_command::{CommandError, JobCtx, PersistCtx, Revision};
 use t3dd_ecs::FrozenTypes;
 
@@ -507,13 +507,13 @@ impl SaveRun {
 /// The files a save job reads and writes: the context of its command or of its job.
 pub trait SaveStorage {
     /// The files, to read before writing.
-    fn files(&mut self) -> Result<StorageCalls<'_>, CommandError>;
+    fn files(&mut self) -> Result<StorageReads<'_>, CommandError>;
     /// Writes `files` in one batch, the previous versions kept (`docs/specs/P1-coeur-du-moteur/007-commandes-et-pilotage/004-commandes-la-declaration-d-une-commande.md` §3.4.1).
     fn replace_files(&mut self, files: &[FileWrite<'_>]) -> Result<WrittenFiles, CommandError>;
 }
 
 impl SaveStorage for PersistCtx<'_> {
-    fn files(&mut self) -> Result<StorageCalls<'_>, CommandError> {
+    fn files(&mut self) -> Result<StorageReads<'_>, CommandError> {
         PersistCtx::files(self)
     }
 
@@ -523,7 +523,7 @@ impl SaveStorage for PersistCtx<'_> {
 }
 
 impl SaveStorage for JobCtx<'_> {
-    fn files(&mut self) -> Result<StorageCalls<'_>, CommandError> {
+    fn files(&mut self) -> Result<StorageReads<'_>, CommandError> {
         Ok(JobCtx::files(self))
     }
 

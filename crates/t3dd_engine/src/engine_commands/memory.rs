@@ -232,6 +232,16 @@ impl MemoryPressureChoice {
             Self::Critical => Some(MemoryPressure::Critical),
         }
     }
+
+    /// The choice that simulates `level` again, or gives the reading back when none was.
+    pub(super) const fn of(level: Option<MemoryPressure>) -> Self {
+        match level {
+            None => Self::None,
+            Some(MemoryPressure::Normal) => Self::Normal,
+            Some(MemoryPressure::Warning) => Self::Warning,
+            Some(MemoryPressure::Critical) => Self::Critical,
+        }
+    }
 }
 
 /// The arguments of `memory.pressure.simulate`.
@@ -771,7 +781,8 @@ impl TrimWork {
 }
 
 /// The plan of `memory.trim`: nothing is removed, `Plan::bytes_removed` stays zero; what the
-/// counts of the arenas and of the pools let expect goes in the changes.
+/// counts of the arenas let expect goes in `Plan::bytes_given_back`, with that of the pools in the
+/// changes.
 pub(super) fn trim_plan(registry: &Registry, args: &MemoryTrimArgs) -> Result<Plan, CommandError> {
     let scope = args.scope.unwrap_or_default().scope();
     if scope.covers_allocator() {
@@ -780,11 +791,13 @@ pub(super) fn trim_plan(registry: &Registry, args: &MemoryTrimArgs) -> Result<Pl
             .map_err(|refused| release_refused(&refused))?;
     }
     let mut changes = Vec::new();
+    let mut bytes_given_back = 0;
     if scope.covers_arenas() {
         let bytes: u64 = scheduler_of(registry)?
             .arena_list()
             .map(|arena| arena.capacity_bytes.saturating_sub(arena.high_water_bytes))
             .sum();
+        bytes_given_back = bytes;
         changes.push(format!(
             "arenas: about {bytes} bytes above their high water, at their last stage"
         ));
@@ -804,6 +817,7 @@ pub(super) fn trim_plan(registry: &Registry, args: &MemoryTrimArgs) -> Result<Pl
     Ok(Plan {
         summary: format!("memory given back: {}", scope.as_str()),
         changes,
+        bytes_given_back,
         ..Plan::default()
     })
 }

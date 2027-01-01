@@ -59,6 +59,7 @@
         "scope",
         "module",
         "undo",
+        "way_back",
         "idempotent",
         "connection_state",
         "admin",
@@ -86,6 +87,38 @@
           "oneOf": [{ "$ref": "#/$defs/segment" }, { "type": "null" }]
         },
         "undo": { "enum": ["none", "step", "recoverable"] },
+        "way_back": {
+          "description": "How what a destructive command takes away comes back; null for a command that takes nothing away.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["kind"],
+              "additionalProperties": false,
+              "properties": { "kind": { "enum": ["step", "result"] } }
+            },
+            {
+              "type": "object",
+              "required": ["kind", "command"],
+              "additionalProperties": false,
+              "properties": {
+                "kind": { "const": "command" },
+                "command": { "$ref": "#/$defs/command_name" },
+                "while": { "type": "string", "minLength": 1 }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["kind", "reason", "loses_work"],
+              "additionalProperties": false,
+              "properties": {
+                "kind": { "const": "none" },
+                "reason": { "type": "string", "minLength": 1 },
+                "loses_work": { "type": "boolean" }
+              }
+            }
+          ]
+        },
         "idempotent": { "type": "boolean" },
         "connection_state": { "type": "boolean" },
         "admin": { "type": "boolean" },

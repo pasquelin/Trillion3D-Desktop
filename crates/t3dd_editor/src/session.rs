@@ -393,6 +393,7 @@ pub(crate) struct EditorPlace {
     pub(crate) scene: SceneDocument,
     offered: Option<crate::rescue::Offer>,
     pub(crate) restored: Option<crate::rescue::Offer>,
+    pub(crate) keeping: crate::rescue::keeping::Keeping,
 }
 
 impl EditorPlace {
@@ -801,8 +802,63 @@ impl Editor {
         (self.making.is_some()
             || self.asked_world.is_some()
             || self.scene.open_asked.is_some()
-            || self.rescue.asked == Some(crate::rescue::Asked::Restore))
+            || matches!(
+                self.rescue.asked,
+                Some(crate::rescue::Asked::Restore { .. })
+            ))
         .then_some(crate::labels::Label::RefusedMaking)
+    }
+
+    /// The rescue copy offered is restored: the file of its scene, and the copy. The file is read in
+    /// the copy: its `..` are taken back as those of any path. Out of the project, it is saved in its
+    /// place again only when the person restores it herself (`by_person`): she agreed to open it
+    /// alone before the editor ended. Else the saving asks her ([`Self::asks_to_save_outside`]).
+    pub(crate) fn restoring(
+        &mut self,
+        by_person: bool,
+    ) -> Option<(Option<std::path::PathBuf>, std::path::PathBuf)> {
+        let offer = self.rescue.offered.as_ref()?;
+        let copy = offer.copy.clone();
+        let file = offer
+            .file
+            .as_deref()
+            .map(crate::command::commands::resolved);
+        if by_person
+            && let Some(file) = &file
+            && self.may_lie_alone(file)
+        {
+            self.scene.alone = Some(file.clone());
+        }
+        Some((file, copy))
+    }
+
+    /// Whether `file` is a scene the person may agree to open alone: out of the project by its words,
+    /// and of no project open in another tab. One that a link of the project leads out is not.
+    fn may_lie_alone(&self, file: &std::path::Path) -> bool {
+        let project = self.scene.in_a_project();
+        file.is_absolute()
+            && crate::scene_file::is_scene(file)
+            && self.tabs.holding(file).is_none()
+            && project.is_some_and(|project| {
+                !file.starts_with(crate::command::commands::resolved(&project))
+            })
+    }
+
+    /// Whether the person is asked about the file `path`, whose saving was refused for `why`: that of
+    /// the scene shown, out of the project, which she did not agree to.
+    pub(crate) fn asks_to_save_outside(&self, path: &std::path::Path, why: &str) -> bool {
+        crate::scene_file::refused_outside(why)
+            && self.scene.file.as_deref() == Some(path)
+            && self.may_lie_alone(path)
+    }
+
+    /// The thread of the files is gone with the rescue copies it was given: each is written again when
+    /// due.
+    pub(crate) fn rescues_lost(&mut self) {
+        self.rescue.keeping.lost();
+        for place in self.tabs.parked_mut() {
+            place.editor.keeping.lost();
+        }
     }
 
     /// What the commands asked of the files of the scenes, taken, in the order it is given to their
@@ -938,6 +994,7 @@ impl Editor {
             scene: SceneDocument::example(),
             offered: None,
             restored: None,
+            keeping: crate::rescue::keeping::Keeping::default(),
         }
     }
 
@@ -953,6 +1010,7 @@ impl Editor {
         std::mem::swap(&mut self.scene, &mut place.scene);
         std::mem::swap(&mut self.rescue.offered, &mut place.offered);
         std::mem::swap(&mut self.rescue.restored, &mut place.restored);
+        std::mem::swap(&mut self.rescue.keeping, &mut place.keeping);
         self.history.keep_as(&place.history);
         self.camera.set_speed(place.camera.speed());
         // Never the number of a saving asked in the other project.

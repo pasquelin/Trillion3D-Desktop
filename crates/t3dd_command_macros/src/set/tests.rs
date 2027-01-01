@@ -1000,7 +1000,7 @@ fn context_follows_the_class() -> Result<(), String> {
             quote!(takes_several_boundaries = false,),
         ),
         (quote!(persist), "Persist", TokenStream::new()),
-        (quote!(destroy), "Destroy", TokenStream::new()),
+        (quote!(destroy), "Destroy", quote!(undone_by = result,)),
         (quote!(external), "External", TokenStream::new()),
     ] {
         let context = syn::Ident::new(&format!("{variant}Ctx"), proc_macro2::Span::call_site());
@@ -1091,6 +1091,7 @@ fn background_job_runs_step_by_step() -> Result<(), String> {
                     name = "demo.bake.run",
                     effect = #effect,
                     phase = background,
+                    way_back = step,
                     applied_at_boundary = apply_bake,
                     example(args = "{}")
                 ),
@@ -1137,8 +1138,23 @@ fn keys_stand_in_their_place() -> Result<(), String> {
         ),
         (
             quote!(destructive),
-            "`destructive` says that an `external` command may lose data outside the engine; the \
-             command `demo.sim.step` is `control`",
+            "the destructive command `demo.sim.step` says neither its way back nor that it has none",
+        ),
+        (
+            quote!(way_back = copy),
+            "`way_back` takes `step`, a step of undo",
+        ),
+        (
+            quote!(undone_by(command = "demo.sim.run")),
+            "`undone_by` takes the name of the command that puts back what was taken away",
+        ),
+        (
+            quote!(no_way_back(loses_work)),
+            "`no_way_back` takes `reason = \"…\"`, what is lost in words",
+        ),
+        (
+            quote!(way_back = step, no_way_back(reason = "gone")),
+            "a command says one way back",
         ),
         (
             quote!(connection_state),
@@ -1252,6 +1268,81 @@ fn keys_stand_in_their_place() -> Result<(), String> {
         &text,
         "the edit `demo.name.set` is `immediate`: an edit is applied at the boundary of its track",
     )?;
+    Ok(())
+}
+
+/// A destructive command says its way back, written in its declaration with the mark `destructive`;
+/// one that says none, or an observation that says one, is refused. Faults caught: the way back read
+/// but not written; the mark left out of a command that only says its way back; a condition lost; a
+/// `destroy` let through without a word.
+#[test]
+fn a_destructive_command_says_its_way_back() -> Result<(), String> {
+    for (key, field) in [
+        (
+            quote!(undone_by = "demo.sim.run"),
+            "Command { command : \"demo.sim.run\" , when : :: core :: option :: Option :: None }",
+        ),
+        (
+            quote!(undone_by(command = "demo.sim.run", while = "paused")),
+            "Command { command : \"demo.sim.run\" , when : :: core :: option :: Option :: Some (\"paused\") }",
+        ),
+        (
+            quote!(undone_by = RunCommand::NAME),
+            "Command { command : RunCommand :: NAME , when : :: core :: option :: Option :: None }",
+        ),
+        (quote!(undone_by = result), "InResult"),
+        (
+            quote!(no_way_back(reason = "the game under way")),
+            "Never { reason : \"the game under way\" , loses_work : false }",
+        ),
+        (
+            quote!(destructive, no_way_back(reason = "the work", loses_work)),
+            "Never { reason : \"the work\" , loses_work : true }",
+        ),
+    ] {
+        let code = written(
+            module(),
+            one_command(
+                quote!(name = "demo.sim.step", effect = control, example(args = "{}"), #key),
+                control_step(),
+            ),
+        )?;
+        holds(
+            &code,
+            &format!(
+                "way_back : :: core :: option :: Option :: Some (:: t3dd_command :: WayBack :: {field})"
+            ),
+        )?;
+        holds(&code, "destructive : true")?;
+    }
+    for (effect, context, key, rule) in [
+        (
+            quote!(destroy),
+            quote!(DestroyCtx),
+            TokenStream::new(),
+            "the destructive command `demo.sim.step` says neither its way back",
+        ),
+        (
+            quote!(observe),
+            quote!(ObserveCtx),
+            quote!(undone_by = result,),
+            "the command `demo.sim.step` is `observe`, which changes nothing",
+        ),
+    ] {
+        let text = refused(
+            module(),
+            one_command(
+                quote!(name = "demo.sim.step", effect = #effect, #key example(args = "{}")),
+                quote! {
+                    /// Advance.
+                    fn step(args: &StepArgs, ctx: &mut #context<'_>) -> Result<StepDone, CommandError> {
+                        Ok(StepDone::default())
+                    }
+                },
+            ),
+        )?;
+        holds(&text, rule)?;
+    }
     Ok(())
 }
 

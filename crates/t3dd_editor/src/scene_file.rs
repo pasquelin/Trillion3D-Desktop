@@ -112,6 +112,11 @@ impl Saving {
 /// engine's documents will set it (`009-editeur`).
 const IDENTITY_NOT_SET: &str = "editor.identity_not_set";
 
+/// Whether `why`, the refusal of a saving, is that of [`within_project`].
+pub(crate) fn refused_outside(why: &str) -> bool {
+    why.starts_with(crate::command::codes::OUTSIDE_PROJECT.as_str())
+}
+
 /// `path` lies in the folder `project` once every link is followed (none: no project, any path),
 /// as every write of the engine into a project asks it (`t3dd_command::persist::landing_out_of`);
 /// refused (the command's `editor.outside_project`) otherwise, or when the folder of the project
@@ -630,11 +635,36 @@ impl SceneKeeper {
         Ok(())
     }
 
+    /// [`Self::recover`], for a saving. A file taken away from its folder, which is still there, holds
+    /// nothing to lose: the scene is saved from what the editor shows. Refused, the person could save
+    /// her work nowhere, not even under another name.
+    fn recover_to_save(&mut self, opened_from: Option<&(PathBuf, u64)>) -> Result<(), String> {
+        match self.recover(opened_from) {
+            Err(_) if opened_from.is_some_and(|(file, _)| is_taken_away(file)) => Ok(()),
+            recovered => recovered,
+        }
+    }
+
     /// Writes the rescue copy `ask`: the document held, or read first from the copy restored or
     /// from the file of the scene, with the entities put into it. A file that can no longer be
     /// read holds back no copy: it is then made of what the editor shows alone, and why is
     /// answered. Written at a file of its own, the copy restored is removed.
     fn rescue(&mut self, ask: RescueJob) -> Rescued {
+        if !ask.apart {
+            return self.rescue_held(ask);
+        }
+        // Of a scene the window does not show: the document held is not its own, and comes back.
+        let held = (self.document.take(), self.file.take());
+        let shown = std::mem::take(&mut self.shown);
+        let unnamed = std::mem::take(&mut self.unnamed);
+        let rescued = self.rescue_held(ask);
+        (self.document, self.file) = held;
+        (self.shown, self.unnamed) = (shown, unnamed);
+        rescued
+    }
+
+    /// [`Self::rescue`], of the scene whose document is held, or of none.
+    fn rescue_held(&mut self, ask: RescueJob) -> Rescued {
         // Whether the document holds all the copy restored held: kept since its restoring, or read
         // from it now.
         let mut holds_restored = ask.restored.is_some() && self.document.is_some();
@@ -668,11 +698,18 @@ impl SceneKeeper {
             .into_iter()
             .map(|values| SceneObject::named(values, &ask.given))
             .collect();
+        let mut held = None;
         let written = self.apply(&objects, ask.key).and_then(|()| {
             let of = (ask.project.as_path(), ask.file.as_deref());
-            crate::rescue::write(&ask.copy, of, self.text()?)
+            let text = self.text()?;
+            let Some(bounds) = ask.hold else {
+                return crate::rescue::write(&ask.copy, of, text);
+            };
+            let (locking, offer) = crate::rescue::write_held(&ask.copy, of, text, bounds)?;
+            held = Some(Box::new(offer));
+            Ok(locking)
         });
-        // A copy restored without its lock is never written over (`Rescue::target`): the new one,
+        // A copy restored without its lock is never written over (`crate::rescue::target`): the new one,
         // written whole from it, holds all it held, and it goes, never offered again with older
         // work; a new copy partial, or not made from it, keeps it.
         // `holds_restored` implies `recovered` is whole: a document held, or the copy read. One
@@ -685,13 +722,26 @@ impl SceneKeeper {
         {
             told = Some(RestoredEnd::NotRemoved(why));
         }
+        // Made without the file of the scene, the document lacks what the editor does not show: kept,
+        // the next saving would write it over that file, readable again.
+        if recovered.is_err() {
+            self.forget();
+        }
         Rescued {
             copy: ask.copy,
             partial: recovered.err(),
             written,
             restored: told,
+            held,
         }
     }
+}
+
+/// Whether nothing is at `file` any more, not even a link whose target is away, while its folder is
+/// there: a disk away takes the folder too.
+fn is_taken_away(file: &Path) -> bool {
+    std::fs::symlink_metadata(file).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        && file.parent().is_some_and(Path::is_dir)
 }
 
 /// The document `text` holds, read with the types `types` and the migrations `migrations`, and
@@ -882,7 +932,7 @@ pub(crate) enum Job {
     /// Forget the document held, that of a scene read and never shown: the next saving reads its
     /// file first (`opened_from`). Nothing is answered.
     Forget,
-    /// Write the rescue copy of the scene, as the editor closes on a failure.
+    /// Write the rescue copy of a scene: while the person works, or as the editor ends.
     Rescue(Box<RescueJob>),
     /// Find, remove or let go of a rescue copy: no keeper is needed.
     RescueCopy(CopyJob),
@@ -952,6 +1002,12 @@ pub(crate) struct RescueJob {
     pub(crate) opened_from: Option<(PathBuf, u64)>,
     /// The copy the scene was restored from, read in place of that file.
     pub(crate) restored: Option<RestoredFrom>,
+    /// Whether it is of a scene the window does not show: made apart from the document held, which
+    /// stays.
+    pub(crate) apart: bool,
+    /// The bounds of the taking of its lock, for a copy this editor does not hold yet and keeps
+    /// while it lives; none, the copy is left to the next launch.
+    pub(crate) hold: Option<crate::rescue::Bounds>,
 }
 
 /// The copy a scene was restored from: its file, the most bytes of scene it is read with, and what
@@ -980,6 +1036,21 @@ pub(crate) struct Rescued {
     pub(crate) partial: Option<String>,
     pub(crate) written: Result<Locking, String>,
     pub(crate) restored: Option<RestoredEnd>,
+    /// The copy written, held by this editor, when that was asked.
+    pub(crate) held: Option<Box<crate::rescue::Offer>>,
+}
+
+impl Rescued {
+    /// The copy `copy` not written, and why.
+    pub(crate) fn not_written(copy: PathBuf, why: String) -> Self {
+        Self {
+            copy,
+            partial: None,
+            written: Err(why),
+            restored: None,
+            held: None,
+        }
+    }
 }
 
 impl Job {
@@ -989,6 +1060,13 @@ impl Job {
             Self::Save { id, path, .. } => Some((*id, path)),
             _ => None,
         }
+    }
+
+    /// Whether the end of the thread waits for this job once it is begun: a saving, or a rescue
+    /// copy, the first of a scene or not: one that ends later would bring back a copy removed, or
+    /// take the place of the last one.
+    fn waited_for(&self) -> bool {
+        matches!(self, Self::Save { .. } | Self::Rescue(_))
     }
 
     /// The file this job opens (none: the scene of example), and whether the opening forgets the
@@ -1054,7 +1132,8 @@ pub(crate) struct SceneFiles {
 struct FilesShared {
     /// Raised when the window lets go of the thread: an opening not begun is given up.
     closing: AtomicBool,
-    /// The savings given to the thread and not yet written: the close waits for them alone.
+    /// The savings given to the thread and not yet written, and the rescue copies written while the
+    /// person works ([`Job::waited_for`]): the close waits for them alone.
     savings: AtomicUsize,
 }
 
@@ -1074,10 +1153,13 @@ impl SceneFiles {
                 let answer = answer;
                 let mut keeper = SceneKeeper::new();
                 while let Ok(job) = taken.recv() {
-                    let saving = job.saving().is_some();
-                    // The window gone: an opening is read by nobody, a saving still reaches the
-                    // disk.
-                    if !saving && ends.closing.load(Ordering::SeqCst) {
+                    let waited = job.waited_for();
+                    // The window gone: an opening is read by nobody, nor a copy not begun; a saving
+                    // still reaches the disk.
+                    if job.saving().is_none() && ends.closing.load(Ordering::SeqCst) {
+                        if waited {
+                            ends.savings.fetch_sub(1, Ordering::SeqCst);
+                        }
                         continue;
                     }
                     let answered = match keeper.as_mut() {
@@ -1090,7 +1172,7 @@ impl SceneFiles {
                     // A window gone reads no answer: the savings after it are written all the same.
                     let read = answer.send(answered).is_ok();
                     // Counted down once its answer is given: none left, the close reads them all.
-                    if saving {
+                    if waited {
                         ends.savings.fetch_sub(1, Ordering::SeqCst);
                     }
                     if read {
@@ -1112,13 +1194,13 @@ impl SceneFiles {
         let Some(jobs) = self.jobs.as_ref() else {
             return Err(Box::new(job));
         };
-        let saving = job.saving().is_some();
+        let waited = job.waited_for();
         // Counted before it is given: the thread counts it down once written.
-        if saving {
+        if waited {
             self.shared.savings.fetch_add(1, Ordering::SeqCst);
         }
         jobs.send(job).map_err(|refused| {
-            if saving {
+            if waited {
                 self.shared.savings.fetch_sub(1, Ordering::SeqCst);
             }
             Box::new(refused.0)
@@ -1293,7 +1375,7 @@ fn run(keeper: &mut SceneKeeper, job: Job) -> Option<Answer> {
                 .map(|values| SceneObject::named(values, &given))
                 .collect();
             let written = within_project(&path, project.as_deref())
-                .and_then(|()| keeper.recover(opened_from.as_ref()))
+                .and_then(|()| keeper.recover_to_save(opened_from.as_ref()))
                 .and_then(|()| keeper.apply(&objects, key))
                 .and_then(|()| keeper.write(&path, saving, key));
             Answer::Saved {
@@ -1332,12 +1414,7 @@ fn refused(job: Job, why: String) -> Option<Answer> {
             point,
             written: Err(why),
         },
-        Job::Rescue(ask) => Answer::Rescued(Rescued {
-            copy: ask.copy,
-            partial: None,
-            written: Err(why),
-            restored: None,
-        }),
+        Job::Rescue(ask) => Answer::Rescued(Rescued::not_written(ask.copy, why)),
         Job::RescueCopy(copy) => return copy.answer(),
     })
 }

@@ -503,9 +503,20 @@ fn a_file_out_of_the_project_is_refused() {
 
 /// A rescue copy of the project in the folder `project`, written then offered: its file.
 pub(super) fn offer_rescue(session: &mut Session, project: &std::path::Path) -> std::path::PathBuf {
+    offer_rescue_of(session, project, None)
+}
+
+/// [`offer_rescue`], of the scene of `file`.
+fn offer_rescue_of(
+    session: &mut Session,
+    project: &std::path::Path,
+    file: Option<&std::path::Path>,
+) -> std::path::PathBuf {
     let copies = project.join("rescue");
     let copy = copies.join("a.rescue");
-    let written = crate::rescue::write(&copy, (project, None), "a scene");
+    // The one offered before lets go of its lock.
+    session.editor.rescue.offered = None;
+    let written = crate::rescue::write(&copy, (project, file), "a scene");
     assert_eq!(written, Ok(crate::kept_files::Locking::Held));
     session.editor.rescue.offered =
         crate::rescue::find(&copies, project, crate::test_kit::rescue_bounds()).offer;
@@ -531,7 +542,8 @@ fn a_rescue_copy_is_restored_and_removed_by_the_commands() {
         |session: &mut Session, name: &str, json: &str| code_of((&mut host, session), name, json);
     assert_eq!(code(&mut session, "editor.rescue.get", "{}"), None);
     assert_eq!(code(&mut session, "editor.rescue.restore", "{}"), None);
-    assert_eq!(session.editor.rescue.asked.take(), Some(Asked::Restore));
+    let restored = Some(Asked::Restore { by_person: false });
+    assert_eq!(session.editor.rescue.asked.take(), restored);
     assert_eq!(code(&mut session, "editor.rescue.remove", "{}"), None);
     assert_eq!(session.editor.rescue.asked.take(), Some(Asked::Remove));
     assert_eq!(code(&mut session, "editor.entity.create", "{}"), None);
@@ -540,6 +552,91 @@ fn a_rescue_copy_is_restored_and_removed_by_the_commands() {
     assert_eq!(session.editor.rescue.asked, None);
     assert_eq!(code(&mut session, restore, r#"{"discard": true}"#), None);
     assert!(copy.is_file(), "the window does it, off the images");
+}
+
+/// Plays `editor.rescue.restore`, called by the person in the question of the window (`by_person`), or
+/// by a command as she answered by another call; the file of the scene that comes back.
+fn restored_by(
+    (host, session): (&mut Host, &mut Session),
+    by_person: bool,
+) -> Option<std::path::PathBuf> {
+    let restore = "editor.rescue.restore";
+    let args = crate::command::RescueArgs::default();
+    let Ok(call) = host.lend_queued(restore, &args) else {
+        panic!("{restore} waits for the boundary");
+    };
+    let other = t3dd_command::InvocationId::NONE;
+    session.editor.rescue.persons_call = Some(if by_person { call } else { other });
+    host.boundary(session);
+    let answer = host.answer().and_then(|envelope| envelope.error_code());
+    assert_eq!(answer, None);
+    let Some(crate::rescue::Asked::Restore { by_person }) = session.editor.rescue.asked.take()
+    else {
+        panic!("the copy is to be restored");
+    };
+    session.editor.scene.alone = None;
+    let (file, _) = session.editor.restoring(by_person)?;
+    session.editor.scene.shows(file.clone());
+    file
+}
+
+/// A scene out of the project, restored from its rescue copy: saved in its place when the person
+/// restores it herself; restored by a command, its saving is refused, and the person is asked. Faults
+/// posed: the right given whoever restores → a program writes out of the project without an accord;
+/// never given → the person is asked again about what she agreed to.
+#[test]
+fn a_scene_restored_out_of_the_project_is_saved_there_when_the_person_restores_it() {
+    use crate::scene_file::within_project;
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let project = folder.project().join("Game");
+    let hall = folder.project().join("Hall.scene.toml");
+    assert!(std::fs::create_dir_all(&project).is_ok());
+    let (mut host, mut session) = opened_in(&project);
+    // As a copy may hold it: its `..` taken back.
+    let named = project.join("../Hall.scene.toml");
+    offer_rescue_of(&mut session, &project, Some(&named));
+    for by_person in [true, false] {
+        let file = restored_by((&mut host, &mut session), by_person);
+        assert_eq!(file.as_ref(), Some(&hall));
+        let bounds = session.editor.scene.bounds_of(file.as_deref());
+        assert_eq!(bounds.is_none(), by_person);
+        let refused = within_project(&hall, bounds.as_deref()).err();
+        let asks = refused.map(|why| session.editor.asks_to_save_outside(&hall, &why));
+        assert_eq!(asks, (!by_person).then_some(true));
+    }
+    let editor = &session.editor;
+    let full = "the disk is full";
+    assert!(!editor.asks_to_save_outside(&hall, full), "another refusal");
+}
+
+/// The file a rescue copy names is checked as any other before the person's right to write out of the
+/// project comes back: one of the project needs none, a link of the project that leads out gives none,
+/// nor does what is no scene. Fault posed: the path taken as written → a file reached by a link of
+/// the project is written out of it.
+#[cfg(unix)]
+#[test]
+fn a_rescue_copy_gives_no_right_to_a_file_a_link_leads_out_of_the_project() {
+    let folder = crate::test_kit::HostTestFolder::new(None);
+    let (project, kept) = (folder.project().join("Game"), folder.project().join("Kept"));
+    for made in [&project, &kept] {
+        assert!(std::fs::create_dir_all(made).is_ok());
+    }
+    assert!(std::os::unix::fs::symlink(&kept, project.join("Linked")).is_ok());
+    let (mut host, mut session) = opened_in(&project);
+    let linked = project.join("Linked/Hall.scene.toml");
+    for named in [
+        project.join("Hall.scene.toml"),
+        linked.clone(),
+        kept.join("../Game/Linked/Hall.scene.toml"),
+        kept.join("notes.txt"),
+    ] {
+        offer_rescue_of(&mut session, &project, Some(&named));
+        let file = restored_by((&mut host, &mut session), true);
+        let bounds = session.editor.scene.bounds_of(file.as_deref());
+        assert_eq!(bounds.as_ref(), Some(&project), "{}", named.display());
+    }
+    let refused = crate::scene_file::within_project(&linked, Some(&project));
+    assert!(refused.is_err_and(|why| crate::scene_file::refused_outside(&why)));
 }
 
 /// A saving and a restoring asked together: the saving goes first, and nothing edits nor opens a

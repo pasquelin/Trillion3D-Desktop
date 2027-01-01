@@ -61,6 +61,7 @@ pub(crate) struct FoundationFacts {
 /// The options of the multiplayer a crate of the foundation declares, each with whether this
 /// program is built with it (DEC-136).
 const MULTIPLAYER_OPTIONS: &[(&str, bool)] = &[
+    ("paired-tracks", t3dd_frame::PAIRED_TRACKS_BUILT),
     ("rollback", t3dd_ecs::ROLLBACK_BUILT),
     ("replication", t3dd_ecs::REPLICATION_BUILT),
 ];
@@ -940,6 +941,7 @@ mod set {
     #[command(
         name = "memory.pressure.simulate",
         effect = control,
+        undone_by = result,
         scope = global,
         checked_by = pressure_simulate_check,
         errors(
@@ -984,11 +986,17 @@ mod set {
             level: t3dd_alloc::pressure().as_str().to_owned(),
             previous: super::memory::simulated_name(before),
         };
-        Ok(if before == now {
-            Applied::Unchanged
-        } else {
-            Applied::Done
-        })
+        if before == now {
+            return Ok(Applied::Unchanged);
+        }
+        // The level simulated before, or the reading of the system given back.
+        ctx.site().undone_by(
+            MemoryPressureSimulateCommand::NAME,
+            &MemoryPressureSimulateArgs {
+                level: Some(super::memory::MemoryPressureChoice::of(before)),
+            },
+        );
+        Ok(Applied::Done)
     }
 
     /// The level simulated, and the settings that read it.
@@ -1060,6 +1068,7 @@ mod set {
     #[command(
         name = "engine.stop",
         effect = control,
+        no_way_back(reason = "what the engine held in memory"),
         scope = global,
         errors(t3dd_command::codes::UNAVAILABLE),
         example(args = "{}"),
