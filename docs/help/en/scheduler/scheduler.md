@@ -259,11 +259,16 @@ the thread stays attached and usable. An element of a lane that panics is not ru
 is counted in `lost` (`task.lane.list`), the lane keeps its order and runs the next elements,
 and the worker goes on, as for a task.
 
+A graph replaced whose destructor panics as it is freed gives its place back too, and the other
+graphs replaced are freed, by the worker or by the stop: `task.status` counts it in
+`graph_retire_panics`. Keep to one such destructor per graph: Rust ends the process when a second
+destructor of the same graph panics during the unwinding of the first.
+
 Only a panic of your code is taken up. A panic of the scheduler itself, or one in a place the
-scheduler cannot yet clean after (the destructor of a graph replaced),
-is not: the worker gives its place back and leaves, and the scheduler counts one worker less.
+scheduler cannot clean after, is not: the worker gives its place back and leaves, and the scheduler counts one worker less.
 Under `task.panic.on_system = "stop"`, no panic is taken up: every worker that catches one
-leaves.
+leaves. A graph replaced that panics as the stop frees it fails the exit too.
+One freed later, by an attached thread that detaches after the stop, is only counted and written to the journal.
 
 In both cases, when the worker that leaves was the last one of its family, a new worker takes its
 place at once: the work of the family that waits still ends, such as the player's file the stop

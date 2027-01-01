@@ -509,7 +509,7 @@ fn node_words(scheduler: &Scheduler, word: u64) -> Option<(u64, [u64; NODE_WORDS
 
 impl Scheduler {
     /// The panics of the workers that stop the engine so far — `task.panic.on_system = stop`
-    /// as their frontier caught them —: one atomic load.
+    /// as their frontier caught them — and those the stop itself caught: one atomic load.
     pub fn stopping_worker_panic_count(&self) -> u64 {
         self.shared.signals.stopping_panics()
     }
@@ -558,7 +558,7 @@ impl Scheduler {
 /// them.
 pub const WORKER_PANIC_PLACE: usize = 0;
 /// Fixed (format): see `WORKER_PANIC_PLACE`. The family is the rank of the family of the worker,
-/// or `PREPARATION_FAMILY_WORD` for a helper of preparation (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
+/// or `STOP_FAMILY_WORD` for a panic the stop itself caught, or `PREPARATION_FAMILY_WORD` for a helper of preparation (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`).
 pub const WORKER_PANIC_FAMILY: usize = 1;
 /// Fixed (format): see `WORKER_PANIC_PLACE`.
 pub const WORKER_PANIC_ORIGIN: usize = 2;
