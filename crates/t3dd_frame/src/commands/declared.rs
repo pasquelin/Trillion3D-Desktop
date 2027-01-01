@@ -12,9 +12,9 @@ pub use set::{
     OUTPUT_ADDED, OUTPUT_GRAPH_REPLACED, OUTPUT_REMOVED, OutputActivityList, OutputEntry,
     PHASE_MASTER_FALLBACK, PauseResult, RELOAD_OVERRAN, RequestImageArgs, RequestImageResult,
     ResumeResult, SET, STAGE_FAILED, STATE_PUBLISHED, SYSTEM_DISABLED, SYSTEM_ENABLED, SourceEntry,
-    StatusArgs, StepArgs, StepResult, TRACK_PAUSED, TRACK_RATE_CHANGED, TRACK_RESUMED, TRACK_SLEPT,
-    TRACK_STEPPED, TRACK_TICKED, TRACK_TIME_DROPPED, TRACK_WOKE, TrackArgs, TrackEntry, TrackList,
-    TrackListEntry, ViewRunEntry, WaitArgs, WaitResult,
+    StatusArgs, StepArgs, StepResult, TRACK_PAUSED, TRACK_RATE_CHANGED, TRACK_RESUMED,
+    TRACK_ROLE_CHANGED, TRACK_SLEPT, TRACK_STEPPED, TRACK_TICKED, TRACK_TIME_DROPPED, TRACK_WOKE,
+    TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry, WaitArgs, WaitResult,
 };
 
 pub use set::markers;
@@ -45,7 +45,8 @@ mod set {
     };
     use super::super::control::errors as control_errors;
     use super::super::control::{
-        ControlAsk, ControlOrder, ControlState, ControlView, TrackControl,
+        ControlAsk, ControlOrder, ControlState, ControlView, ORDER_AT_BOUNDARY, TrackControl,
+        cell_in,
     };
     use crate::history::{
         CASE_NAMES, FLAG_CUT, FLAG_SERVICE, FLAG_SETTINGS, FLAG_WROTE, ImageRecord, PrintRecord,
@@ -1140,6 +1141,13 @@ mod set {
     #[event_topic(name = "frame.rate_changed")]
     pub type TrackRateChanged;
 
+    /// What a track is to the others changed: it mirrors another, predicts, or decides again.
+    ///
+    /// Its words: `{track, role, authority}`: the role it takes (0 authority, 1 mirror,
+    /// 2 predicting, 3 view), and the track its role follows (2⁶⁴ − 1 for none).
+    #[event_topic(name = "frame.track.role_changed")]
+    pub type TrackRoleChanged;
+
     /// The steps of a `frame.step` ended: the track paused again.
     ///
     /// Said for a track alone and for each track of a group.
@@ -1225,10 +1233,6 @@ mod set {
     #[event_topic(name = "frame.state_published")]
     pub type StatePublished;
 
-    /// Fixed (format): what `frame.control_in_progress` says holds the track when this boundary
-    /// already applied an order.
-    const ORDER_AT_BOUNDARY: &str = "order_at_boundary";
-
     /// Fixed (format): what `frame.control_in_progress` says holds the track when its table of
     /// the answers held is full.
     const ANSWERS_FULL: &str = "answers_full";
@@ -1244,9 +1248,7 @@ mod set {
 
     /// The cell of control the loop lends the call, or why the call has none.
     fn cell_of<'c>(ctx: &'c mut ControlCtx<'_>) -> Result<&'c mut TrackControl, CommandError> {
-        ctx.owner_state()
-            .and_then(|state| state.downcast_mut::<TrackControl>())
-            .ok_or_else(control_errors::no_loop)
+        cell_in(ctx.owner_state())
     }
 
     /// The view of the cell lent to the call, refused for a boundary that already applied an

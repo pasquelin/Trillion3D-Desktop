@@ -66,6 +66,9 @@ pub const MIN_RING_SLOTS: u16 = 2;
 pub struct SlotStep {
     /// The step and its instants.
     pub clock: SimClock,
+    /// Its rank in all the steps the track ever played (`FrameSlot::place`): a track that goes back
+    /// plays the same step again at a later rank, so a consumer tells by it what it has seen.
+    pub place: u64,
     /// The real anchor of its lot, when the conductor gave one: none for a step that does not
     /// follow the real time.
     pub real: Option<RealAnchor>,
@@ -146,6 +149,11 @@ pub struct FrameSlot {
     first: TickIndex,
     /// The step after the last it was given: a step folded with nothing left leaves the index.
     end: TickIndex,
+    /// The ranks of `first` and of `end` in all the steps the track ever played: its steps, and the
+    /// steps it went back over (`FrameRing::gone_back`). What orders the slots of a ring: a step
+    /// says nothing of it once the track went back.
+    place: u64,
+    end_place: u64,
     steps: Vec<SlotStep>,
     capacity: usize,
     /// The steps its index holds at most now: `capacity`, or more while it holds the events of a
@@ -181,6 +189,8 @@ impl FrameSlot {
             track,
             first: TickIndex(0),
             end: TickIndex(0),
+            place: 0,
+            end_place: 0,
             steps: Vec::with_capacity(capacity),
             capacity,
             room: capacity,
@@ -492,6 +502,8 @@ impl FrameSlot {
     pub fn restart(&mut self, first: TickIndex) {
         self.first = first;
         self.end = first;
+        self.place = first.0;
+        self.end_place = first.0;
         self.steps.clear();
         self.room = self.capacity;
         self.last_changed = None;
@@ -527,6 +539,7 @@ impl FrameSlot {
         }
         self.steps.push(SlotStep {
             clock,
+            place: self.end_place,
             real,
             ends: closed.ends,
             complete: closed.complete,
@@ -537,6 +550,7 @@ impl FrameSlot {
             placements_had_by: 0,
         });
         self.end = TickIndex(self.end.0.saturating_add(1));
+        self.end_place = self.end_place.saturating_add(1);
         Ok(())
     }
 
@@ -615,6 +629,7 @@ impl FrameSlot {
         }
         self.room = self.room.max(self.steps.len());
         self.end = newer.end;
+        self.end_place = newer.end_place;
         if let Some(at) = newer.last_changed {
             self.last_changed = Some(held.saturating_add(at));
         }
@@ -831,12 +846,12 @@ impl Waiting {
     }
 }
 
-/// A slot out in an image: its first step, the rank of the stage whose image took it, the
+/// A slot out in an image: the rank of its first step (`FrameSlot::place`), the rank of the stage whose image took it, the
 /// stages before that read it, and the round of the last launch that set room apart for the joins
 /// into it (`FrameSlot::joins_round`).
 #[derive(Clone, Copy, Debug)]
 struct Out {
-    first: TickIndex,
+    place: u64,
     stage: u16,
     read: u64,
     joins_round: u64,
@@ -892,7 +907,10 @@ pub struct FrameRing {
     capacity: usize,
     order: RingOrder,
     pending_ticks: u32,
-    /// The slots out in an image: the first step of each and the rank of the stage whose image
+    /// The steps the track went back over since its birth: what the rank of a step has past its
+    /// number (`gone_back`). 0 for a track that never went back.
+    gone_back: u64,
+    /// The slots out in an image: the rank of the first step of each and the rank of the stage whose image
     /// took it, from the take to its `read_by` or `give_back_unread`. A slot that changed nothing
     /// never passes the stage of an older slot out, as it never passes one that waits. Its room,
     /// one per slot, reserved with the slots.
@@ -901,9 +919,9 @@ pub struct FrameRing {
     /// last read them (`take_folded`); and whether any is.
     folded: Vec<u32>,
     any_folded: bool,
-    /// By rank, the step after the last one the stage took: a slot an image held while its stage
+    /// By rank, the rank of the step after the last one the stage took: a slot an image held while its stage
     /// was passed never comes after the newer ones the stages behind read.
-    reached: Vec<TickIndex>,
+    reached: Vec<u64>,
     /// By rank, the version the stage holds every change up to, those of the slots it read; none
     /// before it read one that published (`held_from`).
     held: Vec<Option<PublishCursor>>,
@@ -993,10 +1011,11 @@ impl FrameRing {
             capacity,
             order,
             pending_ticks: 0,
+            gone_back: 0,
             out: Vec::with_capacity(slots),
             folded: vec![0; usize::from(order.stages())],
             any_folded: false,
-            reached: vec![TickIndex(0); usize::from(order.stages())],
+            reached: vec![0; usize::from(order.stages())],
             held: vec![None; usize::from(order.stages())],
             passed: vec![false; usize::from(order.stages())],
             any_passed: false,
@@ -1130,7 +1149,7 @@ impl FrameRing {
         self.folded.resize(stages, 0);
         // The slots of a stage moved take its steps again from its next image.
         self.reached.clear();
-        self.reached.resize(stages, TickIndex(0));
+        self.reached.resize(stages, 0);
         // What each stage holds is read again from its next image.
         self.held.clear();
         self.held.resize(stages, None);
@@ -1164,9 +1183,10 @@ impl FrameRing {
     /// (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/004-point-de-service-et-publication.md`
     /// A38.15 (d)); the stages it passed, and the copies of the settings they hold
     /// (A38.2 (i)): a hidden view stays passed, and holds at its return a setting changed while it
-    /// was. Off the frame, when the ring is replaced; the two rings are in the same order (the ring
-    /// that waits is ordered with the one that runs).
+    /// was; and the steps the track went back over. Off the frame, when the ring is replaced; the two
+    /// rings are in the same order (the ring that waits is ordered with the one that runs).
     pub(crate) fn take_settings_from(&mut self, before: &mut FrameRing) {
+        self.gone_back = before.gone_back;
         for (slot, old) in self.free.iter_mut().zip(before.free.iter_mut()) {
             core::mem::swap(
                 slot.publication.settings_mut(),
@@ -1207,7 +1227,7 @@ impl FrameRing {
         let mut older: Option<u16> = None;
         while let Some(waiting) = self.waiting.get_mut(at) {
             if !waiting.slot.changed() {
-                let held = lowest(older, out_before(&self.out, waiting.slot.first()));
+                let held = lowest(older, out_before(&self.out, waiting.slot.place));
                 let passing = Passing {
                     news_only,
                     older: held,
@@ -1352,7 +1372,7 @@ impl FrameRing {
             .enumerate()
             .rev()
             .find(|(_, waiting)| waiting.stage == 0 && waiting.read == 0)
-            .filter(|(_, waiting)| waiting.slot.end() == first)
+            .filter(|(_, waiting)| waiting.slot.end_place == self.place(first))
             .map(|(at, _)| at)
     }
 
@@ -1384,7 +1404,7 @@ impl FrameRing {
         let mut newer = self.waiting.remove(at + 1)?.slot;
         let older = self.waiting.get_mut(at)?;
         debug_assert!(
-            older.slot.end <= newer.first,
+            older.slot.end_place <= newer.place,
             "the slots wait in step order"
         );
         older.slot.join(&mut newer, &mut self.room);
@@ -1534,10 +1554,9 @@ impl FrameRing {
     /// slot waits, two in an ordinary lot.
     #[inline]
     pub(crate) fn joins_ahead(&self, end: TickIndex) -> bool {
-        self.waiting
-            .front()
-            .is_some_and(|oldest| end.0.saturating_sub(oldest.slot.first.0) > wide(self.capacity))
-            && self.order.kept < self.order.stages
+        self.waiting.front().is_some_and(|oldest| {
+            self.place(end).saturating_sub(oldest.slot.place) > wide(self.capacity)
+        }) && self.order.kept < self.order.stages
     }
 
     /// Makes the room, for a lot that ends at step `end`, of the slot each view that may skip joins
@@ -1556,6 +1575,7 @@ impl FrameRing {
     /// `joins_ahead` says a join may need it, or for a lot that says again what a late view missed
     /// (`ready_pieces`): a walk of the slots that wait, by stage that may skip.
     pub(crate) fn ready_joins(&mut self, end: TickIndex, reserves: &mut PublishReserves) {
+        let end = self.place(end);
         let round = self.room.publication.round.wrapping_add(1);
         self.room.publication.round = round;
         self.room.moved();
@@ -1577,7 +1597,7 @@ impl FrameRing {
             slot.joins_round = round;
             // Every step after it, to the end of this lot, wherever it is (a slot that waits, out
             // in an image, or this lot's), may be joined to it.
-            let more = usize::try_from(end.0.saturating_sub(slot.end.0)).unwrap_or(usize::MAX);
+            let more = usize::try_from(end.saturating_sub(slot.end_place)).unwrap_or(usize::MAX);
             let total = slot.steps.len().saturating_add(more);
             // Within the steps of a slot, its own vectors hold the join: no view is late. The lanes
             // a step says again what a view missed in may pass them.
@@ -1643,7 +1663,7 @@ impl FrameRing {
         let Some(at) = self.continued(first) else {
             if self.free.is_empty() {
                 let mut freed = self.joinable(None).and_then(|at| self.join_at(at))?;
-                freed.restart(first);
+                self.start(&mut freed, first);
                 freed.give_room_on_restart(&mut self.room);
                 return Some(freed);
             }
@@ -1654,11 +1674,33 @@ impl FrameRing {
         Some(waiting.slot)
     }
 
+    /// The rank of the step `tick` in all the steps the track ever played, were it played now
+    /// (`FrameSlot::place`).
+    #[inline]
+    fn place(&self, tick: TickIndex) -> u64 {
+        tick.0.saturating_add(self.gone_back)
+    }
+
+    /// The track, whose next step was `from`, goes back: its next step is `to`. The slots published
+    /// stay, and come before those of the steps it plays from there.
+    #[cfg(feature = "rollback")]
+    pub(crate) fn go_back(&mut self, from: TickIndex, to: TickIndex) {
+        self.gone_back = self.gone_back.saturating_add(from.0.saturating_sub(to.0));
+    }
+
+    /// Starts `slot` again from the step `first`, at its rank.
+    #[inline]
+    fn start(&self, slot: &mut FrameSlot, first: TickIndex) {
+        slot.restart(first);
+        slot.place = self.place(first);
+        slot.end_place = slot.place;
+    }
+
     /// A free slot, emptied for a lot from `first`.
     #[inline]
     fn take_free(&mut self, first: TickIndex) -> Option<FrameSlot> {
         let mut slot = self.free.pop()?;
-        slot.restart(first);
+        self.start(&mut slot, first);
         // Emptied, it gives back the room a join left it, past its own.
         slot.give_room_on_restart(&mut self.room);
         Some(slot)
@@ -1693,7 +1735,7 @@ impl FrameRing {
     #[inline]
     fn wait_from(&mut self, mut slot: FrameSlot, (rank, read): (u16, u64), news_only: &[bool]) {
         let mut rank = after_read(rank, read);
-        let place = self.place_of(slot.first());
+        let place = self.place_of(slot.place);
         if !slot.changed() || self.any_passed {
             // The lowest stage an older slot waits for or is out in an image of: only for a slot
             // that changed nothing, which may pass a stage that draws only on news.
@@ -1706,7 +1748,7 @@ impl FrameRing {
                     .take(place)
                     .map(|waiting| waiting.stage)
                     .min();
-                lowest(waiting, out_before(&self.out, slot.first()))
+                lowest(waiting, out_before(&self.out, slot.place))
             };
             let passing = Passing {
                 news_only,
@@ -1728,21 +1770,21 @@ impl FrameRing {
         }
     }
 
-    /// Where a slot of first step `first` waits, in the order of the steps: after the last older
+    /// Where a slot whose first step has the rank `place` waits, in the order of the steps: after the last older
     /// one, looked for from the newest, where a slot coming back usually goes.
     #[inline]
-    fn place_of(&self, first: TickIndex) -> usize {
+    fn place_of(&self, place: u64) -> usize {
         self.waiting
             .iter()
-            .rposition(|waiting| waiting.slot.first() < first)
+            .rposition(|waiting| waiting.slot.place < place)
             .map_or(0, |at| at + 1)
     }
 
-    /// The slot of first step `first` is back from its image: the stages that read it before that
+    /// The slot whose first step has the rank `place` is back from its image: the stages that read it before that
     /// one.
     #[inline]
-    fn back_from_image(&mut self, first: TickIndex) -> u64 {
-        let out = self.out.iter().position(|out| out.first == first);
+    fn back_from_image(&mut self, place: u64) -> u64 {
+        let out = self.out.iter().position(|out| out.place == place);
         out.map_or(0, |at| self.out.swap_remove(at).read)
     }
 
@@ -1819,7 +1861,7 @@ impl FrameRing {
             };
             let before = waiting.slot.counted;
             Self::count(&mut self.pending_ticks, &mut waiting.slot, counted);
-            let (first, end, read) = (waiting.slot.first(), waiting.slot.end(), waiting.read);
+            let (place, end, read) = (waiting.slot.place, waiting.slot.end_place, waiting.read);
             let joins_round = waiting.slot.joins_round;
             let records = records_in(&waiting.slot);
             if let Err(mut slot) = take(waiting.slot) {
@@ -1837,7 +1879,7 @@ impl FrameRing {
             );
             if self.out.len() < self.out.capacity() {
                 self.out.push(Out {
-                    first,
+                    place,
                     stage,
                     read,
                     joins_round,
@@ -1912,7 +1954,7 @@ impl FrameRing {
     /// stage draws only on news.
     #[inline]
     pub fn read_by(&mut self, slot: FrameSlot, stage: u16, news_only: &[bool]) {
-        let read = self.back_from_image(slot.first()) | read_bit(stage);
+        let read = self.back_from_image(slot.place) | read_bit(stage);
         if let Some(through) = slot.publication.through()
             && let Some(held) = self.held.get_mut(usize::from(stage))
         {
@@ -1925,7 +1967,7 @@ impl FrameRing {
         while self
             .reached
             .get(usize::from(rank))
-            .is_some_and(|&reached| slot.first() < reached)
+            .is_some_and(|&reached| slot.place < reached)
         {
             rank = after_read(rank + 1, read);
         }
@@ -1937,14 +1979,14 @@ impl FrameRing {
     /// steps, and its steps count again as pending when that stage never skips.
     #[inline]
     pub fn give_back_unread(&mut self, mut slot: FrameSlot, stage: u16) {
-        let first = slot.first();
-        let read = self.back_from_image(first);
+        let place = slot.place;
+        let read = self.back_from_image(place);
         if let Some(reached) = self.reached.get_mut(usize::from(stage)) {
-            *reached = (*reached).min(first);
+            *reached = (*reached).min(place);
         }
         Self::count(&mut self.pending_ticks, &mut slot, self.order.counts(stage));
-        let place = self.place_of(first);
-        self.waiting.insert(place, Waiting::new(slot, stage, read));
+        let at = self.place_of(place);
+        self.waiting.insert(at, Waiting::new(slot, stage, read));
     }
 }
 
@@ -2053,12 +2095,12 @@ fn lowest(a: Option<u16>, b: Option<u16>) -> Option<u16> {
     a.into_iter().chain(b).min()
 }
 
-/// The lowest stage among the slots out in an image (`out`) older than a slot of first step
-/// `first`.
+/// The lowest stage among the slots out in an image (`out`) older than a slot whose first step has
+/// the rank `place`.
 #[inline]
-fn out_before(out: &[Out], first: TickIndex) -> Option<u16> {
+fn out_before(out: &[Out], place: u64) -> Option<u16> {
     out.iter()
-        .filter(|out| out.first < first)
+        .filter(|out| out.place < place)
         .map(|out| out.stage)
         .min()
 }

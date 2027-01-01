@@ -32,15 +32,28 @@ pub use consumers::{
 
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub use control::ControlReads;
+#[cfg(any(test, feature = "rollback"))]
+pub(crate) use control::ControlState;
+/// What the tests of a lot write in the cell of control, as the conductor writes it.
+#[cfg(test)]
+pub(crate) use control::ControlView;
 pub(crate) use control::{
     ControlAsk, ControlEnd, ControlFailure, ControlFinish, ControlOrder, Fault, MemberSteps,
     StepHold, apply_order, errors as control_errors, stepped, view_of,
 };
-/// What the tests of a lot write in the cell of control, as the conductor writes it.
-#[cfg(test)]
-pub(crate) use control::{ControlState, ControlView};
 pub(crate) use control::{IdleRecord, IdleWriter, MemberFact, MemberFacts, Waited};
 pub use control::{LOOP_HELD_PLACES, TrackControl, codes as control_codes};
+/// The sets of commands of the frame loop a host inscribes, the one list a facade reads: the set
+/// of every build (`FRAME_SET`), then, with the option `rollback`, the set of the going back.
+pub fn inscribed_sets() -> impl Iterator<Item = &'static t3dd_command::CommandSet> {
+    let sets = [&FRAME_SET].into_iter();
+    #[cfg(feature = "rollback")]
+    let sets = sets.chain([&crate::resim::commands::SET]);
+    sets
+}
+
+#[cfg(feature = "rollback")]
+pub(crate) use control::{ORDER_AT_BOUNDARY, cell_in};
 /// The marker of each command `frame.*`: its name (`NAME`) and its reference (`REF`).
 pub use declared::markers::*;
 pub use declared::{
@@ -54,8 +67,8 @@ pub use declared::{
     PHASE_MASTER_FALLBACK, PauseResult, RELOAD_OVERRAN, RequestImageArgs, RequestImageResult,
     ResumeResult, SET as FRAME_SET, STAGE_FAILED, STATE_PUBLISHED, SYSTEM_DISABLED, SYSTEM_ENABLED,
     SourceEntry, StatusArgs, StepArgs, StepResult, TRACK_PAUSED, TRACK_RATE_CHANGED, TRACK_RESUMED,
-    TRACK_SLEPT, TRACK_STEPPED, TRACK_TICKED, TRACK_TIME_DROPPED, TRACK_WOKE, TrackArgs,
-    TrackEntry, TrackList, TrackListEntry, ViewRunEntry, WaitArgs, WaitResult,
+    TRACK_ROLE_CHANGED, TRACK_SLEPT, TRACK_STEPPED, TRACK_TICKED, TRACK_TIME_DROPPED, TRACK_WOKE,
+    TrackArgs, TrackEntry, TrackList, TrackListEntry, ViewRunEntry, WaitArgs, WaitResult,
 };
 pub use systems::{
     StepSystems, SwitchRefused, SystemArgs, SystemDescription, SystemList, SystemListArgs,

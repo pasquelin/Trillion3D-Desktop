@@ -27,6 +27,8 @@
 //!   the plan of the node narrows the query, and the node is cut among the workers. The same rows
 //!   are served on every machine, and no other is visited.
 
+#[cfg(feature = "rollback")]
+mod kept;
 mod quota;
 
 pub(crate) use quota::{FamilyNode, FamilyNodes, FamilyReads};

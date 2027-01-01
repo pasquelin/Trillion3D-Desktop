@@ -168,6 +168,9 @@ struct MemberLap {
     len: AtomicU32,
     /// The version of that run.
     version: AtomicU64,
+    /// Whether its system is `predicted`: the steps a track goes back over play it again.
+    #[cfg(feature = "rollback")]
+    predicted: bool,
 }
 
 impl MemberLap {
@@ -217,6 +220,9 @@ pub(crate) struct FamilyNode {
     pub(crate) rank: u32,
     pub(crate) pass: u32,
     pub(crate) member: u32,
+    /// Whether its system is `predicted`.
+    #[cfg(feature = "rollback")]
+    pub(crate) predicted: bool,
 }
 
 /// The nodes of one family in the graph of the step, and how many systems it has in a pass.
@@ -377,6 +383,45 @@ pub struct FamilySteps {
     /// The place of the node of each rank of the graph that is in a family, made with the
     /// state: what the gate of a node reads, never a search.
     places: Vec<Option<NodePlace>>,
+    /// The laps at each step of the window of a track that predicts.
+    #[cfg(feature = "rollback")]
+    kept: super::kept::KeptLaps,
+}
+
+#[cfg(feature = "rollback")]
+impl FamilySteps {
+    /// Keeps the laps of the last `steps` steps, from the next one opened, each place reserved now;
+    /// none for 0. Off a step.
+    pub(crate) fn keep_laps(&mut self, steps: usize) {
+        let members = self.families.iter().map(|state| state.laps.len()).sum();
+        self.kept = super::kept::KeptLaps::new(steps, members);
+    }
+
+    /// The steps whose laps are kept (`keep_laps`).
+    pub(crate) fn laps_kept(&self) -> usize {
+        self.kept.steps()
+    }
+
+    /// The world went back, and opens the step `next` again. A member whose system is `predicted`
+    /// serves again what it served: its lap is the one of that step. Any other member is not played
+    /// again over the steps undone: the window it served last is counted now, as the next step would
+    /// have. No allocation.
+    pub(crate) fn go_back(&mut self, next: TickIndex) {
+        let mut kept = self.kept.at(next).iter();
+        for lap in self.families.iter_mut().flat_map(|state| &mut state.laps) {
+            let was = kept.next();
+            match was.filter(|_| lap.predicted) {
+                Some(was) => {
+                    // Nothing it planned in a step undone moves it.
+                    *lap.rows.get_mut() = 0;
+                    (lap.cursor, lap.lap, lap.lap_before) = was.values();
+                }
+                None => lap.advance(true),
+            }
+        }
+        // The step it opens follows none.
+        self.opened = false;
+    }
 }
 
 impl FamilySteps {
@@ -467,7 +512,18 @@ impl FamilySteps {
                 })
                 .collect(),
             places,
+            #[cfg(feature = "rollback")]
+            kept: super::kept::KeptLaps::default(),
         };
+        #[cfg(feature = "rollback")]
+        for (state, nodes) in steps.families.iter_mut().zip(nodes) {
+            for node in &nodes.nodes {
+                let member = usize::try_from(node.member).unwrap_or(usize::MAX);
+                if let Some(lap) = state.laps.get_mut(member) {
+                    lap.predicted = node.predicted;
+                }
+            }
+        }
         // The copies that exist already, read once here; the first step reads them again only
         // if they moved since.
         if let Some(version) = copy_version(world, FrameFamilySettings::DECL) {
@@ -581,6 +637,14 @@ impl FamilySteps {
         for state in &mut self.families {
             state.begin(clock, step_ns, (consecutive, later), weight);
         }
+        #[cfg(feature = "rollback")]
+        self.kept.note(
+            clock.tick,
+            self.families
+                .iter()
+                .flat_map(|state| &state.laps)
+                .map(|lap| (lap.cursor, lap.lap, lap.lap_before)),
+        );
     }
 
     /// The families of the graph of `world`; 0 where it holds none.
@@ -1103,6 +1167,8 @@ mod tests {
                     rank: first + pass * members + member,
                     pass,
                     member,
+                    #[cfg(feature = "rollback")]
+                    predicted: true,
                 });
             }
         }

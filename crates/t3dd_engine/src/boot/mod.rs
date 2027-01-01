@@ -1382,25 +1382,24 @@ fn common_start(
     // modules and the sets of each module present, in the order of the start.
     let module_sets = || {
         modules.iter().flat_map(|host| {
-            [
-                &t3dd_frame::commands::FRAME_SET,
-                // The commands of the world: only a host with a conductor lends worlds, by its
-                // tracks (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md).
-                &t3dd_ecs::commands::SET,
-                &t3dd_module::commands::SET,
-                &crate::engine_commands::tracks::TRACK_SET,
-            ]
-            .into_iter()
-            .chain(
-                t3dd_frame::PAIRED_TRACKS_BUILT
-                    .then_some(&crate::engine_commands::pairing::PAIRING_SET),
-            )
-            .map(|set| (set, NamedSet::Conductor))
-            .chain(
-                host.declarations()
-                    .flat_map(|(_, declared)| declared.command_sets().iter().copied())
-                    .map(|set| (set, NamedSet::of(set))),
-            )
+            // The commands of the world: only a host with a conductor lends worlds, by its
+            // tracks (docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/001-core-sommaire-et-validation.md).
+            t3dd_frame::commands::inscribed_sets()
+                .chain(t3dd_ecs::commands::inscribed_sets())
+                .chain([
+                    &t3dd_module::commands::SET,
+                    &crate::engine_commands::tracks::TRACK_SET,
+                ])
+                .chain(
+                    t3dd_frame::PAIRED_TRACKS_BUILT
+                        .then_some(&crate::engine_commands::pairing::PAIRING_SET),
+                )
+                .map(|set| (set, NamedSet::Conductor))
+                .chain(
+                    host.declarations()
+                        .flat_map(|(_, declared)| declared.command_sets().iter().copied())
+                        .map(|set| (set, NamedSet::of(set))),
+                )
         })
     };
     // The sets of the program after those of the foundation and before those of the modules:

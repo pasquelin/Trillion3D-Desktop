@@ -1337,6 +1337,7 @@ struct BoardTopics {
     slept: Option<TopicId>,
     woke: Option<TopicId>,
     rate_changed: Option<TopicId>,
+    role_changed: Option<TopicId>,
     stepped: Option<TopicId>,
     time_dropped: Option<TopicId>,
     stage_failed: Option<TopicId>,
@@ -1370,6 +1371,7 @@ impl BoardTopics {
             slept: topic(super::TRACK_SLEPT.name),
             woke: topic(super::TRACK_WOKE.name),
             rate_changed: topic(super::TRACK_RATE_CHANGED.name),
+            role_changed: topic(super::TRACK_ROLE_CHANGED.name),
             stepped: topic(super::TRACK_STEPPED.name),
             time_dropped: topic(super::TRACK_TIME_DROPPED.name),
             stage_failed: topic(super::STAGE_FAILED.name),
@@ -1594,6 +1596,18 @@ impl BoardTopics {
                     u64::from(now.rate.num()),
                     u64::from(now.rate.den()),
                     next,
+                ],
+            );
+        }
+        if (now.role, now.authority) != (before.role, before.authority) {
+            emit(
+                self.role_changed,
+                InvocationId::NONE,
+                [
+                    track,
+                    u64::try_from(now.role.rank()).unwrap_or(NO_WORD),
+                    now.authority.map_or(NO_WORD, u64::from),
+                    0,
                 ],
             );
         }

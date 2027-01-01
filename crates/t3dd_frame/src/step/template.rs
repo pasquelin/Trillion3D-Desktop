@@ -469,6 +469,19 @@ impl StepTemplate {
             }
             foreign.extend(first_foreign..spec.nodes.len());
         }
+        // Last of all, the world the step leaves is photographed, for a track that predicts: the
+        // nodes of the scope `marked` serve both. While no track asked for a window, a node of a
+        // store plans nothing and the last one tests a flag.
+        #[cfg(feature = "rollback")]
+        {
+            let mut photos = t3dd_ecs::rollback::capture_nodes(
+                id,
+                target.types,
+                t3dd_ecs::rollback::RollbackScope::Marked,
+            );
+            on_world(&mut photos.close);
+            photos.append_to(&mut spec);
+        }
         // A graph that breaks the rules of the classes is refused at its assembly; the world
         // checks it again when it is prepared for it, at each binding.
         gathered
@@ -1046,6 +1059,8 @@ impl Placing<'_, '_> {
                 rank: rank.0,
                 pass,
                 member,
+                #[cfg(feature = "rollback")]
+                predicted: system.decl.classes.predicted,
             });
             if pass == 0 {
                 nodes.members = nodes.members.saturating_add(1);
@@ -1379,6 +1394,16 @@ impl CompiledStep {
         if has_members(&self.layout) && world.types().resources().key_of::<FamilySteps>().is_some()
         {
             let steps = FamilySteps::new(&self.families, &self.layout, self.clock, world);
+            // A track that predicts goes on keeping their laps, of the members of this graph.
+            #[cfg(feature = "rollback")]
+            let steps = {
+                let kept = world
+                    .resource::<FamilySteps>()
+                    .map_or(0, |before| before.laps_kept());
+                let mut steps = steps;
+                steps.keep_laps(kept);
+                steps
+            };
             if let Err(error) = world.insert_resource(steps) {
                 return Err(self.refused_by_world(error.code()));
             }

@@ -28,7 +28,6 @@ pub mod interp;
 pub mod pacing;
 pub mod pairing;
 pub mod publish;
-#[cfg(feature = "rollback")]
 pub mod resim;
 pub mod ring;
 pub mod service;

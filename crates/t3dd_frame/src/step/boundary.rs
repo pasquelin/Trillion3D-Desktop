@@ -127,6 +127,15 @@ impl ExclusiveTask for BoundaryNode {
         // The budget and the bounds follow the copies of their settings, then step (a): the
         // commands of the systems take the first ranks of the boundary.
         let opens_step = lot.plan.ticks > 0;
+        // The part of the memory of the windows a track that predicts holds to: one test of an
+        // `Option` for any other.
+        #[cfg(feature = "rollback")]
+        if let Some(rewind) = lot.control.rewind.as_deref_mut() {
+            let predicting = lot.control.view().predicting;
+            rewind
+                .follow_share(&mut lot.world, predicting)
+                .map_err(fault)?;
+        }
         // The history notes the hour the step opens, when it notes hours.
         if opens_step && let Some(history) = lot.history.as_mut() {
             history.open_step();
@@ -166,6 +175,9 @@ impl ExclusiveTask for BoundaryNode {
         // go on into the lot that opens it. Global commands accepted ask for the service lot of
         // the track.
         let mut reads_here = None;
+        // Whether a game action was applied at this boundary.
+        #[cfg(feature = "rollback")]
+        let mut acted = false;
         if let Some(on) = &self.commands
             && let Some(report) = lot.boundary.play_surfaces(
                 &on.registry,
@@ -178,6 +190,10 @@ impl ExclusiveTask for BoundaryNode {
                 lot.wants_service = true;
             }
             played = played || report.applied > 0 || report.play_applied > 0;
+            #[cfg(feature = "rollback")]
+            {
+                acted = report.play_applied > 0;
+            }
             // The end of the budget of this boundary, for the reads node 2 plays; a lot without
             // a step runs no node 2, nor a lot cut below: either plays them itself once its
             // settings are applied.
@@ -192,6 +208,11 @@ impl ExclusiveTask for BoundaryNode {
         // `002-architecture-conducteur-et-lots.md` A17.150): tested only when the boundary played a command, on the flag the
         // sleep reads already.
         let cut = played && lot.control.cut_here(tick);
+        // A turn cuts it too: what it does in this lot ends here.
+        #[cfg(feature = "rollback")]
+        if cut && lot.control.turn().is_some() {
+            crate::resim::settle_turn(lot, acted).map_err(fault)?;
+        }
         lot.boundary.note_played(played);
         // Step 1c: what is due at this step, in the order it was dated, the values of steps a
         // replay gave the world taken among the entries of the dated queue by their step (an
@@ -362,6 +383,11 @@ impl ExclusiveTask for BoundaryNode {
         let clock = write_clock(&mut lot.world, self.clock, &lot.plan, later);
         // Handed to node 10 in the lot: the one writer of the clock of the step is this node.
         lot.step_clock = clock;
+        // A track that predicts keeps where each step began, to open it there again.
+        #[cfg(feature = "rollback")]
+        if let Some(rewind) = lot.control.rewind.as_deref_mut() {
+            rewind.note_clock(clock);
+        }
         if let Some(families) = &self.families {
             // The quota of each family, written in the history only when it changes.
             families.open(
@@ -442,6 +468,10 @@ pub(crate) fn play_calls(lot: &mut TrackLot) -> Result<(), TaskFault> {
     ) else {
         return Ok(());
     };
+    #[cfg(feature = "rollback")]
+    if lot.control.turn().is_some() {
+        crate::resim::settle_turn(lot, false).map_err(fault)?;
+    }
     if report.global > 0 {
         lot.wants_service = true;
     }

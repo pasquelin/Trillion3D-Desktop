@@ -113,7 +113,7 @@ pub struct CpuInterpolation {
     /// counted under it: the columns count their own.
     account: MemoryAccount,
     counted: usize,
-    last_queued: Option<TickIndex>,
+    last_queued: Option<(u64, SimInstant)>,
     /// The steps queued since the last image was sampled.
     unsampled: u32,
     shown: Option<SimClock>,
@@ -323,8 +323,15 @@ impl CpuInterpolation {
         }
         let most = t3dd_base::saturated_u32(slot.capacity());
         for step in slot.steps() {
-            if self.last_queued.is_some_and(|seen| step.clock.tick <= seen) {
-                continue;
+            if let Some((seen, start)) = self.last_queued {
+                if step.place <= seen {
+                    continue;
+                }
+                // The track went back: an image of the steps it plays from there never reaches the
+                // start of those it left, which are applied now.
+                if step.clock.start <= start {
+                    self.advance(None);
+                }
             }
             let before = self.records.len();
             if step.complete {
@@ -364,7 +371,7 @@ impl CpuInterpolation {
                 complete: step.complete,
                 after_gap: step.after_gap,
             });
-            self.last_queued = Some(step.clock.tick);
+            self.last_queued = Some((step.place, step.clock.start));
             self.unsampled += 1;
             while self.unsampled > most {
                 self.apply_oldest();

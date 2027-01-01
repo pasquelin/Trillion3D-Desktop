@@ -1896,6 +1896,9 @@ impl SegmentEnds {
 pub struct PublishedStep<'s> {
     /// The step and its instants.
     pub clock: SimClock,
+    /// Its rank in all the steps the track ever played (`SlotStep::place`): later than that of any
+    /// step published before it, even once the track went back.
+    pub place: u64,
     /// The real anchor of the lot that played it, when the conductor gave one: what the
     /// delay of the step is measured from.
     pub real: Option<RealAnchor>,
@@ -1951,6 +1954,7 @@ impl<'s> Iterator for PublishedSteps<'s> {
         self.rank += 1;
         Some(PublishedStep {
             clock: step.clock,
+            place: step.place,
             real: step.real,
             rank,
             transforms: self

@@ -46,6 +46,13 @@ pub struct SimTrack {
     /// conductor carries it to that lot, where the steps the sleep would have skipped end
     /// (`frame.idle.verify`).
     resumed: bool,
+    /// The tracks of the table that predict, this one among them when it does: what the bound of
+    /// the memory of their windows is shared by.
+    #[cfg(feature = "rollback")]
+    pub(crate) predicting: u32,
+    /// What it was before it predicted, when `frame.resim.enable` made it predict.
+    #[cfg(feature = "rollback")]
+    role_before: Option<TrackRole>,
     /// Where its pauses are said, once its table of commands is open.
     said_to: PauseNote,
 }
@@ -91,6 +98,10 @@ impl SimTrack {
             group: None,
             slept: 0,
             resumed: false,
+            #[cfg(feature = "rollback")]
+            predicting: 0,
+            #[cfg(feature = "rollback")]
+            role_before: None,
             said_to: PauseNote::default(),
         }
     }
@@ -158,6 +169,37 @@ impl SimTrack {
                 self.resumed = true;
                 self.said_to.say(self.state);
             }
+        }
+    }
+
+    /// The track predicts from now on, its authority its own world, or is again what it was.
+    #[cfg(feature = "rollback")]
+    pub(crate) fn predict(&mut self, predicts: bool) {
+        if predicts {
+            self.role_before.get_or_insert(self.role);
+            self.role = TrackRole::Predicting { authority: None };
+        } else if let Some(role) = self.role_before.take() {
+            self.role = role;
+        }
+    }
+
+    /// The track goes back (`TrackClock::go_back`), its lot at home: out of its sleep first, paused
+    /// at `next` if it was paused.
+    #[cfg(feature = "rollback")]
+    pub(crate) fn go_back(
+        &mut self,
+        next: TickIndex,
+        start: Option<crate::clock::SimInstant>,
+        now: Nanos,
+    ) {
+        if matches!(self.state, TrackState::Asleep { .. }) {
+            crate::idle::wake_track(self, now);
+        }
+        self.clock.go_back(next, start, now);
+        self.resumed = true;
+        if let TrackState::Paused { at } = &mut self.state {
+            *at = next;
+            self.said_to.say(self.state);
         }
     }
 

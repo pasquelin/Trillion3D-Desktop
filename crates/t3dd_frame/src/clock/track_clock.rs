@@ -449,6 +449,25 @@ impl TrackClock {
         }
     }
 
+    /// The track goes back: its next step is `next` again, due at `now`, as after a resume. It
+    /// begins at `start`, the instant it began at when it was first played, if it is known. The
+    /// anchor of the rate stays while it gives that instant, so that the steps played again begin
+    /// where they did.
+    #[cfg(feature = "rollback")]
+    pub(crate) fn go_back(&mut self, next: TickIndex, start: Option<SimInstant>, now: Nanos) {
+        let under_anchor = tick_start(self.anchor, next);
+        let start = start.unwrap_or(under_anchor);
+        if next < self.anchor.tick || start != under_anchor {
+            self.anchor = RateAnchor {
+                tick: next,
+                instant: start,
+                rate: self.anchor.rate,
+            };
+        }
+        self.next = next;
+        self.re_anchor(now);
+    }
+
     /// Computes once what the beats recorded since the last call reached, at a fixed step:
     /// called after a burst of beats, before the clock is read again; nothing when no beat
     /// came. A read before it computes the value itself, and keeps nothing.

@@ -61,6 +61,10 @@ pub struct ControlView {
     /// steps, or follows one that failed: a resume holds its answer, which the conductor gives
     /// once that lot is back, the graph installed or refused, the lot failed or not.
     pub served: bool,
+    /// The tracks that predict (`frame.resim.enable`), this one among them when it does: what
+    /// shares the bound of the memory of their windows.
+    #[cfg(feature = "rollback")]
+    pub predicting: u32,
 }
 
 /// What a command asks of the track.
@@ -459,6 +463,16 @@ pub struct TrackControl {
     finish: InlineVec<ControlFinish, LOOP_HELD_PLACES>,
     /// What the steps of a `frame.idle.check` found.
     pub(crate) idle: IdleRecord,
+    /// What a track that predicts keeps beside its world to go back.
+    #[cfg(feature = "rollback")]
+    pub(crate) rewind: Option<Box<crate::resim::Rewind>>,
+    /// The turn a handler left at this boundary; never beside an order.
+    #[cfg(feature = "rollback")]
+    turn: Option<crate::resim::Turn>,
+    /// The steps an action may be dated ahead (`command.play.max_lead_ms`), as the last boundary
+    /// of the track read them: the window of a track that predicts, by default.
+    #[cfg(feature = "rollback")]
+    pub(crate) lead: crate::resim::Lead,
     /// Under the tests: the reads of `order`, `finish` and of the cell by the conductor.
     #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
     reads: ControlReads,
@@ -494,7 +508,31 @@ impl TrackControl {
     /// Whether an order already took this boundary.
     #[inline]
     pub(crate) fn ordered(&self) -> bool {
+        #[cfg(feature = "rollback")]
+        if self.turn.is_some() {
+            return true;
+        }
         self.order.is_some()
+    }
+
+    /// A handler leaves `turn` at this boundary.
+    #[cfg(feature = "rollback")]
+    pub(crate) fn place_turn(&mut self, turn: crate::resim::Turn) {
+        self.turn = Some(turn);
+    }
+
+    /// The turn left at this boundary.
+    #[cfg(feature = "rollback")]
+    #[inline]
+    pub(crate) fn turn(&self) -> Option<crate::resim::Turn> {
+        self.turn
+    }
+
+    /// The conductor, on the return of a lot that may have left one: the turn, taken.
+    #[cfg(feature = "rollback")]
+    #[inline]
+    pub(crate) fn take_turn(&mut self) -> Option<crate::resim::Turn> {
+        self.turn.take()
     }
 
     /// A handler leaves `order` at this boundary.
@@ -511,7 +549,7 @@ impl TrackControl {
         {
             self.reads.order += 1;
         }
-        if self.order.is_some() {
+        if self.ordered() {
             self.cut = Some(tick);
             true
         } else {
@@ -800,7 +838,22 @@ pub(crate) fn view_of(sim: &crate::track::SimTrack, hold: Option<StepHold>) -> C
         refused: None,
         served: false,
         idle_check: hold.is_some_and(|stepping| stepping.check),
+        #[cfg(feature = "rollback")]
+        predicting: sim.predicting,
     }
+}
+
+/// Fixed (format): what `frame.control_in_progress` says holds the track when this boundary
+/// already applied an order.
+pub(crate) const ORDER_AT_BOUNDARY: &str = "order_at_boundary";
+
+/// The cell of control among what the loop lends a call, or why the call has none.
+pub(crate) fn cell_in<'c>(
+    state: Option<&'c mut (dyn core::any::Any + Send)>,
+) -> Result<&'c mut TrackControl, CommandError> {
+    state
+        .and_then(|state| state.downcast_mut::<TrackControl>())
+        .ok_or_else(errors::no_loop)
 }
 
 /// The codes of the commands of control.

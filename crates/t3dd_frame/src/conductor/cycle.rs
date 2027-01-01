@@ -2407,6 +2407,48 @@ impl FrameConductor {
         }
     }
 
+    /// The turn a call left in a lot of `track`, back home: the track takes its role, or plays from
+    /// the step its world went back to. Rare: never on an ordinary return.
+    #[cfg(feature = "rollback")]
+    #[cold]
+    fn follow_turn(&mut self, track: TrackId, turn: crate::resim::Turn) {
+        use crate::resim::Turn;
+        let now = self.last_now;
+        let (Some(sim), Some(entry)) = (
+            self.tracks.get_mut(track),
+            entry_in(&mut self.entries, track),
+        ) else {
+            return;
+        };
+        match turn {
+            Turn::Predict(predicts) => {
+                sim.predict(predicts);
+                self.count_predicting();
+            }
+            Turn::Back { next, start } => {
+                let (from, before) = (sim.clock.next_tick(), sim.state);
+                sim.go_back(next, start, now);
+                entry.ring.go_back(from, next);
+                self.rest.moved(before, sim.state);
+                if let Some(lot) = track_lot(&mut entry.carrier) {
+                    lot.boundary.planned_up_to(track, next);
+                }
+            }
+        }
+        self.touched.track(track);
+    }
+
+    /// Tells each track how many of them predict. A walk of the tracks, when one began or ended.
+    #[cfg(feature = "rollback")]
+    fn count_predicting(&mut self) {
+        let predicts =
+            |sim: &SimTrack| matches!(sim.role, crate::track::TrackRole::Predicting { .. });
+        let count = self.tracks.iter().filter(|(_, sim)| predicts(sim)).count();
+        for (_, sim) in self.tracks.iter_mut() {
+            sim.predicting = t3dd_base::saturated_u32(count);
+        }
+    }
+
     /// Groups the tracks of `group` (`TrackTable::form_group`), between two cycles. Each track is
     /// marked changed, and the next cycle counts the tracks awake again. The steps of a
     /// `frame.step` a track played alone end there, cut short, the track paused: a group is
@@ -5937,6 +5979,8 @@ impl FrameConductor {
         // place is free at once: what it leaves acts later only in its own generation of the
         // table of commands (`TrackCommands`), never on a track born at its place.
         let _gone = self.tracks.remove(track);
+        #[cfg(feature = "rollback")]
+        self.count_predicting();
         self.removed.push(track);
         self.vacated.push(track);
         // The consumers keep no memory for it.
@@ -6097,6 +6141,12 @@ impl FrameConductor {
         // fault, never kept for a later lot.
         let mut control_order = if ended || failed {
             lot.control.take_order()
+        } else {
+            None
+        };
+        #[cfg(feature = "rollback")]
+        let turn = if ended || failed {
+            lot.control.take_turn()
         } else {
             None
         };
@@ -6264,6 +6314,10 @@ impl FrameConductor {
         if let Some(hook) = entry.hook.as_deref_mut() {
             hook.lot_back(track, sim.clock.next_tick());
         }
+        #[cfg(feature = "rollback")]
+        if let Some(turn) = turn {
+            self.follow_turn(track, turn);
+        }
         // Every track that waited on this one is asked again.
         release_waiting_on(&mut self.entries, &mut self.waiting, track);
         if group_back {
@@ -6348,6 +6402,12 @@ impl FrameConductor {
         let group_lent = take_group_lent(lot);
         let verdict = lot.service.group_verdict.take();
         // The order of control a call left in this lot: read only from a lot that played calls.
+        #[cfg(feature = "rollback")]
+        let turn = lot
+            .service
+            .plays_calls
+            .then(|| lot.control.take_turn())
+            .flatten();
         let mut control_order = if core::mem::take(&mut lot.service.plays_calls) {
             lot.control.take_order()
         } else {
@@ -6624,6 +6684,14 @@ impl FrameConductor {
             }
         }
         entry.carrier = Some(back.input);
+        #[cfg(feature = "rollback")]
+        if let Some(turn) = turn {
+            self.follow_turn(track, turn);
+        }
+        #[cfg(feature = "rollback")]
+        let Some(entry) = entry_in(&mut self.entries, track) else {
+            return;
+        };
         if authority != entry.authority_told {
             entry.authority_told = authority;
             if let Some(mode) = authority {

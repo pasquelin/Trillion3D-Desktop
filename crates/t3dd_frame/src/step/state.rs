@@ -102,6 +102,10 @@ pub struct TrackBoundary {
     /// The hook called around each game action and before each change of the players of the
     /// world; none for a track alone.
     pub hook: Option<Box<dyn BoundaryHook>>,
+    /// The journal of the game actions, of a track that predicts: it stands where a hook would,
+    /// since no track of a pair predicts.
+    #[cfg(feature = "rollback")]
+    pub(crate) journal: Option<Box<crate::resim::ActionJournal>>,
     /// The sampler of the inputs, on the track of the inputs only; none without their module.
     sampling: Option<Box<Sampling>>,
 }
@@ -167,6 +171,8 @@ impl TrackBoundary {
             played: false,
             steps: Box::new(NoDocuments),
             hook: None,
+            #[cfg(feature = "rollback")]
+            journal: None,
             sampling: None,
         }
     }
@@ -553,6 +559,14 @@ impl TrackBoundary {
         &self.clock
     }
 
+    /// The game actions a track that predicts keeps; none for any other.
+    #[cfg(feature = "rollback")]
+    pub fn play_log(&self) -> Option<&t3dd_command::PlayLog> {
+        self.journal
+            .as_deref()
+            .map(crate::resim::ActionJournal::log)
+    }
+
     /// The bounds of the game actions node 1 holds, once the table is opened.
     pub fn play_limits(&self) -> Option<PlayLimits> {
         self.open.as_ref().map(|open| open.play_limits)
@@ -616,6 +630,8 @@ impl TrackBoundary {
         let Some(open) = open.as_mut() else {
             return Ok(false);
         };
+        #[cfg(feature = "rollback")]
+        control.lead.note(open.play_limits.max_lead_ms, open.rate);
         // The cell of control lent: a menu of pause of the game sends `frame.pause` too.
         world.drain_sent_commands(&mut open.commands.sent_calls(
             registry,
@@ -650,10 +666,26 @@ impl TrackBoundary {
         (tick, opens_step, track): (TickIndex, bool, TrackId),
         control: &mut TrackControl,
     ) -> Option<BoundaryReport> {
+        #[cfg(feature = "rollback")]
+        let Self {
+            open,
+            steps,
+            hook,
+            journal,
+            ..
+        } = self;
+        #[cfg(not(feature = "rollback"))]
         let Self {
             open, steps, hook, ..
         } = self;
         let open = open.as_mut()?;
+        let hook = match hook {
+            Some(hook) => Some(&mut **hook),
+            #[cfg(feature = "rollback")]
+            None => journal.as_deref_mut().map(|journal| journal.at(tick)),
+            #[cfg(not(feature = "rollback"))]
+            None => None,
+        };
         Some(apply_surface_writes(
             registry,
             BoundaryInput {
@@ -665,10 +697,7 @@ impl TrackBoundary {
                 budget: open.budget,
                 play_limits: open.play_limits,
                 commands: &mut open.commands,
-                hook: match hook {
-                    Some(hook) => Some(&mut **hook),
-                    None => None,
-                },
+                hook,
                 owner_state: Some(control),
             },
         ))

@@ -44,6 +44,8 @@ pub(crate) const FOUNDATION_LISTS: &[(CodeOwner, &CodeList)] = &[
     // Given by the pairs of tracks, in a build that has them.
     of_crate("t3dd_frame", &t3dd_frame::pairing::codes::LIST),
     of_crate("t3dd_frame", &t3dd_frame::publish::codes::LIST),
+    // Given by the tracks that go back, in a build that has them.
+    of_crate("t3dd_frame", &t3dd_frame::resim::codes::LIST),
     of_crate("t3dd_frame", &t3dd_frame::service::codes::LIST),
     of_crate("t3dd_frame", &t3dd_frame::step::codes::LIST),
     of_crate("t3dd_frame", &t3dd_frame::track::codes::LIST),
