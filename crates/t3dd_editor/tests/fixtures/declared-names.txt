@@ -707,6 +707,8 @@ setting editor.scene_file.most_bytes
 setting editor.scene_file.most_listed
 setting editor.scene_file.most_walked
 setting editor.scene_file.open_at_start
+setting editor.scene_file.rescue_every_s
+setting editor.scene_file.rescue_objects_a_turn
 setting editor.scene_file.rescue_offered
 setting editor.scene_file.rescue_wait_most_ms
 setting editor.scroll_unknown_most

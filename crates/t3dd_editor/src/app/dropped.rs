@@ -91,10 +91,10 @@ mod tests {
         let host = crate::test_kit::HostTestFolder::new(None);
         let folder = host.project();
         let named = folder.join("Castle.scene.toml");
-        std::fs::create_dir_all(&named).expect("a folder named as a scene");
+        assert!(std::fs::create_dir_all(&named).is_ok());
         let (scene, image) = (folder.join("Hall.scene.toml"), folder.join("Wall.png"));
-        std::fs::write(&scene, "").expect("a scene");
-        std::fs::write(&image, "").expect("an image");
+        assert!(std::fs::write(&scene, "").is_ok());
+        assert!(std::fs::write(&image, "").is_ok());
         assert_eq!(opens(&folder), Opens::Project);
         assert_eq!(opens(&named), Opens::Project);
         assert_eq!(opens(&scene), Opens::Scene);

@@ -10,6 +10,9 @@ use crate::project_strip::StripAsk;
 use crate::settings::OutsideFile;
 use crate::tabs::Place;
 
+/// A file out of the project to open, and whether a command asked for it.
+type OutsideFileAsked = (PathBuf, bool);
+
 /// What the window waits for, or asks, before it closes or changes a project.
 #[derive(Default)]
 pub(super) struct TabAsks {
@@ -34,8 +37,8 @@ pub(super) struct TabAsks {
     file_box: Option<Pending<Option<PathBuf>>>,
     /// The file out of the project to open, and whether a command asked for it, until the question
     /// can show; then the question.
-    outside_due: Option<(PathBuf, bool)>,
-    outside_ask: Option<(Pending<Option<asks::Keep>>, (PathBuf, bool))>,
+    outside_due: Option<OutsideFileAsked>,
+    outside_ask: Option<(Pending<Option<asks::Keep>>, OutsideFileAsked)>,
     /// The file to open once the project of its folder is shown.
     pub(super) scene_after: Option<(PathBuf, PathBuf)>,
     /// Whether one project alone ran at the last turn; what says what several cost, until it can show

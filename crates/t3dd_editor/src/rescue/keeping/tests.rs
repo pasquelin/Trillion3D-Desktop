@@ -280,7 +280,7 @@ fn a_tab_not_shown_has_its_copy_and_leaves_the_document_shown() {
         files.take(),
         Some(Ok(Answer::Saved { .. }))
     )));
-    let known = "# a word the editor does not know";
+    let known = "#kept_word";
     let wood = forest.join("Wood.scene.toml");
     let text_of = crate::test_kit::text_of;
     assert!(std::fs::write(&wood, format!("{}\n{known}\n", text_of(&wood))).is_ok());
