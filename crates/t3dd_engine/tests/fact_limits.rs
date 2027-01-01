@@ -29,9 +29,11 @@ use t3dd_settings::{FactValue, SettingValue, SettingsBuilder, codes, fact_names}
 use self::calls::call;
 use self::common::{Project, alone, started};
 
-/// The four settings the memory allowed bounds.
-const BOUNDED: [&str; 4] = [
+/// The settings the memory allowed bounds. Both thresholds of the pressure: one alone brought
+/// down would cross the other, and the check of their set would refuse the file.
+const BOUNDED: [&str; 5] = [
     MemoryPressureSettings::AVAILABLE_WARNING_BYTES_NAME,
+    MemoryPressureSettings::AVAILABLE_CRITICAL_BYTES_NAME,
     MemorySettings::BUDGET_BYTES_NAME,
     MemoryBudgetSettings::CLASS_CAP_BYTES_NAME,
     HistorySettings::MAX_TOTAL_BYTES_NAME,
@@ -47,7 +49,7 @@ fn allowed() -> String {
 
 /// A write past the memory allowed is refused, by the command line and by a command, and names
 /// the fact; a value of a file past it is brought to it, and the host starts. Faults caught: a
-/// setting of the four without its limit; a project for a larger machine that stops the start.
+/// setting bounded left without its limit; a project for a larger machine that stops the start.
 #[test]
 fn memory_settings_past_the_allowed_memory_are_refused() {
     let _alone = alone();
@@ -108,7 +110,7 @@ fn memory_settings_past_the_allowed_memory_are_refused() {
     }
 }
 
-/// No default of the four passes the memory allowed: none is brought to it at the start. Fault
+/// No default of them passes the memory allowed: none is brought to it at the start. Fault
 /// caught: the cap of a class given past the memory of a small machine of that class.
 #[test]
 fn memory_defaults_stay_within_the_allowed_memory_on_every_synthetic_machine() {

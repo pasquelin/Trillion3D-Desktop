@@ -230,7 +230,7 @@ impl Live {
                 .as_deref()
                 .map(|running| (running, state.value.as_str())),
         );
-        let [least, most] = t3dd_settings::commands::limit_bounds(&state.limit);
+        let (least, most) = t3dd_settings::commands::limit_bounds(&state.limit);
         let clamped = state.clamped.then_some(state.value.as_str());
         let same_limit = match &self.limit {
             None => least.is_empty() && most.is_empty(),

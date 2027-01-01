@@ -269,8 +269,8 @@ The default cap of the memory budget by class of device: no cap on a desktop, a 
 console (the allowed memory); 2 GiB on a handheld, 1 GiB on a tablet, 768 MiB on a phone,
 512 MiB in a browser; never more than the allowed memory.
 
-`memory.budget_bytes`, `memory.budget.class_cap_bytes`, `memory.pressure.available_warning_bytes`
-and `history.max_total_bytes` are at most the allowed memory (`memory.allowed_bytes`). A write past
+`memory.budget_bytes`, `memory.budget.class_cap_bytes`, `memory.pressure.available_warning_bytes`,
+`memory.pressure.available_critical_bytes` and `history.max_total_bytes` are at most the allowed memory (`memory.allowed_bytes`). A write past
 it is refused; a value of a file past it is brought to it (see
 [Limits of the device](../settings/settings.md#limits-of-the-device)).
 

@@ -101,7 +101,7 @@ impl DeviceLimit {
     }
 
     /// Narrows the limit by `other`, side by side: the greater of the least values, the smaller
-    /// of the greatest, each with its own origin.
+    /// of the greatest, each with its own origin. The sides never cross.
     pub(crate) fn narrow(&mut self, other: Self) {
         for (held, new, tighter) in [
             (&mut self.min, other.min, Ordering::Greater),
@@ -111,6 +111,18 @@ impl DeviceLimit {
                 && (held.is_none() || past(value, held, tighter))
             {
                 *held = new;
+            }
+        }
+        // Two sources that leave no value between them: a fact of the machine holds over a file,
+        // and a greatest value over a least one. Nothing goes past what the machine has.
+        if let (Some((least, from)), Some((most, held))) = (&self.min, &self.max)
+            && least.compare_number(most) == Some(Ordering::Greater)
+        {
+            let fact = |origin: &LimitOrigin| matches!(origin, LimitOrigin::Fact { .. });
+            if fact(from) && !fact(held) {
+                self.max = self.min.clone();
+            } else {
+                self.min = self.max.clone();
             }
         }
     }

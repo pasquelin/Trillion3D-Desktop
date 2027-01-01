@@ -92,6 +92,34 @@ fn describe_get_and_schema_say_a_fact_limit() -> Outcome {
     Ok(())
 }
 
+/// Fault caught: a way back named that this machine refuses, the value of before lost after all.
+#[test]
+fn a_value_past_the_limit_is_said_lost_when_it_is_replaced() {
+    use t3dd_settings::commands::commands::{ClearCommand, FactSimulateCommand};
+    let mut host = pool_host(1_000);
+    let run = |host: &mut Host, name: &str, args: String| {
+        let answer = host.run(name, &args);
+        assert_eq!(answer.status, Status::Done, "{answer:?}");
+        answer.json_value(&host.commands)["way_back"].clone()
+    };
+    let set = |value: u32| format!(r#"{{"name":"{BUDGET}","value":"{value}"}}"#);
+    run(&mut host, SetCommand::NAME, set(900));
+    let back = run(&mut host, SetCommand::NAME, set(800));
+    assert_eq!(back["args"]["value"], "900", "{back}");
+    run(
+        &mut host,
+        FactSimulateCommand::NAME,
+        String::from(r#"{"facts":[{"name":"memory.allowed_bytes","value":"500"}]}"#),
+    );
+    let back = run(
+        &mut host,
+        ClearCommand::NAME,
+        format!(r#"{{"names":["{BUDGET}"]}}"#),
+    );
+    assert!(back["command"].is_null(), "{back}");
+    assert!(back.to_string().contains("800"), "{back}");
+}
+
 /// Fault caught: a file written with a value this machine refuses, refused only once read.
 #[cfg(feature = "author-files")]
 #[test]

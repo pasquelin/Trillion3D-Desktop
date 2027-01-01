@@ -167,7 +167,8 @@ file wins.
 ## Limits of the device
 
 A limit narrows the declared range of a setting on one machine. It never widens it, and never
-empties it. It comes from two places; for each side, the narrower one holds:
+empties it. It comes from two places; for each side, the narrower one holds. When a file asks for more than
+the fact allows, the fact holds:
 
 - the `[limits]` of a platform file that applies;
 - a fact of the machine that the setting names. `memory.budget_bytes` is at most the fact

@@ -534,13 +534,16 @@ pub struct MemoryPressureSettings {
     pub available_warning_bytes: u64,
 
     /// The available memory under which pressure is critical (Windows; Linux without PSI).
+    /// At most the memory allowed to the process (`memory.allowed_bytes`), as the warning: a write
+    /// past it is refused; a value read past it is brought to it, and said.
     #[reflect(range(AVAILABLE_BYTES_LOWEST..=MEMORY_BYTES_HIGHEST), unit = "bytes")]
     #[setting(default = derived(critical_bytes,
                                 reads = [MEMORY_ALLOWED_BYTES,
                                          MemoryPressureSettings::AVAILABLE_CRITICAL_FRACTION_NAME,
                                          MemoryPressureSettings::AVAILABLE_CRITICAL_CAP_BYTES_NAME]),
               origin = "fact: memory.allowed_bytes",
-              sources = "project, session", writer = author)]
+              sources = "project, session", writer = author,
+              fact_limit(max = "memory.allowed_bytes"))]
     pub available_critical_bytes: u64,
 
     /// The share of the allowed memory of the warning threshold.

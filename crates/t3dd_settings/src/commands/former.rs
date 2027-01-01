@@ -84,22 +84,36 @@ impl Former {
         let mut texts = ValueTexts::new(registry.decl_index());
         let mut values = Vec::new();
         let mut clear = Vec::new();
+        // The value of before that a write of this machine refuses: a file or a larger device gave it.
+        let mut past = None;
         for (key, address, former) in self.held.iter().rev() {
             if self.entry(registry, *key, *address) == former.as_ref() {
                 continue;
             }
             let name = format!("{}{address}", registry.name(*key));
             match former {
-                Some(former) => values.push(NamedValue {
-                    name,
-                    value: texts.entry(*key, former),
-                }),
+                Some(former) => {
+                    if let EntryValue::Value(held) = former
+                        && let Some(limit) = registry.limit_of(*key)
+                        && limit.crossed(held).is_some()
+                    {
+                        past = Some(format!(
+                            "{name} = {}: this machine refuses it (setting.describe gives its limit)",
+                            texts.entry(*key, former)
+                        ));
+                    }
+                    values.push(NamedValue {
+                        name,
+                        value: texts.entry(*key, former),
+                    });
+                }
                 None => clear.push(name),
             }
         }
         let to = self.target;
         Some(match (values.len(), clear.len()) {
             (0, 0) => return None,
+            (1, 0) if past.is_some() => WayBackCall::Refused(past.unwrap_or_default()),
             (1, 0) => {
                 let NamedValue { name, value } = values.remove(0);
                 WayBackCall::Set(to, SetArgs { name, value })
@@ -182,6 +196,8 @@ pub(crate) enum WayBackCall {
     Clear(ImportTarget, NamesArgs),
     /// Values posed again and removed, in one call.
     Import(ImportArgs),
+    /// None: the value of before, which a write is refused.
+    Refused(String),
     /// Facts simulated again.
     FactSimulate(FactSimulateArgs),
     /// Facts given back to the machine.
@@ -205,6 +221,7 @@ impl WayBackCall {
             Self::Clear(ImportTarget::Session, args) => site.undone_by(ClearCommand::NAME, args),
             Self::Clear(ImportTarget::User, args) => site.undone_by(UserClearCommand::NAME, args),
             Self::Import(args) => site.undone_by(ImportCommand::NAME, args),
+            Self::Refused(past) => site.not_undone(past.clone(), false),
             Self::FactSimulate(args) => site.undone_by(FactSimulateCommand::NAME, args),
             Self::FactClear(args) => site.undone_by(FactClearCommand::NAME, args),
         }

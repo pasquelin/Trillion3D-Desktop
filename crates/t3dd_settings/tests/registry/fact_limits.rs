@@ -348,6 +348,26 @@ fn a_fact_limit_and_a_platform_limit_keep_each_their_origin() {
     assert_eq!(origin_of(1_001), memory_origin(1_000));
 }
 
+/// Fault caught: a file that asks for more than the machine has, obeyed past the memory allowed, or
+/// that leaves no value a write may take.
+#[test]
+fn a_platform_limit_past_a_fact_limit_gives_way_to_it() {
+    let mut second = pool_builder();
+    second.add_facts(memory_facts(300));
+    handheld(&mut second, (Some(1_000), None), None);
+    let (mut registry, _) = frozen(second);
+    let held = SettingValue::Unsigned(300);
+    assert_eq!(value(&registry, BUDGET), held);
+    assert!(write(&mut registry, BUDGET, held).is_ok());
+    for past in [299, 301] {
+        let refused = write(&mut registry, BUDGET, SettingValue::Unsigned(past));
+        assert!(
+            matches!(&refused, Err(Refusal::BeyondDeviceLimit { origin, .. }) if *origin == memory_origin(300)),
+            "{refused:?}"
+        );
+    }
+}
+
 /// Fault caught: a fact under the declared range that leaves no value, or one over it that
 /// widens it; a real fact rounded past itself.
 #[test]

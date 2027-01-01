@@ -545,14 +545,15 @@ pub(crate) fn limit_texts(
 
 /// The least and the greatest values of the limit `limit` of a [`SettingState`], without where
 /// they come from; empty for a side the device does not bound.
-pub fn limit_bounds(limit: &[String]) -> [&str; 2] {
-    [LIMIT_MIN, LIMIT_MAX].map(|word| {
+pub fn limit_bounds(limit: &[String]) -> (&str, &str) {
+    let bound = |word: &str| {
         limit
             .iter()
             .filter_map(|side| side.strip_prefix(word)?.trim_start().split(" (").next())
             .next()
             .unwrap_or_default()
-    })
+    };
+    (bound(LIMIT_MIN), bound(LIMIT_MAX))
 }
 
 /// The facts a declaration limits a setting by: `max: memory.allowed_bytes`.
