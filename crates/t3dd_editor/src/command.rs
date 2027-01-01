@@ -2909,7 +2909,7 @@ pub mod commands {
     ///
     /// Of the class that loses something for good (DEC-270): called by name, a person agrees
     /// first, as the question of the window asks. Refused without a copy (`editor.no_rescue`).
-    #[command(name = "editor.rescue.remove", effect = destroy, errors(codes::NO_RESCUE),
+    #[command(name = "editor.rescue.remove", effect = destroy, no_way_back(reason = "the changes the rescue copy keeps", loses_work), errors(codes::NO_RESCUE),
               example(args = "{}"))]
     pub(crate) fn rescue_remove(
         _args: &NoArgs,
@@ -5917,7 +5917,7 @@ pub mod commands {
     /// something for good (DEC-270): called by name, a person agrees first, as the alert of the
     /// window asks; its answer done says it cannot be undone. Refused when there is nothing to
     /// forget.
-    #[command(name = "editor.history.clear", effect = destroy, errors(codes::NOTHING_TO_UNDO),
+    #[command(name = "editor.history.clear", effect = destroy, no_way_back(reason = "the steps of undo and redo of the scene"), errors(codes::NOTHING_TO_UNDO),
               example(args = "{}"))]
     pub(crate) fn history_clear(
         _args: &NoArgs,

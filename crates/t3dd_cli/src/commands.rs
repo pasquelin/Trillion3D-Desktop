@@ -714,6 +714,7 @@ pub(crate) mod tool_commands {
     #[command(
         name = "utcp.export_manual",
         effect = persist,
+        undone_by = t3dd_command::BACKUP_RESTORE,
         scope = global,
         undo = recoverable,
         example(args = r#"{"path": "project:utcp-manual.json", "templates": ["cli"]}"#),
@@ -967,6 +968,7 @@ pub(crate) mod tool_commands {
     #[command(
         name = "http.disable",
         effect = control,
+        undone_by = "http.enable",
         scope = global,
         admin,
         example(args = "{}"),
@@ -974,7 +976,7 @@ pub(crate) mod tool_commands {
     pub(crate) fn http_disable(
         _args: &t3dd_command::NoArgs,
         out: &mut HttpState,
-        _ctx: &mut ControlCtx<'_>,
+        ctx: &mut ControlCtx<'_>,
     ) -> HandlerResult {
         let context = context()?;
         *out = http_state(context);
@@ -983,6 +985,8 @@ pub(crate) mod tool_commands {
         };
         drop(running);
         out.on = false;
+        ctx.site()
+            .undone_by("http.enable", &HttpEnableArgs { port: out.port });
         Ok(Applied::Done)
     }
 

@@ -1274,7 +1274,7 @@ mod set {
     ///
     /// The cases captured and the count of those not captured are forgotten; the inventory of the
     /// packages is untouched.
-    #[command(name = "shader.inventory.clear", effect = destroy, scope = global, example(args = "{}"))]
+    #[command(name = "shader.inventory.clear", effect = destroy, no_way_back(reason = "the cases captured in the session"), scope = global, example(args = "{}"))]
     fn shader_inventory_clear(
         _args: &NoArgs,
         ctx: &mut DestroyCtx<'_>,

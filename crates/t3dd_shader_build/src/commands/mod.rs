@@ -935,7 +935,7 @@ pub mod shader_build {
         let most = serving.cache_bytes_most();
         Ok(Plan {
             summary: format!("bring the cache of the jobs back to {most} bytes"),
-            bytes_removed: held.bytes.saturating_sub(most),
+            bytes_given_back: held.bytes.saturating_sub(most),
             starts_job: true,
             ..Plan::default()
         })
@@ -947,6 +947,7 @@ pub mod shader_build {
     #[command(
         name = "shader_build.job_cache.clear",
         effect = destroy,
+        no_way_back(reason = "the results kept, which the next builds compile again"),
         phase = background,
         scope = global,
         example(args = "{}"),
