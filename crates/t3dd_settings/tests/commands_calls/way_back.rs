@@ -115,7 +115,7 @@ fn session_set_way_back_round_trips() -> Outcome {
 }
 
 /// A call that changes nothing names no way back: playing one would take away a value the call
-/// never gave.
+/// never gave. Fault this test is made to see: the way back of the declaration said of such a call.
 #[test]
 fn a_call_that_changes_nothing_names_no_way_back() {
     let mut host = with_player();
@@ -372,7 +372,7 @@ mod files {
         (
             &[],
             SchemaGenerateCommand::NAME,
-            r#"{"path":"project:schema.json"}"#,
+            r#"{"path":"schema.json"}"#,
         ),
         (
             &[],

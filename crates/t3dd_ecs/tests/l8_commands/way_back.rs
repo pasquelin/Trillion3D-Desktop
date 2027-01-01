@@ -185,7 +185,8 @@ fn component_remove_way_back_round_trips() -> Outcome {
     Ok(())
 }
 
-/// What nothing puts back says so in its answer: an entity destroyed, a value JSON cannot say.
+/// What nothing puts back says so in its answer: an entity destroyed, a value JSON cannot say. Fault
+/// this test is made to see: the value JSON cannot say passed over in silence.
 #[test]
 fn a_loss_of_the_running_world_is_said() -> Outcome {
     let mut bench = fleet()?;
