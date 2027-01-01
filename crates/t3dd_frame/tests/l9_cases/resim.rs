@@ -22,7 +22,8 @@ use t3dd_frame::pairing::{PairParts, PairSpec, TrackPair};
 use t3dd_frame::resim::codes;
 use t3dd_frame::resim::commands::{
     FrameResimEnableCommand, FrameResimRunCommand, FrameResimStatusCommand,
-    FrameRollbackReplayCommand, RESIMULATED, REWOUND, ResimRunResult, ResimStatusResult, SET,
+    FrameRollbackReplayCommand, FrameRollbackRestoreCommand, RESIMULATED, REWOUND, ResimRunResult,
+    ResimStatusResult, SET,
 };
 use t3dd_frame::step::{STEP_RESOURCES, StepSystem, StepTarget, StepTemplate};
 use t3dd_math::{Quat, Vec3, WorldPosition};
@@ -433,37 +434,95 @@ fn an_action_of_the_boundary_of_a_burst_comes_after_it() {
     });
 }
 
-/// What a going back left is played again the same; what was played since is left in turn, and comes
-/// back the same way. Too old, or never left, it is refused by its name. Faults caught: a branch
-/// that loses its clock, two branches mixed.
+/// A track that played eight steps of actions past the step it then went back to: it, that step, the
+/// step it plays next and its world, as it left them.
+fn gone_back(bench: &mut Bench, name: &str) -> (TrackId, u64, (u64, (Marks, ContentHash))) {
+    let track = track(bench, name);
+    enable(bench, track);
+    play_marked(bench, track);
+    let (left_at, _) = at(bench, track);
+    let left = held(bench, track);
+    let to = left_at - 8;
+    restore(bench, track, to);
+    (track, to, (left_at, left))
+}
+
+/// What a going back left is played again the same, type by type, to the step it was left at. Fault
+/// caught: a branch that loses its clock.
 #[test]
-fn a_branch_left_is_played_again_and_changes_places() {
+fn rollback_restore_then_replay_gives_the_same_world() {
     within(|| {
         let mut bench = bench();
-        let track = track(&mut bench, "l9.branch");
-        enable(&mut bench, track);
+        let (track, to, (left_at, left)) = gone_back(&mut bench, "l9.branch");
+        assert_ne!(held(&mut bench, track), left);
         let name = FrameRollbackReplayCommand::NAME;
-        let answer = asked(&mut bench, track, name, "{}");
-        assert_failed(&answer, codes::ROLLBACK_NO_BRANCH);
-        play_marked(&mut bench, track);
-        let (left_at, _) = at(&bench, track);
-        let left = held(&mut bench, track);
-        let to = left_at - 8;
-        restore(&mut bench, track, to);
-        mark(&mut bench, track, 9);
-        play(&mut bench, track, 4);
-        let (since_at, _) = at(&bench, track);
-        let since = held(&mut bench, track);
         let said: ResimRunResult = result_of(&done(&mut bench, track, name, "{}"));
         assert_eq!((said.from, said.to), (to, left_at - 1));
         assert_eq!(at(&bench, track), (left_at, true));
         assert_eq!(held(&mut bench, track), left);
-        done(&mut bench, track, name, "{}");
-        assert_eq!(at(&bench, track), (since_at, true));
-        assert_eq!(held(&mut bench, track), since);
+    });
+}
+
+/// What was played since the going back is left in turn, and comes back the same way, as often as
+/// asked. Fault caught: two branches mixed.
+#[test]
+fn rollback_replay_twice_swaps_branches() {
+    within(|| {
+        let mut bench = bench();
+        let (track, _, (left_at, left)) = gone_back(&mut bench, "l9.branches");
+        mark(&mut bench, track, 9);
+        play(&mut bench, track, 4);
+        let (since_at, _) = at(&bench, track);
+        let since = held(&mut bench, track);
+        let name = FrameRollbackReplayCommand::NAME;
+        for (next, world) in [(left_at, left), (since_at, since), (left_at, left)] {
+            done(&mut bench, track, name, "{}");
+            assert_eq!(at(&bench, track), (next, true));
+            assert_eq!(held(&mut bench, track), world);
+        }
+    });
+}
+
+/// Never left, or once the step it parted at is out of the window, a branch is refused by its name.
+/// Fault caught: a branch kept past the window.
+#[test]
+fn rollback_branch_expires_beyond_the_window() {
+    within(|| {
+        let mut bench = bench();
+        let name = FrameRollbackReplayCommand::NAME;
+        let fresh = track(&mut bench, "l9.no_branch");
+        enable(&mut bench, fresh);
+        let answer = asked(&mut bench, fresh, name, "{}");
+        assert_failed(&answer, codes::ROLLBACK_NO_BRANCH);
+        let (track, ..) = gone_back(&mut bench, "l9.expired");
         play(&mut bench, track, 40);
+        let before = held(&mut bench, track);
         let answer = asked(&mut bench, track, name, "{}");
         assert_failed(&answer, codes::ROLLBACK_BRANCH_EXPIRED);
+        assert_eq!(held(&mut bench, track), before);
+    });
+}
+
+/// A going back and the branch played again take no memory on the thread that conducts, once each
+/// place was taken. Fault caught: a branch copied in a new buffer.
+#[test]
+fn rollback_restore_and_replay_allocate_nothing() {
+    within(|| {
+        let mut bench = bench();
+        let (track, to, _) = gone_back(&mut bench, "l9.frugal_branch");
+        let replay = FrameRollbackReplayCommand::NAME;
+        // The first burst takes its places.
+        done(&mut bench, track, replay, "{}");
+        let args = format!("{{\"tick\":\"{to}\"}}");
+        for (name, args) in [
+            (FrameRollbackRestoreCommand::NAME, args.as_str()),
+            (replay, "{}"),
+        ] {
+            let call = bench.call(track, name, args);
+            let count = allocations_of!(|| bench.steps_of_time(20));
+            assert_eq!(bench.final_answer(call).status, Status::Done, "{name}");
+            assert_eq!(count, 0, "{name}");
+        }
     });
 }
 
