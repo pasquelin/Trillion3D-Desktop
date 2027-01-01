@@ -2715,7 +2715,7 @@ pub mod commands {
     }
 
     /// `path` with its `.` left out and its `..` taken back, by its words alone.
-    fn resolved(path: &std::path::Path) -> std::path::PathBuf {
+    pub(crate) fn resolved(path: &std::path::Path) -> std::path::PathBuf {
         let mut out = std::path::PathBuf::new();
         for part in path.components() {
             match part {
@@ -2955,6 +2955,8 @@ pub mod commands {
     /// only by a saving, and the copy stays until then. Refused without a copy
     /// (`editor.no_rescue`), and while the scene shown has changes not saved (`editor.unsaved`),
     /// unless `discard` asks to forget them: called by a program, a person agrees to it first.
+    /// Called by a command, a scene out of the project is not saved in its place until the person
+    /// in front of the editor agrees to it: the saving asks her.
     #[command(name = "editor.rescue.restore", effect = control,
               errors(codes::NO_RESCUE, codes::MAKING, codes::UNSAVED),
               example(args = "{}"))]
@@ -2963,9 +2965,14 @@ pub mod commands {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<NoResult, CommandError> {
         let discard = Discard::called(args.discard, ctx);
+        let call = ctx.site().invocation();
         let editor = &mut session(ctx)?.editor;
+        // Taken whatever comes of the call: refused, it gives no right to the next one.
+        let by_person = editor.rescue.persons_call.take_if(|by| *by == call);
         rescue_restorable(editor, discard)?;
-        editor.rescue.asked = Some(crate::rescue::Asked::Restore);
+        editor.rescue.asked = Some(crate::rescue::Asked::Restore {
+            by_person: by_person.is_some(),
+        });
         editor
             .kept_mut(writ())
             .documents

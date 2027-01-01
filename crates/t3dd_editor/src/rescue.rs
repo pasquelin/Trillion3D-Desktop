@@ -466,9 +466,9 @@ pub(crate) struct Found {
 
 /// The newest copy of a scene of `project` in `folder` that no other editor holds, within `bounds`,
 /// a want of locks that may pass waited for ([`Locks::of`]), off the images. A copy damaged is put
-/// aside, never offered; one too large for `bounds` is told and stays; one whose lock the system did not let be taken is told, never offered; one
-/// that holds what the file of its scene holds is removed, nothing being lost. On a disk that keeps
-/// no lock, a copy is read without its lock, removed as well when nothing is lost, else offered
+/// aside, never offered; one too large for `bounds` is told and stays; one whose lock the system did
+/// not let be taken is told, never offered; one that holds what the file of its scene holds is
+/// removed, nothing being lost. On a disk that keeps no lock, a copy is read without its lock, removed as well when nothing is lost, else offered
 /// without it ([`Offer::unlocked`]): losing the work is worse than a question asked twice (point 6
 /// of the rescue copy, `018-editeur-calibreur-et-document-de-scene.md`).
 pub(crate) fn find(folder: &Path, project: &Path, bounds: Bounds) -> Found {
@@ -612,7 +612,10 @@ fn is_copy(path: &Path) -> bool {
 /// What a command asks of the copy offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Asked {
-    Restore,
+    /// `by_person`, when the person restores it herself, by the question of the window.
+    Restore {
+        by_person: bool,
+    },
     Remove,
 }
 
@@ -627,6 +630,9 @@ pub(crate) struct Rescue {
     pub(crate) offered: Option<Offer>,
     /// What a command asked of it, until the window does it.
     pub(crate) asked: Option<Asked>,
+    /// The call the window made as the person chose to restore the copy, until it is applied: no
+    /// other call restores it in her name.
+    pub(crate) persons_call: Option<t3dd_command::InvocationId>,
     /// The copy of the scene shown: the one it was restored from, or the one written while the
     /// person works ([`keeping`]), kept until that scene has nothing to lose.
     pub(crate) restored: Option<Offer>,

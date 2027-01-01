@@ -10,8 +10,20 @@ use crate::project_strip::StripAsk;
 use crate::settings::OutsideFile;
 use crate::tabs::Place;
 
-/// A file out of the project to open, and whether a command asked for it.
-type OutsideFileAsked = (PathBuf, bool);
+/// A file out of the project to open, and what asks for it.
+type OutsideFileAsked = (PathBuf, OutsideFor);
+
+/// What asks about a file out of the project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OutsideFor {
+    /// The person chose it.
+    Chosen,
+    /// A command names it.
+    Called,
+    /// The scene shown is to be saved there, and the person agreed to nothing: a command restored it
+    /// from its rescue copy.
+    Saving,
+}
 
 /// What the window waits for, or asks, before it closes or changes a project.
 #[derive(Default)]
@@ -35,8 +47,8 @@ pub(super) struct TabAsks {
     /// The box that names a file to open: asked, then shown.
     file_due: bool,
     file_box: Option<Pending<Option<PathBuf>>>,
-    /// The file out of the project to open, and whether a command asked for it, until the question
-    /// can show; then the question.
+    /// The file out of the project to open or save, and what asks for it, until the question can show;
+    /// then the question.
     outside_due: Option<OutsideFileAsked>,
     outside_ask: Option<(Pending<Option<asks::Keep>>, OutsideFileAsked)>,
     /// The file to open once the project of its folder is shown.
@@ -462,7 +474,7 @@ impl Running {
         } else if let Some(tab) = editor.tabs.holding(&file).map(Path::to_path_buf) {
             self.open_with_folder(file, tab);
         } else {
-            self.tab_asks.outside_due = Some((file, false));
+            self.tab_asks.outside_due = Some((file, OutsideFor::Chosen));
             self.woken = true;
         }
     }
@@ -479,9 +491,32 @@ impl Running {
         }
     }
 
-    /// Opens the file `file`, out of the project, as the person chose.
-    fn open_outside(&mut self, file: PathBuf, chosen: OutsideOpens) {
+    /// The scene shown is not saved into `file`, its file, out of the project: the person is asked
+    /// about it, once at a time.
+    pub(super) fn ask_saving_outside(&mut self, file: PathBuf) {
+        if self.tab_asks.outside_due.is_none() && self.tab_asks.outside_ask.is_none() {
+            self.tab_asks.outside_due = Some((file, OutsideFor::Saving));
+            self.woken = true;
+        }
+    }
+
+    /// Saves the scene shown into `file`, its file out of the project: the person agreed to it.
+    fn save_alone(&mut self, file: PathBuf) {
+        let scene = &mut self.session.editor.scene;
+        // Another scene took its place while the question showed.
+        if scene.file.as_ref() != Some(&file) {
+            return;
+        }
+        scene.alone = Some(file);
+        let name = command::commands::SceneSaveCommand::REF.name;
+        self.send(name, &t3dd_command::NoArgs::default(), Source::Window);
+    }
+
+    /// Opens the file `file`, out of the project, as the person chose; asked about to save the scene
+    /// shown, alone saves it there.
+    fn open_outside(&mut self, (file, asked): OutsideFileAsked, chosen: OutsideOpens) {
         match chosen {
+            OutsideOpens::Alone if asked == OutsideFor::Saving => self.save_alone(file),
             OutsideOpens::Alone => self.open_alone(file),
             OutsideOpens::ItsFolder => self.open_its_folder(file),
         }
@@ -497,11 +532,11 @@ impl Running {
     /// the project, or nothing. Without a project open, its folder is the project.
     fn follow_outside_ask(&mut self) {
         if let Some(file) = self.session.editor.outside_asked.take() {
-            self.tab_asks.outside_due = Some((file, true));
+            self.tab_asks.outside_due = Some((file, OutsideFor::Called));
         }
-        if let Some((answer, (file, called))) = answered(&mut self.tab_asks.outside_ask) {
+        if let Some((answer, (file, asked))) = answered(&mut self.tab_asks.outside_ask) {
             self.woken = true;
-            let (opens, why) = outside_answered(answer, called);
+            let (opens, why) = outside_answered(answer, asked);
             if let Some(why) = why {
                 let name = file.file_name().unwrap_or_default().to_string_lossy();
                 let why = labels::filled(why.text(self.language), &[&name]);
@@ -510,18 +545,22 @@ impl Running {
                     .noted([heading, &why, ""], (LogLevel::Warning, LogTopic::Document));
             }
             if let Some(chosen) = opens {
-                self.open_outside(file, chosen);
+                self.open_outside((file, asked), chosen);
             }
         }
         if self.tab_asks.outside_due.is_none() || self.system_box_open() {
             return;
         }
-        let Some((file, called)) = self.tab_asks.outside_due.take() else {
+        let Some((file, asked)) = self.tab_asks.outside_due.take() else {
             return;
         };
+        // Another scene, or no project, took the place of the one to save.
+        if asked == OutsideFor::Saving && self.session.editor.scene.file.as_ref() != Some(&file) {
+            return;
+        }
         let kept = self.session.settings.followed().project.now().outside_file;
-        match how_outside(kept, called, self.session.editor.change.closed()) {
-            Some(chosen) => self.open_outside(file, chosen),
+        match how_outside(kept, asked, self.session.editor.change.closed()) {
+            Some(chosen) => self.open_outside((file, asked), chosen),
             // Nobody is there to say it.
             None if self.quiet => {
                 let why = Label::RefusedOutsideProject.text(self.language);
@@ -535,7 +574,7 @@ impl Running {
                 let words = [Label::OutsideAlone, Label::OutsideFolder, Label::SetCancel];
                 let words = words.map(|label| label.text(language));
                 let shown = asks::choose_if_shown((title, message), words, self.box_window());
-                self.tab_asks.outside_ask = Some((shown, (file, called)));
+                self.tab_asks.outside_ask = Some((shown, (file, asked)));
             }
         }
     }
@@ -582,15 +621,16 @@ enum OutsideOpens {
 }
 
 /// How a file out of the project opens, `kept` the choice kept (`editor.project.outside_file`); none,
-/// the person is asked: always about one a command names (`called`), which she did not choose herself.
+/// the person is asked: always about one she did not choose herself (`asked`).
 /// Without a project open (`closed`), its folder is the project.
-fn how_outside(kept: OutsideFile, called: bool, closed: bool) -> Option<OutsideOpens> {
+fn how_outside(kept: OutsideFile, asked: OutsideFor, closed: bool) -> Option<OutsideOpens> {
     if closed {
         return Some(OutsideOpens::ItsFolder);
     }
+    let chosen = asked == OutsideFor::Chosen;
     match kept {
-        OutsideFile::Alone if !called => Some(OutsideOpens::Alone),
-        OutsideFile::ItsFolder if !called => Some(OutsideOpens::ItsFolder),
+        OutsideFile::Alone if chosen => Some(OutsideOpens::Alone),
+        OutsideFile::ItsFolder if chosen => Some(OutsideOpens::ItsFolder),
         OutsideFile::Ask | OutsideFile::Alone | OutsideFile::ItsFolder => None,
     }
 }
@@ -598,17 +638,21 @@ fn how_outside(kept: OutsideFile, called: bool, closed: bool) -> Option<OutsideO
 /// How the file asked about opens, by the button the person pressed ([`asks::choose_if_shown`]): alone
 /// the first, with its folder the second; none, it stays closed. Where the system shows no question,
 /// what is said of it too: one the person chose opens alone, which closes nothing; one a command names
-/// (`called`) stays closed, as she agreed to nothing.
+/// stays closed, as she agreed to nothing; one to save is not written, which the refusal of the saving
+/// said (`asked`).
 fn outside_answered(
     answer: Option<asks::Keep>,
-    called: bool,
+    asked: OutsideFor,
 ) -> (Option<OutsideOpens>, Option<Label>) {
     match answer {
         Some(asks::Keep::Save) => (Some(OutsideOpens::Alone), None),
         Some(asks::Keep::Discard) => (Some(OutsideOpens::ItsFolder), None),
         Some(asks::Keep::Stay) => (None, None),
-        None if called => (None, Some(Label::OutsideNotShownCalled)),
-        None => (Some(OutsideOpens::Alone), Some(Label::OutsideNotShown)),
+        None => match asked {
+            OutsideFor::Chosen => (Some(OutsideOpens::Alone), Some(Label::OutsideNotShown)),
+            OutsideFor::Called => (None, Some(Label::OutsideNotShownCalled)),
+            OutsideFor::Saving => (None, None),
+        },
     }
 }
 
@@ -655,9 +699,11 @@ mod tests {
             (OutsideFile::Alone, alone),
             (OutsideFile::ItsFolder, folder),
         ] {
-            assert_eq!(how_outside(kept, true, false), None);
-            assert_eq!(how_outside(kept, false, false), opens);
-            assert_eq!(how_outside(kept, true, true), folder, "no project open");
+            assert_eq!(how_outside(kept, OutsideFor::Called, false), None);
+            assert_eq!(how_outside(kept, OutsideFor::Saving, false), None);
+            assert_eq!(how_outside(kept, OutsideFor::Chosen, false), opens);
+            let closed = how_outside(kept, OutsideFor::Called, true);
+            assert_eq!(closed, folder, "no project open");
         }
     }
 
@@ -678,7 +724,7 @@ mod tests {
                 crate::test_kit::write_setting(&mut session, &mut link, name, Some(&rank));
             assert!(written.is_ok(), "{written:?}");
             let kept = session.settings.followed().project.now().outside_file;
-            assert_eq!(how_outside(kept, false, false), opens);
+            assert_eq!(how_outside(kept, OutsideFor::Chosen, false), opens);
         }
     }
 
@@ -691,7 +737,7 @@ mod tests {
         let (file, beside) = (Path::new("/kept/Hall.scene.toml"), Path::new("/kept/b"));
         let answers = [asks::Keep::Save, asks::Keep::Discard, asks::Keep::Stay];
         let (alone, folder) = (Some(OutsideOpens::Alone), Some(OutsideOpens::ItsFolder));
-        let by_button = answers.map(|answer| outside_answered(Some(answer), false));
+        let by_button = answers.map(|answer| outside_answered(Some(answer), OutsideFor::Chosen));
         assert_eq!(by_button, [(alone, None), (folder, None), (None, None)]);
 
         let (_host, mut session) = crate::test_kit::opened(0);
@@ -702,12 +748,6 @@ mod tests {
         scene.alone = Some(file.to_path_buf());
         assert_eq!(scene.bounds_of(Some(file)), None, "agreed to");
         assert_eq!(scene.bounds_of(Some(beside)), Some(castle.clone()));
-        // Restored from its rescue copy by the next editor, it is saved in its place still.
-        scene.alone = None;
-        scene.comes_back(Some(&castle.join("Hall.scene.toml")));
-        assert_eq!(scene.alone, None, "one of the project needs no accord");
-        scene.comes_back(Some(file));
-        assert_eq!(scene.bounds_of(Some(file)), None, "agreed to before");
         assert_eq!(scene.in_a_project(), Some(castle), "the project stays");
         assert_eq!(its_folder(file), Some(PathBuf::from("/kept")));
     }
@@ -719,9 +759,10 @@ mod tests {
     #[test]
     fn a_file_out_of_the_project_is_said_where_no_question_shows() {
         let alone = (Some(OutsideOpens::Alone), Some(Label::OutsideNotShown));
-        assert_eq!(outside_answered(None, false), alone);
+        assert_eq!(outside_answered(None, OutsideFor::Chosen), alone);
         let closed = (None, Some(Label::OutsideNotShownCalled));
-        assert_eq!(outside_answered(None, true), closed);
+        assert_eq!(outside_answered(None, OutsideFor::Called), closed);
+        assert_eq!(outside_answered(None, OutsideFor::Saving), (None, None));
     }
 
     /// The warning comes when the setting goes off, never at the launch nor twice. Fault posed: the

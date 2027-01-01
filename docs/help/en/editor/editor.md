@@ -295,7 +295,7 @@ of the host (see « From a terminal » below).
 | `editor.scene.save_as` | File › Save the scene as…, Shift+Cmd+S: the system's box, open on the folder of the project, names the file; refused for a file out of the folder of the project (`editor.outside_project`, `..` and links resolved): nothing is written |
 | `editor.scene.get` | nothing of the window: its file, its name, whether it has changes not saved, its entities, the savings not yet written |
 | `editor.rescue.get` | nothing of the window: the rescue copy offered, the file of its scene, whether that file changed since, whether it is offered without its lock (`unlocked`, a disk that keeps none); refused when there is none (`editor.no_rescue`) |
-| `editor.rescue.restore` | Restore, in the question of a rescue copy: its scene is shown with changes not saved, its file written only when you save. Refused without a copy (`editor.no_rescue`), and while the scene shown has changes not saved (`editor.unsaved`) unless `discard` forgets them |
+| `editor.rescue.restore` | Restore, in the question of a rescue copy: its scene is shown with changes not saved, its file written only when you save. Refused without a copy (`editor.no_rescue`), and while the scene shown has changes not saved (`editor.unsaved`) unless `discard` forgets them. Called by a program or a terminal, a scene out of the project is not saved in its place until you agree to it: its first saving is refused, and asks you |
 | `editor.rescue.remove` | Delete the Copy, in the same question: this cannot be undone; refused without a copy (`editor.no_rescue`) |
 | `editor.rescue.get_kept` | nothing of the window: the rescue copy written while you work, whether it holds every change, and why the last one was refused |
 

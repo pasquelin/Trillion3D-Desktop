@@ -112,6 +112,11 @@ impl Saving {
 /// engine's documents will set it (`009-editeur`).
 const IDENTITY_NOT_SET: &str = "editor.identity_not_set";
 
+/// Whether `why`, the refusal of a saving, is that of [`within_project`].
+pub(crate) fn refused_outside(why: &str) -> bool {
+    why.starts_with(crate::command::codes::OUTSIDE_PROJECT.as_str())
+}
+
 /// `path` lies in the folder `project` once every link is followed (none: no project, any path),
 /// as every write of the engine into a project asks it (`t3dd_command::persist::landing_out_of`);
 /// refused (the command's `editor.outside_project`) otherwise, or when the folder of the project

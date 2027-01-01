@@ -222,7 +222,9 @@ Un éditeur tué (`kill -9`), une panne ou une coupure de courant ne perdent qu'
 | Fermeture pendant une écriture | L'éditeur attend la copie commencée, dans la limite de `editor.scene_file.close_wait_most_ms` | Une écriture en retard ramènerait une copie effacée |
 | Fichier de la scène illisible pendant la copie | La copie garde ce que l'éditeur montre. L'enregistrement suivant relit le fichier d'abord. | Le fichier de la personne ne perd rien de ce que l'éditeur ne montre pas |
 | Copie plus grande que `editor.scene_file.most_bytes` | Elle reste à sa place. Le journal nomme le réglage. Elle est proposée dès qu'il le permet. | Le travail n'est pas mis de côté pour une limite de lecture |
-| Scène ouverte seule, hors du projet | Reprise, elle s'enregistre encore à sa place | La personne a donné son accord avant l'arrêt |
+| Scène ouverte seule, hors du projet, que la personne reprend elle-même par la question | Elle s'enregistre encore à sa place | La personne a donné son accord avant l'arrêt |
+| La même scène, reprise par une commande (IA, terminal) | Elle se reprend. Son enregistrement hors du projet est d'abord refusé, et pose la question du fichier hors du projet. « Le fichier seul » l'enregistre à sa place. | Un programme n'écrit pas hors du projet sans l'accord de la personne |
+| Chemin de la scène lu dans la copie | Vérifié comme tout chemin hors du projet : les `..` sont repris. Un lien du projet qui mène dehors, un fichier d'un autre onglet ou un fichier qui n'est pas une scène ne reçoit aucun droit. | Une copie ne donne pas plus de droits que la personne |
 | Copie refusée (disque plein, droits) | Le journal le dit une fois. L'éditeur essaie encore. | La personne sait qu'elle doit enregistrer |
 | Lecture par un programme | `editor.rescue.get_kept` : la copie, si elle tient tous les changements, pourquoi la dernière a été refusée | Une IA sait ce qui serait perdu |
 
@@ -274,6 +276,7 @@ Chaque essai de ce tableau a été vu rouge sous sa faute, sur une branche suppr
 | Un éditeur tué laisse le travail au suivant (un vrai processus, tué) | `an_editor_killed_leaves_its_work_to_the_next_one` |
 | La copie pendant le travail : tenue, lue par parts, éteinte à 0, un refus dit une fois, un onglet non affiché, la fermeture | `the_work_goes_in_a_copy_held_while_its_editor_lives`, `a_scene_is_read_for_its_copy_a_part_at_a_turn`, `no_copy_is_written_while_working_with_a_time_of_zero`, `a_copy_refused_is_told_once_and_written_when_the_disk_takes_it`, `a_tab_not_shown_has_its_copy_and_leaves_the_document_shown`, `a_copy_under_way_as_the_editor_closes_goes_with_what_is_forgotten`, `the_close_waits_for_each_rescue_copy_under_way` |
 | Une copie faite sans le fichier de la scène n'ôte rien à ce fichier | `a_copy_made_without_its_file_takes_nothing_from_that_file` |
+| Reprise par la personne, une scène hors du projet s'y enregistre ; reprise par une commande, son enregistrement pose la question | `a_scene_restored_out_of_the_project_is_saved_there_when_the_person_restores_it`, `a_rescue_copy_gives_no_right_to_a_file_a_link_leads_out_of_the_project` |
 | Un dossier déposé est un projet ; un fichier, une scène ou rien | `a_folder_dropped_is_a_project_and_a_file_a_scene_or_nothing` |
 | Sans question possible, un fichier hors du projet s'ouvre seul ou reste fermé, et le journal le dit | `a_file_out_of_the_project_is_said_where_no_question_shows`, `a_question_the_system_does_not_show_says_so` |
 | Un nouveau projet abandonné à une question rend sa page remplie | `a_new_project_given_up_gives_its_page_back_as_it_was_filled`, `a_new_project_is_named_placed_and_asked_with_the_keys_alone` |

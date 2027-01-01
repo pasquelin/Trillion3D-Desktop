@@ -5228,14 +5228,12 @@ impl Running {
     /// Does what the commands asked of the rescue copy offered, and looks for one when the project
     /// was opened: on the thread of the files, off the images.
     fn follow_rescue(&mut self) {
-        let rescue = &mut self.session.editor.rescue;
-        let asked = rescue.asked.take();
-        let search = std::mem::take(&mut rescue.search);
-        if asked == Some(crate::rescue::Asked::Restore)
-            && let Some(offer) = &rescue.offered
+        let editor = &mut self.session.editor;
+        let asked = editor.rescue.asked.take();
+        let search = std::mem::take(&mut editor.rescue.search);
+        if let Some(crate::rescue::Asked::Restore { by_person }) = asked
+            && let Some((file, copy)) = editor.restoring(by_person)
         {
-            let (copy, file) = (offer.copy.clone(), offer.file.clone());
-            self.session.editor.scene.comes_back(file.as_deref());
             self.open_scene_from(file, false, Some(copy));
         }
         let removed = if asked == Some(crate::rescue::Asked::Remove) {
@@ -5421,11 +5419,21 @@ impl Running {
             return;
         }
         match answer {
-            asks::Keep::Save => self.send(
-                command::commands::RescueRestoreCommand::REF.name,
-                &command::RescueArgs::default(),
-                Source::Window,
-            ),
+            asks::Keep::Save => {
+                let name = command::commands::RescueRestoreCommand::REF.name;
+                let args = command::RescueArgs::default();
+                let (call, refused) = match self.host.lend_queued(name, &args) {
+                    Ok(call) => (Some(call), None),
+                    Err(envelope) => (None, Some(envelope)),
+                };
+                self.session.editor.rescue.persons_call = call;
+                note_sent(
+                    (&mut self.host, &mut self.log),
+                    (name, Source::Window, false),
+                    refused,
+                    self.language,
+                );
+            }
             asks::Keep::Discard => self.send(
                 command::commands::RescueRemoveCommand::REF.name,
                 &t3dd_command::NoArgs::default(),
@@ -5685,6 +5693,9 @@ impl Running {
                 self.session.editor.save_refused();
                 self.save_ended(id);
                 self.log_scene_refused(Label::Save, &why);
+                if self.session.editor.asks_to_save_outside(&path, &why) {
+                    self.ask_saving_outside(path);
+                }
                 return;
             }
         };
