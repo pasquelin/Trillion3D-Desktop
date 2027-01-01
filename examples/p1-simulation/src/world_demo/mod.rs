@@ -18,8 +18,6 @@
 //! settings, at its birth: the module is installed once, in the world of the main track, and places
 //! there only what belongs to the session, its look at the stage of trial.
 
-use core::any::Any;
-
 use t3dd_base::{EngineError, ModuleName};
 use t3dd_ecs::spatial::{GlobalPlacement, Placement};
 use t3dd_ecs::{
@@ -200,8 +198,8 @@ pub struct DemoRules {
 }
 
 /// The rules a world starts from: those of its settings.
-fn made_rules(facts: &ResourceFacts<'_>) -> Box<dyn Any + Send + Sync> {
-    Box::new(DemoRules::of(&facts.settings(DemoSettings::DECL)))
+fn made_rules(facts: &ResourceFacts<'_>) -> DemoRules {
+    DemoRules::of(&facts.settings(DemoSettings::DECL))
 }
 
 /// Where `demo.take_rules` last looked: the version of every copy of the settings of the world
@@ -225,8 +223,8 @@ pub struct RulesLook {
 }
 
 /// The look a world starts from: none yet.
-fn first_look(_facts: &ResourceFacts<'_>) -> Box<dyn Any + Send + Sync> {
-    Box::new(RulesLook::default())
+fn first_look(_facts: &ResourceFacts<'_>) -> RulesLook {
+    RulesLook::default()
 }
 
 /// Where `demo.take_rules` last saw the copies the stage of trial follows: the versions of the

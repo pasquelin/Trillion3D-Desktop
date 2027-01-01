@@ -72,8 +72,8 @@ pub use registry::types::{
     VersionOut, WriteOutcome, WriteRequest, WriteStatus,
 };
 pub use registry::{
-    CommandLineSetting, CompiledShape, FreezeReport, ImposedSettings, ImposedValues, KeySetFault, ProfileCompiler,
-    SettingsBuilder, SettingsError, SettingsRegistry, value_before_freeze,
+    CommandLineSetting, CompiledShape, FreezeReport, ImposedSettings, ImposedValues, KeySetFault,
+    ProfileCompiler, SettingsBuilder, SettingsError, SettingsRegistry, value_before_freeze,
 };
 pub use source::{
     ConditionTest, EntryValue, FileCondition, FileEntry, FileError, FileLayer, FileLimit,

@@ -92,7 +92,7 @@ impl FrameConductor {
             if !route.waits_for(&sides) {
                 continue;
             }
-            let [authority, mirror] = sides.map(|side| self.first_unplanned(side));
+            let [authority, mirror] = sides.map(|side| self.planned_end(side));
             let full = sides
                 .into_iter()
                 .any(|side| self.lot_home(side).is_some_and(|lot| lot.mailbox.is_full()));
@@ -109,15 +109,17 @@ impl FrameConductor {
             sides.contains(&track)
                 && !formed.link.ended()
                 && self.new_rate_waits(track)
-                && !self.paused_together(sides)
+                && !self.paused_together(formed.pair)
         })
     }
 
-    /// Whether the tracks of `sides` are paused at one step.
-    fn paused_together(&self, sides: [TrackId; 2]) -> bool {
-        let [one, other] = sides.map(|side| match self.tracks().get(side).map(|sim| sim.state) {
-            Some(TrackState::Paused { at }) => Some(at),
-            _ => None,
+    /// Whether the tracks of `pair` are paused at one step.
+    fn paused_together(&self, pair: TrackPair) -> bool {
+        let [one, other] = [pair.authority, pair.mirror].map(|side| {
+            match self.tracks().get(side).map(|sim| sim.state) {
+                Some(TrackState::Paused { at }) => Some(at),
+                _ => None,
+            }
         });
         one.is_some() && one == other
     }

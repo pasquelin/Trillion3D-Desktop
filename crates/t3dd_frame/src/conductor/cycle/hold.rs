@@ -1394,7 +1394,7 @@ impl FrameConductor {
 
     /// The first step `track` has not planned, read without waking it: the end of its lot of
     /// steps in flight, or the step it is paused at, or its next step.
-    fn planned_end(&self, track: TrackId) -> TickIndex {
+    pub(crate) fn planned_end(&self, track: TrackId) -> TickIndex {
         self.step_flight_end(track)
             .unwrap_or_else(|| self.next_of(track))
     }

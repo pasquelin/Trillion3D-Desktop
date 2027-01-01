@@ -1352,14 +1352,6 @@ fn steps_rule(main_held: bool, home: HomeRead) -> StepsRule {
     }
 }
 
-/// The first step not planned of a track: the one after its lot of steps in flight, or its next one.
-fn first_unplanned(entry: &TrackEntry, sim: &SimTrack) -> TickIndex {
-    match entry.flight {
-        Some(flight) if flight.kind == LotKind::Step => flight.plan.end(),
-        _ => sim.clock.next_tick(),
-    }
-}
-
 /// Whether calls wait in the table of `track`, its lot at home.
 fn calls_at_home(entry: &mut TrackEntry, track: TrackId) -> bool {
     track_lot(&mut entry.carrier).is_some_and(|lot| lot.boundary.calls_waiting(track))
@@ -2397,14 +2389,6 @@ impl FrameConductor {
     #[cfg(feature = "paired-tracks")]
     pub(crate) fn status_board(&self) -> Option<&StatusBoard> {
         self.status_board.as_deref()
-    }
-
-    /// The first step not planned of `track`; step 0 for a track it does not have.
-    #[cfg(feature = "paired-tracks")]
-    pub(crate) fn first_unplanned(&self, track: TrackId) -> TickIndex {
-        self.entry(track)
-            .zip(self.tracks.get(track))
-            .map_or(TickIndex(0), |(entry, sim)| first_unplanned(entry, sim))
     }
 
     /// Whether the clock of `track` is to be read again with a new rate that waits for it.
@@ -8338,7 +8322,10 @@ impl FrameConductor {
             let Some(entry) = entry_in(&mut self.entries, id) else {
                 continue;
             };
-            let first = first_unplanned(entry, sim);
+            let first = match entry.flight {
+                Some(flight) if flight.kind == LotKind::Step => flight.plan.end(),
+                _ => sim.clock.next_tick(),
+            };
             if let Some(case) = load.first_unplanned.get_mut(usize::from(id.to_raw())) {
                 *case = first;
             }
