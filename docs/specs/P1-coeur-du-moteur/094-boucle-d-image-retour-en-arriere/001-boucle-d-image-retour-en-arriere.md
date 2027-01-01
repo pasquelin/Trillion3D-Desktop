@@ -1,7 +1,7 @@
 # 094 — `frame-L9`
 
 - **Famille** : P1
-- **État** : PAS FAIT
+- **État** : EN COURS (pistes jumelles, file, registre des effets et branche du journal faits ; le reste est dit sous « Reste à faire »)
 - **Ce que c'est** : frame-L6b ; de tout ecs-L10, ecs-L10a et ecs-L10b seulement (`002-boucle-d-image/001-frame-sommaire-et-validation.md` A62 point 
 
 ## La ligne du plan, telle qu'écrite
@@ -18,6 +18,61 @@ Source : `docs/specs/P1-coeur-du-moteur/000-presentation-du-chantier/005-table-d
 ## Précision (2027-01-01, vue à la relecture de `frame-L11`)
 
 **Les curseurs des familles** : à un retour en arrière, ce lot remet l'état de chaque membre rejoué (`MemberLap`, dans `FamilySteps` : curseur, versions des deux tours, fenêtre notée) à celui du pas repris, et compte la fenêtre déjà servie d'un membre non rejoué, que `FamilySteps` oublie quand le pas recule.
+
+## Précisions (premier temps, 2027-01-01)
+
+**Ce que le premier temps livre.** Un hôte forme une paire de pistes par `FrameConductor::pair_tracks`. Il la
+défait par `unpair_tracks`, lit son état par `pair_status` et compare ses mondes par `pair_differs`. Il
+change ses bornes par `set_pair_max_ticks` et `resize_pair`. Aucune commande ne l'appelle encore.
+
+1. **Le graphe.** Les deux pistes jouent le graphe ordinaire du pas. Rien ne se compile de nouveau quand la
+   paire se forme. `BoundaryHook::open_inputs` (neuf, vide par défaut) ouvre les entrées d'un pas au nœud 1,
+   après les changements de joueurs datés et avant les actions. L'autorité y joue les copies.
+2. **La file.** Une entrée porte son pas. L'autorité la joue à ce pas, avec les contrôles du nœud 1
+   (`PairConsumer::play_step`, à la place de `take_next`). Le départ d'une source suit la même file. Sans
+   lui, les fenêtres de doublons des deux tables de joueurs divergent.
+3. **La marche.** Elle compte en pas. `L` est l'avance au plus du miroir, fixée à 2 J quand la file est
+   réservée. Le miroir joue au plus min(J, L − (M − A)) pas. J change en marche ; L change en pause.
+4. **L'horloge de l'autorité.** Son crochet la mène (`TrackHook::drives_clock`) : elle joue dès que le
+   miroir a fini un pas. La vitesse et le mode du miroir sont donc ceux de la paire.
+5. **Le sommeil.** Une piste d'une paire ne s'endort pas (`TrackHook::may_sleep`). Une piste endormie saute
+   des pas sans lot, et l'autre les attendrait.
+6. **Un changement de joueurs.** Le miroir le date à son premier pas non commencé. L'autorité le date à son
+   premier pas non commencé plus L. Aucune des deux pistes n'a commencé ce pas.
+7. **Une action envoyée à l'autorité** est refusée (`frame.pairing_input_to_authority`) : jouée là seule, elle
+   séparerait les mondes.
+8. **Deux pistes de réglages différents** (cadence, bornes des actions, pas variable) sont refusées
+   (`frame.pairing_settings_differ`).
+9. **La reprise** compare les empreintes des composants et les issues des changements de joueurs. Elle ne
+   compare pas les ressources : `World::fingerprint_components` ne les lit pas.
+10. **La fin d'une paire.** L'autorité joue encore, à leur pas, les actions des pas qu'elle n'avait pas joués.
+11. **Le registre des effets** (`EffectLedger`) a une table par pas de la fenêtre. `open_step` et
+    `close_step` encadrent un pas ; `close_step` rend les clés annulées. `effect_key` donne l'empreinte de la
+    clé du monde (A11.48). `EffectOutbox` n'est pas écrit : `EventOutbox::send_from` du monde tient ce rôle.
+12. **La branche abandonnée** (A24.1) vit dans `PlayLog` : `keeping_branch`, `abandon_after`, `swap_branch`,
+    `forget_branch`. Ses places sont réservées avec le journal.
+
+**Fichiers touchés hors de la ligne** : `t3dd_command` (`pair_queue.rs`, `play_log.rs`, `play.rs`, `boundary.rs`,
+`decl.rs`, `lib.rs`, essais) et `t3dd_frame/src/conductor/{hook,cycle}.rs`, par de petites lignes.
+
+**Sources** (lues par leur résumé de recherche, le 2027-01-01) : l'avance bornée entre deux simulations
+(Baughman et Levine, https://courses.cs.duke.edu/compsci512/spring14/15-744/S07/papers/p1-baughman.pdf) ; les
+états suivis en retard (Cronin et autres, https://www.eecg.utoronto.ca/~ashvin/courses/ece1746/2003/reading/cronin-netgames02.pdf) ;
+la comparaison d'empreintes d'un pas (https://gafferongames.com/post/deterministic_lockstep/) ; l'annulation
+paresseuse, qui compare les sorties rejouées avant d'annuler (West,
+https://eecs.ceas.uc.edu/~paw/classes/ece975/sp2011/papers/west-88.pdf). Le registre des effets suit ce dernier principe.
+
+**Reste à faire.**
+
+- Commandes, sujets et réglages : `frame.pairing.*`, `frame.resim.*`, `frame.rollback.*`, `frame.effects.*`,
+  `frame.rewind.from_start` ; rôle `local_pair` ; naissance du miroir au nœud S2.
+- Tenue du journal par une piste `predicting`, nœuds de photo dans son graphe, part de mémoire (A62.1).
+- Retour d'une piste : monde, horloge, journal, curseurs des familles. L'anneau des publications garde ses
+  places dans l'ordre des pas (`FrameRing::place_of`) : il faut d'abord dire ce qu'il fait d'un pas qui recule.
+- Graphe de resimulation, rafales, étalement, effets branchés dans le pas.
+- Essais de l'exemple, page d'aide `docs/help/en/frame/rewind.md`, constante `PAIRED_TRACKS_BUILT`.
+- La marque `no_way_back` n'existe pas encore dans `t3dd_command`, alors que la ligne la demande.
+  `activity_reset_carries_its_mark` et `resim_commands_carry_their_mark` l'attendent.
 
 ## Rapport
 
