@@ -130,19 +130,19 @@ fn march(world: &mut World) -> Result<(), EcsError> {
 /// Moves every speed.
 #[system(module = "rewind", always, predicted)]
 fn hasten(mut speeds: Query<'_, &mut Speed>) -> Result<(), EcsError> {
-    speeds.for_each(|speed| speed.0 = speed.0.wrapping_mul(3).wrapping_add(1))
+    speeds.for_each(|mut speed| speed.0 = speed.0.wrapping_mul(3).wrapping_add(1))
 }
 
 /// Writes a type not predicted, though predicted itself.
 #[system(module = "rewind", always, predicted)]
 fn leak(mut tags: Query<'_, &mut Tag>) -> Result<(), EcsError> {
-    tags.for_each(|tag| tag.0 = tag.0.wrapping_add(1))
+    tags.for_each(|mut tag| tag.0 = tag.0.wrapping_add(1))
 }
 
 /// Writes a type predicted, though not predicted itself.
 #[system(module = "rewind", always)]
 fn meddle(mut speeds: Query<'_, &mut Speed>) -> Result<(), EcsError> {
-    speeds.for_each(|speed| speed.0 = speed.0.wrapping_add(1))
+    speeds.for_each(|mut speed| speed.0 = speed.0.wrapping_add(1))
 }
 
 /// The modules the registry of these tests knows.

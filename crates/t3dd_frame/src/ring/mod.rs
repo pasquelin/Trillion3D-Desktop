@@ -161,7 +161,7 @@ pub struct FrameSlot {
     /// Whether its steps are in the count of pending ones of its ring.
     counted: bool,
     /// The rank in its index of the last step that changed anything an image shows.
-    last_changed: Option<usize>,
+    last_changed: Option<u32>,
     /// The share of the need of its last lot its lanes keep, in thousandths, when a trim gave
     /// their room back since that lot (`release_capacity_keeping`); none until then.
     trimmed_at: Option<u32>,
@@ -277,7 +277,7 @@ impl FrameSlot {
     /// The last step it holds that changed anything an image shows.
     #[inline]
     pub fn last_change(&self) -> Option<&SlotStep> {
-        self.steps.get(self.last_changed?)
+        self.steps.get(usize::try_from(self.last_changed?).ok()?)
     }
 
     /// Whether it carries anything an image shows that the image before did not: a step that
@@ -544,7 +544,7 @@ impl FrameSlot {
         let before = self.steps.last().map(|step| step.ends).unwrap_or_default();
         let closed = self.publication.close_step(before);
         if closed.changed {
-            self.last_changed = Some(self.steps.len());
+            self.last_changed = u32::try_from(self.steps.len()).ok();
         }
         self.steps.push(SlotStep {
             clock,
@@ -639,7 +639,7 @@ impl FrameSlot {
         self.end = newer.end;
         self.gone_back.1 = newer.gone_back.1;
         if let Some(at) = newer.last_changed {
-            self.last_changed = Some(held.saturating_add(at));
+            self.last_changed = Some(t3dd_base::saturated_u32(held).saturating_add(at));
         }
         // The joins set apart for `newer` now come into this one.
         self.joins_round = self.joins_round.max(newer.joins_round);
@@ -673,7 +673,8 @@ impl FrameSlot {
                 self.publication.forget_step(at);
             }
         }
-        self.last_changed = self.steps.iter().rposition(|step| step.changed);
+        let last = self.steps.iter().rposition(|step| step.changed);
+        self.last_changed = last.and_then(|at| u32::try_from(at).ok());
         folded
     }
 
