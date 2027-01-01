@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use t3dd_base::mix::mix_into;
 use t3dd_base::{TickIndex, TrackId};
 use t3dd_command::{
     BoundaryHook, ChangeRoute, CommandError, CommandId, DatedPlayerChange, InvocationId,
@@ -14,6 +15,16 @@ use t3dd_command::{
 
 use super::codes;
 use super::link::{PairLink, Side};
+use crate::track::GROUP_TRACKS;
+
+/// Fixed (format): a player added, in the digest of the changes of players of a world.
+const OUTCOME_ADDED: u64 = 0;
+/// Fixed (format): a player removed, in that digest.
+const OUTCOME_REMOVED: u64 = 1;
+/// Fixed (format): a player that did not play, in that digest.
+const OUTCOME_NOT_PLAYING: u64 = 2;
+/// Fixed (format): a change refused, in that digest.
+const OUTCOME_REFUSED: u64 = 3;
 
 /// What the hooks of both sides hold alike.
 pub(super) struct Member {
@@ -21,7 +32,7 @@ pub(super) struct Member {
     /// Its track, which receives the calls its hook is asked about.
     pub(super) track: TrackId,
     /// The two tracks of the pair.
-    pub(super) pair: [TrackId; 2],
+    pub(super) pair: [TrackId; GROUP_TRACKS],
     pub(super) link: Arc<PairLink>,
     /// The registry of the commands, where a change of players is dated.
     pub(super) registry: Arc<Registry>,
@@ -62,12 +73,12 @@ impl Member {
     /// A change of players applied here with `outcome`: what the check of the pair compares.
     fn changed(&self, step: TickIndex, outcome: &Result<PlayerChangeOutcome, CommandError>) {
         let (kind, player) = match outcome {
-            Ok(PlayerChangeOutcome::Added(player)) => (0, player.to_raw()),
-            Ok(PlayerChangeOutcome::Removed(player)) => (1, player.to_raw()),
-            Ok(PlayerChangeOutcome::NotPlaying(player)) => (2, player.to_raw()),
-            Err(_) => (3, 0),
+            Ok(PlayerChangeOutcome::Added(player)) => (OUTCOME_ADDED, player.to_raw()),
+            Ok(PlayerChangeOutcome::Removed(player)) => (OUTCOME_REMOVED, player.to_raw()),
+            Ok(PlayerChangeOutcome::NotPlaying(player)) => (OUTCOME_NOT_PLAYING, player.to_raw()),
+            Err(_) => (OUTCOME_REFUSED, 0),
         };
-        let outcome = t3dd_base::mix::mix_into(step.0, (kind << u32::BITS) | u64::from(player));
+        let outcome = mix_into(mix_into(step.0, kind), u64::from(player));
         self.link.player_changed(self.side, outcome);
     }
 }

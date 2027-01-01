@@ -126,7 +126,7 @@ impl Bench {
     }
 
     /// Pushes a value of `command`, from the source `number`, for the step to open.
-    fn push<T: Send + 'static>(
+    fn push<T: Reflect>(
         &mut self,
         command: CommandId,
         number: u32,

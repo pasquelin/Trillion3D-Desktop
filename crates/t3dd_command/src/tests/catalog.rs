@@ -443,6 +443,74 @@ fn play_log_replays_the_actions_of_a_step() -> Outcome {
     Ok(())
 }
 
+/// A track that goes back to a step for good keeps what it leaves, one branch: taken back, it is
+/// replayed as it was, and what was played since is the branch. Fault caught: a place of the branch
+/// written over by the actions played since.
+#[cfg(feature = "rollback")]
+#[test]
+fn play_log_swaps_its_one_branch() -> Outcome {
+    let registry = registry()?;
+    let decl = registry
+        .find("demo.move")
+        .and_then(|id| registry.decl(id))
+        .ok_or("the input")?;
+    let stamp = crate::play::PlayStamp {
+        player: PLAYER_0,
+        source: crate::ids::SourceId::live(1),
+        seq: 0,
+        target: crate::play::StampTarget::tick(TickIndex(0)),
+        origin: crate::ids::CallOrigin::Local,
+        sub_step: 0,
+        sampled: false,
+        source_left: false,
+    };
+    let limits = PlayLimits::with_rules(STEPS_NONZERO);
+    let mut log = crate::play_log::PlayLog::keeping_branch(&registry, 8);
+    let mut play = |log: &mut crate::play_log::PlayLog, steps: core::ops::Range<u64>| {
+        let mut world = TestWorld::lent(&limits);
+        for tick in steps {
+            crate::play_log::replay_logged_inputs(&registry, log, TickIndex(tick), &mut world);
+        }
+        world.value
+    };
+    for tick in 0..8 {
+        assert!(log.record(TickIndex(tick), decl, &stamp, &MoveArgs { dx: 1 }));
+    }
+    assert_eq!(log.swap_branch(TickIndex(7)), None);
+    let mut swapped = [None; 2];
+    let allocations = allocations_of!(|| {
+        log.abandon_after(TickIndex(3), TickIndex(7));
+        for tick in 4..8 {
+            log.record(TickIndex(tick), decl, &stamp, &MoveArgs { dx: 10 });
+        }
+        swapped[0] = log.swap_branch(TickIndex(7));
+    });
+    assert_eq!(allocations, 0);
+    let parted = Some((TickIndex(3), TickIndex(7)));
+    assert_eq!((swapped[0], play(&mut log, 0..8)), (parted, 8));
+    swapped[1] = log.swap_branch(TickIndex(7));
+    assert_eq!((swapped[1], play(&mut log, 0..8)), (parted, 44));
+    // A second going back leaves the first branch; its places serve again, however often.
+    for _ in 0..20 {
+        log.abandon_after(TickIndex(5), TickIndex(7));
+        for tick in 6..8 {
+            assert!(log.record(TickIndex(tick), decl, &stamp, &MoveArgs { dx: 2 }));
+        }
+    }
+    assert_eq!(log.branch(), Some((TickIndex(5), TickIndex(7))));
+    assert_eq!(play(&mut log, 0..8), 28);
+    log.forget_branch();
+    assert_eq!(log.swap_branch(TickIndex(7)), None);
+    // Without the places of a branch, what is left is gone.
+    let mut alone = crate::play_log::PlayLog::new(&registry, 8);
+    for tick in 0..4 {
+        assert!(alone.record(TickIndex(tick), decl, &stamp, &MoveArgs { dx: 1 }));
+    }
+    alone.abandon_after(TickIndex(1), TickIndex(3));
+    assert_eq!((alone.len(), alone.branch()), (2, None));
+    Ok(())
+}
+
 #[cfg(feature = "paired-tracks")]
 #[test]
 fn pair_queue_of_no_game_action_is_not_made() -> Outcome {
@@ -515,7 +583,7 @@ fn pair_queue_input_full_and_slot() -> Outcome {
             registry: &registry,
             world: &mut world,
             tick: TickIndex(tick),
-            budget: crate::BoundaryBudget::default(),
+            budget: crate::BoundaryBudget::with_defaults(8_333_333),
             limits,
         });
     };
@@ -531,7 +599,7 @@ fn pair_queue_input_full_and_slot() -> Outcome {
     assert_eq!(report, crate::PairReport::default());
     play(3, &mut report);
     assert_eq!(report.played, 1);
-    assert_eq!(world.value, i32::try_from(places - 1)? + 100);
+    assert_eq!(world.value, i64::from(places - 1) + 100);
     assert!(queue.reserve(input).is_ok(), "the places came back");
     // A source that left takes a place of its own.
     let left = crate::SourceLeft {
