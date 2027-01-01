@@ -227,7 +227,7 @@ pub use panes::{MOST_PANES, PaneLayout, PaneSplit, PanesLaid, SplitEdge, SplitIn
 pub use progress::{draw_status_task, draw_task, status_task_width};
 pub use property::{
     ActionLine, ActionWords, ChooserColumns, PropertyLine, ResetButton, about_height, draw_about,
-    draw_block, draw_field_name, draw_legend, legend_height,
+    draw_alert, draw_block, draw_field_name, draw_legend, legend_height,
 };
 pub use rail_drag::RailDrag;
 pub use rename::{NameEdit, NameIntent};

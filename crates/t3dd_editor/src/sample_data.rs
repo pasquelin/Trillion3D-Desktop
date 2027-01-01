@@ -668,7 +668,7 @@ pub(crate) const NEW_PROJECT: NewKind = NewKind {
     extension: "",
     folder: "",
     templates: SCENE_TEMPLATES,
-    first: 1,
+    first: 0,
     more: true,
 };
 
@@ -2602,7 +2602,7 @@ mod tests {
         assert_eq!(NEW_PROJECT.title.text(french), "Nouveau projet");
         assert_eq!(
             templates_of(&NEW_PROJECT),
-            "Vide · Base ✓ · 1re personne · 3e personne · Vue de dessus · Voiture · Avion · Studio photo · Cinéma · Architecture · Post-traitement · Voir plus"
+            "Vide ✓ · Base · 1re personne · 3e personne · Vue de dessus · Voiture · Avion · Studio photo · Cinéma · Architecture · Post-traitement · Voir plus"
         );
     }
 

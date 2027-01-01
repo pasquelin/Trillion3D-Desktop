@@ -265,7 +265,7 @@ Le mainteneur a demandé ces réglages. Sa décision du 30 décembre 2026 : chaq
 | **Copie du projet entier** | faire une copie du projet à un intervalle, dans une limite de place | éteinte | personne | oui | tout | (issue 333) |
 | **Documents rouverts** | rouvrir les documents ouverts à la fermeture : toujours, jamais ou demander | toujours | personne | oui | documents présents, réouverture non réglable | spec 009 (issue 333) |
 | **Documents rouverts après une panne** | demander avant de rouvrir ce qui était ouvert | demander | personne | oui | tout | (issue 333) |
-| **Scène ouverte au départ** | ouvrir la dernière scène, une scène choisie ou rien | dernière | personne | oui | `editor.scene_file.open_at_start` ouvre une scène choisie ; vide, la scène d'exemple ; il manque « dernière » et « rien » | spec 009 (issue 333) |
+| **Scène ouverte au départ** | ouvrir la dernière scène, une scène choisie ou rien | dernière | personne | oui | `editor.scene_file.open_at_start` ouvre une scène choisie ; vide, `Scenes/Main.scene.toml` du projet, sinon la scène d'exemple ; il manque « dernière » et « rien » | spec 009 (issue 333) |
 | **Taille et place de la fenêtre** | garder ou non la taille, la place et l'agrandissement | gardés | personne | oui | taille et agrandissement au choix (`editor.window.*`) ; la place n'est pas gardée | spec 009 (issue 333) |
 | **Paquets ajoutés au premier départ** | ajouter des contenus choisis à un projet neuf | aucun | projet | oui | tout | (issue 333) |
 | **Place d'un document ouvert** | onglet, fenêtre neuve, fenêtre principale ou dernière place | fenêtre principale | personne | oui | fenêtres détachées présentes, sans choix par défaut | spec 009 (issue 333) |

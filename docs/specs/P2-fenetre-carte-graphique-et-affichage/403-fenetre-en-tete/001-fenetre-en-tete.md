@@ -152,7 +152,7 @@ La présentation 14.8 dit pour `resize_border_pt` : « `auto` ou entier », 1 à
 
 | Paquet | Version | Licence | Alternative |
 |--------|---------|---------|-------------|
-| `zbus` (Linux) | 6.10.0, fixée (6.5.0 a la faille RUSTSEC-2026-0724 ; 6.9.0, la faille RUSTSEC-2026-0740) | MIT | `ashpd`, non pris (précision 10) |
+| `zbus` (Linux) | 6.12.0, fixée (6.5.0 a la faille RUSTSEC-2026-0724 ; 6.9.0, la faille RUSTSEC-2026-0740 ; 6.10.0, la faille RUSTSEC-2026-0752) | MIT | `ashpd`, non pris (précision 10) |
 | `x11rb` (Linux et BSD) | 0.13.2 | MIT ou Apache-2.0 | aucune dans `winit`, qui n'a pas cet appel sous X11 (précision 11) |
 
 - `Cargo.lock` gagne 14 paquets, tous avec `zbus`. Huit sont sous MIT, six sous « MIT ou Apache-2.0 ».
@@ -217,7 +217,7 @@ Un autre défaut se voit seulement avec un vrai gestionnaire. `openbox` prend le
 9. Le bureau GNOME la tire de `button-layout` : [`settings.c`](https://raw.githubusercontent.com/GNOME/xdg-desktop-portal-gnome/main/src/settings.c).
 10. Clés du bureau GNOME : [`org.gnome.desktop.wm.preferences`](https://gitlab.gnome.org/GNOME/gsettings-desktop-schemas/-/raw/master/schemas/org.gnome.desktop.wm.preferences.gschema.xml.in).
 11. Déplacer et redimensionner : source de winit 0.30.13 (`_NET_WM_MOVERESIZE` sous X11, `xdg_toplevel` sous Wayland).
-12. `zbus` 6.10.0 : [documentation de la version](https://docs.rs/zbus/6.10.0/zbus/), `block_on` fait tourner la connexion sur le fil appelant.
+12. `zbus` 6.12.0 : [documentation de la version](https://docs.rs/zbus/6.12.0/zbus/), `block_on` fait tourner la connexion sur le fil appelant.
 
 ## La part Windows (2026-12-25)
 

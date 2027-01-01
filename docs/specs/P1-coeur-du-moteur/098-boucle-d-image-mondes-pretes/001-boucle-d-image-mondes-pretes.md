@@ -69,4 +69,4 @@ La correction ajoute aux fichiers hors liste `crates/t3dd_engine/src/run/births.
 - Aucune durée n'est mesurée par un banc.
 - Sous une surcharge qui dure, des déplacements neufs d'une piste retardent sa fermeture : elle attend une passe qui ne laisse aucun appel en attente de ce monde.
 
-**Conformité** : (à écrire à la fusion)
+**Conformité** : deux relecteurs ont comparé les specs 098, 002 (A40) et 007 (§3.15) au code. Chaque promesse est tenue, avec les limites écrites ci-dessus. Le contrôle automatique de conformité est vert sur la branche.

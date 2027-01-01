@@ -719,6 +719,12 @@ impl HostTurn {
     }
 }
 
+/// The scenes of a project looked for without a bound.
+pub(crate) const WHOLE_WALK: crate::panels::SceneWalk = crate::panels::SceneWalk {
+    most_listed: usize::MAX,
+    most_walked: usize::MAX,
+};
+
 /// The text of the file at `path`; a file not read fails the test, with its path: never taken for
 /// an empty one.
 #[track_caller]

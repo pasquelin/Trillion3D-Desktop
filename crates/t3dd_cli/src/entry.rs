@@ -34,6 +34,7 @@ use t3dd_link::{
 };
 use t3dd_mcp::{GateHost, HostCall, McpHost, McpServer, McpSettings, ServeThreads};
 use t3dd_process_transport::{CallSettings, LaunchDescription, LaunchSource, provider_declaration};
+use t3dd_project_settings::VcsSettings;
 use t3dd_reflect::{Reflect, value_as};
 use t3dd_settings::SettingSetDecl;
 use t3dd_settings::file::{FACT_FLAG, FILE_FLAG, SET_FLAG};
@@ -432,8 +433,12 @@ fn host_arguments(words: &[OsString]) -> Result<Vec<String>, OsString> {
 /// The program of the tool, as the facade takes it: the commands of its domains and its codes;
 /// the main track left to the facade.
 fn program() -> ProgramCommands {
-    const OWN: &[&CommandSet] = &[&tool_commands::SET];
-    const CODES: &[&CodeList] = &[&crate::codes::LIST, &t3dd_shader_build::codes::LIST];
+    const OWN: &[&CommandSet] = &[&tool_commands::SET, &crate::project::project_commands::SET];
+    const CODES: &[&CodeList] = &[
+        &crate::codes::LIST,
+        &t3dd_project_settings::codes::LIST,
+        &t3dd_shader_build::codes::LIST,
+    ];
     static SETS: OnceLock<Vec<&'static CommandSet>> = OnceLock::new();
     ProgramCommands {
         sets: SETS.get_or_init(|| [OWN, t3dd_shader_build::commands::COMMAND_SETS].concat()),
@@ -649,6 +654,10 @@ fn follow_settings(served: &ServedBy, context: &'static ToolContext) {
             Box::new(|values| copy_into(&context.provider, values)),
         ),
         served.follow(
+            VcsSettings::DECL,
+            Box::new(|values| copy_into(&context.vcs, values)),
+        ),
+        served.follow(
             McpSettings::DECL,
             Box::new(|values| {
                 let Some(settings) = value_as::<McpSettings>(values) else {
@@ -697,6 +706,7 @@ fn serve(
         http_settings: Arc::new(Mutex::new(http.clone())),
         http_grants: Mutex::new(http.grants()),
         provider: Arc::new(Mutex::new(resolved(served, ProviderSettings::DECL))),
+        vcs: Mutex::new(resolved(served, VcsSettings::DECL)),
         mcp: Mutex::new(resolved(served, McpSettings::DECL)),
         mcp_inbox: OnceLock::new(),
         host: Mutex::new(Weak::new()),

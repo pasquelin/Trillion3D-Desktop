@@ -121,6 +121,32 @@ fn a_scene_saved_then_opened_again_gives_the_same_world() {
     assert_eq!(as_written(&read_back(&path)), as_written(&objects));
 }
 
+/// A project made opens on its first scene, empty and without a remark; an object put in it, the
+/// scene saved, the project opened again gives the object back. Fault posed: a scene without its head
+/// → the first opening of each new project refused.
+#[test]
+fn a_project_made_opens_is_saved_and_opens_again() {
+    use t3dd_project_settings::{FIRST_SCENE, NewProject, StartScene, VcsSettings};
+    let place = crate::test_kit::HostTestFolder::new(None);
+    let made = NewProject::new("Castle", place.project(), StartScene::Empty);
+    let made = made.unwrap_or_else(|why| panic!("{why:?}"));
+    assert!(made.create(Some(&VcsSettings::default())).is_ok());
+    let path = made.folder().join(FIRST_SCENE);
+    let mut keeper = keeper();
+    let (entities, _, remarks) = match keeper.read(&path, u64::MAX) {
+        Ok(read) => read,
+        Err(why) => panic!("its first scene: {why}"),
+    };
+    assert_eq!((entities.len(), remarks), (0, 0));
+    let objects = [SceneObject {
+        values: EntityValues::newborn(1, test_id(77)),
+        name: "Tower".to_owned(),
+    }];
+    assert_eq!(keeper.apply(&objects, KEY), Ok(()));
+    assert_eq!(keeper.write(&path, Saving::DURABLE, KEY), Ok(None));
+    assert_eq!(as_written(&read_back(&path)), as_written(&objects));
+}
+
 /// A file written before the entities turned and scaled, which says neither, gives them not turned,
 /// at their size; a scale no entity may have is read at its bound. Fault posed: the scale read as
 /// zero, which hides them.

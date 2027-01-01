@@ -586,6 +586,10 @@ fn changes_made_as_a_call_comes_are_kept() {
             "editor.project.open",
             r#"{"folder": "/work/Forest", "discard": true}"#,
         ),
+        (
+            "editor.project.create",
+            r#"{"name": "Forest", "folder": "/work", "discard": true}"#,
+        ),
         ("editor.rescue.restore", r#"{"discard": true}"#),
     ];
     let (mut host, mut session) = opened_in(&folder.project());
