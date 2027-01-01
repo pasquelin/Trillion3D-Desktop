@@ -2445,7 +2445,9 @@ fn a_retired_graph_that_panics_gives_its_place_back() {
         for done in 1..=more {
             // Refused, `installed` panics with the refusal.
             installed(&scheduler, slot, falls(falls_badly));
-            assert!(pump_panics(&mut me));
+            // The pump a panic cut short did not rest: the next one rests first, and the body falls
+            // in the one after.
+            assert!(until(|| pump_panics(&mut me)));
             assert_eq!(scheduler.status().graph_retire_panics, done);
         }
         installed(
@@ -2453,7 +2455,7 @@ fn a_retired_graph_that_panics_gives_its_place_back() {
             slot,
             GraphSpec::new("test", vec![step_end("end")]),
         );
-        assert!(pump_panics(&mut me));
+        assert!(until(|| pump_panics(&mut me)));
     });
 }
 
