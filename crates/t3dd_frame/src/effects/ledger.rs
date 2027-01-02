@@ -380,6 +380,8 @@ mod tests {
         play(&mut ledger, (4, false, 4), &[1]);
         play(&mut ledger, (5, false, 5), &[1]);
         ledger.forget_after(TickIndex(4));
+        // The branch taken back plays it again: what it sent was forgotten.
+        assert_eq!(play(&mut ledger, (5, true, 5), &[1]).0, [EmitLate]);
         assert_eq!(play(&mut ledger, (5, false, 5), &[1]).0, [Emit]);
         assert_eq!(play(&mut ledger, (4, true, 5), &[1]).0, [Skip]);
     }
