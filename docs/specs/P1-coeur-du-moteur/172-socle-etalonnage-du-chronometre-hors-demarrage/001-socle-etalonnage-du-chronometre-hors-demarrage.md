@@ -71,6 +71,7 @@ Le meilleur de plusieurs tours, des tampons plus grands que les caches et la pre
 ### Limites
 
 - Un jeu très chargé perd ses tranches : il reste sans le fait jusqu'au démarrage suivant.
+- L'étalonnage tient un worker de service jusqu'à 200 ms, et `quanta` ne le coupe pas. Sur une machine à un seul worker de service, un travail de service demandé juste après le démarrage attend sa fin. Les essais qui comptent les réveils d'un appel attendent donc d'abord le repos entier de l'hôte.
 - Les tampons sont touchés par un seul fil : le cas de plusieurs nœuds de mémoire n'est pas prouvé.
 
 ## Rapport

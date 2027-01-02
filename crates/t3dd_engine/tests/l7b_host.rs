@@ -2039,6 +2039,10 @@ fn run_counted(
     quiet: bool,
 ) -> Result<CallCosts, String> {
     driven(engine, lent, move |lent| {
+        // What the start leaves to the workers of service, the calibration of the stopwatch
+        // first, holds a worker longer than `IDLE_QUIET` without a wake: a call made meanwhile
+        // waits for that worker, which splits its path in more waits than its own.
+        at_full_rest(lent)?;
         let mut counted = Vec::new();
         for call in calls {
             counted.push(waits_of_a_call(lent, call, quiet)?);
