@@ -492,7 +492,7 @@ impl SceneDocument {
             let later = |(by, of): &&(u64, std::path::PathBuf)| *by >= from && of == path;
             u32::try_from(self.written.iter().filter(later).count()).unwrap_or(u32::MAX)
         };
-        since(answered) > 0 && id < answered && since(id.saturating_add(1)) >= copies.max(1)
+        since(answered) > 0 && id < answered && since(id.saturating_add(1)) > copies.max(1)
     }
 
     /// The saving `id` of the file at `path` is answered: `kept` of that file are known, this one
