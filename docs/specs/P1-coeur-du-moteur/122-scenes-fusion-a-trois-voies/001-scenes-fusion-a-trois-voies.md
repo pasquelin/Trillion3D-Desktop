@@ -62,6 +62,9 @@ Les fautes sont posées dans une branche d'essai, lue puis supprimée. Chaque es
 | un conflit dont la place a disparu est refusé | `a_conflict_of_an_object_gone_goes_with_it` |
 | un composant inconnu est relu comme un seul bloc | `a_conflict_of_an_unknown_component_is_settled` |
 | ce que les deux côtés retirent manque à l'ordre | `a_merge_loses_nothing_and_invents_nothing`, `what_both_sides_took_away_moves_nothing_else` |
+| un objet retiré par `[[removed]]` ne dit rien | `a_removal_of_a_delta_that_hides_a_change_is_listed_then_settled` |
+| les surcharges de deux variantes de même nom se mélangent | `two_variants_of_one_name_keep_their_overrides` |
+| une courbe est prise pour l'objet | `each_sort_of_place_takes_either_side` |
 
 Le modèle écrit à part a trouvé trois défauts du code ou du modèle avant la livraison : une référence déjà dans la base ramenait un objet ; une boucle venue d'une version déjà cassée restait sans conflit ; une même référence écrite des deux côtés ne ramenait pas l'objet.
 
