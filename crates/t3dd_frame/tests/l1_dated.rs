@@ -178,6 +178,29 @@ fn version_forced_at_its_step() {
     assert_eq!(weight(&second), Some(SettingValue::Unsigned(11)));
 }
 
+/// A version dated at a later step, as a replay forces it, then a newer one due now: the newer waits
+/// behind it, and its value stays. Fault posed: each at its own step → the older version applies
+/// last, and the world keeps the older value.
+#[test]
+fn a_newer_version_never_applies_before_an_older_one() {
+    let (mut settings, mut first, _) = registry();
+    let mut queue = DatedQueue::new();
+    for (value, due) in [(6, 45), (7, 12)] {
+        let mut version = write(&mut settings, "trial.weight@first", value);
+        let Some(delta) = version.take_delta(PublishTarget::Track(FIRST)) else {
+            panic!("a buffer for the first world");
+        };
+        assert_eq!(queue.push_settings(delta, TickIndex(due)), TickIndex(45));
+        settings.give_back_version(version);
+    }
+    assert!(boundary(&mut queue, TickIndex(44), &mut first, &mut settings).is_empty());
+    assert_eq!(
+        boundary(&mut queue, TickIndex(45), &mut first, &mut settings).len(),
+        2
+    );
+    assert_eq!(weight(&first), Some(SettingValue::Unsigned(7)));
+}
+
 #[test]
 fn dated_queue_allocates_nothing_in_steady_state() {
     let (mut settings, mut first, _) = registry();

@@ -1074,6 +1074,8 @@ pub struct Registry {
     /// when the ring is opened (`open_global_record`); read by the gate and the commands of the
     /// session by one load, without a lock, never by a frame.
     pub(crate) global_record: crate::record::PublishedRecord,
+    /// The step each track applied each version of the settings at.
+    pub(crate) versions: crate::version_steps::VersionNotes,
     /// The numbers of the rings of the record drawn so far, of the tracks and global: one more
     /// at each ring made, never given back, so that a cut names the ring it was read in.
     pub(crate) record_epochs: AtomicU32,
@@ -1753,6 +1755,7 @@ impl RegistryBuilder {
             left_counted: Default::default(),
             service_waker,
             global_record: crate::record::PublishedRecord::empty(),
+            versions: crate::version_steps::VersionNotes::default(),
             record_epochs: AtomicU32::new(0),
             poses: BoundedQueue::new(slot_places),
             ends_from_workers: BoundedQueue::new(slot_places),
@@ -3096,8 +3099,12 @@ impl Registry {
         inbound.paused_past.store(0, Ordering::Release);
         inbound.planned_next.store(0, Ordering::SeqCst);
         // No hold of a replay counted on the steps of the table before: a replay that runs on
-        // publishes its hold again at its next turn (`Registry::hold_for_replay`).
+        // publishes its hold again at its next turn (`Registry::hold_for_replay`). Another track
+        // than the main one is held by its own steps, counted from its birth: that hold stands.
         inbound.replay_hold.store(NO_REPLAY_HOLD, Ordering::SeqCst);
+        if track != TrackId::MAIN {
+            self.hold_at_birth(track);
+        }
         #[cfg(feature = "paired-tracks")]
         inbound.dated_changes.forget(next_generation);
         // Then, in one exchange, from the generation closed to the next one, open: no state of
@@ -3688,7 +3695,9 @@ impl Registry {
         let end = first.0.saturating_add(u64::from(ticks));
         inbound.planned_next.store(end, Ordering::SeqCst);
         let hold = inbound.replay_hold.load(Ordering::SeqCst);
-        (hold < end).then_some(TickIndex(hold))
+        // Another track past the step of a version applies it at once: it waits no more.
+        let ahead = track == TrackId::MAIN || hold >= first.0;
+        (hold < end && ahead).then_some(TickIndex(hold))
     }
 
     /// The lot of `track` that `plan_steps` cut plans the steps before `end` alone: the first
@@ -4038,9 +4047,10 @@ impl Registry {
     /// `GlobalInput::record`. Opened again, the reader follows the new ring. At
     /// `session.calls_capacity` 0, no record: no ring, nothing to read, `None`.
     pub fn open_global_record(&self) -> Option<SequencedRing<CallRecordEntry>> {
-        let record =
-            capacity(LiveSettings::get(&self.live.session_calls_capacity)).map(SequencedRing::new);
+        let places = capacity(LiveSettings::get(&self.live.session_calls_capacity));
+        let record = places.map(SequencedRing::new);
         self.publish_record(&self.global_record, record.as_ref());
+        self.versions.reserve(places);
         record
     }
 

@@ -362,6 +362,8 @@ pub(crate) struct HoldLend<'a> {
     /// The place the call took at a run before, kept on its envelope (`Envelope::held_place`):
     /// found again in constant time, and noted when the call takes one.
     pub(crate) place: &'a mut Option<u32>,
+    /// The replay whose call left an order to the loop at this boundary (`orders_the_track`).
+    pub(crate) ordered_by: &'a mut Option<crate::ids::SourceId>,
 }
 
 /// Where a handler notes that the end of its call is an event.
@@ -570,6 +572,17 @@ impl<'a> CallSite<'a> {
         let held = crate::boundary::HeldCall::new(self.invocation, place);
         *hold.asked = Some(held);
         Ok(held)
+    }
+
+    /// The handler left the holder of the track an order that it takes once this boundary is over
+    /// (a pause, a resume). The later calls of the same replay wait for the next boundary: they
+    /// were recorded once that order was taken, and would be refused here. Nothing for the call
+    /// of a live source, whose next call is refused and says so. No allocation, no lock.
+    pub fn orders_the_track(&mut self) {
+        let source = self.invocation.source;
+        if let Some(hold) = self.hold.as_mut().filter(|_| source.run != 0) {
+            *hold.ordered_by = Some(source);
+        }
     }
 }
 

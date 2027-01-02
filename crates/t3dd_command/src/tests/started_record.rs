@@ -1464,6 +1464,33 @@ fn the_steps_of_an_export_count_from_its_first_line_written() -> Outcome {
     Ok(())
 }
 
+/// A pause, a setting written in that pause, a resume: the export keeps that order, and gives the
+/// three the step the track stood at. Node S2 dated the setting by the last step played, one
+/// before. Fault posed: the step compared before the pass → the setting leaves before the pause, and
+/// its replay applies it a step early.
+#[test]
+fn a_global_call_made_in_a_pause_stays_between_the_pause_and_the_resume() {
+    let record = |tick, pass| crate::record::CallRecordEntry {
+        tick,
+        pass,
+        ..crate::record::CallRecordEntry::default()
+    };
+    let track = [(1, record(30, 10)), (2, record(30, 11))];
+    let global = [(1, record(29, 11))];
+    let merged = crate::record::Merged::of(&track, &global);
+    let order: Vec<_> = merged
+        .order
+        .iter()
+        .map(|(call, step)| (call.tick, call.pass, *step))
+        .collect();
+    assert_eq!(order, [(30, 10, 30), (29, 11, 30), (30, 11, 30)]);
+    assert_eq!(
+        merged.before_step_after(29),
+        0,
+        "none of them before step 30"
+    );
+}
+
 #[test]
 fn a_place_by_its_step_is_found_by_halves() {
     let record = |tick| crate::record::CallRecordEntry {

@@ -5,6 +5,9 @@
 //! each line at the step it was recorded at, and its job is woken by the boundary of the step
 //! before, so that the line reaches its track before its step begins.
 
+use core::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
 use super::*;
 use crate::envelope::Status;
 use crate::scripts::ScriptReport;
@@ -61,6 +64,210 @@ fn a_replay_applies_each_line_at_its_recorded_step() -> Outcome {
         [start + MOVE_AT, start + SET_AT],
         "{report:?}"
     );
+    Ok(())
+}
+
+/// A line given while the boundary of the step before reads its queue waits for its own step: the
+/// turn of the replay, woken by that boundary, runs beside it. Fault posed: the boundary applies
+/// every line it reads → the line is applied a step early; were it a pause, the line after it would
+/// wait for a step that never comes.
+#[test]
+fn a_line_read_by_the_boundary_before_its_step_waits_for_it() -> Outcome {
+    let registry = registry()?;
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let line = set_line(TrackId::MAIN, 5, 2);
+    let mut run = replay_of(REPLAY_RUN, &[&line], Grants::interface())?;
+    let _ = run.submit_due(&registry, TickIndex(main.tick));
+    main.step(&registry);
+    // The turn of the step 2, before the boundary of the step 1.
+    let _ = run.submit_due(&registry, TickIndex(2));
+    assert!(run.answers_awaited(), "given");
+    main.step(&registry);
+    assert_eq!(main.world.value, 0, "the boundary of the step 1 keeps it");
+    main.step(&registry);
+    assert_eq!(main.world.value, 5, "the boundary of the step 2 applies it");
+    collect_answers(&registry, &mut run);
+    assert!(run.is_done(), "{:?}", run.results());
+    run.end(&registry);
+    Ok(())
+}
+
+/// A track born during a replay is held from its birth at the step it applied a version at, then let
+/// go when the replay ends. Fault posed: the opening of its table forgets the hold → it plays past
+/// that step before the line of the version.
+#[test]
+fn a_track_born_during_a_replay_is_held_at_the_step_of_its_version() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let line = r#"{"call":"demo.set","args":{"value":3},"track":0,"tick":2,"applied":{"1":6}}"#;
+    let script = script_text(&[line]);
+    let args = serde_json::json!({ "script": script }).to_string();
+    let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
+    runner.run_once(&registry);
+    let _other = Track::open(&registry, OTHER)?;
+    assert_eq!(registry.replay_hold(OTHER), Some(TickIndex(6)));
+    run_until_answered(&registry, &runner, &mut main, pending.invocation, ROUNDS)
+        .ok_or("a report")?;
+    assert_eq!(registry.replay_hold(OTHER), None, "let go");
+    Ok(())
+}
+
+/// A replay that ends while a track is born, between the read of the step it holds the track at and its
+/// write: the lock makes that end wait for the write. Fault posed: the step read under the lock, then
+/// written out of it → the end falls between, and the track is held for a replay gone.
+#[test]
+fn a_replay_that_ends_while_a_track_is_born_holds_it_no_more() -> Outcome {
+    let registry = Arc::new(registry()?);
+    let runner = held_jobs(&registry);
+    let _main = Track::open(&registry, TrackId::MAIN)?;
+    let line = r#"{"call":"demo.set","args":{"value":3},"track":0,"tick":2,"applied":{"1":6}}"#;
+    let args = serde_json::json!({ "script": script_text(&[line]) }).to_string();
+    let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
+    let job = pending.job.ok_or("the job of the replay")?;
+    runner.run_once(&registry);
+    let met = Arc::new(AtomicBool::new(false));
+    let (shared, jobs, seen) = (Arc::clone(&registry), Arc::clone(&runner), Arc::clone(&met));
+    crate::boundary::AT_BIRTH_HOLD.with(|pause| {
+        *pause.borrow_mut() = Some(Box::new(move || {
+            seen.store(true, Ordering::Release);
+            // Under the lock, the end waits: it comes once the track is born.
+            if !shared.scripts.inboxes_locked() {
+                let _asked = shared.cancel_job(job);
+                jobs.run_once(&shared);
+            }
+        }));
+    });
+    let other = Track::open(&registry, OTHER);
+    crate::boundary::AT_BIRTH_HOLD.with(|pause| *pause.borrow_mut() = None);
+    let _other = other?;
+    assert!(met.load(Ordering::Acquire), "the pause met");
+    let _asked = registry.cancel_job(job);
+    runner.run_once(&registry);
+    assert_eq!(registry.replay_hold(OTHER), None, "let go");
+    Ok(())
+}
+
+/// The file of a script may be damaged: `applied` that is no step for a number of a track, or that
+/// names the main track, refuses the script. Fault posed: what does not read left out → the replay
+/// runs without the step it lost. A track nobody opens, a step nobody reaches, hold nothing back.
+#[test]
+fn applied_steps_that_do_not_read_refuse_the_script() -> Outcome {
+    let line = |applied: &str| {
+        script_text(&[&format!(
+            r#"{{"call":"demo.set","args":{{"value":3}},"track":0,"tick":0,"applied":{applied}}}"#
+        )])
+    };
+    for applied in [
+        "6",
+        "[6]",
+        r#"{"0":6}"#,
+        r#"{"one":6}"#,
+        r#"{"65536":6}"#,
+        r#"{"1":-6}"#,
+        r#"{"1":"6"}"#,
+    ] {
+        assert!(Script::parse(&line(applied)).is_err(), "{applied}");
+    }
+
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let script = line(r#"{"1":18446744073709551615,"65535":1}"#);
+    let args = serde_json::json!({ "script": script }).to_string();
+    let pending = called_at_once(&registry, &mut interface(), "script.run", &args)?;
+    let answer = run_until_answered(&registry, &runner, &mut main, pending.invocation, ROUNDS)
+        .ok_or("a report")?;
+    let report = answer.result_as::<ScriptReport>().ok_or("the report")?;
+    assert_eq!((report.status.as_str(), report.lines_late), ("done", 0));
+    Ok(())
+}
+
+/// The step before a line plays while the replay falls asleep until it: the boundary of that step,
+/// which reads the sleepers before the replay is among them, wakes nobody, and a track held at the line
+/// plays no other. The replay reads the step again and gives its line. Fault posed: that step not read
+/// again → the replay sleeps until `script.hold_max_ms` lets the track go, for ever on a paused track.
+#[test]
+fn a_step_played_while_the_replay_falls_asleep_gives_its_line() -> Outcome {
+    let registry = registry()?;
+    let runner = held_jobs(&registry);
+    let main = Arc::new(Mutex::new(Track::open(&registry, TrackId::MAIN)?));
+    let script = script_text(&[&set_line(TrackId::MAIN, 3, 1)]);
+    let args = serde_json::json!({ "script": script }).to_string();
+    called_at_once(&registry, &mut interface(), "script.run", &args)?;
+    let (beside, met) = (Arc::clone(&main), AtomicBool::new(false));
+    let hook: crate::jobs::SleepPointHook = Box::new(move |registry, reached| {
+        if reached == crate::jobs::SleepPoint::StateWritten
+            && !met.swap(true, Ordering::AcqRel)
+            && let Ok(mut main) = beside.lock()
+        {
+            main.step(registry);
+        }
+    });
+    registry
+        .jobs
+        .at_sleep_point
+        .set(hook)
+        .map_err(|_| "one hook")?;
+    runner.run_once(&registry);
+    let mut main = main.lock().map_err(|_| "the track")?;
+    assert_eq!(main.tick, 1, "the step before the line played");
+    // No step wakes the replay from here: the track waits for the line.
+    runner.run_once(&registry);
+    main.step(&registry);
+    assert_eq!(main.world.value, 3, "the line at its step");
+    Ok(())
+}
+
+/// Leaves an order to the loop, as a pause or a resume does.
+fn order(_: &dyn Reflect, _: &mut dyn Reflect, ctx: &mut ControlCtx<'_>) -> HandlerResult {
+    ctx.site().orders_the_track();
+    Ok(Applied::Done)
+}
+
+/// Two orders of one replay, a pause then a resume, both read by one boundary: the second waits for
+/// the next one, where the loop took the first. Two orders of a person are both tried at once: the
+/// second is theirs to ask again. Fault posed: the second applied in the same boundary → the loop
+/// refuses it with `frame.control_in_progress`.
+#[test]
+fn a_replay_gives_one_order_to_the_loop_at_a_boundary() -> Outcome {
+    static ORDER: CommandDecl = CommandDecl::new(
+        "gi.pause",
+        "Leave an order to the loop.",
+        desc!(crate::commands::NoArgs),
+        desc!(crate::commands::NoResult),
+        Entry::Control(order),
+    )
+    .examples(&[Example {
+        args: "{}",
+        result: None,
+    }])
+    .plan(plan);
+    static ORDER_SET: CommandSet = CommandSet {
+        module: Some(ModuleName("gi")),
+        commands: &[&ORDER],
+        topics: &[],
+    };
+    let registry = registry_with(&settings(), host(true), |builder| {
+        builder.add_set(&ORDER_SET)
+    })?;
+    let mut main = Track::open(&registry, TrackId::MAIN)?;
+    let line = r#"{"call":"gi.pause","args":{},"track":0,"tick":0}"#;
+    let mut run = replay_of(REPLAY_RUN, &[line, line], Grants::interface())?;
+    let _ = run.submit_due(&registry, TickIndex(main.tick));
+    main.step(&registry);
+    assert_eq!(drain(&registry).len(), 1, "the first alone");
+    main.step(&registry);
+    assert_eq!(drain(&registry).len(), 1, "the second at the next boundary");
+    run.end(&registry);
+
+    let mut person = interface();
+    for _ in 0..2 {
+        let request = crate::gate::CallRequest::json("gi.pause", "{}");
+        let _queued = registry.call(&mut person, request);
+    }
+    main.step(&registry);
+    assert_eq!(drain(&registry).len(), 2, "a person is answered at once");
     Ok(())
 }
 

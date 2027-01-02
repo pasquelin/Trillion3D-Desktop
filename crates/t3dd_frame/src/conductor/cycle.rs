@@ -227,6 +227,10 @@ struct TrackEntry {
     /// The step a replay held it at when it last reached it, and until when it waits there
     /// (`Registry::plan_steps`); none before.
     replay_wait: Option<ReplayWait>,
+    /// The step a replay held it at when the last lot of service of the main track left, whose
+    /// version of the settings is dated there: it plans no step from there on before it has that
+    /// version, though the replay let it go meanwhile. None without a replay.
+    version_hold: Option<TickIndex>,
     /// Whether its graph of service is the main one: only then may it be the main track.
     main_service: bool,
     /// The flag of presence of the nodes of the trim of the stores of its graph of service
@@ -3368,6 +3372,7 @@ impl FrameConductor {
             images_wanted: ImagesWanted::None,
             asleep_at_image: false,
             replay_wait: None,
+            version_hold: None,
             main_service,
             trim_nodes,
             trimming: false,
@@ -8461,6 +8466,9 @@ impl FrameConductor {
         load.first_unplanned.clear();
         let places = load.first_unplanned.capacity();
         load.first_unplanned.resize(places, TickIndex(0));
+        let registry = entry_in(&mut self.entries, main)
+            .and_then(|entry| track_lot(&mut entry.carrier))
+            .and_then(|lot| lot.boundary.registry());
         for (id, sim) in self.tracks.iter() {
             let Some(entry) = entry_in(&mut self.entries, id) else {
                 continue;
@@ -8469,6 +8477,12 @@ impl FrameConductor {
                 Some(flight) if flight.kind == LotKind::Step => flight.plan.end(),
                 _ => sim.clock.next_tick(),
             };
+            // Another track a replay holds: node S2 may date the version of this lot there
+            // (`Registry::version_hold`), a step it did not plan.
+            entry.version_hold = registry
+                .as_ref()
+                .filter(|_| id != main)
+                .and_then(|registry| registry.replay_hold(id));
             if let Some(case) = load.first_unplanned.get_mut(usize::from(id.to_raw())) {
                 *case = first;
             }
@@ -8537,12 +8551,20 @@ impl FrameConductor {
         let period = self.target_period;
         let markers = self.settings.pacing_markers;
         let cycle = self.status.tally.cycles;
-        // Whether the track it waits for is paused: what it waits for may not come. Read for a track
-        // that waits alone.
-        let waits_paused = entry_in(&mut self.entries, track)
+        // Whether the track it waits for stands still, paused or held by a replay: what it waits for
+        // may not come. Read for a track that waits alone.
+        let waits_still = entry_in(&mut self.entries, track)
             .and_then(|entry| entry.waits_on)
-            .and_then(|other| self.tracks.get(other))
-            .is_some_and(|other| matches!(other.state, TrackState::Paused { .. }));
+            .is_some_and(|other| {
+                let paused = self
+                    .tracks
+                    .get(other)
+                    .is_some_and(|other| matches!(other.state, TrackState::Paused { .. }));
+                paused
+                    || entry_in(&mut self.entries, other)
+                        .and_then(|other| other.replay_wait)
+                        .is_some_and(|wait| wait.held)
+            });
         let Some(sim) = self.tracks.get_mut(track) else {
             return StepsLaunch::Nothing;
         };
@@ -8566,10 +8588,10 @@ impl FrameConductor {
                     .is_some_and(|at| at <= sim.clock.next_tick()));
         // Its steps wait for the lot of another track, never the calls in its table: that other may
         // be paused by a fault, and the call the one that resumes both. Its mailbox waits with its
-        // steps while that other plays; paused, a mailbox left full would hold back the service of
-        // the main track for as long.
+        // steps while that other plays; that other still, a mailbox left full would hold back the
+        // service of the main track for as long, and the answer the replay that holds it waits for.
         let waits = entry.waits_on.is_some();
-        if waits && !finishing && !(mail && waits_paused) && !calls_at_home(entry, track) {
+        if waits && !finishing && !(mail && waits_still) && !calls_at_home(entry, track) {
             return StepsLaunch::Nothing;
         }
         // A ring reserved when a stage was added in lockstep: a move,
@@ -8722,10 +8744,27 @@ impl FrameConductor {
         // A replay holds the track at the step of its next line (`Registry::plan_steps`): the lot
         // plans the steps before it alone, and none once the track reached it, until the replay
         // gives that line or `script.hold_max_ms` passed. One store and one load per lot.
+        // The version a replay dated at a step of this track is still on its way.
+        let version_comes = entry.version_hold.is_some()
+            && self.main_load.as_deref().is_none_or(|load| {
+                load.route
+                    .targets()
+                    .any(|target| target == PublishTarget::Track(track))
+            });
+        if !version_comes {
+            entry.version_hold = None;
+        }
         let cut = if plan.ticks > 0 {
+            let end = TickIndex(first.0.saturating_add(u64::from(plan.ticks)));
+            let version_hold = entry
+                .version_hold
+                .filter(|hold| *hold >= first && *hold < end);
             track_lot(&mut entry.carrier).and_then(|lot| {
                 lot.boundary
                     .replay_cut(track, first, plan.ticks)
+                    .into_iter()
+                    .chain(version_hold)
+                    .min()
                     .map(|hold| (hold, lot.boundary.replay_hold_max_ns()))
             })
         } else {

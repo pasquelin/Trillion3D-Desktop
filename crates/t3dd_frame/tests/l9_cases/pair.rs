@@ -3,6 +3,7 @@
 
 use t3dd_base::test_support::{Lift, allocations_of};
 use t3dd_base::{PlayerId, TickIndex, TrackId};
+use t3dd_command::test_support::hold_for_replay;
 use t3dd_command::{CORE_SET, CallRequest, CallSource, CallTicket, Grants, PlayerTable, Status};
 use t3dd_ecs::{Component, ReflectedValues, ResourceRead, ResourceWrite, WorldId, system};
 use t3dd_frame::clock::SimSpeed;
@@ -498,6 +499,51 @@ fn a_pair_resumes_after_a_step_of_one_side_failed() {
             assert!(bench.steps(pair.mirror) > after.1, "side {side}");
             pause(&mut bench, pair.mirror);
             assert_equal(&mut bench, pair);
+        }
+    });
+}
+
+/// Fixed (test): the steps a held side of a pair still plays before the step a replay holds it at.
+const TO_HOLD: u64 = 4;
+
+/// Whichever side of a pair a replay holds, the other waits for it and still empties its mailbox; the
+/// hold gone, both play on. Fault posed: the mailbox emptied for a paused side alone → full, it holds
+/// back the service of the main track, which the replay waits the answer of: both stand still until
+/// `script.hold_max_ms`.
+#[test]
+fn a_side_held_by_a_replay_leaves_the_mailbox_of_the_other_emptied() {
+    within(|| {
+        for holds_mirror in [false, true] {
+            let mut bench = bench_of(WORKERS);
+            let pair = paired(&mut bench, "l9.replay", SPEC);
+            resume(&mut bench, pair.mirror);
+            let (held, waits, ahead) = if holds_mirror {
+                (pair.mirror, pair.authority, 0)
+            } else {
+                (pair.authority, pair.mirror, u64::from(SPEC.lead()))
+            };
+            let at = bench.steps(pair.mirror) + TO_HOLD;
+            hold_for_replay(bench.registry(), held, Some(TickIndex(at)));
+            bench.steps_of_time(3 * TO_LEVEL);
+            let stopped = (at, at + ahead);
+            assert_eq!((bench.steps(held), bench.steps(waits)), stopped);
+            let mut settings = TrialSettings::new();
+            let _ = settings.track_born(waits, "waits");
+            let delta = settings
+                .written("trial.track.weight@waits", 1)
+                .take_delta(PublishTarget::Track(waits));
+            let Some(delta) = delta else {
+                panic!("a buffer for the side that waits");
+            };
+            let mailbox = &mut bench.rig.home_lot(waits).mailbox;
+            assert!(mailbox.push(delta, TickIndex(stopped.1)).is_ok());
+            bench.step();
+            assert!(bench.rig.home_lot(waits).mailbox.is_empty());
+            assert_eq!((bench.steps(held), bench.steps(waits)), stopped);
+            hold_for_replay(bench.registry(), held, None);
+            bench.steps_of_time(TO_LEVEL);
+            assert!(bench.steps(held) > stopped.0, "the side held plays on");
+            assert!(bench.steps(waits) > stopped.1, "and so does the other");
         }
     });
 }

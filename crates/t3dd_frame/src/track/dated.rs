@@ -82,10 +82,14 @@ impl DatedQueue {
     /// step the track has not begun, `first_unbegun`, unless the version carries its own
     /// step — values imposed by an authority, or the step a replay forces, which is the one
     /// the record wrote. Gives back the step at whose boundary it applies: its own step, or
-    /// the first not begun when that one has passed. The record of the session writes that
+    /// the first not begun when that one has passed; never before a version dated already, which an
+    /// older one would otherwise undo. The record of the session writes that
     /// step; a replay compares it with the step it forced.
     pub fn push_settings(&mut self, delta: TrackDelta, first_unbegun: TickIndex) -> TickIndex {
-        let at = delta.at().map_or(first_unbegun, |at| at.max(first_unbegun));
+        let mut versions = self.entries.iter().rev();
+        let newest = versions.find(|entry| matches!(entry.item, DatedItem::Settings(_)));
+        let first = newest.map_or(first_unbegun, |entry| entry.at.max(first_unbegun));
+        let at = delta.at().map_or(first, |at| at.max(first));
         self.push(at, DatedItem::Settings(delta));
         at
     }
