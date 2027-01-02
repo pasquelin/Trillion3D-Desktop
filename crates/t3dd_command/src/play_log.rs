@@ -258,7 +258,7 @@ impl PlayLog {
         let left = self.left.partition_point(|(at, ..)| *at <= tick);
         // What a step after it lost goes with the branch.
         let gone = self.lost.filter(|lost| *lost > tick);
-        self.lost = self.lost.map(|lost| lost.min(tick));
+        self.lost = self.lost.filter(|lost| *lost <= tick);
         match &mut self.branch {
             Some(branch) => {
                 branch.span = Some((tick, until));
@@ -293,7 +293,7 @@ impl PlayLog {
         core::mem::swap(&mut branch.left, &mut branch.left_spare);
         branch.span = Some((from, until));
         branch.lost = self.lost.filter(|lost| *lost > from);
-        self.lost = self.lost.map(|lost| lost.min(from));
+        self.lost = self.lost.filter(|lost| *lost <= from);
         Some((from, end))
     }
 

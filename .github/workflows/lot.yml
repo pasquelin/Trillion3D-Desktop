@@ -185,3 +185,19 @@ jobs:
             sway --config /dev/null &
           timeout 30 sh -c 'until [ -S "$XDG_RUNTIME_DIR/wayland-1" ]; do sleep 1; done'
           WAYLAND_DISPLAY=wayland-1 dbus-run-session -- $test --test window_popup -- --nocapture
+  bench:
+    name: The bench of the steps played again
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install --no-self-update --profile minimal --component clippy --component rustfmt
+      - run: cargo fmt --manifest-path bench/resimulation/Cargo.toml --check
+      - run: cargo fmt --manifest-path bench/resimulation/timed/Cargo.toml --check
+      - run: cargo clippy --locked --manifest-path bench/resimulation/Cargo.toml --target-dir target/b --all-targets -- -D warnings
+      - run: cargo test --locked --manifest-path bench/resimulation/Cargo.toml --target-dir target/b
+      - run: cargo clippy --locked --manifest-path bench/resimulation/timed/Cargo.toml --target-dir target/t --all-targets -- -D warnings
+      - name: One short launch, its figures not read
+        run: |
+          cargo run --locked --manifest-path bench/resimulation/timed/Cargo.toml --target-dir target/t -- \
+            --part bursts --params '{"rounds":3,"warmup_rounds":1,"entities":2000,"predicted":[20,200],"steps":[1,12,24],"rate_hz":120,"workers":1,"seed":1}'

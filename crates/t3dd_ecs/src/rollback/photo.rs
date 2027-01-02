@@ -412,6 +412,9 @@ impl<T: Reflected + Copy> PhotoColumn for TypedPhoto<T> {
             return Ok(0);
         }
         self.runs.pop_back();
+        if cx.places {
+            moved.reserve(moved.capacity() + 64);
+        }
         let store = cx.stores.borrow_store(cx.key)?;
         let mut given = 0_u32;
         for _ in 0..count {

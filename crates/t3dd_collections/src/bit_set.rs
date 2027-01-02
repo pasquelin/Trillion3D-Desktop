@@ -105,7 +105,7 @@ impl BitSet {
     pub fn reserve(&mut self, bits: usize) {
         let words = bits.div_ceil(WORD_BITS);
         if words > self.words.len() {
-            self.grow_to(words);
+            self.grow_to(words + 1);
         }
     }
 

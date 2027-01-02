@@ -420,7 +420,7 @@ pub(crate) fn settle_turn(lot: &mut TrackLot, acted: bool) -> Result<(), EcsErro
                     rewind.owed = swapped.map(|(_, end)| TickIndex(end.0.saturating_add(1)));
                 }
                 core::mem::swap(&mut rewind.steps, &mut rewind.branch);
-            } else {
+            } else if acted {
                 // The journal holds the actions applied for this step, at this boundary or at one
                 // before it — a pause, another burst — and the world lost them: they come after the
                 // steps played again.

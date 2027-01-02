@@ -933,7 +933,6 @@ impl World {
         // Their room given back: a world that keeps no step any more holds none for them.
         state.structure = VecDeque::new();
         state.records = Vec::new();
-        state.moved = BitSet::new();
         state.toggles = VecDeque::new();
         state.cells = VecDeque::new();
         state.dead_open.clear();
