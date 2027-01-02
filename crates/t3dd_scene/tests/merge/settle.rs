@@ -6,7 +6,7 @@ use t3dd_scene::format::syntax::{SourceTree, write_source_tree};
 use t3dd_scene::merge::{Settled, conflicts_of, settle_conflict};
 use t3dd_scene::test_support::tree_of;
 
-use super::{crate_of, id, merged, object, scene};
+use super::{addressed, crate_of, id, merged, named, object, scene, written};
 
 /// The text of the merge `text` once its one conflict takes `value`; why, when it cannot.
 fn settled(text: &str, value: Option<&str>) -> Outcome<Result<String, Settled>> {
@@ -84,7 +84,58 @@ fn each_sort_of_place_takes_either_side() -> Outcome {
         );
         scene(&object(1, "order = \"a\"", &part))
     };
-    settles_to_each_side([&moved(3), &moved(4), &moved(5)])
+    settles_to_each_side([&moved(3), &moved(4), &moved(5)])?;
+    // A comment of the object: its curve, which no conflict names, takes none of it.
+    let noted = |text: &str| {
+        let curve = "field = \"mass\"\n\n[object.track.curve]\nkind = \"linear\"";
+        let track = addressed("track", "test.crate@1", curve);
+        scene(&format!("{text}{}", object(1, "order = \"a\"", &track)))
+    };
+    settles_to_each_side([&noted("# a\n"), &noted("# b\n"), &noted("# c\n")])
+}
+
+/// An object a cell delta removes hides what the other side changed of it: both stay, it is said,
+/// and the removal is kept or taken away, the change untouched.
+#[test]
+fn a_removal_of_a_delta_that_hides_a_change_is_listed_then_settled() -> Outcome {
+    let delta = |mass: &str, removed: Option<u64>| {
+        let change = format!(
+            "[[override]]\ntarget = \"{}\"\ncomponent = \"test.crate@1\"\nfield = \"mass\"\nvalue = {mass}\n",
+            id(2)
+        );
+        let removed = removed.map_or_else(String::new, |rank| {
+            format!("\n[[removed]]\ntarget = \"{}\"\n", id(rank))
+        });
+        written(format!(
+            "format = \"t3dd.cell_delta.v1\"\ncell = \"L3:12,-4,0\"\n\n{change}{removed}"
+        ))
+    };
+    let (base, changed) = (delta("1.0", None), delta("3.0", None));
+    let both = delta("3.0", Some(2));
+    for swapped in [false, true] {
+        let (ours, theirs) = if swapped {
+            (changed.clone(), delta("1.0", Some(2)))
+        } else {
+            (delta("1.0", Some(2)), changed.clone())
+        };
+        let (text, report) = merged([&base, &ours, &theirs])?;
+        assert_eq!(named(&report), [format!("override removed {}", id(2))]);
+        assert!(text.starts_with(&both), "{text}");
+        let [conflict] = report.conflicts.as_slice() else {
+            return Err(format!("one conflict, not {:?}", report.conflicts).into());
+        };
+        for value in [&conflict.ours, &conflict.theirs] {
+            let wanted = if value.is_some() { &both } else { &changed };
+            assert_eq!(settled(&text, value.as_deref())?.as_ref(), Ok(wanted));
+        }
+    }
+    // The removal of another object hides nothing.
+    let (text, report) = merged([&base, &delta("1.0", Some(3)), &changed])?;
+    assert_eq!(
+        (text, report.conflicts),
+        (delta("3.0", Some(3)), Vec::new())
+    );
+    Ok(())
 }
 
 /// What a conflict names may leave the document before the conflict is settled: it then goes, and

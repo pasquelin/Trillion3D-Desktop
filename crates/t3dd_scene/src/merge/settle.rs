@@ -389,6 +389,8 @@ impl Settling<'_> {
         let variant = variant_of(tree, self.conflict);
         let mut in_variant = false;
         for (table, name, follows) in units(tree, tables) {
+            // A curve has no name of its own: what a conflict without one names is the object.
+            let here = here && table.kind() != TableKind::Curve;
             let (whole, inside) = (here && name == place, here && name == in_table);
             if in_variant && table.kind() != TableKind::VariantOverride {
                 // A new override of the variant comes after those it has.
@@ -398,9 +400,7 @@ impl Settling<'_> {
             in_variant |= table.kind() == TableKind::Variant
                 && variant.is_some_and(|variant| variant_name(tree, table) == variant);
             going = match &self.change {
-                Change::Whole(_)
-                    if whole && !(follows && going && table.kind() == TableKind::Curve) =>
-                {
+                Change::Whole(_) if whole => {
                     self.place_whole(object, out);
                     true
                 }

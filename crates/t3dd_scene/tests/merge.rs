@@ -710,6 +710,33 @@ fn what_both_sides_took_away_moves_nothing_else() -> Outcome {
     Ok(())
 }
 
+/// Two variants a file gives one name keep each its own overrides, whoever changed the file.
+#[test]
+fn two_variants_of_one_name_keep_their_overrides() -> Outcome {
+    let variant = |target: u64, mass: &str| {
+        format!(
+            "[[variant]]\nname = \"day\"\n\n[[variant.override]]\ntarget = \"{}\"\ncomponent = \"test.crate@1\"\nfield = \"mass\"\nvalue = {mass}\n",
+            id(target)
+        )
+    };
+    let with = |mass: &str, body: &str| {
+        scene(&format!(
+            "{}\n{}\n{body}",
+            variant(1, "1.0"),
+            variant(2, mass)
+        ))
+    };
+    let base = with("1.0", "");
+    for theirs in [
+        with("1.0", &object(3, "order = \"a\"", "")),
+        with("2.0", ""),
+    ] {
+        let (text, report) = merged([&base, &base, &theirs])?;
+        assert_eq!((text, report.conflicts), (theirs, Vec::new()));
+    }
+    Ok(())
+}
+
 /// A file cut to nothing is no scene whose objects were all removed: git merges its lines.
 #[test]
 fn a_version_cut_to_nothing_is_refused() {

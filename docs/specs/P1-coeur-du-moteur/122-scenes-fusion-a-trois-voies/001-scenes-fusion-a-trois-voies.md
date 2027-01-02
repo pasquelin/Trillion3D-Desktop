@@ -25,7 +25,8 @@ Le code est écrit et relu en entier. La conformité reste à passer. Les choix 
 | Aucune fusion fausse | fait | `merge3_random_against_oracle` (10 000 fusions au hasard, contre un modèle écrit à part) ; `a_merge_loses_nothing_and_invents_nothing` (3 000 fusions avec en-tête, pistes, métadonnées et commentaires : rien de perdu, mêmes valeurs dans les deux sens, second passage sans effet, fins de ligne de Windows) |
 | Inclusion ou variante retirée des deux côtés : les autres restent, une fois chacune | fait | `what_both_sides_took_away_moves_nothing_else` |
 | Deux versions d'un type dans une surcharge ou une piste | fait | `one_field_overridden_at_two_versions_is_listed` |
-| Surcharge qui retire, changement caché dessous | fait | `a_change_hidden_by_an_override_that_removes_is_listed` |
+| Surcharge qui retire, changement caché dessous | fait | `a_change_hidden_by_an_override_that_removes_is_listed`, `a_removal_of_a_delta_that_hides_a_change_is_listed_then_settled` |
+| Deux variantes de même nom : chacune garde ses surcharges | fait | `two_variants_of_one_name_keep_their_overrides` |
 | Version coupée | fait | `a_version_cut_to_nothing_is_refused` |
 | Résultat canonique, toujours relisible | fait | `merge3_output_is_canonical`, `merge3_random_against_oracle` |
 | Objets qui reviennent, boucles de parents, identités doubles | fait | `an_object_removed_comes_back_when_the_other_side_needs_it`, `two_moves_that_close_a_loop_keep_our_parents`, `a_loop_of_a_version_broken_already_is_undone_and_listed`, `two_new_objects_of_one_identity_are_listed` |

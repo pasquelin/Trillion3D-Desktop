@@ -109,8 +109,8 @@ impl MergeReport {
 /// # Errors
 ///
 /// A side holds nothing while the base holds something (a file cut short, never a scene whose
-/// objects were all removed), the three trees are not of one format, or the merge gives more conflicts than
-/// `options.max_conflicts`: `out` is left as it was.
+/// objects were all removed), the three trees are not of one format, or the merge gives more
+/// conflicts than `options.max_conflicts`: `out` is left as it was.
 pub fn merge3(
     base: &SourceTree,
     ours: &SourceTree,
@@ -244,6 +244,15 @@ impl Row<'_> {
             *component = type_of(component);
         }
         names
+    }
+
+    /// The rank, among the variants of one name, of the one this table is, or belongs to.
+    fn variant_rank(&self) -> u32 {
+        match self.kind() {
+            TableKind::Variant => self.sides.address.occurrence,
+            TableKind::VariantOverride => self.sides.address.owner,
+            _ => 0,
+        }
     }
 }
 
@@ -813,10 +822,12 @@ impl<'t> Merging<'t, '_> {
                 _ => None,
             });
         }
-        // The versions of a type are one unit, its overrides and tracks side by side.
+        // The versions of a type are one unit, its overrides and tracks side by side; an override
+        // never leaves its variant, even when the file gives two variants one name.
         for run in rows.chunk_by_mut(|a, b| group(a.kind()) == group(b.kind())) {
             if run.iter().any(|row| is_addressed(row.kind())) {
-                run.sort_by(|a, b| a.names().cmp(&b.names()));
+                let key = |row: &Row<'t>| (row.sides.address.name(0), row.variant_rank());
+                run.sort_by(|a, b| key(a).cmp(&key(b)).then_with(|| a.names().cmp(&b.names())));
             }
         }
         let mut units: Vec<&[Row<'t>]> = rows.chunk_by(Row::same_unit).collect();
