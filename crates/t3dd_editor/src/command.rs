@@ -802,6 +802,8 @@ pub struct ScenePathArgs {
 #[reflect(name = "editor.scene_saving", default)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SceneSaving {
+    /// Bounded as the argument it is given back as: both are written the same way.
+    #[reflect(range(0..=t3dd_reflect::EXACT_JSON_INTEGER))]
     pub save: u64,
 }
 
