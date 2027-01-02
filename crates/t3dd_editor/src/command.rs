@@ -1639,6 +1639,10 @@ static REFUSALS: &[(&t3dd_base::ErrorCode, Label)] = &[
     (&codes::NO_PROJECT, Label::RefusedNoProject),
     (&codes::NOT_WRITTEN, Label::RefusedNotWritten),
     (&codes::NO_RESCUE, Label::RefusedNoRescue),
+    (
+        &t3dd_command::codes::UNKNOWN_COPY,
+        Label::RefusedUnknownCopy,
+    ),
     (&t3dd_command::codes::CONFLICT, Label::RefusedConflict),
     (&codes::MODULE_ABSENT, Label::RefusedModuleAbsent),
     (&codes::PART_ABSENT, Label::RefusedPartAbsent),
@@ -12718,6 +12722,9 @@ mod tests {
                 // A rescue copy offered, the one its commands act on.
                 let test_folder = crate::test_kit::HostTestFolder::new(None);
                 super::scene_tests::offer_rescue(&mut session, &test_folder.project());
+                // The saving the example of a restore names, known with the version it replaced.
+                let saved = (1, std::path::PathBuf::from("Scenes/Main.scene.toml"));
+                session.editor.scene.written.push(saved);
                 let planned = dry_code_of((&mut host, &mut session), decl.name, example.args);
                 // Answered at once (a read), or at the boundary.
                 let answered = match host.call_json(decl.name, example.args) {

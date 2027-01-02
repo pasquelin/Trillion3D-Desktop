@@ -1266,13 +1266,15 @@ mod tests {
     const TAKES_AWAY: [&str; 6] = ["clear", "close", "destroy", "remove", "restore", "trim"];
 
     /// Read one by one: they lose nothing for good.
-    const LOSE_NOTHING: [&str; 19] = [
+    const LOSE_NOTHING: [&str; 20] = [
         "confirmation.session.remove",
         "editor.calibrator.close",
         "editor.camera.restore",
         "editor.document.close",
         "editor.entity.remove",
         "editor.sample.clear",
+        // The version it replaces is kept in its turn, and its answer names what puts it back.
+        "editor.scene_file.restore",
         "editor.selection.clear",
         "editor.selection.remove",
         "editor.settings.close",
