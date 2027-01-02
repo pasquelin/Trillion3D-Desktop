@@ -17,17 +17,16 @@ fn declared() -> Vec<String> {
         Ok(carried) => carried,
         Err(message) => panic!("{message}"),
     };
-    // A set the editor leaves out for the option `federation` of the facade, or `rollback` of
-    // the world, is carried only when a build of several crates lights that option for all
-    // (every option at once): it is not the editor's, and its names are held by the checks of
+    // A set the editor leaves out for the option `federation` of the facade, `rollback` of the world
+    // and of the loop, or `paired-tracks` of the loop, is carried only when a build of several crates
+    // lights that option for all (every option at once): it is not the editor's, and its names are held by the checks of
     // the crate that declares it.
     let mut names: Vec<String> = carried
         .iter()
         .filter(|set| {
-            !super::LEFT_OUT.iter().any(|(left, why)| {
-                (*why == super::FEDERATION_LEFT_OUT || *why == super::ROLLBACK_LEFT_OUT)
-                    && *left == set.type_name
-            })
+            !super::LEFT_OUT
+                .iter()
+                .any(|(left, why)| super::left_out_by_option(why) && *left == set.type_name)
         })
         .flat_map(|set| set.settings)
         .map(|setting| format!("setting {}", setting.name))

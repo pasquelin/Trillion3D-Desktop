@@ -266,5 +266,10 @@ left-out cli.settings
 left-out command.provider_settings
 left-out cx.settings
 left-out ecs.rollback_settings
+left-out frame.effects_settings
+left-out frame.pairing_settings
+left-out frame.resim_settings
+left-out frame.rewind_settings
+left-out frame.rollback_settings
 left-out http.settings
 left-out utcp.settings

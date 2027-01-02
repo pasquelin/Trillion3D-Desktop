@@ -385,11 +385,13 @@ fn asks_federation_of_the_facade(manifest: &str) -> bool {
     asks_option(manifest, "t3dd_engine", "federation")
 }
 
-/// Whether the manifest `manifest` of the editor asks the world for its option `rollback`: on
-/// the line of its dependency on `t3dd_ecs`, or by a feature that names `t3dd_ecs/rollback`.
-/// Comments aside.
+/// Whether the manifest `manifest` of the editor asks the world, or the loop that turns it on there,
+/// for the option `rollback`: on the line of its dependency on `t3dd_ecs` or `t3dd_frame`, or by a
+/// feature that names it. Comments aside.
 fn asks_rollback_of_the_world(manifest: &str) -> bool {
-    asks_option(manifest, "t3dd_ecs", "rollback")
+    ["t3dd_ecs", "t3dd_frame"]
+        .iter()
+        .any(|member| asks_option(manifest, member, "rollback"))
 }
 
 /// Whether the manifest `manifest` asks the member `dependency` for its option `option`: on the
@@ -431,17 +433,16 @@ fn the_sets_pinned_are_those_the_host_carries_and_leaves_out() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
     let manifest = text_of(&manifest);
     let takes_federation = asks_federation_of_the_facade(&manifest);
-    // The same for the option `rollback` of the world (`004-monde-entites-et-composants` 82.1).
+    // The same for the option `rollback` of the world and of the loop (`004-monde-entites-et-composants` 82.1).
     let takes_rollback = asks_rollback_of_the_world(&manifest);
-    let by_option = |why: &str| {
-        why == crate::engine_settings::FEDERATION_LEFT_OUT
-            || why == crate::engine_settings::ROLLBACK_LEFT_OUT
-    };
+    let takes_pairs = asks_option(&manifest, "t3dd_frame", "paired-tracks");
     for (left, why) in crate::engine_settings::LEFT_OUT {
         let for_nothing = if why == crate::engine_settings::FEDERATION_LEFT_OUT {
             takes_federation
         } else if why == crate::engine_settings::ROLLBACK_LEFT_OUT {
             takes_rollback
+        } else if why == crate::engine_settings::PAIRING_LEFT_OUT {
+            takes_pairs
         } else {
             carried.iter().any(|set| set.type_name == left)
         };
@@ -451,9 +452,9 @@ fn the_sets_pinned_are_those_the_host_carries_and_leaves_out() {
     let mut expected: Vec<String> = carried
         .iter()
         .filter(|set| {
-            !crate::engine_settings::LEFT_OUT
-                .iter()
-                .any(|(left, why)| by_option(why) && *left == set.type_name)
+            !crate::engine_settings::LEFT_OUT.iter().any(|(left, why)| {
+                crate::engine_settings::left_out_by_option(why) && *left == set.type_name
+            })
         })
         .map(|set| format!("{CARRIED_WORD} {}", set.type_name))
         .chain(
@@ -491,6 +492,9 @@ fn the_guard_reads_whether_the_editor_asks_for_the_rollback() {
     ));
     assert!(asks_rollback_of_the_world(
         "[features]\nrollback = [\"t3dd_ecs/rollback\"]\n"
+    ));
+    assert!(asks_rollback_of_the_world(
+        "t3dd_frame = { path = \"../t3dd_frame\", features = [\"rollback\"] }\n"
     ));
 }
 

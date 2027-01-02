@@ -64,7 +64,7 @@ use crate::value_shape::Shape;
 /// which the guard of the sets holds to (`guard.rs`, its third guard, with its half of the
 /// tooling).
 #[cfg(test)]
-pub(crate) const LEFT_OUT: [(&str, &str); 7] = [
+pub(crate) const LEFT_OUT: [(&str, &str); 12] = [
     ("cx.settings", TEST_SET_LEFT_OUT),
     ("command.provider_settings", FEDERATION_LEFT_OUT),
     ("cli.settings", TOOL_LEFT_OUT),
@@ -72,6 +72,11 @@ pub(crate) const LEFT_OUT: [(&str, &str); 7] = [
     ("http.settings", TOOL_LEFT_OUT),
     ("utcp.settings", TOOL_LEFT_OUT),
     ("ecs.rollback_settings", ROLLBACK_LEFT_OUT),
+    ("frame.effects_settings", ROLLBACK_LEFT_OUT),
+    ("frame.resim_settings", ROLLBACK_LEFT_OUT),
+    ("frame.rewind_settings", ROLLBACK_LEFT_OUT),
+    ("frame.rollback_settings", ROLLBACK_LEFT_OUT),
+    ("frame.pairing_settings", PAIRING_LEFT_OUT),
 ];
 
 /// Why the sets of the terminal tool `t3dd` are left out: its own settings (`t3dd_cli`, and the
@@ -89,13 +94,26 @@ const TOOL_LEFT_OUT: &str = "declared by the tool t3dd_cli, which no host links:
 pub(crate) const FEDERATION_LEFT_OUT: &str =
     "the editor does not take the option federation of the facade yet; lot L3c";
 
-/// Why the settings of the going back of a world are left out: the world declares them under its
-/// option `rollback`, which the editor does not take (`004-monde-entites-et-composants` 82.1). As for the
+/// Why the settings of the going back of a world and of its loop are left out: the world and the loop
+/// declare them under their option `rollback`, which the editor does not take (`004-monde-entites-et-composants` 82.1). As for the
 /// federation, the guard stays strict: the day the manifest of the editor asks for the option,
 /// this line is "left out for nothing" and goes.
 #[cfg(test)]
 pub(crate) const ROLLBACK_LEFT_OUT: &str = "the editor does not take the option rollback of the world; \
      docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/008-multijoueur-par-defaut-et-liens-entre-entites.md, point 82.22";
+
+/// Why the settings of a pair of tracks are left out: the loop declares them under its option
+/// `paired-tracks`, which the editor does not take. The guard stays strict, as for the going back.
+#[cfg(test)]
+pub(crate) const PAIRING_LEFT_OUT: &str = "the editor does not take the option paired-tracks of the \
+     loop; docs/specs/P1-coeur-du-moteur/094-boucle-d-image-retour-en-arriere/001-boucle-d-image-retour-en-arriere.md";
+
+/// Whether a set left out for `why` is one a build of several crates carries when it lights an option
+/// the editor does not take.
+#[cfg(test)]
+pub(crate) fn left_out_by_option(why: &str) -> bool {
+    [FEDERATION_LEFT_OUT, ROLLBACK_LEFT_OUT, PAIRING_LEFT_OUT].contains(&why)
+}
 
 /// Why a set of the tests is left out: an aid of the tests of `t3dd_settings`, behind its option
 /// `test-support`, which no host carries.

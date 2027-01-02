@@ -263,6 +263,9 @@ trouvé cinq défauts, corrigés dans ce lot :
   la rend au pas qui s'ouvre (vu à la relecture des fautes ; `an_action_of_the_boundary_of_the_going_back_goes_with_it`).
 
 **Sans essai** : `settings_came_late`, qui compte un réglage arrivé trop tard dans une paire ; sa route n'est pas publique.
+**Réglages et éditeur** : l'éditeur laisse de côté les réglages de ce lot, car il ne prend pas encore les options
+`rollback` et `paired-tracks`. Il les dit dans sa liste, avec leur raison. Le jour où il prend une option, son garde
+devient rouge et demande de montrer ses réglages.
 **Hors du contrôle d'un lot** : `bench/resimulation` se compile seulement au contrôle complet.
 
 **Essais des étapes 1 et 2, verts** : `local_pair_role_starts_a_pair`, `solo_matches_paired`,
