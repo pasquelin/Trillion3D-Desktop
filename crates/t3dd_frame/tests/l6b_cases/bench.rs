@@ -19,7 +19,8 @@ use t3dd_frame::commands::{
     PauseResult, StatusBoard, TrackEntry,
 };
 use t3dd_frame::conductor::{
-    CycleReport, FrameSettings, ServiceBundle, ServiceDemand, ServiceSource, TrackLot,
+    ConductorDrive, CycleReport, FrameSettings, ServiceBundle, ServiceDemand, ServiceSource,
+    TrackLot,
 };
 use t3dd_frame::service::{
     CompiledTrackGraphs, ServiceGraph, ServicePlace, ServiceTemplate, ServiceVariant,
@@ -30,7 +31,9 @@ use t3dd_frame::step::{
 use t3dd_frame::track::{GroupCheck, GroupId, TrackGroup, TrackState};
 use t3dd_settings::PublishTarget;
 use t3dd_tasks::test_support::{exclusive_node, exclusive_task};
-use t3dd_tasks::{AttachedRole, BoundGraph, CoreOccupancy, GraphSpec, NodeSpec, Scheduler};
+use t3dd_tasks::{
+    AttachedRole, BoundGraph, CoreOccupancy, GraphSpec, NodeSpec, Scheduler, SchedulerConfig,
+};
 
 use super::commands::commands_on;
 use super::holder::holds;
@@ -175,7 +178,9 @@ impl Bench {
 
     /// The bench of `with`, whose boundaries play the commands of `registry`.
     pub(super) fn played_by(workers: u32, settings: &FrameSettings, registry: Registry) -> Self {
-        let mut rig = Rig::new(workers, settings);
+        // Without a worker of the frame, none of the service either, which would play its tasks.
+        let config = SchedulerConfig::for_tests(workers, workers.min(1));
+        let mut rig = Rig::with(&config, settings, ConductorDrive::Owned);
         let (mut board, reader) = StatusBoard::new();
         let status = Arc::new(
             t3dd_command::test_support::test_registry(&[&FRAME_SET], vec![Box::new(reader)])

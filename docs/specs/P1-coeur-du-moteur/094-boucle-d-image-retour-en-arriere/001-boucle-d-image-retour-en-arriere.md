@@ -217,7 +217,9 @@ entrer plus loin dans un son en retard (https://mysteriousj.github.io/rollback_f
 
 **Reste à faire.**
 
-- Mesurer `bench/resimulation` : aucun chiffre n'existe encore.
+- Mesurer `bench/resimulation`. Le banc est écrit, mais pas encore compilé ni lancé : aucun chiffre n'existe. La
+  mesure est remise à plus tard (2027-01-02) ; elle n'arrête pas le lot. Sa commande :
+  `cargo run --locked --manifest-path bench/resimulation/Cargo.toml --target-dir target/bench/resimulation --`.
 
 ## Rapport
 
@@ -268,6 +270,25 @@ trouvé cinq défauts, corrigés dans ce lot :
 `a_pair_has_one_value_of_each_setting`, `a_paused_track_full_of_later_values_starts_no_lot`,
 `pair_queue_holds_a_catchup_lot`, `only_the_resources_of_the_simulation_are_compared`,
 `a_graph_of_the_simulation_alone_refuses_the_session`.
+
+**Essais des étapes 3 à 6, verts** (passage 53216672344, `afdbe40`, Linux, 5466 essais sur 5466 avec toutes les
+options) : `a_branch_takes_the_places_reserved`, `a_burst_from_a_step_not_kept_is_refused`,
+`a_burst_gives_the_same_world_on_any_count_of_workers`, `a_step_gone_back_to_for_good_sends_its_effects_anew`,
+`a_step_leaves_the_window_with_its_keys`, `a_step_not_kept_is_refused`, `a_track_that_predicts_allocates_nothing`,
+`an_action_of_the_boundary_of_a_burst_comes_after_it`, `an_action_of_the_boundary_of_the_going_back_goes_with_it`,
+`an_effect_goes_out_once_however_often_its_step_is_played`, `an_effect_is_played_once_and_a_correction_is_told`,
+`dated_cell_entry_replays_under_rewind`, `debug_tools_change_nothing`, `effect_ledger_allocates_nothing`,
+`effects_over_step_bound_dropped`, `resim_check_reruns_on_recompile`, `resim_commands_carry_their_mark`,
+`resim_enable_changes_nothing`, `resim_enable_refused_in_group`, `resim_enable_refused_without_predicted_types`,
+`resim_has_no_outside_effects`, `resim_on_unmarked_track_is_identity`, `resim_reads_world_position_like_first_pass`,
+`resim_rejects_predicted_writer_of_local_type`, `resim_rejects_unpredicted_structural_writer`,
+`resim_spawn_by_predicted_system_not_duplicated`, `resim_spreads_over_lots`, `resim_without_change_is_identity`,
+`rewind_all_scope_restores_births_and_deaths`, `rewind_before_load_refused`, `rewind_from_start_needs_one_command`,
+`rewind_keeps_world_position_coherent`, `rewind_publishes_a_teleport`, `rollback_branch_expires_beyond_the_window`,
+`rollback_replay_twice_swaps_branches`, `rollback_restore_and_replay_allocate_nothing`,
+`rollback_restore_rewinds_clock_and_log`, `rollback_restore_then_replay_gives_the_same_world`,
+`rollback_share_split_between_predicting_tracks`, `rollback_without_keep_says_no_way_back`,
+`the_digest_of_a_key_reads_each_part`, `world_batch_same_cuts_solo_pair_burst`.
 
 **Fautes vues rouges** (travail Linux du passage 53096955568, branche jetable supprimée ; les dernières lignes disent leur passage) :
 
@@ -331,3 +352,8 @@ trouvé cinq défauts, corrigés dans ce lot :
 | une ressource de tout module refaite | `each_world_makes_the_resources_of_its_simulation` |
 | le dernier pas d'un seul côté comparé | `the_last_step_both_opened_is_compared` |
 | l'action de la frontière quittée perdue avec sa branche | `an_action_of_the_boundary_of_the_going_back_goes_with_it` |
+| un effet de trop admis dans un pas (passage 53220258228, comme les lignes suivantes) | `effects_over_step_bound_dropped` |
+| les effets des pas quittés gardés comme envoyés | `a_step_gone_back_to_for_good_sends_its_effects_anew` |
+| la branche du journal oublie qu'un pas a perdu des actions | `play_log_swaps_its_one_branch` |
+| l'action de la frontière d'une rafale perdue | `an_action_of_the_boundary_of_a_burst_comes_after_it` |
+| `frame.rewind.from_start` ignoré, l'essai étant vert sans la faute | `rewind_from_start_needs_one_command` |
