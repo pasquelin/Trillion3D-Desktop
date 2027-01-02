@@ -92,7 +92,7 @@ une fois `backup.restore` fait sur un fichier que le registre a lu, ce fichier e
 tâche de fond et échangé par la tâche de réglages comme par `setting.file.reload` (§3.10) :
 seuls les réglages dont l'entrée change sont recalculés, `setting.file.changed` et
 `setting.changed` partent. Le registre apprend la remise par le lecteur que l'hôte publie (`PutBackReader`) :
-`backup.restore` l'appelle dans son propre travail, et sa réponse dit ce qui a changé. `setting.file.migrate` met en plus, dans son rapport, la valeur de chaque ligne
+`backup.restore` l'appelle dans son propre travail, et sa réponse dit ce qui a changé. Un hôte sans ce lecteur, ou dont la piste principale n'est pas ouverte, remet les fichiers sans rien relire : `backup.restore` y reste une tâche de fond seule. `setting.file.migrate` met en plus, dans son rapport, la valeur de chaque ligne
 abandonnée.
 
 Commandes déclarées par d'autres designs avec ce mécanisme : `scene.setting.set`,

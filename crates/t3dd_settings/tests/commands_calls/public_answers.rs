@@ -696,16 +696,13 @@ fn write_author_values_keeps_a_copy_and_writes_once() -> Outcome {
     assert!(written.files.iter().all(|file| file.backup.is_some()));
     assert_eq!(tool.kept_copies(), 1);
     assert_eq!(tool.file(&path), out.text);
-    // `backup.restore` gives the former file back, on a host that plays node S2: this tool has no
-    // main track. Its files are those the tool left.
-    for (path, bytes) in tool.storage.snapshot() {
-        assert!(host.storage.write(&path, &bytes).is_ok(), "{path}");
-    }
-    assert_ne!(host.file(&path).as_deref(), Some(COMMENTED));
-    let args = format!(r#"{{"path":"{}","copy":1}}"#, path.to_text());
-    let restore = host.run("backup.restore", &args);
+    // `backup.restore` gives the former file back.
+    let restore = tool.run(CallRequest::json(
+        "backup.restore",
+        &format!(r#"{{"path":"{}","copy":1}}"#, path.to_text()),
+    ));
     assert_eq!(restore.status, Status::Done, "{restore:?}");
-    assert_eq!(host.file(&path).as_deref(), Some(COMMENTED));
+    assert_eq!(tool.file(&path).as_deref(), Some(COMMENTED));
     Ok(())
 }
 

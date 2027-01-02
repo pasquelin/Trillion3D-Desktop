@@ -103,7 +103,7 @@ fn gi_service() -> Outcome<(Registry, Track, TestWorld)> {
 }
 
 /// One lot of service: the boundary of the main track, then node S2 on `lent`.
-pub(super) fn service_lot(
+fn service_lot(
     registry: &Registry,
     main: &mut Track,
     lent: &mut TestWorld,

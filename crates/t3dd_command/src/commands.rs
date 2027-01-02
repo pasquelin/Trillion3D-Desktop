@@ -12,6 +12,7 @@ pub use declared::SET as CORE_SET;
 /// The result the aids of the tests read.
 #[cfg(any(test, all(feature = "test-support", debug_assertions)))]
 pub(crate) use declared::SearchResult;
+pub(crate) use declared::played_here;
 pub use declared::{
     AccordArgs, AccordEntry, AccordList, ApproveArgs, ConfirmationEntry, ConfirmationList,
     JobReport, NoArgs, NoResult, TokenArgs,
@@ -2831,7 +2832,8 @@ mod declared {
     /// The answer names, in `way_back`, the group of the versions replaced: this command puts them
     /// back in turn. A group, or a file that holds settings, waits for a person, unless the caller
     /// holds the scope `admin`. A file of settings put back is read again at once, as by
-    /// `setting.file.reload`: `refused` says what of it is not in force.
+    /// `setting.file.reload`: `refused` says what of it is not in force. A host whose main track is
+    /// not open puts the files back and reads none again.
     #[command(
         name = "backup.restore",
         effect = persist,
@@ -2868,7 +2870,9 @@ mod declared {
         let written = ctx.replace_files(&files)?;
         out.copies = held.iter().map(|copy| copy.copy.to_text()).collect();
         out.files = held.iter().map(|copy| copy.path.to_text()).collect();
+        // Without what its preparation hands on, nothing is read again (`played_here`).
         if !ctx.dry_run()
+            && ctx.handed().is_some()
             && let Some(reader) = published::<PutBackReader>(ctx.registry())
         {
             let mut read = PutBackRead::default();
@@ -2885,6 +2889,27 @@ mod declared {
             self.changed = read.changed;
             self.refused = read.refused;
         }
+    }
+
+    /// `backup.restore` as a job alone, without its preparation nor its end applied at node S2.
+    static RESTORE_ALONE: CommandDecl = CommandDecl {
+        prepare: None,
+        apply: None,
+        scope: crate::decl::Scope::Track,
+        ..*<BackupRestoreCommand as crate::decl::TypedCommand>::DECL
+    };
+
+    /// The declaration a call of `decl` runs under on this host. A host that reads no file again,
+    /// or whose main track is not open, has no node S2 to wait for: `backup.restore` puts the files
+    /// back there all the same, as a job alone.
+    pub(crate) fn played_here(
+        registry: &Registry,
+        decl: &'static CommandDecl,
+    ) -> &'static CommandDecl {
+        let alone = decl.name == BACKUP_RESTORE
+            && (published::<PutBackReader>(registry).is_none()
+                || registry.track_open(TrackId::MAIN).is_none());
+        if alone { &RESTORE_ALONE } else { decl }
     }
 
     /// What the reading of the files again needs, taken; nothing on a host that reads none.

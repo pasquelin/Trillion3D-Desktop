@@ -183,9 +183,6 @@ struct Host {
     registry: Registry,
     runner: Arc<HeldJobs>,
     track: Track,
-    /// What node S2 is lent, and the calls it has waiting.
-    lent: TestWorld,
-    waiting: VecDeque<Box<Envelope>>,
     person: CallSource,
 }
 
@@ -221,8 +218,6 @@ impl Host {
             storage,
             registry,
             runner,
-            lent: TestWorld::lent(&track.limits),
-            waiting: VecDeque::new(),
             track,
             person: interface_person(),
         })
@@ -237,22 +232,8 @@ impl Host {
             CallTicket::Ready(answer) => answer.invocation,
             CallTicket::Queued(call) => call,
         };
-        // `backup.restore` is prepared and applied at node S2: each turn plays it.
-        let mut answers = KeptAnswers::default();
-        for _ in 0..TURNS {
-            self.runner.run_once(&self.registry);
-            super::global_service::service_lot(
-                &self.registry,
-                &mut self.track,
-                &mut self.lent,
-                &mut self.waiting,
-                None,
-            );
-            if let Some(answer) = answers.take_final(&self.registry, call) {
-                return Ok(answer.json_value(&self.registry));
-            }
-        }
-        Err(NO_ANSWER.into())
+        let last = run_until_answered(&self.registry, &self.runner, &mut self.track, call, TURNS);
+        Ok(last.ok_or(NO_ANSWER)?.json_value(&self.registry))
     }
 
     fn call(&mut self, name: &str, args: &str) -> Outcome<serde_json::Value> {
@@ -774,5 +755,36 @@ fn loss_never_approved_by_an_agent() -> Outcome {
     assert!(served.iter().all(|answer| answer.error_code().is_none()));
     host.track.step(&host.registry);
     assert_eq!(host.track.world.value, 0, "forgotten once she agreed");
+    Ok(())
+}
+
+/// `backup.restore` waits for node S2 only where something reads the files again and the main track
+/// is open. Fault this test is made to see: a tool without a track, or a host that reads nothing
+/// again, whose restore is refused or never answered.
+#[test]
+fn a_restore_is_a_job_alone_where_nothing_reads_again() -> Outcome {
+    let reader = crate::PutBackReader {
+        prepare: |_, _| Ok(crate::decl::Prepared::Job(Box::new(()))),
+        read: |_, _, _| Ok(()),
+        apply: |_, _| Ok(()),
+    };
+    for reads in [false, true] {
+        let registry = registry_with(&settings(), host(true), |builder| {
+            if reads {
+                builder.publish(Box::new(reader))?;
+            }
+            Ok(())
+        })?;
+        let found = registry.find(crate::BACKUP_RESTORE).ok_or("the command")?;
+        let decl = registry.decl(found).ok_or("its declaration")?;
+        let waits = || {
+            crate::commands::played_here(&registry, decl)
+                .prepare
+                .is_some()
+        };
+        assert!(!waits(), "no main track, reads: {reads}");
+        let _main = Track::open(&registry, TrackId::MAIN)?;
+        assert_eq!(waits(), reads, "the main track open, reads: {reads}");
+    }
     Ok(())
 }

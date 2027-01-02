@@ -967,6 +967,7 @@ impl Registry {
         // 1. The name.
         let id = found.ok_or_else(|| self.unknown(request.name))?;
         let decl = self.decl(id).ok_or_else(|| self.unknown(request.name))?;
+        let decl = crate::commands::played_here(self, decl);
         // 2. The scopes, 3. the availability; a command whose class follows from its
         // arguments (a batch, a script) checks its scopes once they are read.
         if source.origin == CallOrigin::Network && decl.play != PlayKind::Input {
@@ -1755,6 +1756,7 @@ impl Registry {
             if !source.approved.contains(&name) {
                 source.approved.push(name);
             }
+            let decl = crate::commands::played_here(self, decl);
             if let CallTicket::Ready(done) = self.dispatch(call, decl, Some(&mut *source), 0) {
                 answered.push(done);
             }
