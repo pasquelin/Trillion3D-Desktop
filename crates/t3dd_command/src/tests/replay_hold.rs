@@ -272,3 +272,25 @@ fn a_table_born_again_keeps_no_hold_of_the_table_before() -> Outcome {
     assert_eq!(registry.replay_hold(TrackId::MAIN), None);
     Ok(())
 }
+
+/// A track beside the main one waits at the step of a version, and no more once it played it: the
+/// version then applies at once. Fault posed: the hold read whatever the step → a track ahead stands
+/// still until the line is given. The main track waits at any step: its first turn holds it at 0.
+#[test]
+fn a_track_past_the_step_of_a_version_does_not_wait() -> Outcome {
+    let registry = registry()?;
+    let beside = TrackId::from_raw(1);
+    let _tracks = [
+        Track::open(&registry, TrackId::MAIN)?,
+        Track::open(&registry, beside)?,
+    ];
+    let held = TickIndex(SET_AT);
+    for track in [TrackId::MAIN, beside] {
+        crate::test_support::hold_for_replay(&registry, track, Some(held));
+        assert_eq!(registry.plan_steps(track, held, LOT), Some(held), "{track}");
+    }
+    let past = TickIndex(SET_AT + 1);
+    assert_eq!(registry.plan_steps(beside, past, LOT), None);
+    assert_eq!(registry.plan_steps(TrackId::MAIN, past, LOT), Some(held));
+    Ok(())
+}

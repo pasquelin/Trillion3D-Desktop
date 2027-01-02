@@ -507,6 +507,14 @@ impl TrackBoundary {
         }
     }
 
+    /// The track `track` applies the version `version` of the settings at its step `at`
+    /// (`Registry::note_version_applied`). Nothing for a table not opened.
+    pub(super) fn note_version_applied(&self, track: TrackId, version: u64, at: TickIndex) {
+        if let Some(open) = self.open.as_ref() {
+            open.registry.note_version_applied(track, version, at);
+        }
+    }
+
     /// The longest a track waits for the line a replay holds it for (`script.hold_max_ms`), in
     /// nanoseconds; 0 for a table not opened, whose track never waits.
     #[inline]

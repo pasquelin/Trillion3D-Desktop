@@ -4124,6 +4124,198 @@ fn exported_session_with_global_calls_replays_alike() -> Outcome {
     Ok(())
 }
 
+/// A global line holds the main track at the step after its own until it is answered, and the line
+/// of a track behind it is not given before: what the global line changes falls at the step it did
+/// when recorded. Faults posed: the track held at the next line alone → it runs past that step and
+/// the change comes late; the line behind given at once → it is applied before the change.
+#[test]
+fn a_global_line_holds_the_main_track_until_it_is_answered() -> Outcome {
+    let mut session = GlobalSession::new()?;
+    let mut run = super::replay_of(
+        1,
+        &[
+            r#"{"call":"gi.set","args":{"value":7},"track":0,"tick":1}"#,
+            r#"{"call":"demo.set","args":{"value":5},"track":0,"tick":4}"#,
+        ],
+        crate::endpoint::Grants::interface(),
+    )?
+    .holding_main();
+    let _ = run.submit_due(&session.registry, TickIndex(0));
+    assert!(session.lot().is_empty());
+    let _ = run.submit_due(&session.registry, TickIndex(1));
+    assert_eq!(run.main_hold(&session.registry), Some(TickIndex(2)));
+    // A turn at the step of the second line, the first not answered: nothing is given.
+    let _ = run.submit_due(&session.registry, TickIndex(4));
+    assert_eq!(run.main_hold(&session.registry), Some(TickIndex(2)));
+    let answers = session.lot();
+    assert_eq!(answers.len(), 1, "the global line alone");
+    assert_eq!((session.lent.value, session.main.world.value), (7, 0));
+    for envelope in answers {
+        run.collect(&session.registry, &envelope);
+    }
+    assert_eq!(run.main_hold(&session.registry), Some(TickIndex(4)));
+    run.end(&session.registry);
+    Ok(())
+}
+
+/// Fixed (test): a track that lives beside the main one.
+const BESIDE: TrackId = TrackId::from_raw(1);
+
+/// The export of a session says at which step of its own another track applied the version a global
+/// command made, and its text reads back the same. Fault posed: the steps noted left out of the
+/// export → a replay lets that track take the version at any step.
+#[test]
+fn an_export_says_where_another_track_applied_a_version() -> Outcome {
+    let mut session = GlobalSession::new()?;
+    let mut source = interface();
+    queued(
+        session
+            .registry
+            .call(&mut source, CallRequest::json("gi.set", "{\"value\":7}")),
+    )?;
+    session.lot();
+    // The pass of that lot closes the version 4, which the track beside applies at its step 6.
+    session.registry.note_version_closed(4);
+    session
+        .registry
+        .note_version_applied(TrackId::MAIN, 4, TickIndex(1));
+    session
+        .registry
+        .note_version_applied(BESIDE, 4, TickIndex(6));
+    let exported = exported_with(&session.registry, &mut source, "{}")?.script;
+    assert!(exported.contains(r#""applied":{"1":6}"#), "{exported}");
+    let script = crate::record::Script::parse(&exported)?;
+    assert_eq!(script.to_text(), exported);
+    Ok(())
+}
+
+/// A replay holds another track at the step it applied the next version at, one version at a time:
+/// the line of the second version waits for the answer of the first. Fault posed: both given at
+/// once → the track is held for the first alone, and takes the second there too. The step held dates
+/// a version only while the line that makes it is not answered. Fault posed: it always does → a
+/// setting a person writes during the replay waits for the step of a later line.
+#[test]
+fn a_replay_holds_another_track_for_one_version_at_a_time() -> Outcome {
+    let mut session = GlobalSession::new()?;
+    let _beside = Track::open(&session.registry, BESIDE)?;
+    let line = |value: i64, at: u64| {
+        format!(
+            r#"{{"call":"gi.set","args":{{"value":{value}}},"track":0,"tick":0,"applied":{{"1":{at}}}}}"#
+        )
+    };
+    let mut run = super::replay_of(
+        1,
+        &[&line(7, 6), &line(8, 9)],
+        crate::endpoint::Grants::interface(),
+    )?
+    .holding_main();
+    for (value, at) in [(7, 6), (8, 9)] {
+        assert_eq!(
+            run.track_holds(),
+            Some(&[(BESIDE, at)][..]),
+            "held for the version {value}"
+        );
+        let held = Some(TickIndex(at));
+        crate::test_support::hold_for_replay(&session.registry, BESIDE, held);
+        assert_eq!(session.registry.version_hold(BESIDE), None, "not given");
+        let _ = run.submit_due(&session.registry, TickIndex(session.main.tick));
+        assert_eq!(session.registry.version_hold(BESIDE), held, "given");
+        let answers = session.lot();
+        assert_eq!(answers.len(), 1, "one line given");
+        assert_eq!(session.lent.value, value);
+        for envelope in answers {
+            run.collect(&session.registry, &envelope);
+        }
+        assert!(run.track_holds_moved(), "answered");
+        assert_eq!(session.registry.version_hold(BESIDE), None, "answered");
+    }
+    assert_eq!(run.track_holds(), Some(&[][..]));
+    assert!(run.is_done(), "{:?}", run.results());
+    run.end(&session.registry);
+    Ok(())
+}
+
+/// The line of a version waits for a person: the step held dates no version until she approves it, then
+/// that of the line. Fault posed: the line counted as given while it waits → a setting a person writes
+/// meanwhile waits for the step of that line.
+#[test]
+fn a_version_that_waits_for_a_person_dates_no_other() -> Outcome {
+    let mut session = GlobalSession::new()?;
+    let _beside = Track::open(&session.registry, BESIDE)?;
+    let line = r#"{"call":"gi.set","args":{"value":7},"track":0,"tick":0,"applied":{"1":6}}"#;
+    let effect = session
+        .registry
+        .find("gi.set")
+        .and_then(|id| session.registry.decl(id))
+        .ok_or("gi.set")?
+        .effect();
+    let grants = crate::endpoint::Grants::interface().under_confirmation(effect);
+    let mut run = super::replay_of(1, &[line], grants)?.holding_main();
+    let _ = run.track_holds();
+    let held = Some(TickIndex(6));
+    crate::test_support::hold_for_replay(&session.registry, BESIDE, held);
+    let _ = run.submit_due(&session.registry, TickIndex(session.main.tick));
+    let (token, _) = run.waits_for_person().ok_or("the replay waits")?;
+    run.take_approved(&session.registry);
+    assert_eq!(session.registry.version_hold(BESIDE), None, "asked");
+    let approved = super::called_at_once(
+        &session.registry,
+        &mut interface(),
+        "confirmation.approve",
+        &format!("{{\"token\":\"{token:x}\"}}"),
+    )?;
+    assert_eq!(approved.status, Status::Done, "{approved:?}");
+    run.take_approved(&session.registry);
+    assert_eq!(session.registry.version_hold(BESIDE), held, "given");
+    for envelope in session.lot() {
+        run.collect(&session.registry, &envelope);
+    }
+    assert_eq!(session.registry.version_hold(BESIDE), None, "answered");
+    assert_eq!(session.lent.value, 7);
+    assert!(run.is_done(), "{:?}", run.results());
+    run.end(&session.registry);
+    Ok(())
+}
+
+/// The lines a replay counts late for one version, given at the step 0 of the main track and applied
+/// at the step 6 of the track beside in the session: `beside` steps of that track, then `main` steps
+/// of the main one, are played before its answer is read.
+fn late_with(beside: u64, main: u64) -> Outcome<u32> {
+    let mut session = GlobalSession::new()?;
+    let mut track = Track::open(&session.registry, BESIDE)?;
+    let line = r#"{"call":"gi.set","args":{"value":7},"track":0,"tick":0,"applied":{"1":6}}"#;
+    let mut run =
+        super::replay_of(1, &[line], crate::endpoint::Grants::interface())?.holding_main();
+    let _ = run.track_holds();
+    let _ = run.submit_due(&session.registry, TickIndex(session.main.tick));
+    for _ in 0..beside {
+        track.step(&session.registry);
+    }
+    let answers = session.lot();
+    assert_eq!(answers.len(), 1, "one answer");
+    for _ in 0..main {
+        session.main.step(&session.registry);
+    }
+    for envelope in answers {
+        run.collect(&session.registry, &envelope);
+    }
+    assert!(run.is_done(), "{:?}", run.results());
+    run.end(&session.registry);
+    Ok(run.lines_late())
+}
+
+/// A track that played past the step of a version before the version came, `script.hold_max_ms`
+/// passed, makes the line of that version late, and the report counts it once. Fault posed: only the
+/// lines given late counted → 0, and nothing says the replay is not exact.
+#[test]
+fn a_version_a_track_takes_past_its_step_counts_its_line_late() -> Outcome {
+    assert_eq!(late_with(6, 0)?, 0, "each at its step");
+    assert_eq!(late_with(7, 0)?, 1, "the track beside past it");
+    assert_eq!(late_with(6, 1)?, 1, "the main track past it");
+    assert_eq!(late_with(7, 1)?, 1, "both, one line");
+    Ok(())
+}
+
 /// A host whose next lot holds a newer prepared command at the head of the global queue for
 /// want of a place for its answer: the end of a job that gives the tool back, then a prepared
 /// command that answers at once, behind them a command waiting for a retry; the outbound

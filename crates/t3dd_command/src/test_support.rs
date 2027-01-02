@@ -446,6 +446,13 @@ pub fn hold_for_replay(
     }
 }
 
+/// The line of a version a replay forces on other tracks is given (`given`), or answered, without a
+/// replay (`Registry::version_hold`): with [`hold_for_replay`], what a test of the loop poses to see
+/// where node S2 dates a version.
+pub fn give_version(registry: &Registry, given: bool) {
+    crate::record::say_version_given(registry, &mut !given, given);
+}
+
 /// A call waits for the world of `track`, as a pass of node S2 leaves one that needs it
 /// (`Registry::world_awaited`), until [`world_wait_over`]: what a test of a host poses to see what
 /// it does of the track meanwhile, without a lot that lends. The track was opened.

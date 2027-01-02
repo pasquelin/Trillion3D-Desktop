@@ -212,6 +212,18 @@ impl ExclusiveTask for SettingsPublication {
         let Some(service) = settings.as_deref_mut() else {
             return Ok(ExclusiveOutcome::Continue);
         };
+        // The version a replay forces on another track applies there at the step it holds it at. Read
+        // before the pass: a command it applies was given before, its answer lets the hold go.
+        for (id, first) in (0..=u16::MAX)
+            .map(TrackId::from_raw)
+            .zip(first_unplanned.iter_mut())
+        {
+            if id != track
+                && let Some(hold) = self.commands.version_hold(id)
+            {
+                *first = hold.max(*first);
+            }
+        }
         let planned = |track: TrackId| {
             first_unplanned
                 .get(usize::from(track.to_raw()))
@@ -307,6 +319,7 @@ impl ExclusiveTask for SettingsPublication {
         let Some(mut version) = version else {
             return Ok(ExclusiveOutcome::Continue);
         };
+        self.commands.note_version_closed(version.number());
         if let Some(fanout) = fanout.as_deref_mut() {
             for delta in version.deltas() {
                 if let PublishTarget::Track(track) = delta.target() {

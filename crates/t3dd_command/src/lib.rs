@@ -113,6 +113,7 @@ mod value;
 mod pair_queue;
 #[cfg(feature = "rollback")]
 mod play_log;
+mod version_steps;
 
 #[cfg(test)]
 mod probe;

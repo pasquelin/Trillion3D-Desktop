@@ -353,6 +353,9 @@ pub struct TrackCommands {
     /// the holder of the boundary gives it (`TrackCommands::answer_held`): as many places as the
     /// opener asked, reserved at the opening, whatever the options of the crate.
     held_answers: HeldAnswers,
+    /// The replay whose call left an order to the holder of the track at this boundary: its later
+    /// calls wait for the next one (`CallSite::orders_the_track`).
+    ordered_by: Option<SourceId>,
     /// The spare envelopes its boundary hands the calls it holds over to (`SpareEnvelopes`): its
     /// own, which no other table takes from; none for a table without a place for an answer held.
     pub(crate) spares: Option<std::sync::Arc<SpareEnvelopes>>,
@@ -1889,6 +1892,7 @@ impl Registry {
                 held: Vec::with_capacity(dated_places),
             },
             held_answers: HeldAnswers::new(held_places),
+            ordered_by: None,
             spares,
             sampled: None,
             left: Vec::new(),
@@ -2280,8 +2284,10 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     };
     // The step given to the game actions without a date: the next one once this lot opens
     // `tick`; a lot without a step leaves it at `tick`, the first step opened plays them.
+    // Sequentially consistent, before the read of the sleepers (`wake_due_sleepers`): a replay that
+    // falls asleep writes its sleep, then reads this step (`script_run`).
     if opens_step {
-        inbound.next_tick.store(tick.0 + 1, Ordering::Release);
+        inbound.next_tick.store(tick.0 + 1, Ordering::SeqCst);
     }
     // The delay of `busy` the gate advises for this track: the budget of the version applied
     // to its world, published when it changes.
@@ -2540,6 +2546,10 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
     let mut again_before_stop = 0;
     // Whether this boundary played a slice of an undo that goes on.
     let mut undo_sliced = false;
+    commands.ordered_by = None;
+    // The track stands paused at `tick`, which this lot does not open.
+    let paused_here =
+        !opens_step && inbound.paused_past.load(Ordering::Acquire) == tick.0.saturating_add(1);
     // Calls before the stop in its tables: those not cut by the budget move on now.
     let took_before_stop = stop_waits && commands.stop.in_tables > 0;
     while let Some(mut envelope) = commands.deferred.pop_front() {
@@ -2562,6 +2572,17 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
             commands.out(registry, envelope, &mut woke);
             continue;
         };
+        // A line of a replay given before its step, or behind an order its replay just left.
+        if waits_for_its_step(&envelope, decl, (tick, opens_step, paused_here))
+            || commands
+                .ordered_by
+                .is_some_and(|source| source == envelope.invocation.source)
+        {
+            envelope.applied_at_tick = None;
+            again_before_stop += usize::from(before_stop);
+            commands.again.push_back(envelope);
+            continue;
+        }
         // A call on a document another call undoes or redoes over several boundaries waits for
         // its end, behind it and in its order; the calls on other documents pass.
         if decl.scope != Scope::Global
@@ -2810,6 +2831,26 @@ pub fn apply_surface_writes(registry: &Registry, input: BoundaryInput<'_>) -> Bo
         registry.wake();
     }
     report
+}
+
+/// Whether the line of a replay `envelope` (`Envelope::not_before`) waits for a later boundary
+/// than this one, at `tick`, whose lot opens that step or not, the track standing paused there or
+/// not. The turn that gives a line runs beside the boundary of the step before, which may read it:
+/// applied there, a pause would stop the track a step early, and the line after it would wait for a
+/// step that never comes. On a track that stands paused, a line recorded one step later plays too
+/// (`ScriptRun::step_now_on`). A global line waits for the lot that opens its step: node S2 dates
+/// what it changes past the steps that lot planned.
+fn waits_for_its_step(
+    envelope: &Envelope,
+    decl: &CommandDecl,
+    (tick, opens_step, paused): (TickIndex, bool, bool),
+) -> bool {
+    envelope.kind != CallKind::JobEnd
+        && envelope.not_before.is_some_and(|step| {
+            let reached = tick.0.saturating_add(u64::from(paused));
+            step.0 > reached
+                || (step == tick && !opens_step && !paused && decl.scope == Scope::Global)
+        })
 }
 
 /// A read of the clock of the registry by node 1.
@@ -3430,6 +3471,7 @@ fn apply_one(
                 table: &mut commands.held_answers,
                 place: &mut envelope.held_place,
                 asked: &mut asked,
+                ordered_by: &mut commands.ordered_by,
             }),
             deadline,
             ..CallSite::plain(
@@ -5591,6 +5633,9 @@ thread_local! {
     /// A pause of the tests, on the thread that opens a track, once the exchange opened its
     /// place, before the opening goes on (`open_inbound`).
     pub(crate) static AFTER_OPENING: TestPause = const { core::cell::RefCell::new(None) };
+    /// A pause of the tests, on the thread that opens a track, between its read of the step the
+    /// replays hold the track at and its write (`Registry::hold_at_birth`).
+    pub(crate) static AT_BIRTH_HOLD: TestPause = const { core::cell::RefCell::new(None) };
     /// A pause of the tests, on the thread of the boundary of a track, while it is counted in the
     /// place to take the changes of players dated for a group (`take_dated_changes`).
     #[cfg(feature = "paired-tracks")]

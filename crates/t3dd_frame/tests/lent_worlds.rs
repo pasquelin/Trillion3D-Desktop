@@ -36,8 +36,10 @@ use core::time::Duration;
 use std::sync::Arc;
 
 use t3dd_base::test_support::{TEST_WAIT_LIMIT, allocations_of, held_while, until_within};
-use t3dd_base::{ModuleName, NanoDuration, Nanos, TrackId};
-use t3dd_command::test_support::{KeptAnswers, listen, queued, result_of};
+use t3dd_base::{ModuleName, NanoDuration, Nanos, TickIndex, TrackId};
+use t3dd_command::test_support::{
+    KeptAnswers, give_version, hold_for_replay, listen, queued, result_of,
+};
 use t3dd_command::{
     BoundaryBudget, CORE_SET, CallRequest, CallSource, Envelope, EventSorter, InvocationId,
     PlayLimits, Registry, SourceId, TopicId,
@@ -59,7 +61,7 @@ use t3dd_tasks::{ExclusiveOutcome, ExclusiveTask, RunInput, TaskContext, TaskFau
 
 use crate::commands::{commands_on, test_settings_service};
 use crate::l2_common::facts::{named_session_write, registry_of};
-use crate::l2_common::settings::TrialTrack;
+use crate::l2_common::settings::{TrialTrack, world_value};
 use crate::l2_common::{Rig, STEP_120, cycle_with, service_lots, step_lots, within};
 use crate::trial::{
     Mark, SECOND, add_track_in, install_born, main_settings, service_graph, trial_world,
@@ -476,6 +478,65 @@ impl ServiceSource for WriteOnce {
     }
 
     fn give_back(&mut self, _bundle: ServiceBundle) {}
+}
+
+/// `WriteOnce`, whose value is the version of a line a replay gives once the lot of service left the
+/// conductor, before its node S2: the entries are asked last.
+struct GivenAsTheLotLeaves {
+    write: WriteOnce,
+    registry: Arc<Registry>,
+}
+
+impl ServiceSource for GivenAsTheLotLeaves {
+    fn pending(&self, track: TrackId) -> ServiceDemand {
+        self.write.pending(track)
+    }
+
+    fn take(&mut self, track: TrackId, demand: ServiceDemand) -> ServiceBundle {
+        self.write.take(track, demand)
+    }
+
+    fn settings_entries(&mut self, track: TrackId, entries: &mut Vec<SettingsEntry>) {
+        give_version(&self.registry, true);
+        self.write.settings_entries(track, entries);
+    }
+
+    fn give_back(&mut self, _bundle: ServiceBundle) {}
+}
+
+/// The line of a version given once the conductor noted the first step each track has not planned:
+/// the version still applies at the step the replay holds the other track at. Fault posed: whether the
+/// line is given read as the lot leaves, never by node S2 → the version applies at the next step.
+#[test]
+fn a_version_given_as_the_lot_leaves_applies_at_the_step_held() {
+    const WRITTEN: u64 = 9;
+    within(|| {
+        let mut bench = Bench::new(&[false]);
+        let beside = bench.other(0);
+        let weight =
+            |bench: &mut Bench| world_value(&bench.rig.home_lot(beside).world, TrialTrack::WEIGHT);
+        let before = weight(&mut bench);
+        assert_ne!(before, Some(SettingValue::Unsigned(WRITTEN)));
+        let at = bench.steps(beside) + WATCHED;
+        hold_for_replay(&bench.registry, beside, Some(TickIndex(at)));
+        let mut facade = GivenAsTheLotLeaves {
+            write: WriteOnce(Some(WRITTEN)),
+            registry: Arc::clone(&bench.registry),
+        };
+        while facade.write.0.is_some() {
+            bench.until_from(&mut facade, "the lots back", &mut |bench| {
+                bench.rig.conductor.in_flight() == 0
+            });
+        }
+        give_version(&bench.registry, false);
+        bench.play(2 * WATCHED);
+        assert_eq!(bench.steps(beside), at, "held");
+        assert_eq!(weight(&mut bench), before, "not before its step");
+        hold_for_replay(&bench.registry, beside, None);
+        bench.play(1);
+        assert!(bench.steps(beside) > at);
+        assert_eq!(weight(&mut bench), Some(SettingValue::Unsigned(WRITTEN)));
+    });
 }
 
 /// A move between two tracks that are not the main one, then between one of them and the main one:

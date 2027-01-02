@@ -1415,6 +1415,10 @@ impl Registry {
         if decl.play == PlayKind::Input {
             envelope.stamp = Some(self.stamp(source, request, envelope.track)?);
             envelope.late_by = request.recorded.map_or(0, |recorded| recorded.late);
+        } else if source.id().run != 0
+            && let Some(DateTarget::Tick(step)) = request.at
+        {
+            envelope.not_before = Some(step);
         }
         // The key in flight from here: the call is parked or dispatched, its answer to come.
         if let Some(noted) = noted {
@@ -1740,11 +1744,29 @@ impl Registry {
         source: &mut CallSource,
         answered: &mut Vec<Box<Envelope>>,
     ) -> bool {
+        self.take_confirmed(source, answered, || {})
+    }
+
+    /// `service_confirmations`, which calls `before` once when it took an approved call, before it
+    /// gives any.
+    #[expect(
+        clippy::vec_box,
+        reason = "the box of a call moves between the queues and tables, never copied nor freed on the frame"
+    )]
+    pub(crate) fn take_confirmed(
+        &self,
+        source: &mut CallSource,
+        answered: &mut Vec<Box<Envelope>>,
+        before: impl FnOnce(),
+    ) -> bool {
         let (approved, expired) = self
             .confirmations
             .take_settled(source.id(), self.clock.now().0);
         self.tell_expired(expired);
         let took = !approved.is_empty();
+        if took {
+            before();
+        }
         for mut call in approved {
             let Some((decl, name)) = call.command.and_then(|id| self.call_decl(id)) else {
                 // Never dropped in silence: its caller hears it, and its key keeps the refusal.
