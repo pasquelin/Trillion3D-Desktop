@@ -506,13 +506,16 @@ mod files {
             let answer = done(&mut host, name, args);
             let after = values(&mut host)?;
             assert_ne!(after, before, "{name}: it changes a value");
-            let kept = host.kept_copies();
+            let (kept, stored) = (host.kept_copies(), host.storage.snapshot());
             let restored = undo(&mut host, &answer)?;
             assert_eq!(values(&mut host)?, before, "{name}: in force again");
             let said = restored.json_value(&host.commands)["result"].clone();
             assert_eq!(said["read_again"], said["files"], "{name}");
             assert_ne!(said["changed"], 0, "{name}");
-            let existed = usize::from(name != PlatformRemoveCommand::NAME);
+            let existed = (said["files"].as_array().into_iter().flatten())
+                .filter_map(|file| StoragePath::parse(file.as_str()?))
+                .filter(|path| stored.contains_key(path))
+                .count();
             assert_eq!(host.kept_copies(), kept + existed, "{name}: kept once");
         }
         Ok(())
@@ -569,13 +572,13 @@ mod files {
         Ok(written.group.ok_or("a group")?.to_string())
     }
 
-    /// A file put back holds back none of the others when it does not read, and a file no source of
-    /// this host holds is said so. Faults this test is made to see: a valid file left out with its
-    /// neighbour, under one name; a file not read, and nothing said.
+    /// A file put back holds back none of the others when it does not read, and a file of settings
+    /// the registry does not hold is read by its place. Faults this test is made to see: a valid
+    /// file left out with its neighbour, under one name; a platform put back and not in force.
     #[test]
     fn a_group_put_back_says_each_file_that_is_not_in_force() -> Outcome {
         let mut first = with_files();
-        let (path, _) = FILES.first().ok_or("the file of the platform")?;
+        let (path, text) = FILES.first().ok_or("the file of the platform")?;
         let platform = project_path(path);
         let project = project_path(PROJECT_FILE);
         let held = first.file(&project).ok_or("the file of the project")?;
@@ -589,19 +592,22 @@ mod files {
         assert_eq!(said["read_again"], json!([project.to_text()]), "{said}");
         assert_eq!(said["refused"].as_array().map(Vec::len), Some(1), "{said}");
         assert_eq!(said["refused"][0]["name"], platform.to_text(), "{said}");
-        // A host that never read the platform puts it back, and says that it reads it nowhere.
+        // A host that does not hold the platform puts it back: it is in force at once.
         let mut second = Host::new(Start {
             project: Some(SHAPED),
             user_place: true,
             ..Start::default()
         });
-        let group = group_of(&second, &[(&platform, "x = 1")])?;
+        let facts = r#"{"facts":[{"name":"os","value":"macos"}]}"#;
+        done(&mut second, FactSimulateCommand::NAME, facts);
+        let group = group_of(&second, &[(&platform, *text)])?;
         let args = json!({ "group": group }).to_string();
         let answer = done(&mut second, "backup.restore", &args);
         let said = answer.json_value(&second.commands)["result"].clone();
-        assert_eq!(said["files"], json!([platform.to_text()]), "{said}");
-        assert_eq!(said["read_again"], json!([]), "{said}");
-        assert_eq!(said["refused"][0]["name"], platform.to_text(), "{said}");
+        assert_eq!(said["read_again"], json!([platform.to_text()]), "{said}");
+        assert_eq!(said["refused"], json!([]), "{said}");
+        let held = values(&mut second)?;
+        assert!(held.contains("platform small"), "{held}");
         Ok(())
     }
 

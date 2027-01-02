@@ -218,7 +218,7 @@ t3dd backup restore --path project:scenes/a.toml --copy 1
 - A restore keeps a copy of what it writes over. Its own `way_back` undoes it.
 - A file of settings put back is read again at once, as `setting.file.reload` does. `read_again` names the
   files read, `changed` the settings that changed, and `refused` the files or the lines the engine did not
-  take, with the reason. A host whose main track is not open puts the files back and reads none again:
+  take, with the reason. A platform removed, then put back, applies again. A host whose main track is not open puts the files back and reads none again:
   `read_again` is empty.
 - Without the scope `admin`, a restore of a file of settings or of the user waits for a person too
   (see [Settings marked admin](../settings/settings.md#settings-marked-admin)).

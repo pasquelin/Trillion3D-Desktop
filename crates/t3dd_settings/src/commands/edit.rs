@@ -514,6 +514,11 @@ impl AuthorWork {
         &self.set_aside
     }
 
+    /// One more file to read.
+    pub(crate) fn add_file(&mut self, file: FileWork) {
+        self.files.push(file);
+    }
+
     /// Leaves out of the work the files `keep` refuses. What was taken for them at S2 is given back
     /// at the end applied all the same.
     pub(crate) fn keep_files(&mut self, keep: impl FnMut(&FileWork) -> bool) {

@@ -1531,6 +1531,14 @@ fn put_back_prepare(
         // A build without the files of the author reads none again: the call says so of those it
         // puts back.
         files.retain(|file| cfg!(feature = "author-files") || !file.is_author_file());
+        // A file the registry does not hold, or a group whose job alone knows the files: the work
+        // takes the compiler all the same, for what it will read.
+        if files.is_empty() && cfg!(feature = "author-files") {
+            let project =
+                || StoragePath::new(t3dd_command::StorageRoot::Project, crate::PROJECT_FILE);
+            let named = path.cloned().or_else(project);
+            files.extend(named.as_ref().and_then(put_back_by_place));
+        }
         Ok(AuthorWork::new(service, files))
     })?;
     Ok(match prepared {
@@ -1540,27 +1548,35 @@ fn put_back_prepare(
     })
 }
 
-/// The files put back that the registry holds, read as `setting.file.reload` reads them.
+/// The files of settings put back, read as `setting.file.reload` reads them: those the registry
+/// holds, and those a start would read by their place, as a platform removed before.
 fn put_back_read(
     written: &WrittenFiles,
     read: &mut PutBackRead,
     ctx: &mut JobCtx<'_>,
 ) -> Result<(), CommandError> {
-    handed_work(ctx.handed())?
-        .keep_files(|file| written.files.iter().any(|put| put.path == file.path));
+    let work = handed_work(ctx.handed())?;
+    work.keep_files(|file| written.files.iter().any(|put| put.path == file.path));
+    for put in &written.files {
+        let held = work.files().iter().map(|file| &file.path);
+        let aside = work.set_aside().iter().map(|(path, _)| path);
+        if held.chain(aside).any(|path| *path == put.path) {
+            continue;
+        }
+        let Some(file) = put_back_by_place(&put.path) else {
+            continue;
+        };
+        if cfg!(feature = "author-files") {
+            work.add_file(file);
+        } else {
+            let absent = crate::commands::answer::author_files_absent();
+            read.refused.push(not_in_force(put.path.to_text(), &absent));
+        }
+    }
     crate::commands::edit::set_unread_aside(ctx)?;
     let work = handed_work(ctx.handed())?;
     for (path, error) in work.set_aside() {
         read.refused.push(not_in_force(path.to_text(), error));
-    }
-    for put in &written.files {
-        let held = work.files().iter().map(|file| &file.path);
-        let aside = work.set_aside().iter().map(|(path, _)| path);
-        if reads_as_settings(&put.path) && held.chain(aside).all(|path| *path != put.path) {
-            let name = put.path.to_text();
-            let unknown = crate::commands::edit::no_file_read(&name);
-            read.refused.push(not_in_force(name, &unknown));
-        }
     }
     let files: Vec<StoragePath> = work.files().iter().map(|file| file.path.clone()).collect();
     if files.is_empty() {
@@ -1582,7 +1598,11 @@ fn put_back_read(
     let mut result = FileWritten::default();
     match crate::commands::edit::run(&mut result, ctx) {
         Ok(_) => {
-            read.files = files.iter().map(StoragePath::to_text).collect();
+            let again = written.files.iter().map(|put| &put.path);
+            read.files = again
+                .filter(|path| files.contains(path))
+                .map(StoragePath::to_text)
+                .collect();
             read.changed = result.changed;
             let refused = result.refused.into_iter().map(put_back_refused);
             read.refused.extend(refused);
@@ -1600,14 +1620,15 @@ fn put_back_read(
     Ok(())
 }
 
-/// Whether `path` is where the settings of a project are read: a start reads it.
-fn reads_as_settings(path: &StoragePath) -> bool {
-    use crate::commands::edit::{PLATFORMS_FOLDER, PROFILES_FOLDER, PROJECT_FILE};
-    path.root == t3dd_command::StorageRoot::Project
-        && (path.relative == PROJECT_FILE
-            || [PLATFORMS_FOLDER, PROFILES_FOLDER]
-                .iter()
-                .any(|folder| std::path::Path::new(&path.relative).starts_with(folder)))
+/// The file of settings put back at `path`, by its place alone, when a start reads that place: the
+/// project, a platform, the profiles of the project.
+fn put_back_by_place(path: &StoragePath) -> Option<FileWork> {
+    let layer = layer_of_place(path);
+    matches!(
+        layer,
+        FileLayer::Project | FileLayer::Platform(_) | FileLayer::ProjectProfiles
+    )
+    .then(|| FileWork::of(layer, path.clone(), None, FileChange::Reload))
 }
 
 /// The file `name` put back and not in force, for `error`.
