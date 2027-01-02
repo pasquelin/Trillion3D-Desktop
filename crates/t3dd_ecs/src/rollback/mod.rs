@@ -930,6 +930,7 @@ impl World {
         state.active = false;
         // Their room given back: a world that keeps no step any more holds none for them.
         state.structure = VecDeque::new();
+        state.records = Vec::new();
         state.toggles = VecDeque::new();
         state.cells = VecDeque::new();
         state.dead_open.clear();
@@ -1038,6 +1039,12 @@ impl World {
             .structure
             .capacity()
             .saturating_mul(size_of::<Labelled<StructureRecord>>())
+            .saturating_add(
+                self.rollback
+                    .records
+                    .capacity()
+                    .saturating_mul(size_of::<StructureRecord>()),
+            )
             .saturating_add(
                 self.rollback
                     .deaths

@@ -250,7 +250,7 @@ retient un lot de l'autorité, et rougit.
 **Second temps (2027-01-01), étapes 1 à 6.** Tout le code est écrit : la naissance d'une paire et ses réglages, le retour
 en arrière, les pas rejoués, le registre des effets, la branche du journal, la partie à rembobiner dès son début et le
 banc `bench/resimulation`. Les étapes 3 à 6 sont parties ensemble : elles tiennent par le même code. Les essais ont
-trouvé cinq défauts, corrigés dans ce lot :
+trouvé six défauts, corrigés dans ce lot :
 
 - une fenêtre fermée gardait la place de ses listes et de ses photos : elle la rend (passage 53191427009, rouge dans
   `resim_enable_changes_nothing`) ;
@@ -260,7 +260,10 @@ trouvé cinq défauts, corrigés dans ce lot :
 - le journal d'une piste disait perdus les pas joués avant sa première action : une rafale partie de l'un d'eux était
   refusée à tort (passage 53196476383, rouge dans `dated_cell_entry_replays_under_rewind`) ;
 - `frame.rollback.replay` perdait l'action jouée à la frontière même où la piste était repartie en arrière : la branche
-  la rend au pas qui s'ouvre (vu à la relecture des fautes ; `an_action_of_the_boundary_of_the_going_back_goes_with_it`).
+  la rend au pas qui s'ouvre (vu à la relecture des fautes ; `an_action_of_the_boundary_of_the_going_back_goes_with_it`) ;
+- un retour plus long que les précédents agrandissait la liste des naissances et des morts défaites, au milieu de
+  l'image : sa place suit maintenant celle du journal de la structure (passages 53210680868 et 53226644844, rouge dans
+  `a_track_that_predicts_allocates_nothing`).
 
 **Sans essai** : `settings_came_late`, qui compte un réglage arrivé trop tard dans une paire ; sa route n'est pas publique.
 **Réglages et éditeur** : l'éditeur laisse de côté les réglages de ce lot, car il ne prend pas encore les options
@@ -292,6 +295,9 @@ options) : `a_branch_takes_the_places_reserved`, `a_burst_from_a_step_not_kept_i
 `rollback_restore_rewinds_clock_and_log`, `rollback_restore_then_replay_gives_the_same_world`,
 `rollback_share_split_between_predicting_tracks`, `rollback_without_keep_says_no_way_back`,
 `the_digest_of_a_key_reads_each_part`, `world_batch_same_cuts_solo_pair_burst`.
+
+Le passage 53216672344 était vert par chance pour `a_track_that_predicts_allocates_nothing` : un worker du service
+jouait les pas à la place du fil mesuré. L'essai n'a plus aucun worker, et sa faute le rend rouge.
 
 **Fautes vues rouges** (travail Linux du passage 53096955568, branche jetable supprimée ; les dernières lignes disent leur passage) :
 
@@ -333,11 +339,9 @@ options) : `a_branch_takes_the_places_reserved`, `a_burst_from_a_step_not_kept_i
 | un pas à venir accepté | `a_step_not_kept_is_refused`, `a_burst_from_a_step_not_kept_is_refused` |
 | la place des listes gardée à la fermeture | `resim_enable_changes_nothing` |
 | la rafale jouée en un seul lot | `resim_spreads_over_lots` |
-| une allocation dans un pas rejoué | `a_track_that_predicts_allocates_nothing` |
 | les actions d'un pas rejoué appliquées deux fois | `resim_without_change_is_identity`, `rollback_restore_then_replay_gives_the_same_world` |
 | un pas de moins rejoué sur un seul cœur | `a_burst_gives_the_same_world_on_any_count_of_workers` |
 | un effet connu envoyé de nouveau au rejeu | `an_effect_goes_out_once_however_often_its_step_is_played` |
-| `frame.rewind.from_start` ignoré | `rewind_from_start_needs_one_command` |
 | un retour sans branche nomme une commande de retour | `rollback_without_keep_says_no_way_back` |
 | deux marques de retour retirées | `resim_commands_carry_their_mark`, `activity_reset_carries_its_mark` |
 | une naissance que le retour laisse en vie (passage 53215481316, comme les lignes suivantes) | `resim_spawn_by_predicted_system_not_duplicated`, `rewind_all_scope_restores_births_and_deaths` |
@@ -360,3 +364,6 @@ options) : `a_branch_takes_the_places_reserved`, `a_burst_from_a_step_not_kept_i
 | la branche du journal oublie qu'un pas a perdu des actions | `play_log_swaps_its_one_branch` |
 | l'action de la frontière d'une rafale perdue | `an_action_of_the_boundary_of_a_burst_comes_after_it` |
 | `frame.rewind.from_start` ignoré, l'essai étant vert sans la faute | `rewind_from_start_needs_one_command` |
+| une allocation dans un pas rejoué (passage 53226644844, comme les deux lignes suivantes) | `a_track_that_predicts_allocates_nothing` |
+| la propagation du placement absente des pas rejoués | `resim_reads_world_position_like_first_pass` |
+| la place dans le monde absente de la photo d'un pas | `rewind_keeps_world_position_coherent` |

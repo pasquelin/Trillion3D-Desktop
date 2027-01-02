@@ -329,11 +329,18 @@ impl World {
         })
     }
 
-    /// Keeps a record of an entity followed, open until the photo of its step closes it.
+    /// Keeps a record of an entity followed, open until the photo of its step closes it. What a going
+    /// back tells of each change it undoes has its place from here on: it allocates nothing, however
+    /// far it goes.
     fn keep_record(&mut self, record: StructureRecord) {
-        self.rollback.structure.push_back(Labelled {
+        let state = &mut self.rollback;
+        state.structure.push_back(Labelled {
             label: OPEN,
             item: record,
         });
+        let places = state.structure.capacity();
+        if state.records.capacity() < places {
+            state.records.reserve_exact(places);
+        }
     }
 }
