@@ -98,14 +98,14 @@ pub(crate) trait PhotoColumn: Send + Sync {
     fn newest(&self) -> Option<u64>;
     /// Gives back the old values of the segment of `label`, the newest first, into the rows of
     /// their entities still in the world with the type; the records `Replace` of a type that
-    /// records them go to `records`, the entities of a type that places them to `moved`. Returns
-    /// the rows given back.
+    /// records them go to `records`, the indexes of the entities of a type that places them to
+    /// `moved`. Returns the rows given back.
     fn undo(
         &mut self,
         cx: &RestoreCx<'_, '_>,
         label: u64,
         records: &mut Vec<StructureRecord>,
-        moved: &mut Vec<EntityHandle>,
+        moved: &mut BitSet,
     ) -> Result<u32, EcsError>;
     /// The shadow takes the rows marked since the last photo, without a segment: after a going
     /// back, so that the shadow holds what was given back.
@@ -403,7 +403,7 @@ impl<T: Reflected + Copy> PhotoColumn for TypedPhoto<T> {
         cx: &RestoreCx<'_, '_>,
         label: u64,
         records: &mut Vec<StructureRecord>,
-        moved: &mut Vec<EntityHandle>,
+        moved: &mut BitSet,
     ) -> Result<u32, EcsError> {
         let Some(&(last, count)) = self.runs.back() else {
             return Ok(0);
@@ -452,7 +452,7 @@ impl<T: Reflected + Copy> PhotoColumn for TypedPhoto<T> {
                 ));
             }
             if cx.places {
-                moved.push(entity);
+                moved.insert(index_of(entity));
             }
             given = given.saturating_add(1);
         }

@@ -359,7 +359,7 @@ impl BoundaryHook for ActionJournal {
 
 /// The end of a boundary of `lot` where a handler left a turn: what it changes in the lot, before
 /// the lot goes home. `acted` says that game actions were applied at this boundary, before the calls:
-/// a world that went back has lost them, and a journal that begins here does not hold them.
+/// a journal that begins here does not hold them.
 #[cold]
 pub(crate) fn settle_turn(lot: &mut TrackLot, acted: bool) -> Result<(), EcsError> {
     let tick = lot.plan.first;
@@ -420,9 +420,10 @@ pub(crate) fn settle_turn(lot: &mut TrackLot, acted: bool) -> Result<(), EcsErro
                     rewind.owed = swapped.map(|(_, end)| TickIndex(end.0.saturating_add(1)));
                 }
                 core::mem::swap(&mut rewind.steps, &mut rewind.branch);
-            } else if acted {
-                // The actions of this boundary are in the journal, and come after the steps played
-                // again.
+            } else {
+                // The journal holds the actions applied for this step, at this boundary or at one
+                // before it — a pause, another burst — and the world lost them: they come after the
+                // steps played again.
                 rewind.owed = Some(tick);
             }
             let graph = super::graph::replay_slot(rewind.scope);

@@ -556,9 +556,10 @@ pub(crate) struct RollbackState {
     pub(crate) followed_here: BitSet,
     /// The records a going back gives the observers, their room kept.
     pub(crate) records: Vec<StructureRecord>,
-    /// The entities whose place the last going back gave back, an entity once for each row, their
-    /// room kept (`World::mark_rollback_jumps`).
-    pub(crate) moved: Vec<EntityHandle>,
+    /// The entities whose place the last going back gave back, by index
+    /// (`World::mark_rollback_jumps`). Its room is that of the table of the entities, made as the
+    /// window opens and as a step closes: a going back takes none, however far it goes.
+    pub(crate) moved: BitSet,
     /// The goings back made, and what the last did.
     pub(crate) restores: u64,
     pub(crate) last_depth: u64,
@@ -859,6 +860,7 @@ impl World {
             .fill_photos()
             .and_then(|()| self.open_resource_photos())
             .and_then(|()| self.open_links())
+            .and_then(|()| self.reserve_moved())
             .and_then(|()| {
                 self.hooks.keep_deaths = true;
                 self.plug_graves()
@@ -931,6 +933,7 @@ impl World {
         // Their room given back: a world that keeps no step any more holds none for them.
         state.structure = VecDeque::new();
         state.records = Vec::new();
+        state.moved = BitSet::new();
         state.toggles = VecDeque::new();
         state.cells = VecDeque::new();
         state.dead_open.clear();
@@ -948,6 +951,14 @@ impl World {
         if self.rollback.scope == RollbackScope::Marked {
             self.walk_switches(true)?;
         }
+        Ok(())
+    }
+
+    /// Makes room in `RollbackState::moved` for every entity of the world: one test while the table
+    /// of the entities makes no block.
+    pub(crate) fn reserve_moved(&mut self) -> Result<(), EcsError> {
+        let room = self.cells.entities()?.room();
+        self.rollback.moved.reserve(room);
         Ok(())
     }
 
@@ -1056,7 +1067,8 @@ impl World {
                     .toggles
                     .capacity()
                     .saturating_mul(size_of::<Labelled<Toggle>>()),
-            );
+            )
+            .saturating_add(self.rollback.moved.capacity() / 8);
         photos
             .saturating_add(graves)
             .saturating_add(resources)

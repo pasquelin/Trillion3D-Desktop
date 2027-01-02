@@ -174,7 +174,8 @@ Ce texte répond à la question ouverte de la ligne. Le choix vient de la consig
    lui seul publie. Si une vue est en retard, le pas suivant de la piste dit tout.
 5. **Le budget.** Le coût d'un pas rejoué s'apprend en jouant. La première rafale part donc entière. Une rafale est
    « étalée » quand plus d'un lot précède son dernier pas.
-6. **Les actions de la frontière de l'appel** restent au journal. Elles se jouent à leur pas, après les pas rejoués.
+6. **Les actions de la frontière de l'appel** restent au journal. Elles se jouent à leur pas, après les pas rejoués. Il
+   en va de même d'une action appliquée à ce pas par une frontière d'avant : celle d'une pause, ou d'une autre rafale.
 7. **Un pas rejoué qui échoue** met la piste en pause à ce pas. Le journal est coupé là, et l'appel rend la faute.
 8. **`frame.rollback.replay`** garde aussi l'horloge de chaque pas de la branche. `frame.rollback.keep_abandoned` est
    lu à `frame.resim.enable`.
@@ -201,7 +202,8 @@ Ce texte répond à la question ouverte de la ligne. Le choix vient de la consig
 5. **Les effets en trop d'un pas** sont abandonnés et comptés (`frame.effects.max_per_step`,
    `effects_dropped` de `frame.resim.status`).
 6. **La branche abandonnée** du journal garde maintenant qu'un pas a perdu des actions (`broken`). L'écriture du
-   commit `2f592b4` l'oubliait.
+   commit `2f592b4` l'oubliait. Le journal connaît seulement la dernière perte. Après un retour avant elle, il tient
+   donc pour perdus les pas d'avant le pas du retour : une rafale partie de plus loin est refusée, jamais fausse.
 7. **`frame.rewind.from_start`** ouvre la fenêtre de la piste principale au premier nœud 1 de son pas 0, avant toute
    action. Il n'ouvre rien sur une autre piste, ni sur une piste déjà avancée. Une seule commande suffit ensuite.
 8. **`debug_tools_change_nothing`** est dans `examples/p1-simulation/tests/pairing.rs`, et non dans
@@ -264,6 +266,20 @@ trouvé six défauts, corrigés dans ce lot :
 - un retour plus long que les précédents agrandissait la liste des naissances et des morts défaites, au milieu de
   l'image : sa place suit maintenant celle du journal de la structure (passages 53210680868 et 53226644844, rouge dans
   `a_track_that_predicts_allocates_nothing`).
+
+**Relecture (2027-01-02).** Elle a trouvé trois défauts, corrigés dans ce lot :
+
+- la liste des entités déplacées par un retour prenait une place par valeur rendue et par pas défait : un retour plus
+  long que les autres l'agrandissait au milieu de l'image. C'est maintenant un bit par entité, réservé avec la table des
+  entités, compté dans la mémoire du retour et rendu à la fermeture
+  (`a_longer_rollback_of_placements_allocates_nothing`) ;
+- une action appliquée à la frontière d'une pause était perdue par la rafale demandée pendant cette pause
+  (`an_action_of_the_boundary_of_a_pause_comes_after_each_burst`) ;
+- le journal oubliait une perte ancienne quand la piste revenait avant une perte plus récente : une rafale pouvait alors
+  rejouer des pas sans leurs actions (`play_log_swaps_its_one_branch`, `play_log_remembers_a_loss_before_its_branch`).
+
+**Reste connu** : un retour qui défait plus de changements de parent que les retours d'avant peut agrandir la liste de
+ce qu'il dit aux observateurs. Le cas demande des entités changées de parent à beaucoup de pas de la fenêtre.
 
 **Sans essai** : `settings_came_late`, qui compte un réglage arrivé trop tard dans une paire ; sa route n'est pas publique.
 **Réglages et éditeur** : l'éditeur laisse de côté les réglages de ce lot, car il ne prend pas encore les options

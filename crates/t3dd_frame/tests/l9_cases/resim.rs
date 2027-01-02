@@ -447,6 +447,31 @@ fn an_action_of_the_boundary_of_a_burst_comes_after_it() {
     });
 }
 
+/// An action applied at the boundary of a pause comes after the steps of each burst asked there. Fault
+/// caught: an action lost by a burst whose own boundary applied none.
+#[test]
+fn an_action_of_the_boundary_of_a_pause_comes_after_each_burst() {
+    within(|| {
+        let mut bench = bench();
+        let track = track(&mut bench, "l9.owed_paused");
+        enable(&mut bench, track);
+        play_marked(&mut bench, track);
+        let before = held(&mut bench, track).0.order;
+        done(&mut bench, track, FrameResumeCommand::NAME, "{}");
+        bench.steps_of_time(4);
+        let pause = bench.call(track, FramePauseCommand::NAME, "{}");
+        mark(&mut bench, track, 7);
+        let next = paused_at(&bench.final_answer(pause));
+        let order = held(&mut bench, track).0.order;
+        assert_ne!(order, before, "applied before the pause");
+        for _ in 0..2 {
+            run(&mut bench, track, next - 5);
+        }
+        play(&mut bench, track, 1);
+        assert_eq!(held(&mut bench, track).0.order, order, "the action is lost");
+    });
+}
+
 /// A track that played eight steps of actions past the step it then went back to: it, that step, the
 /// step it plays next and its world, as it left them.
 fn gone_back(bench: &mut Bench, name: &str) -> (TrackId, u64, (u64, (Marks, ContentHash))) {

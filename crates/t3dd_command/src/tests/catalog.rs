@@ -655,6 +655,25 @@ fn openapi_describes_an_ordinary_command_with_its_details() -> Outcome {
     Ok(())
 }
 
+/// A branch taken back leaves the loss of the steps played since, and a loss older than both stays
+/// known. Fault caught: a journal that says whole the steps of an older loss.
+#[cfg(feature = "rollback")]
+#[test]
+fn play_log_remembers_a_loss_before_its_branch() -> Outcome {
+    let registry = registry()?;
+    let mut log = crate::play_log::PlayLog::keeping_branch(&registry, 8);
+    log.lose(TickIndex(2));
+    log.abandon_after(TickIndex(3), TickIndex(4));
+    log.lose(TickIndex(5));
+    assert_eq!(
+        log.swap_branch(TickIndex(5)),
+        Some((TickIndex(3), TickIndex(4)))
+    );
+    assert!(log.whole_after(TickIndex(3)));
+    assert!(!log.whole_after(TickIndex(1)));
+    Ok(())
+}
+
 /// A track that goes back to a step for good keeps what it leaves, one branch: taken back, it is
 /// replayed as it was, and what was played since is the branch. Fault caught: a place of the branch
 /// written over by the actions played since.
@@ -731,6 +750,10 @@ fn play_log_swaps_its_one_branch() -> Outcome {
     assert!(
         short.whole_after(TickIndex(4)),
         "the loss left with the branch"
+    );
+    assert!(
+        !short.whole_after(TickIndex(3)),
+        "the steps before may have lost something too"
     );
     assert_eq!(
         (short.branch(), short.swap_branch(TickIndex(5))),

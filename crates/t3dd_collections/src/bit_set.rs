@@ -100,7 +100,16 @@ impl BitSet {
         was_absent
     }
 
-    /// The cold path of `insert`: a number past the capacity.
+    /// Makes room for the numbers under `bits`: none of them allocates from here on.
+    #[inline]
+    pub fn reserve(&mut self, bits: usize) {
+        let words = bits.div_ceil(WORD_BITS);
+        if words > self.words.len() {
+            self.grow_to(words);
+        }
+    }
+
+    /// The cold path of `insert` and of `reserve`: a number past the capacity.
     #[cold]
     #[inline(never)]
     fn grow_to(&mut self, words: usize) {
@@ -310,6 +319,17 @@ mod tests {
         let ones = Ones::over(&words);
         assert_eq!(ones.len(), 3);
         assert_eq!(ones.collect::<Vec<_>>(), [0, 2, 191]);
+    }
+
+    #[test]
+    fn room_reserved_keeps_the_numbers() {
+        let mut set = BitSet::new();
+        set.insert(3);
+        set.reserve(130);
+        assert_eq!(set.capacity(), 3 * WORD_BITS);
+        set.reserve(1);
+        assert_eq!(set.capacity(), 3 * WORD_BITS);
+        assert!(set.iter().eq([3]));
     }
 
     #[test]

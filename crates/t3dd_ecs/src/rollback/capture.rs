@@ -263,6 +263,7 @@ impl World {
         self.capture_resources(label)?;
         // Before the deaths of the step are closed: the links judged read them.
         self.settle_links(label)?;
+        self.reserve_moved()?;
         let state = &mut self.rollback;
         close_open(&mut state.structure, label);
         close_open(&mut state.cells, label);

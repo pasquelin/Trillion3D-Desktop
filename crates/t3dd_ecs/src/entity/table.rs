@@ -94,17 +94,23 @@ impl EntityTable {
         self.end
     }
 
+    /// The indices its blocks hold: every index handed out is below, until the next block.
+    pub(crate) fn room(&self) -> usize {
+        self.blocks
+            .len()
+            .saturating_mul(usize::try_from(self.block_entries).unwrap_or(0))
+    }
+
     /// The bytes of the table.
     pub(crate) fn bytes(&self) -> u64 {
-        let entries = self
-            .blocks
-            .len()
-            .saturating_mul(usize::try_from(self.block_entries).unwrap_or(0));
-        let bytes = entries.saturating_mul(size_of::<Entry>()).saturating_add(
-            self.blocks
-                .capacity()
-                .saturating_mul(size_of::<Box<[Entry]>>()),
-        );
+        let bytes = self
+            .room()
+            .saturating_mul(size_of::<Entry>())
+            .saturating_add(
+                self.blocks
+                    .capacity()
+                    .saturating_mul(size_of::<Box<[Entry]>>()),
+            );
         u64::try_from(bytes).unwrap_or(u64::MAX)
     }
 

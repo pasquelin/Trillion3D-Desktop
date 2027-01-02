@@ -123,6 +123,9 @@ fade it out. In a track that predicts, an effect is heard one step after its own
 ## Rules
 
 - A track of a group never goes back alone: end the group first.
+- The steps are played again only while every game action since is kept. A change of players, or a full
+  journal, ends that for the steps before it (`ecs.rollback_too_old`). Once the track went back past
+  such a step, it plays again from the step gone back to, never from an older one.
 - A track goes back only to a step it keeps. It never goes back past a load of the scene, or past an
   edit made while it plays.
 - In the scope `all`, each system that writes a type `predicted` must be declared `predicted`, and a

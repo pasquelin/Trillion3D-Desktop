@@ -5,7 +5,7 @@
 //! fingerprints.
 
 use t3dd_base::TickIndex;
-use t3dd_base::test_support::Outcome;
+use t3dd_base::test_support::{Outcome, allocations_of};
 use t3dd_collections::ContentHash;
 use t3dd_ecs::rollback::RollbackScope;
 use t3dd_ecs::spatial::{
@@ -125,6 +125,45 @@ fn family(world: &mut World, order: &[usize; 8]) -> Outcome<Vec<EntityHandle>> {
         )?;
     }
     Ok(all)
+}
+
+/// A going back longer than all those before it takes no memory in a world of placements, and every
+/// entity it moved jumps. Fault caught: a list of the entities moved that grows with the steps
+/// undone.
+#[test]
+fn a_longer_rollback_of_placements_allocates_nothing() -> Outcome {
+    let mut world = tree_world()?;
+    let mut made = Vec::new();
+    for at in 0..70_u32 {
+        let local = placement([f64::from(at), 0.0, 0.0], 0.0, [1.0; 3]);
+        made.push(spawn(&mut world, local, None)?);
+    }
+    open_window(&mut world, 16, RollbackScope::All)?;
+    for steps in [1_u32, 2, 12] {
+        for at in 1..=steps {
+            step(&mut world, u64::from(at), |world| {
+                for entity in &made {
+                    let local = placement([0.0, f64::from(at), 0.0], 0.0, [1.0; 3]);
+                    world.insert_now(*entity, local)?;
+                }
+                Ok(())
+            })?;
+        }
+        let mut gone_back = Ok(());
+        let count = allocations_of!(|| {
+            gone_back = world
+                .rollback_to(TickIndex(0))
+                .and_then(|_| world.mark_rollback_jumps());
+        });
+        gone_back?;
+        // The first ones take the other places they need.
+        assert!(steps < 12 || count == 0, "{count}");
+        for entity in &made {
+            assert!(world.jumped(*entity)?);
+            world.clear_jump_now(*entity)?;
+        }
+    }
+    Ok(())
 }
 
 #[test]

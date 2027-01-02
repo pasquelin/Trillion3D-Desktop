@@ -146,7 +146,20 @@ impl World {
     pub fn mark_rollback_jumps(&mut self) -> Result<(), EcsError> {
         let mut moved = mem::take(&mut self.rollback.moved);
         let mut marked = Ok(());
-        for entity in moved.drain(..) {
+        for index in &moved {
+            let held = match self.cells.entities() {
+                Ok(entities) => u32::try_from(index)
+                    .ok()
+                    .and_then(|index| entities.live_at(index)),
+                Err(error) => {
+                    marked = Err(error);
+                    break;
+                }
+            };
+            // No entity holds this index any more.
+            let Some((entity, _)) = held else {
+                continue;
+            };
             match self.mark_jump_now(entity) {
                 Ok(_) | Err(EcsError::NoComponent | EcsError::Stale) => {}
                 Err(error) => {
@@ -156,6 +169,7 @@ impl World {
             }
         }
         // The room kept for the next one.
+        moved.clear();
         self.rollback.moved = moved;
         marked
     }

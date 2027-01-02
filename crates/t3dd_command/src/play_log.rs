@@ -75,7 +75,8 @@ pub struct PlayLog {
     branch: Option<Branch>,
     capacity: usize,
     /// The last step that lost something: its actions to a full order, or a source that left.
-    /// `floor` is past it, and no step from it on is played again the same.
+    /// `floor` is past it, and no step from it on is played again the same. Only the last one is
+    /// known: gone back before it, the step gone back to takes its place, for the ones before.
     lost: Option<TickIndex>,
 }
 
@@ -257,7 +258,7 @@ impl PlayLog {
         let left = self.left.partition_point(|(at, ..)| *at <= tick);
         // What a step after it lost goes with the branch.
         let gone = self.lost.filter(|lost| *lost > tick);
-        self.lost = self.lost.filter(|lost| *lost <= tick);
+        self.lost = self.lost.map(|lost| lost.min(tick));
         match &mut self.branch {
             Some(branch) => {
                 branch.span = Some((tick, until));
@@ -292,7 +293,7 @@ impl PlayLog {
         core::mem::swap(&mut branch.left, &mut branch.left_spare);
         branch.span = Some((from, until));
         branch.lost = self.lost.filter(|lost| *lost > from);
-        self.lost = self.lost.filter(|lost| *lost <= from);
+        self.lost = self.lost.map(|lost| lost.min(from));
         Some((from, end))
     }
 
