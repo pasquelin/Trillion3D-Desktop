@@ -316,3 +316,18 @@ trouvé cinq défauts, corrigés dans ce lot :
 | `frame.rewind.from_start` ignoré | `rewind_from_start_needs_one_command` |
 | un retour sans branche nomme une commande de retour | `rollback_without_keep_says_no_way_back` |
 | deux marques de retour retirées | `resim_commands_carry_their_mark`, `activity_reset_carries_its_mark` |
+| une naissance que le retour laisse en vie (passage 53215481316, comme les lignes suivantes) | `resim_spawn_by_predicted_system_not_duplicated`, `rewind_all_scope_restores_births_and_deaths` |
+| chaque piste prend toute la part de mémoire | `rollback_share_split_between_predicting_tracks` |
+| un monde sans type prédit accepté | `resim_enable_refused_without_predicted_types` |
+| une piste d'une paire acceptée | `resim_enable_refused_in_group` |
+| un chargement qui n'arrête plus le retour | `rewind_before_load_refused`, `rollback_never_crosses_a_service_batch` |
+| le lot du monde coupé selon l'horloge | `world_batch_same_cuts_solo_pair_burst` |
+| la règle du graphe non lue à l'ouverture | `resim_rejects_predicted_writer_of_local_type`, `resim_rejects_unpredicted_structural_writer` |
+| les systèmes non marqués rejoués sans leur filtre, un système du monde absent | `resim_on_unmarked_track_is_identity` |
+| les commandes envoyées perdues au rejeu | `resim_has_no_outside_effects` |
+| les effets d'un pas hors de la fenêtre retenus | `a_step_leaves_the_window_with_its_keys` |
+| une allocation par effet | `effect_ledger_allocates_nothing` |
+| le rang d'un effet absent de sa clé | `the_digest_of_a_key_reads_each_part` |
+| une ressource de tout module refaite | `each_world_makes_the_resources_of_its_simulation` |
+| le dernier pas d'un seul côté comparé | `the_last_step_both_opened_is_compared` |
+| l'action de la frontière quittée perdue avec sa branche | `an_action_of_the_boundary_of_the_going_back_goes_with_it` |
