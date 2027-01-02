@@ -317,6 +317,15 @@ fn a_saving_names_what_puts_back_the_version_it_replaces() {
     assert_eq!(scene.written.len(), 2);
     scene.copy_known(asked.id, &asked.path, Some(1));
     assert_eq!(scene.written, [(asked.id, asked.path.clone())]);
+    // A saving of that file asked and not written yet takes the place of its one copy.
+    assert!(!scene.copy_goes(asked.id, &asked.path, 1));
+    scene.written.push((scene.next_save, asked.path.clone()));
+    scene.next_save += 1;
+    scene.saving = 1;
+    assert!(scene.copy_goes(asked.id, &asked.path, 1), "one copy kept");
+    assert!(!scene.copy_goes(asked.id, &asked.path, 2), "room for both");
+    (scene.saving, scene.next_save) = (0, scene.next_save - 1);
+    scene.written.truncate(1);
     scene.copy_known(asked.id, &asked.path, None);
     let args = restored["way_back"]["args"].to_string();
     assert!(

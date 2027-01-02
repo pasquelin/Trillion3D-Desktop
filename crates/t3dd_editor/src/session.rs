@@ -482,6 +482,19 @@ pub(crate) enum FilesAsk {
 }
 
 impl SceneDocument {
+    /// Whether the savings asked and not answered take the place of the copy the saving `id` of the
+    /// file at `path` left, `copies` kept of each file.
+    pub(crate) fn copy_goes(&self, id: u64, path: &std::path::Path, copies: u32) -> bool {
+        let given = u64::from(self.saving);
+        let asked = given.saturating_add(u64::try_from(self.save_asked.len()).unwrap_or(u64::MAX));
+        let answered = self.next_save.saturating_sub(asked);
+        let since = |from: u64| {
+            let later = |(by, of): &&(u64, std::path::PathBuf)| *by >= from && of == path;
+            u32::try_from(self.written.iter().filter(later).count()).unwrap_or(u32::MAX)
+        };
+        since(answered) > 0 && id < answered && since(id.saturating_add(1)) >= copies.max(1)
+    }
+
     /// The saving `id` of the file at `path` is answered: `kept` of that file are known, this one
     /// among them; none, it replaced nothing that can be put back.
     pub(crate) fn copy_known(&mut self, id: u64, path: &std::path::Path, kept: Option<usize>) {

@@ -460,6 +460,8 @@ pub(crate) struct AuthorWork {
     pub(crate) report: MigrationReport,
     /// Whether a file changed on the disk without being read again.
     changed_on_disk: bool,
+    /// The files put back that do not read at all, each with why ([`set_unread_aside`]).
+    set_aside: Vec<(StoragePath, CommandError)>,
 }
 
 impl AuthorWork {
@@ -505,6 +507,11 @@ impl AuthorWork {
     /// The files of the work.
     pub(crate) fn files(&self) -> &[FileWork] {
         &self.files
+    }
+
+    /// The files set aside, each with why.
+    pub(crate) fn set_aside(&self) -> &[(StoragePath, CommandError)] {
+        &self.set_aside
     }
 
     /// Leaves out of the work the files `keep` refuses. What was taken for them at S2 is given back
@@ -784,39 +791,44 @@ pub(crate) fn handed_work(
         .ok_or_else(crate::commands::session::internal)
 }
 
-/// The files of the work that do not read at all, each with why; the storage that answers later is
+/// Sets aside the files of the work that do not read at all, each with why: the others are read
+/// all the same. A step run again finds those set aside before; the storage that answers later is
 /// the error.
-pub(crate) fn unread(
-    ctx: &mut JobCtx<'_>,
-) -> Result<Vec<(StoragePath, CommandError)>, CommandError> {
+pub(crate) fn set_unread_aside(ctx: &mut JobCtx<'_>) -> Result<(), CommandError> {
     let catalog = catalog(ctx.registry())?;
     let work = handed_work(ctx.handed())?;
     let limits = work.limits;
     let paths: Vec<StoragePath> = work.files.iter().map(|file| file.path.clone()).collect();
-    let mut unread = Vec::new();
-    for (at, path) in paths.into_iter().enumerate() {
-        let read = match read_settings_text(&mut ctx.files(), &path, &limits) {
-            Ok(read) => read,
-            Err(error) if error.is_waiting() => return Err(settings_file_error(&error)),
-            Err(error) => {
-                unread.push((path, settings_file_error(&error)));
-                continue;
-            }
-        };
+    for path in paths {
+        let read = read_settings_text(&mut ctx.files(), &path, &limits);
         let work = handed_work(ctx.handed())?;
-        if let (Some(read), Some(file)) = (read, work.files.get(at))
-            && let Err(error) = crate::commands::files::parse_file(
+        let Some(at) = work.files.iter().position(|file| file.path == path) else {
+            continue;
+        };
+        let error = match read {
+            Ok(None) => continue,
+            Ok(Some(read)) => match crate::commands::files::parse_file(
                 &path,
-                file.layer,
+                work.files[at].layer,
                 &read.text,
                 read.content,
                 (catalog.index(), &work.own, &limits),
-            )
-        {
-            unread.push((path, error));
-        }
+            ) {
+                Ok(parsed) if parsed.whole_refused => parsed.errors.first().map(|error| {
+                    let text = crate::registry::types::line_refusal_text(&path.to_text(), error);
+                    failure(error.code, text)
+                }),
+                Ok(_) => continue,
+                Err(error) => Some(error),
+            },
+            Err(error) if error.is_waiting() => return Err(settings_file_error(&error)),
+            Err(error) => Some(settings_file_error(&error)),
+        };
+        work.files.remove(at);
+        let error = error.unwrap_or_else(|| no_file_read(&path.to_text()));
+        work.set_aside.push((path, error));
     }
-    Ok(unread)
+    Ok(())
 }
 
 /// The job of a work on the files: reads, changes, writes in one batch, reads back as sources

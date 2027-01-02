@@ -125,12 +125,15 @@ impl Former {
                     ..NamesArgs::default()
                 },
             ),
-            _ => WayBackCall::Import(ImportArgs {
-                values,
-                clear,
-                to,
-                ..ImportArgs::default()
-            }),
+            _ => WayBackCall::Import {
+                args: ImportArgs {
+                    values,
+                    clear,
+                    to,
+                    ..ImportArgs::default()
+                },
+                whole: past.is_none(),
+            },
         })
     }
 }
@@ -194,8 +197,9 @@ pub(crate) enum WayBackCall {
     Set(ImportTarget, SetArgs),
     /// Values removed, which were absent.
     Clear(ImportTarget, NamesArgs),
-    /// Values posed again and removed, in one call.
-    Import(ImportArgs),
+    /// Values posed again and removed, in one call; not `whole`, it is refused one of them, which
+    /// this machine does not admit.
+    Import { args: ImportArgs, whole: bool },
     /// None: the value of before, which a write is refused.
     Refused(String),
     /// Facts simulated again.
@@ -220,7 +224,12 @@ impl WayBackCall {
             Self::Set(ImportTarget::User, args) => site.undone_by(UserSetCommand::NAME, args),
             Self::Clear(ImportTarget::Session, args) => site.undone_by(ClearCommand::NAME, args),
             Self::Clear(ImportTarget::User, args) => site.undone_by(UserClearCommand::NAME, args),
-            Self::Import(args) => site.undone_by(ImportCommand::NAME, args),
+            Self::Import { args, whole } => {
+                if !whole {
+                    site.warn(crate::codes::BEYOND_DEVICE_LIMIT);
+                }
+                site.undone_by(ImportCommand::NAME, args);
+            }
             Self::Refused(past) => site.not_undone(past.clone(), false),
             Self::FactSimulate(args) => site.undone_by(FactSimulateCommand::NAME, args),
             Self::FactClear(args) => site.undone_by(FactClearCommand::NAME, args),

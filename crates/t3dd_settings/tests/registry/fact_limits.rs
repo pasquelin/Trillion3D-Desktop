@@ -207,7 +207,7 @@ fn a_profile_value_past_a_fact_limit_follows_the_policy() {
         engine.profiles = vec![profile(
             second.decl_index(),
             "render.shadow_budget",
-            "high",
+            "mid",
             None,
             &[(BUDGET, SettingValue::Unsigned(5_000))],
         )];

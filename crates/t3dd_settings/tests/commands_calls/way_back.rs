@@ -257,13 +257,13 @@ mod files {
     use t3dd_settings::PROJECT_FILE;
     use t3dd_settings::commands::SETTING_COMMANDS;
     use t3dd_settings::commands::commands::{
-        AllProjectsClearCommand, AllProjectsSetCommand, ExportCommand, FileMergeCommand,
-        FileMigrateCommand, FileReloadCommand, ImportCommand, MatchClearCommand, MatchSetCommand,
-        OrderSetCommand, PlatformClearCommand, PlatformCreateCommand, PlatformRemoveCommand,
-        PlatformSetCommand, ProfileClearCommand, ProfileCreateCommand, ProfileRemoveCommand,
-        ProfileSetCommand, ProjectClearCommand, ProjectSetCommand, SaveCommand,
-        SchemaGenerateCommand, SetCommand, UserCreateCommand, UserRemoveCommand, UserSaveCommand,
-        UserSetCommand,
+        AllProjectsClearCommand, AllProjectsSetCommand, ExportCommand, FactSimulateCommand,
+        FileMergeCommand, FileMigrateCommand, FileReloadCommand, ImportCommand, MatchClearCommand,
+        MatchSetCommand, OrderSetCommand, PlatformClearCommand, PlatformCreateCommand,
+        PlatformRemoveCommand, PlatformSetCommand, ProfileClearCommand, ProfileCreateCommand,
+        ProfileRemoveCommand, ProfileSetCommand, ProjectClearCommand, ProjectSetCommand,
+        SaveCommand, SchemaGenerateCommand, SetCommand, UserCreateCommand, UserRemoveCommand,
+        UserSaveCommand, UserSetCommand,
     };
 
     use super::{done, undo, values, way_back};
@@ -492,11 +492,16 @@ mod files {
             (PlatformRemoveCommand::NAME, r#"{"platform":"small"}"#),
             (
                 AllProjectsSetCommand::NAME,
-                r#"{"name":"calls.count","value":"6"}"#,
+                r#"{"name":"calls.detail","value":"6"}"#,
             ),
         ] {
             let mut host = with_files();
             done(&mut host, EVERYWHERE.0, EVERYWHERE.1);
+            // The platform is in force: what its file gives is seen to go and to come back.
+            if name == PlatformRemoveCommand::NAME {
+                let facts = r#"{"facts":[{"name":"os","value":"macos"}]}"#;
+                done(&mut host, FactSimulateCommand::NAME, facts);
+            }
             let before = values(&mut host)?;
             let answer = done(&mut host, name, args);
             let after = values(&mut host)?;

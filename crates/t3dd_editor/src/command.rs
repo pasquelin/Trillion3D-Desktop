@@ -3020,10 +3020,12 @@ pub mod commands {
         args: &SceneSavingArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<SceneSaving, CommandError> {
-        let editor = &session(ctx)?.editor;
+        let session = session(ctx)?;
+        let copies = session.settings.followed().scene_file.now().copies_kept;
+        let editor = &session.editor;
         let ask = crate::session::SaveAsk {
             id: editor.scene.next_save,
-            path: written_by(&editor.scene, args.save)?,
+            path: written_by((&editor.scene, copies), args.save)?,
             values: Vec::new(),
             given: Vec::new(),
             point: editor.history.point(),
@@ -3039,20 +3041,22 @@ pub mod commands {
         let Some(session) = observed(ctx) else {
             return Ok(Plan::default());
         };
-        let path = written_by(&session.editor.scene, args.save)?;
+        let copies = session.settings.followed().scene_file.now().copies_kept;
+        let path = written_by((&session.editor.scene, copies), args.save)?;
         Ok(plan_of(format!(
             "the version before is written into {}",
             path.display()
         )))
     }
 
-    /// The file the saving `save` wrote, whose copies are still known.
+    /// The file the saving `save` wrote, whose copies are still known, and will be once the savings
+    /// asked before this call are written, `copies` kept of each file.
     fn written_by(
-        scene: &crate::session::SceneDocument,
+        (scene, copies): (&crate::session::SceneDocument, u32),
         save: u64,
     ) -> Result<std::path::PathBuf, CommandError> {
         (scene.written.iter())
-            .rfind(|(by, _)| *by == save)
+            .rfind(|(by, path)| *by == save && !scene.copy_goes(save, path, copies))
             .map(|(_, path)| path.clone())
             .ok_or_else(|| {
                 refuse(

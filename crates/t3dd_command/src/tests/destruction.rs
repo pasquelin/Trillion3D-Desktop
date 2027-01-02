@@ -183,6 +183,9 @@ struct Host {
     registry: Registry,
     runner: Arc<HeldJobs>,
     track: Track,
+    /// What node S2 is lent, and the calls it has waiting.
+    lent: TestWorld,
+    waiting: VecDeque<Box<Envelope>>,
     person: CallSource,
 }
 
@@ -218,6 +221,8 @@ impl Host {
             storage,
             registry,
             runner,
+            lent: TestWorld::lent(&track.limits),
+            waiting: VecDeque::new(),
             track,
             person: interface_person(),
         })
@@ -232,8 +237,22 @@ impl Host {
             CallTicket::Ready(answer) => answer.invocation,
             CallTicket::Queued(call) => call,
         };
-        let last = run_until_answered(&self.registry, &self.runner, &mut self.track, call, TURNS);
-        Ok(last.ok_or(NO_ANSWER)?.json_value(&self.registry))
+        // `backup.restore` is prepared and applied at node S2: each turn plays it.
+        let mut answers = KeptAnswers::default();
+        for _ in 0..TURNS {
+            self.runner.run_once(&self.registry);
+            super::global_service::service_lot(
+                &self.registry,
+                &mut self.track,
+                &mut self.lent,
+                &mut self.waiting,
+                None,
+            );
+            if let Some(answer) = answers.take_final(&self.registry, call) {
+                return Ok(answer.json_value(&self.registry));
+            }
+        }
+        Err(NO_ANSWER.into())
     }
 
     fn call(&mut self, name: &str, args: &str) -> Outcome<serde_json::Value> {

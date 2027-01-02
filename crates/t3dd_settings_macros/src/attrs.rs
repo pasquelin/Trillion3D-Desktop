@@ -587,6 +587,17 @@ fn fact_limit_value(meta: &ParseNestedMeta) -> syn::Result<At<FactLimitAttr>> {
         min: None,
         max: None,
     };
+    let span = meta.path.span();
+    let ahead = meta.input.fork();
+    let sides;
+    syn::parenthesized!(sides in ahead);
+    if sides.is_empty() {
+        return Err(syn::Error::new(
+            span,
+            "a limit by a fact names one fact at least: `fact_limit(max = \"memory.allowed_bytes\")`, \
+             `min = \"…\"` too",
+        ));
+    }
     meta.parse_nested_meta(|side| {
         if side.path.is_ident("min") {
             set_once(&mut value.min, text_value(&side)?, &side)
@@ -596,14 +607,6 @@ fn fact_limit_value(meta: &ParseNestedMeta) -> syn::Result<At<FactLimitAttr>> {
             Err(side.error("a limit by a fact takes `min` and `max`, each the name of a fact"))
         }
     })?;
-    let span = meta.path.span();
-    if value.sides().next().is_none() {
-        return Err(syn::Error::new(
-            span,
-            "a limit by a fact names one fact at least: `fact_limit(max = \"memory.allowed_bytes\")`, \
-             `min = \"…\"` too",
-        ));
-    }
     Ok(At { value, span })
 }
 

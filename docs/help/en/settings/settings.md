@@ -249,7 +249,9 @@ restored, by `backup.restore` with the arguments the answer gives in `way_back`
 
 A value of the session, of the player or of a simulated fact has no file of its own yet. `way_back`
 then gives the call that puts the values back: `setting.set`, `setting.clear`, or `setting.import`
-with `clear` for the values that were not there. `setting.save` takes values out of the session too:
+with `clear` for the values that were not there. A value past the limit this machine gives cannot be
+written back: the answer says so, and names no way back for it alone; with others, `way_back` gives
+the others, and the answer warns with `setting.beyond_device_limit`. `setting.save` takes values out of the session too:
 restore the file, then give `left_session` of its result to `setting.import`.
 
 If another program writes the file while a command edits it, the command answers

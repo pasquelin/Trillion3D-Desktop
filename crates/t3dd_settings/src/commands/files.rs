@@ -1546,31 +1546,32 @@ fn put_back_read(
     read: &mut PutBackRead,
     ctx: &mut JobCtx<'_>,
 ) -> Result<(), CommandError> {
+    handed_work(ctx.handed())?
+        .keep_files(|file| written.files.iter().any(|put| put.path == file.path));
+    crate::commands::edit::set_unread_aside(ctx)?;
     let work = handed_work(ctx.handed())?;
-    work.keep_files(|file| written.files.iter().any(|put| put.path == file.path));
-    let copies: Vec<Option<StoragePath>> = work
-        .files()
-        .iter()
-        .map(|file| {
-            let put = written.files.iter().find(|put| put.path == file.path);
-            put.and_then(|put| put.backup.clone())
-        })
-        .collect();
+    for (path, error) in work.set_aside() {
+        read.refused.push(not_in_force(path.to_text(), error));
+    }
     for put in &written.files {
-        if reads_as_settings(&put.path) && work.files().iter().all(|file| file.path != put.path) {
+        let held = work.files().iter().map(|file| &file.path);
+        let aside = work.set_aside().iter().map(|(path, _)| path);
+        if reads_as_settings(&put.path) && held.chain(aside).all(|path| *path != put.path) {
             let name = put.path.to_text();
             let unknown = crate::commands::edit::no_file_read(&name);
             read.refused.push(not_in_force(name, &unknown));
         }
     }
-    if copies.is_empty() {
+    let files: Vec<StoragePath> = work.files().iter().map(|file| file.path.clone()).collect();
+    if files.is_empty() {
         return Ok(());
     }
     // The version put back took the place of one kept as a copy: when that one is what the registry
     // holds, it is not kept twice.
-    let mut replaced = Vec::with_capacity(copies.len());
-    for copy in &copies {
-        replaced.push(match copy {
+    let mut replaced = Vec::with_capacity(files.len());
+    for path in &files {
+        let put = written.files.iter().find(|put| put.path == *path);
+        replaced.push(match put.and_then(|put| put.backup.as_ref()) {
             Some(copy) => Some(t3dd_collections::ContentHash::of(
                 &ctx.files().read(copy).map_err(stored)?,
             )),
@@ -1578,42 +1579,22 @@ fn put_back_read(
         });
     }
     handed_work(ctx.handed())?.forget_kept(&replaced);
-    let waits = |error: &CommandError| error.code() == t3dd_command::codes::STORAGE_WAITING;
     let mut result = FileWritten::default();
-    let mut ran = crate::commands::edit::run(&mut result, ctx);
-    if ran.as_ref().is_err_and(|error| !waits(error)) {
-        // A file that does not read holds back none of the others.
-        let unread = crate::commands::edit::unread(ctx)?;
-        if !unread.is_empty() {
-            let work = handed_work(ctx.handed())?;
-            work.keep_files(|file| unread.iter().all(|(path, _)| *path != file.path));
-            ran = if work.files().is_empty() {
-                work.takes_nothing_in();
-                Ok(JobStep::Done)
-            } else {
-                crate::commands::edit::run(&mut result, ctx)
-            };
-        }
-        let said = unread
-            .iter()
-            .map(|(path, error)| not_in_force(path.to_text(), error));
-        read.refused.extend(said);
-    }
-    let work = handed_work(ctx.handed())?;
-    let files = work.files().iter().map(|file| file.path.to_text());
-    match ran {
+    match crate::commands::edit::run(&mut result, ctx) {
         Ok(_) => {
-            read.files = files.collect();
+            read.files = files.iter().map(StoragePath::to_text).collect();
             read.changed = result.changed;
             let refused = result.refused.into_iter().map(put_back_refused);
             read.refused.extend(refused);
         }
-        Err(error) if waits(&error) => return Err(error),
+        Err(error) if error.code() == t3dd_command::codes::STORAGE_WAITING => return Err(error),
         // The files are back all the same: the call says they are not in force, and why.
         Err(error) => {
-            read.refused
-                .extend(files.map(|name| not_in_force(name, &error)));
-            work.takes_nothing_in();
+            handed_work(ctx.handed())?.takes_nothing_in();
+            let refused = files
+                .iter()
+                .map(|path| not_in_force(path.to_text(), &error));
+            read.refused.extend(refused);
         }
     }
     Ok(())

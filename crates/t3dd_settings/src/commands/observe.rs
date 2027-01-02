@@ -747,13 +747,9 @@ pub(crate) fn describe(
         side.map(|(_, origin)| limit_origin_text(Some(registry), origin))
     };
     // What the declaration says, and that the machine does not say it: such a fact bounds nothing.
-    let fact_limits = registry
-        .decl_index()
-        .fact_limit(key)
-        .map_or_else(Vec::new, fact_limit_texts);
-    let facts_missing = registry
-        .decl_index()
-        .fact_limit(key)
+    let declared = registry.decl_index().fact_limit(key);
+    let fact_limits = declared.map_or_else(Vec::new, fact_limit_texts);
+    let fact_limits_missing = declared
         .into_iter()
         .flat_map(|limit| limit.min.into_iter().chain(limit.max))
         .filter(|fact| registry.facts.get(fact).as_number().is_none())
@@ -779,7 +775,7 @@ pub(crate) fn describe(
         limit_min_from: from(least),
         limit_max_from: from(greatest),
         fact_limits,
-        fact_limits_missing: facts_missing,
+        fact_limits_missing,
         unit: unit_of(registry, key),
         description: String::from(search.description_of(key)),
         sources: decl

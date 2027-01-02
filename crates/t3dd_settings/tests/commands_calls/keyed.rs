@@ -395,8 +395,10 @@ fn keyed_default_out_of_bounds_is_refused_at_freeze() {
                 },
             ),
             format!(
-                "argument 1 refused: setting.beyond_device_limit: beyond the limit of this \
-                 device (- to {device_most}); setting.platform.list says which file sets it",
+                "argument 1 refused: setting.beyond_device_limit: {past} is past what this \
+                 machine allows: the platform of rank 0, line 0 sets it; it admits 1 to \
+                 {device_most} (setting.platform.list)",
+                past = device_most + 1,
             ),
         ),
         (
