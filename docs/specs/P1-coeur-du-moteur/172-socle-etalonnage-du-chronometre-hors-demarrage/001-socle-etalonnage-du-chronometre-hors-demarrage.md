@@ -63,7 +63,10 @@ Le meilleur de plusieurs tours, des tampons plus grands que les caches et la pre
 
 ### Banc
 
-`cargo run --locked --manifest-path bench/demarrage/Cargo.toml --target-dir target/bench/demarrage`. Il reste à mesurer, machine au repos.
+`cargo run --locked --manifest-path bench/demarrage/Cargo.toml --target-dir target/bench/demarrage`. Il reste à mesurer, machine au repos. **Le budget de 20 ms (Q-7) reste à confirmer** : aucun chiffre n'est publié tant que le banc n'a pas tourné. Restent aussi à confirmer par lui :
+
+- le démarrage ne contient plus la durée de l'étalonnage ;
+- `start`, `elapsed` et `lap` ne coûtent pas plus qu'avant le lot, une fois le compteur étalonné.
 
 ### Limites
 
