@@ -1333,6 +1333,55 @@ fn an_indivisible_interactive_job_without_waited_worker_goes_to_the_deferred_ban
         .unwrap_or_else(|error| panic!("{error}"));
 }
 
+/// What a step of `AsksForLongSteps` saw: the family that ran it, and whether a long step is left
+/// to the workers of service.
+type Asked = Arc<Mutex<Vec<(&'static str, bool)>>>;
+
+/// A job of one step that notes what the context says of long steps.
+struct AsksForLongSteps(Asked);
+
+impl SteppedJob for AsksForLongSteps {
+    fn step(&mut self, ctx: &TaskContext<'_>) -> JobStep {
+        self.0
+            .locked()
+            .push((family_of_thread(), ctx.leaves_long_steps()));
+        JobStep::Done
+    }
+}
+
+/// A long step is left to the workers of service by a frame worker alone, and only when there is
+/// one: a worker of service that left it would hold back the step its job waits for.
+#[test]
+fn only_a_frame_worker_leaves_long_steps_to_the_service() {
+    within(|| {
+        let asked = Asked::default();
+        let ask = || Box::new(AsksForLongSteps(Arc::clone(&asked)));
+        let scheduler = Scheduler::start(&SchedulerConfig::for_tests(2, 1), &one_level(4))?;
+        let spawner = scheduler.job_spawner();
+        let release = Arc::new(AtomicBool::new(false));
+        // The one worker of service held: a frame worker takes the first.
+        let (released, busy) = service_held(&scheduler, &release)?;
+        spawner.spawn_job(ask(), traits(JobPriority::Normal))?;
+        assert!(until(|| asked.locked().len() == 1));
+        drop(released);
+        assert!(until(|| scheduler.is_finished(busy)));
+        spawner.spawn_job(ask(), indivisible(JobPriority::Normal))?;
+        assert!(until(|| asked.locked().len() == 2));
+        // No worker of service: nobody else would play it.
+        let alone = Scheduler::start(&SchedulerConfig::for_tests(2, 0), &one_level(4))?;
+        alone
+            .job_spawner()
+            .spawn_job(ask(), traits(JobPriority::Normal))?;
+        assert!(until(|| asked.locked().len() == 3));
+        assert_eq!(
+            *asked.locked(),
+            [("frame", true), ("service", false), ("frame", false)]
+        );
+        Ok::<(), TaskError>(())
+    })
+    .unwrap_or_else(|error| panic!("{error}"));
+}
+
 /// Without a worker of service, the attached participant takes an indivisible step only while
 /// no run of a frame band is open: during a run its pump leaves it — and
 /// takes the rest of the band `Deferred` —; the run closed, the pump plays it.

@@ -41,19 +41,26 @@ impl SourceTree {
             .map(CellFingerprint)
     }
 
+    /// Whether the delta applies to its cell, whose fingerprint is now `current`.
+    pub fn compare_cell_base(&self, current: CellFingerprint) -> CellBase {
+        let is_delta = self
+            .format()
+            .is_some_and(|format| format.class == DocumentClass::CellDelta);
+        match self.cell_base().filter(|_| is_delta) {
+            None => CellBase::Unreadable,
+            Some(base) if base == current => CellBase::Matches,
+            Some(_) => CellBase::Changed,
+        }
+    }
+
     /// Checks the base of a delta against `current`, the fingerprint of its cell now; a
     /// changed base is said among the remarks of the tree (`scene.cell_delta_base_changed`,
     /// the base read as its subject).
     pub fn check_cell_base(&mut self, current: CellFingerprint) -> CellBase {
-        let is_delta = self
-            .format()
-            .is_some_and(|format| format.class == DocumentClass::CellDelta);
-        let Some(base) = self.cell_base().filter(|_| is_delta) else {
-            return CellBase::Unreadable;
+        let compared = self.compare_cell_base(current);
+        let (CellBase::Changed, Some(base)) = (compared, self.cell_base()) else {
+            return compared;
         };
-        if base == current {
-            return CellBase::Matches;
-        }
         // Said once, however many times the base is checked.
         if self
             .remarks

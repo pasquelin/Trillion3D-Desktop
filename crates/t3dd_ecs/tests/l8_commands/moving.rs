@@ -146,8 +146,14 @@ impl Service {
         }
     }
 
+    /// The result of a move, whose answer says what nothing undoes: the handles left. A copy takes
+    /// nothing away. Fault this check is made to see: a move that says it takes nothing away.
     fn call(&mut self, args: &str) -> Outcome<EntityMoveResult> {
         let envelope = self.answer(CallRequest::json(EntityMoveCommand::NAME, args))?;
+        let back = envelope.json_value(&self.registry)["way_back"].clone();
+        let copies = args.contains(r#""mode":"copy""#);
+        assert_eq!(back["kind"] == "none", !copies, "{args}: {back}");
+        assert_eq!(back.is_null(), copies, "{args}: {back}");
         Ok(result_of(EntityMoveCommand::NAME, &envelope)?)
     }
 

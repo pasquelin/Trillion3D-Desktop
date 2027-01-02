@@ -203,19 +203,18 @@ fn types_reload_gives_the_world_new_keys() -> Outcome {
 }
 
 #[test]
-fn types_reload_refused_while_a_share_lives() -> Outcome {
+fn types_reload_waits_while_a_share_lives() -> Outcome {
     let mut reloaded_types = declared();
     reloaded_types.declare(&EXTRA);
     let mut bench = Bench::publishing(reloaded_types)?;
-    // Refused while a share of the storage lives, the world as it was.
+    // Left to the point of service while a share of the storage lives, the world as it was.
     let share = bench.world.storage_binding()?.share();
     let held = bench.world.types().stamp();
-    assert_eq!(
-        bench.refusal(WorldTypesReloadCommand::NAME, "{}")?,
-        "ecs.rekey_refused"
-    );
+    let asked: TypesReloadResult = bench.call(WorldTypesReloadCommand::NAME, "{}")?;
+    assert!(asked.scheduled && !asked.rekeyed, "{asked:?}");
     drop(share);
     assert_eq!(bench.world.types().stamp(), held);
+    assert!(bench.world.types_waiting());
     Ok(())
 }
 

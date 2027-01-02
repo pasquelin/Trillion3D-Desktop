@@ -1063,6 +1063,7 @@ mod tests {
         for set in [
             &t3dd_command::CORE_SET,
             &crate::commands::tool_commands::SET,
+            &crate::build_settings::build_setting_commands::SET,
         ] {
             builder.add_set(set).map_err(|error| error.to_string())?;
         }

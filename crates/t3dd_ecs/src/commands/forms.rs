@@ -644,6 +644,9 @@ pub struct ComponentAddArgs {
     /// The value, a JSON of the type: the starting value of the type when absent, and for each
     /// field it does not name.
     pub value: ValueText,
+    /// For a type with a switch, whether the component is on; absent, as at a birth when it is
+    /// added, as it was when it is replaced.
+    pub enabled: Option<bool>,
 }
 
 /// What `component.add` did.
@@ -658,6 +661,10 @@ pub struct ComponentAddResult {
     /// The value replaced: `component.set` with it puts it back; absent when the component was
     /// added.
     pub value_before: Option<ValueText>,
+    /// Whether the component is switched on now, for a type with a switch.
+    pub enabled: Option<bool>,
+    /// Whether the component replaced was switched on, for a type with a switch.
+    pub enabled_before: Option<bool>,
     /// The number of the archetype of the entity now.
     pub archetype: u32,
 }
@@ -683,8 +690,8 @@ pub struct ComponentRemoveResult {
     /// The value removed: `component.add` with it puts the component back; absent when it has no
     /// JSON (a number that is not finite, a marker without a starting value).
     pub value_before: ValueText,
-    /// Whether it was switched on, for a type with a switch: `component.enable` or
-    /// `component.disable` puts that back, since a component added is as at a birth.
+    /// Whether it was switched on, for a type with a switch: `component.add` with it as
+    /// `enabled` puts that back.
     pub enabled_before: Option<bool>,
     /// The number of the archetype of the entity now.
     pub archetype: u32,
@@ -977,7 +984,7 @@ pub struct RandomSetResult {
 pub struct TypesReloadResult {
     /// Whether the types took new keys: false when the freeze is the one the world has.
     pub rekeyed: bool,
-    /// The types of the world, kept at their new keys.
+    /// The types of the world, kept at their new keys; those of now while `scheduled`.
     pub types: u32,
     /// The archetypes kept.
     pub archetypes: u32,
@@ -985,8 +992,7 @@ pub struct TypesReloadResult {
     pub log_records: u64,
     /// Whether the reload was left to the service of a running host, which gives the new keys
     /// out of the frame: `world.status` says it waiting, then its outcome, and the event
-    /// `world.types_reloaded` says it. Always false until the service of the reload
-    /// (`frame-regel`) is written: a running host refuses the reload (`ecs.binding_open`).
+    /// `world.types_reloaded` says it. Nothing of the other fields but `types` is known yet.
     pub scheduled: bool,
 }
 

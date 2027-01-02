@@ -29,6 +29,9 @@ use crate::registry::ComponentKey;
 use crate::registry::error::EcsError;
 use crate::spatial::ParentLink;
 
+/// Fixed (format): the `mode` of a move that leaves the entities in the first world too.
+pub(crate) const MODE_COPY: &str = "copy";
+
 /// The tracks `args` names, the one left then the one joined: two distinct ones.
 pub(crate) fn tracks_of(args: &EntityMoveArgs) -> Result<(TrackId, TrackId), CommandError> {
     let track = |number: u32| {
@@ -77,7 +80,7 @@ fn taken(from: &WorldCells, to: &WorldCells, args: &EntityMoveArgs) -> Result<Ta
     if from.pair_running() || to.pair_running() {
         return Err(refused(EcsError::PairRunning));
     }
-    let mode = if args.mode == "copy" {
+    let mode = if args.mode == MODE_COPY {
         ExtractMode::Copy
     } else {
         ExtractMode::Move

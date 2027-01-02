@@ -410,6 +410,7 @@ fn module_change_waits_for_graphs() -> Outcome {
         step: Some(refused),
         service: None,
         authority: None,
+        types: None,
     })?;
     assert!(play.facade.unbound.take().is_some(), "node S6 refused them");
     for _ in 0..TURNS {

@@ -752,6 +752,12 @@ in_words! {
         /// return of the one that had it, in nanoseconds: no step of it is played meanwhile, those
         /// due are caught up after.
         pub lend_held_ns_max: u64,
+        /// The reloads of the types given to the world of a track at its point of service.
+        pub rekeys: u64,
+        /// The longest a track played no step for the new keys of its types, from the return of the
+        /// lot of service that prepared them to the installation of its graphs, in nanoseconds:
+        /// the steps due are caught up after.
+        pub rekey_pause_ns_max: u64,
         /// The output stages added: before the loop, or at the request of a module through the
         /// board of the outputs.
         pub stages_added: u64,

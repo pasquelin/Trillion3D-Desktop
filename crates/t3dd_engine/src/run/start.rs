@@ -294,6 +294,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         threads,
         followed,
         paused,
+        service_nodes,
         ..
     } = parts;
     // Declared before the host of the modules and every part made below, so that a start refused
@@ -511,6 +512,7 @@ pub(crate) fn with_conductor(parts: StartParts) -> Result<LocalEngine, EngineErr
         commands: Arc::clone(&commands),
         cases,
         outputs: conductor.output_board(),
+        service_nodes,
     });
     let compiled = recipes.compile(&recipe);
     let generation = recipe.generation();

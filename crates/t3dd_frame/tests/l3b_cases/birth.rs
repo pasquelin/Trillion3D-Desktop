@@ -546,6 +546,7 @@ fn track_graphs(
         step: Some(step),
         service: Some(service),
         authority,
+        types: None,
     }
 }
 

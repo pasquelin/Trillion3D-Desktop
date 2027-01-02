@@ -178,6 +178,14 @@ fn a_reload_of_the_types_waits_for_the_window_to_close() -> Outcome {
     types.declare_resources(&t3dd_ecs::spatial::SPATIAL_RESOURCES);
     types.declare_resources(&crate::support::REWIND_RESOURCES);
     let frozen = types.freeze()?;
+    // Refused from the preparation, before anything is let go for the new keys.
+    assert!(matches!(
+        world.prepare_rekey(&frozen).map(|_| ()),
+        Err(EcsError::RekeyRefused {
+            reason: t3dd_ecs::RekeyRefusal::RollbackWindowOpen,
+            ..
+        })
+    ));
     assert!(matches!(
         world.rekey(&frozen),
         Err(EcsError::RekeyRefused {

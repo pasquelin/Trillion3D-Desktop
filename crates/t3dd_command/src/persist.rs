@@ -2499,15 +2499,12 @@ fn within_project<'p>(
     storage: &StorageReads<'_>,
     paths: impl IntoIterator<Item = &'p StoragePath>,
 ) -> Result<(), CommandError> {
-    for path in paths
-        .into_iter()
-        .filter(|path| path.root == StorageRoot::Project)
-    {
+    for path in paths {
         if let Some(place) = storage.link_out_of_project(path).map_err(io)? {
             return Err(built(
                 codes::LINK_OUTSIDE_PROJECT,
                 format!(
-                    "{} leads by a link to {place}, out of the folder of the project: a file is never written or removed out of the project by a link, and nothing is touched",
+                    "{} leads by a link to {place}, out of the folder of the project or onto a file of settings or a kept copy: no file is written or removed there by a link, and nothing is touched",
                     path.to_text()
                 ),
             ));
@@ -3539,6 +3536,11 @@ mod native {
         })
     }
 
+    /// The place `path` names once the system follows its links; none when it cannot be told.
+    pub(crate) fn place_of(path: &Path) -> Option<PathBuf> {
+        resolved_place(path, &final_path)
+    }
+
     /// The place `path` names once the system follows its links ([`landing_out_of`]); none when
     /// nothing above it resolves, when a name below what exists goes up, or when a link does not
     /// resolve: it may lead anywhere. A link whose target is not there is passed over: a rename
@@ -3813,9 +3815,13 @@ mod native {
         }
 
         /// Where the file `path` of the project lands out of the folder of the project
-        /// ([`landing_out_of`]); none for another root, or while the folder of the project is not
-        /// made: nothing in it can be a link then.
+        /// ([`landing_out_of`]), or where a file of any root lands on a file kept
+        /// ([`Self::onto_kept`]); none while the folder of the project is not made: nothing in it
+        /// can be a link then.
         fn out_of_project(&self, path: &StoragePath) -> Result<Option<PathBuf>, StorageError> {
+            if let Some(place) = self.onto_kept(path)? {
+                return Ok(Some(place));
+            }
             if path.root != StorageRoot::Project {
                 return Ok(None);
             }
@@ -3830,6 +3836,41 @@ mod native {
             }
         }
 
+        /// The file of settings, of the user or of the copies that `path` reaches by a link while
+        /// its own names lead elsewhere: the gate, which reads no disk, could not see it
+        /// ([`crate::FilesGuard`]).
+        fn onto_kept(&self, path: &StoragePath) -> Result<Option<PathBuf>, StorageError> {
+            use crate::files_guard::{KEPT_IN_PROJECT, KEPT_ROOTS, reaches};
+            if KEPT_ROOTS.contains(&path.root) {
+                return Ok(None);
+            }
+            let real = self.path(path)?;
+            let (Some(place), Some(folder)) = (
+                place_of(&real),
+                self.folder_of(path.root)
+                    .and_then(|folder| place_of(folder)),
+            ) else {
+                return Ok(None);
+            };
+            let named = folder.join(&path.relative);
+            if place == named {
+                return Ok(None);
+            }
+            let whole = KEPT_ROOTS
+                .iter()
+                .filter_map(|root| self.folder_of(*root))
+                .filter_map(|folder| place_of(folder));
+            let project = self
+                .folder_of(StorageRoot::Project)
+                .and_then(|folder| place_of(folder));
+            let in_project = project
+                .iter()
+                .flat_map(|project| KEPT_IN_PROJECT.map(|below| project.join(below)));
+            let kept: Vec<PathBuf> = whole.chain(in_project).collect();
+            let on_kept = |place: &Path| kept.iter().any(|kept| reaches(place, kept));
+            Ok((on_kept(&place) && !on_kept(&named)).then_some(place))
+        }
+
         /// The refusal of a write, a temporary written under its lock, a rename onto or a removal
         /// of the file `path` of the project when it leads out of the folder of the project by a
         /// link ([`Self::out_of_project`]). `replace_files` and `remove_files` ask it first; it is
@@ -3840,7 +3881,7 @@ mod native {
                 Some(place) => Err(StorageError::failed(
                     path,
                     format!(
-                        "it leads by a link to {}, out of the folder of the project",
+                        "it leads by a link to {}, out of the folder of the project or onto a file of settings or a kept copy",
                         place.display()
                     ),
                 )),
@@ -4083,6 +4124,8 @@ mod native {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use native::place_of;
 #[cfg(not(target_family = "wasm"))]
 pub use native::{NativeFiles, landing_out_of};
 
@@ -5380,6 +5423,63 @@ mod tests {
         }];
         replace_files(&mut calls, &write, &options(PersistSync::None, None))?;
         assert_eq!(std::fs::read(project.join("elsewhere.toml"))?, b"new");
+        Ok(())
+    }
+
+    /// A link of any root that leads to a file of settings, of the user or of the copies is refused
+    /// before any effect: the gate reads no disk, and let the call pass by its names. The same files
+    /// by their own names are written. Fault seen failing: the links not followed
+    /// (`NativeFiles::onto_kept` answering none), and the file of settings took the text.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_never_reaches_a_file_kept() -> Outcome {
+        use std::os::unix::fs::symlink;
+        let folder = TestFolder::new("t3dd-persist-link-kept");
+        let (project, user) = (folder.path().join("project"), folder.path().join("user"));
+        let (local, backup) = (folder.path().join("local"), folder.path().join("backup"));
+        for made in [&project.join("settings"), &user, &local, &backup] {
+            std::fs::create_dir_all(made)?;
+        }
+        let kept = [project.join("settings/project.toml"), user.join("a.json")];
+        for file in &kept {
+            std::fs::write(file, b"one")?;
+        }
+        symlink("settings/project.toml", project.join("near.toml"))?;
+        symlink("settings", project.join("folder"))?;
+        symlink(&kept[0], local.join("file.toml"))?;
+        symlink(&user, local.join("user"))?;
+        let storage = NativeFiles::new(vec![
+            (StorageRoot::Project, project),
+            (StorageRoot::User, user),
+            (StorageRoot::Local, local),
+            (StorageRoot::Backup, backup),
+        ]);
+        let mut calls = StorageCalls::immediate(&storage);
+        let mut write = |text: &str| -> Outcome<Result<(), CommandError>> {
+            let file = StoragePath::parse(text).ok_or("a path")?;
+            let write = [FileWrite {
+                path: &file,
+                bytes: b"two",
+            }];
+            Ok(replace_files(&mut calls, &write, &options(PersistSync::None, None)).map(|_| ()))
+        };
+        for text in [
+            "project:near.toml",
+            "project:folder/project.toml",
+            "project:folder/platforms/new.toml",
+            "local:file.toml",
+            "local:user/a.json",
+            "local:user/new.json",
+        ] {
+            let refused = write(text)?.err().ok_or("refused")?;
+            assert_eq!(refused.code(), codes::LINK_OUTSIDE_PROJECT, "{text}");
+            for file in &kept {
+                assert_eq!(std::fs::read(file)?, b"one", "{text}");
+            }
+        }
+        for text in ["project:settings/project.toml", "user:a.json", "local:b"] {
+            write(text)??;
+        }
         Ok(())
     }
 

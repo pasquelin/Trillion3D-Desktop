@@ -15,6 +15,8 @@
 //! resolution, unless asked (`ResolveContext::expanded`); the metadata of an object
 //! (`[object.meta]`) is not a component and is never projected.
 
+use std::sync::Arc;
+
 use t3dd_base::StableId;
 use t3dd_collections::{FastMap, NameId};
 use t3dd_ecs::deferred::SectionId;
@@ -28,6 +30,7 @@ use t3dd_reflect::Reflect;
 use crate::compose::{CompositionSources, Resolution, ValueScratch};
 use crate::format::EntityIds;
 use crate::project::error::{ProjectionError, codes};
+use crate::project::feed::HandleFeed;
 use crate::project::map::ProjectionMap;
 use crate::settings::StableIds;
 
@@ -97,6 +100,8 @@ impl DerivedKeys {
 #[derive(Default)]
 pub struct ProjectionPlan {
     objects: Vec<PlannedObject>,
+    /// The handles of the objects, written by the node: one per object, made with the plan.
+    feed: Arc<HandleFeed>,
     /// Each group, a range of `objects`.
     groups: Vec<(u32, u32)>,
     /// The types of each section, sorted.
@@ -257,6 +262,7 @@ impl ProjectionPlan {
             .iter()
             .try_for_each(|&index| self.plan_object(index, resolution, sources, types, &derived));
         self.places = places;
+        self.feed = Arc::new(HandleFeed::new(self.objects.len()));
         if self.excluded > 0 {
             t3dd_journal::journal!(
                 warn,
@@ -359,6 +365,11 @@ impl ProjectionPlan {
         Ok(())
     }
 
+    /// The handles of its objects, which the node writes as it reserves them.
+    pub(crate) fn feed(&self) -> &Arc<HandleFeed> {
+        &self.feed
+    }
+
     /// Empties the plan, keeping its room.
     fn clear(&mut self) {
         self.objects.clear();
@@ -395,13 +406,24 @@ pub struct BatchFill {
     dangling: u64,
 }
 
-/// What a filling reads: the plan, the handles reserved for it (one per object, in its order),
+/// How far a call of `BatchFill::fill` went.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FillReach {
+    /// Every object is filled, and the batch has its handles.
+    Done,
+    /// It gave way between two objects.
+    Yielded,
+    /// The next object needs the handle of this object of the plan, not reserved yet.
+    Waits(usize),
+}
+
+/// What a filling reads: the plan, the handles reserved for it so far (one per object, in its order),
 /// the resolution and its documents, and the entities of the objects already projected.
 #[derive(Clone, Copy)]
 pub struct FillInputs<'a> {
     /// The plan.
     pub plan: &'a ProjectionPlan,
-    /// The handle of each object of the plan.
+    /// The handle of each object of the plan, those reserved so far.
     pub handles: &'a [EntityHandle],
     /// The resolution the plan was made from.
     pub resolution: &'a Resolution,
@@ -419,16 +441,24 @@ struct PlannedIds<'a> {
     handles: &'a [EntityHandle],
     projected: Option<&'a ProjectionMap>,
     dangling: &'a mut u64,
+    /// The furthest object of the plan named whose handle is not reserved yet.
+    waits_for: &'a mut Option<usize>,
 }
 
 impl EntityIds for PlannedIds<'_> {
     fn handle_of(&mut self, id: StableId) -> Option<t3dd_base::RawHandle> {
-        let planned = self
-            .plan
-            .by_id
-            .get(&id)
-            .and_then(|&rank| self.handles.get(rank as usize).copied());
-        let found = planned.or_else(|| self.projected.and_then(|map| map.entity(id)));
+        let found = match self.plan.by_id.get(&id).map(|&rank| rank as usize) {
+            Some(rank) => {
+                let planned = self.handles.get(rank).copied();
+                if planned.is_none() {
+                    // Written again once it is reserved: nothing of the object is kept.
+                    *self.waits_for = (*self.waits_for).max(Some(rank));
+                    return Some(EntityHandle::DANGLING.raw());
+                }
+                planned
+            }
+            None => self.projected.and_then(|map| map.entity(id)),
+        };
         let handle = found.unwrap_or_else(|| {
             *self.dangling += 1;
             EntityHandle::DANGLING
@@ -452,27 +482,19 @@ impl BatchFill {
         self.dangling
     }
 
-    /// Begins the filling of a new batch of `types` for `plan`, with `handles`, one per
-    /// object of the plan in its order: its sections, their reserved handles and its groups.
+    /// Begins the filling of a new batch of `types` for `plan`: its sections and its groups. Their
+    /// handles come as they are reserved (`FillInputs::handles`).
     ///
     /// # Errors
     ///
-    /// `TypesChanged` for a plan made under another freeze; `HandlesMismatch` for handles that
-    /// are not one per object; a section the batch refuses.
+    /// `TypesChanged` for a plan made under another freeze; a section the batch refuses.
     pub fn begin(
         &mut self,
         plan: &ProjectionPlan,
         types: &FrozenTypes,
-        handles: &[EntityHandle],
     ) -> Result<CreationBatch, ProjectionError> {
         if plan.stamp != types.stamp() {
             return Err(ProjectionError::TypesChanged);
-        }
-        if handles.len() != plan.objects.len() {
-            return Err(ProjectionError::HandlesMismatch {
-                expected: plan.objects.len(),
-                given: handles.len(),
-            });
         }
         if self.stamp != Some(types.stamp()) {
             self.values.clear();
@@ -482,38 +504,10 @@ impl BatchFill {
         self.dangling = 0;
         let mut batch = CreationBatch::new(types);
         self.sections.clear();
-        for keys in &plan.sections {
-            self.sections.push(batch.section(keys)?);
-        }
-        // The handles of each section, in the order of its rows, end to end: one walk of the
-        // objects places each handle at the start of its section plus its row.
-        self.starts.clear();
-        let mut start = 0_usize;
-        for &rows in &plan.rows {
-            self.starts.push(start);
-            start += rows as usize;
-        }
-        self.section_handles.clear();
-        self.section_handles
-            .resize(plan.objects.len(), EntityHandle::DANGLING);
-        for (object, &handle) in plan.objects.iter().zip(handles) {
-            let at = self
-                .starts
-                .get(object.section as usize)
-                .copied()
-                .unwrap_or(0)
-                + object.row as usize;
-            if let Some(slot) = self.section_handles.get_mut(at) {
-                *slot = handle;
-            }
-        }
-        for ((&section, &rows), &first) in self.sections.iter().zip(&plan.rows).zip(&self.starts) {
-            let handles = self
-                .section_handles
-                .get(first..first + rows as usize)
-                .unwrap_or_default();
+        for (keys, &rows) in plan.sections.iter().zip(&plan.rows) {
+            let section = batch.section(keys)?;
             batch.rows(section, rows)?;
-            batch.use_reserved(section, handles)?;
+            self.sections.push(section);
         }
         // Each group: the runs of its objects in one section, rows following.
         for &(start, end) in &plan.groups {
@@ -540,39 +534,128 @@ impl BatchFill {
         Ok(batch)
     }
 
-    /// Fills the values of the next objects of `plan` into `batch`, one object at a time,
-    /// until every object is filled or `yield_now` says to stop. Whether every object is
-    /// filled.
+    /// The handle of each object of `plan` as a row of `batch`, begun for it: no handle of a
+    /// world. The application gives each its entity.
+    pub(crate) fn rows_as_handles(
+        &self,
+        plan: &ProjectionPlan,
+        batch: &mut CreationBatch,
+    ) -> Result<Vec<EntityHandle>, ProjectionError> {
+        let of_object = |object: &PlannedObject| -> Result<EntityHandle, ProjectionError> {
+            let section = self
+                .sections
+                .get(object.section as usize)
+                .ok_or(ProjectionError::TypesChanged)?;
+            Ok(batch.local_reference(*section, object.row)?)
+        };
+        plan.objects.iter().map(of_object).collect()
+    }
+
+    /// Gives each section of `batch` the handles of its rows, in their order, once all are
+    /// reserved: one walk of the objects places each handle at the start of its section plus its
+    /// row.
+    fn give_handles(
+        &mut self,
+        plan: &ProjectionPlan,
+        handles: &[EntityHandle],
+        batch: &mut CreationBatch,
+    ) -> Result<(), ProjectionError> {
+        if handles.len() != plan.objects.len() {
+            return Err(ProjectionError::HandlesMismatch {
+                expected: plan.objects.len(),
+                given: handles.len(),
+            });
+        }
+        self.starts.clear();
+        let mut start = 0_usize;
+        for &rows in &plan.rows {
+            self.starts.push(start);
+            start += rows as usize;
+        }
+        self.section_handles.clear();
+        self.section_handles
+            .resize(plan.objects.len(), EntityHandle::DANGLING);
+        for (object, &handle) in plan.objects.iter().zip(handles) {
+            let at = self
+                .starts
+                .get(object.section as usize)
+                .copied()
+                .unwrap_or(0)
+                + object.row as usize;
+            if let Some(slot) = self.section_handles.get_mut(at) {
+                *slot = handle;
+            }
+        }
+        for ((&section, &rows), &first) in self.sections.iter().zip(&plan.rows).zip(&self.starts) {
+            let handles = self
+                .section_handles
+                .get(first..first + rows as usize)
+                .unwrap_or_default();
+            batch.use_reserved(section, handles)?;
+        }
+        Ok(())
+    }
+
+    /// Fills the values of the next objects of `plan` into `batch` (`fill_rows`), then gives it
+    /// the handles of its rows, once every object is filled.
     ///
     /// # Errors
     ///
-    /// The resolution refused to write a value; the batch refused a value.
+    /// Those of `fill_rows`.
     pub fn fill(
         &mut self,
         inputs: &FillInputs<'_>,
         batch: &mut CreationBatch,
         yield_now: &mut dyn FnMut() -> bool,
-    ) -> Result<bool, ProjectionError> {
+    ) -> Result<FillReach, ProjectionError> {
+        let reach = self.fill_rows(inputs, batch, yield_now)?;
+        if reach == FillReach::Done {
+            self.give_handles(inputs.plan, inputs.handles, batch)?;
+        }
+        Ok(reach)
+    }
+
+    /// Fills the values of the next objects of `plan` into `batch`, one object at a time,
+    /// until every object is filled, `yield_now` says to stop, or the next one needs a handle —
+    /// its own, its parent's or one its values name — that is not reserved yet.
+    ///
+    /// # Errors
+    ///
+    /// The resolution refused to write a value; the batch refused a value.
+    pub(crate) fn fill_rows(
+        &mut self,
+        inputs: &FillInputs<'_>,
+        batch: &mut CreationBatch,
+        yield_now: &mut dyn FnMut() -> bool,
+    ) -> Result<FillReach, ProjectionError> {
         let derived = DerivedKeys::of(batch.types());
         let plan = inputs.plan;
         while let Some(object) = plan.objects.get(self.next) {
-            self.fill_object(inputs, object, batch, &derived)?;
+            // Parents first: its parent's handle is reserved before its own.
+            if self.next >= inputs.handles.len() {
+                return Ok(FillReach::Waits(self.next));
+            }
+            if let Some(named) = self.fill_object(inputs, object, batch, &derived)? {
+                return Ok(FillReach::Waits(named));
+            }
             self.next += 1;
             if self.next < plan.objects.len() && yield_now() {
-                return Ok(false);
+                return Ok(FillReach::Yielded);
             }
         }
-        Ok(true)
+        Ok(FillReach::Done)
     }
 
-    /// Writes the values of `object` into its section of `batch`.
+    /// Writes the values of `object` into its section of `batch`; nothing of it, and the object
+    /// of the plan it waits for, when one of them names an object whose handle is not reserved
+    /// yet.
     fn fill_object(
         &mut self,
         inputs: &FillInputs<'_>,
         object: &PlannedObject,
         batch: &mut CreationBatch,
         derived: &DerivedKeys,
-    ) -> Result<(), ProjectionError> {
+    ) -> Result<Option<usize>, ProjectionError> {
         let FillInputs {
             plan,
             handles,
@@ -588,6 +671,8 @@ impl BatchFill {
             .keys
             .get(object.keys.0 as usize..object.keys.1 as usize)
             .unwrap_or_default();
+        // Every value first, then every row: an object is whole in the batch, or not there.
+        let (mut dangling, mut waits_for) = (0, None);
         for &key in keys {
             let types = batch.types();
             let decl = types.decl(key)?;
@@ -601,7 +686,8 @@ impl BatchFill {
                 plan,
                 handles,
                 projected,
-                dangling: &mut self.dangling,
+                dangling: &mut dangling,
+                waits_for: &mut waits_for,
             };
             resolution.write_component(
                 (object.index, key),
@@ -611,7 +697,15 @@ impl BatchFill {
                 &mut **value,
                 &mut ids,
             )?;
-            batch.column(section, key)?.push_reflected(&**value)?;
+        }
+        if waits_for.is_some() {
+            return Ok(waits_for);
+        }
+        self.dangling = self.dangling.saturating_add(dangling);
+        for &key in keys {
+            if let Some(value) = self.values.get(&key) {
+                batch.column(section, key)?.push_reflected(&**value)?;
+            }
         }
         if let (Some(key), true) = (derived.identity, plan.identities) {
             batch
@@ -636,7 +730,7 @@ impl BatchFill {
                 .column(section, key)?
                 .push_reflected(&ParentLink { parent })?;
         }
-        Ok(())
+        Ok(None)
     }
 }
 

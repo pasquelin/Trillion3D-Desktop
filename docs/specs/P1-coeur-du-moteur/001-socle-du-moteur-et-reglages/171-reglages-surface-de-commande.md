@@ -58,8 +58,8 @@ après la pose par la tâche de réglages. Toutes rendent l'enveloppe
 | `setting.file.migrate` | `path`, `dry_run?` | fichier réécrit : noms renommés, format monté ; rapport gardé, renommé, abandonné, **avec la valeur de chaque ligne abandonnée** | `persist` | non (récupérable : copie gardée par `replace_file`, toujours) ; les lignes abandonnées restent aussi dans le rapport | `setting.file.changed` |
 | `setting.coverage.check` | — | rapport C-9 : réglages incomplets, `to_measure` restants | `observe` | non | — |
 | `setting.get_fingerprint` | `track?` | empreinte des réglages `simulation` de la piste, et la liste de leurs noms (DEC-136, §3.17) | `observe` | non | — |
-| `project.build_setting.set` (outil `t3dd`, domaine `project`) | `name`, `value`, `project` | configuration du build du projet écrite (option ou `[env]`, §3.13) ; un nouveau build est nécessaire | `persist` | non | — |
-| `project.build_setting.list` (outil `t3dd`) | `project` | réglages de build, valeur configurée, valeur du dernier build | `observe` | non | — |
+| `project.build_setting.set` (outil `t3dd`, domaine `project`) | `name`, `value`, `folder` | configuration du build du projet écrite (option ou `[env]`, §3.13) ; un nouveau build est nécessaire | `persist` | oui (`backup.restore`) | — |
+| `project.build_setting.list` (outil `t3dd`) | `folder` | réglages de build, valeur configurée, valeur du dernier build | `observe` | non | — |
 
 **Renvoi de la décision 48 (`226-reglages-decision-048-une-edition-ecrit-dans-la-table-que-le-fichie.md`).** L'essai à blanc de `setting.profile.create`, `set`, `clear` et
 `remove` nomme ses tables : « `<fichier>, line <n>: the table of the profile <nom>` » pour une

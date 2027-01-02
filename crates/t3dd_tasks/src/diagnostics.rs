@@ -156,7 +156,8 @@ impl SignalEntry {
 /// copies, the last complete at the parity of `written`, so that a reader never takes the word
 /// of one panic with the head of another, and never waits for a writer. Written by the frontier
 /// of the worker that holds the place, after a panic only: one thread holds a place at a time,
-/// so a place has one writer.
+/// so a place has one writer. The place of the stop has no holder: its writers take turns under
+/// `TaskSignals::stop_panic_writer`.
 ///
 /// Why a read is whole. A write numbered `n` stores its copy, at the parity of `n`, then
 /// `written = n` (`Release`); a reader that loads `written = n` (`Acquire`) sees that copy. The
@@ -264,6 +265,15 @@ pub(crate) struct TaskSignals {
     /// stops the engine, whatever panics of other places, or a later one of its own, cross it; a
     /// later panic of its place under `suspend` does not change them.
     stopping_panic_kept: Box<[KeptPanic]>,
+    /// Held by the one writer of the place of the stop: the thread that stops and one that
+    /// detaches after may both catch a panic (`stop_caught_panic`). Never taken without a panic.
+    stop_panic_writer: Mutex<()>,
+    /// Tests only: while this is set, a writer of the place of the stop is held in its turn.
+    #[cfg(test)]
+    hold_stop_writer: AtomicBool,
+    /// Tests only: a writer of the place of the stop is held now.
+    #[cfg(test)]
+    held_stop_writer: AtomicBool,
 }
 
 /// The stack of a panic the frontier of a worker caught, kept for the pump, which resolves and
@@ -293,7 +303,13 @@ impl TaskSignals {
                 .collect(),
             worker_panic_kept: (0..places).map(|_| KeptPanic::new()).collect(),
             stopping_panics: CacheAligned(SignalEntry::new()),
-            stopping_panic_kept: (0..places).map(|_| KeptPanic::new()).collect(),
+            // One more than the places: the last is the stop's own (`stop_caught_panic`).
+            stopping_panic_kept: (0..=places).map(|_| KeptPanic::new()).collect(),
+            stop_panic_writer: Mutex::new(()),
+            #[cfg(test)]
+            hold_stop_writer: AtomicBool::new(false),
+            #[cfg(test)]
+            held_stop_writer: AtomicBool::new(false),
         };
         signals.configure(config);
         signals
@@ -406,6 +422,23 @@ impl TaskSignals {
         }
     }
 
+    /// The stop itself caught a panic of the application, whose message is `message`, under
+    /// `task.panic.on_system = stop`: counted among the panics that stop the engine, so that the
+    /// exit fails for it as for one of a worker. Its place is the one past the participants, its
+    /// family `STOP_FAMILY_WORD`. The host is not woken: it stops already, and looks once
+    /// `Scheduler::stop_here` returned; a panic caught later, by a thread that detaches after that
+    /// look, is counted and never read. After a panic only; nothing allocated.
+    pub(crate) fn stop_caught_panic(&self, message: &str) {
+        let place = self.worker_panic_kept.len();
+        let kind = kind_word(STOP_FAMILY_WORD, PanicSource::Application);
+        let word = t3dd_base::word_of_pair([t3dd_base::saturated_u32(place), kind]);
+        let _writer = self.stop_panic_writer.locked();
+        #[cfg(test)]
+        crate::participant::hold_at_point(&self.hold_stop_writer, &self.held_stop_writer);
+        self.keep_stopping_panic(place, word, name_head(message));
+        self.stopping_panics.raise_released(word);
+    }
+
     /// The word and the head of the message of a panic of `place` that stops the engine, kept
     /// before its count is raised: published by that raise, with its word.
     pub(crate) fn keep_stopping_panic(&self, place: usize, word: u64, head: u64) {
@@ -484,14 +517,21 @@ pub(crate) fn panic_values(counts: [u64; PanicSource::ALL.len()]) -> Vec<Counter
 /// The family is the rank of its family, or `PREPARATION_FAMILY_WORD` for a helper of preparation
 /// (`docs/specs/P1-coeur-du-moteur/005-ordonnanceur-de-taches/001-ordonnanceur-sommaire-et-validation.md`), which has none.
 fn panic_kind(family: Option<Family>, source: PanicSource) -> u32 {
-    let family = t3dd_base::saturated_u32(family.map_or(PREPARATION_FAMILY_WORD, Family::rank));
-    let origin = t3dd_base::saturated_u32(source.rank());
-    (family << u16::BITS) | origin
+    kind_word(family.map_or(PREPARATION_FAMILY_WORD, Family::rank), source)
+}
+
+/// The word `family` of a family above the origin of the panic `source`, each in its half.
+fn kind_word(family: usize, source: PanicSource) -> u32 {
+    (t3dd_base::saturated_u32(family) << u16::BITS) | t3dd_base::saturated_u32(source.rank())
 }
 
 /// Fixed (format): the word of the family of a helper of preparation in `task.worker_panicked`,
 /// past the families.
 const PREPARATION_FAMILY_WORD: usize = Family::COUNT;
+
+/// Fixed (format): the word of the family of a panic the stop itself caught, past the one of the
+/// helpers of preparation: told only among the panics that stop the engine.
+const STOP_FAMILY_WORD: usize = PREPARATION_FAMILY_WORD + 1;
 
 /// The name of the family of a thread that panicked: its family's, or `preparation`.
 pub(crate) fn family_name(family: Option<Family>) -> &'static str {
@@ -1037,6 +1077,9 @@ pub struct StatusReport {
     pub graph_spill_growths: u64,
     /// The last batches of a node a slow helper gave back to the fast family.
     pub graph_tail_handoffs: u64,
+    /// The graphs replaced or given back whose destructor panicked as they were freed. Always
+    /// counted.
+    pub graph_retire_panics: u64,
     /// The systems suspended after a panic.
     pub suspended_systems: Vec<SuspendedEntry>,
     /// The places of the jobs of the commands.
@@ -1130,6 +1173,7 @@ pub(crate) fn status_of(scheduler: &Scheduler) -> StatusReport {
         perf_hint: status.perf_hint.name().to_owned(),
         graph_spill_growths: status.graph_spill_growths,
         graph_tail_handoffs: status.graph_tail_handoffs,
+        graph_retire_panics: status.graph_retire_panics,
         suspended_systems: scheduler
             .suspended_systems()
             .iter()
@@ -2505,5 +2549,34 @@ mod tests {
             PLACES,
             "the list that keeps the stacks lost its room"
         );
+    }
+
+    /// The thread that stops and one that detaches after may both catch a panic: the one that
+    /// writes the place of the stop keeps the other out until its write is whole, and both are
+    /// counted. Fault posed: no lock held over the write — the place is open to another writer.
+    #[test]
+    fn two_threads_that_catch_a_panic_at_the_stop_write_its_place_in_turn() {
+        const PLACES: usize = 2;
+        let signals = TaskSignals::new(&SchedulerConfig::default(), PLACES);
+        let write = || signals.stop_caught_panic("a destructor fails");
+        std::thread::scope(|threads| {
+            let held = t3dd_base::test_support::Lift::holding(&signals.hold_stop_writer);
+            threads.spawn(write);
+            assert!(
+                crate::participant::until(|| signals.held_stop_writer.load(Ordering::Acquire)),
+                "the first writer never took its turn"
+            );
+            assert!(
+                signals.stop_panic_writer.try_lock().is_err(),
+                "the place of the stop is open to a second writer during a write"
+            );
+            threads.spawn(write);
+            drop(held);
+        });
+        let (count, word) = signals.read_stopping_panics();
+        assert_eq!(count, 2);
+        let kept = &signals.stopping_panic_kept[PLACES];
+        assert_eq!(kept.written.load(Ordering::Relaxed), count);
+        assert_eq!(kept.read(), (word, name_head("a destructor fails")));
     }
 }

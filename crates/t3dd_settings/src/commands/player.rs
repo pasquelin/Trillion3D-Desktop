@@ -9,6 +9,7 @@
 //! A replayed call writes no file (`002-boucle-d-image` A7.7): its writes
 //! mark nothing, and a `setting.user.save` it makes answers « not written » without a job.
 
+use t3dd_collections::ContentHash;
 use t3dd_command::{
     Applied, CommandError, ControlCtx, EditCtx, FileWrite, JobCtx, JobState, JobStep, Prepared,
     StoragePath, StorageRoot,
@@ -21,9 +22,10 @@ use crate::commands::answer::{
 };
 use crate::commands::edit::{name_key, replace_unchanged};
 use crate::commands::files::published_place;
+use crate::commands::former::{Former, say_way_back, session_value};
 use crate::commands::forms::{
-    Cleared, NamesArgs, SaveArgs, SetArgs, UserArgs, UserCreateArgs, UserCreated, UserSaved,
-    Written,
+    Cleared, FileWritten, ImportTarget, NamesArgs, SaveArgs, SetArgs, UserArgs, UserCreateArgs,
+    UserCreated, UserSaved, Written,
 };
 use crate::commands::observe::{Aim, Said, states_of, written_said};
 use crate::commands::service::{SettingsService, replayed};
@@ -35,11 +37,12 @@ use crate::file::{
     FileLimits, KeptEntries, SettingsFileError, UserFilePlace, aside_name, aside_or_conflict,
     parse_player_file_keeping, read_settings_text, stamp_of_today, write_player_file,
 };
+use crate::index::SettingKey;
 use crate::own::RegistrySettings;
 use crate::registry::types::{
     ReplyOutcome, SettingTarget, SettingsEntry, WriteRequest, WriteStatus,
 };
-use crate::source::{FileLayer, FileOrigin, SourceEntry, SourceSnapshot};
+use crate::source::{FileLayer, FileOrigin, SourceSnapshot, prepare_source};
 
 /// The member of the object `meta` of the player's file that says the version of the game:
 /// a name of format, kept from the file read.
@@ -80,17 +83,20 @@ pub(crate) fn user_set(
     let call = ctx.site().invocation();
     let commands = ctx.site().registry();
     let dry_run = ctx.site().dry_run();
-    let outcome = ctx
+    let (outcome, way_back) = ctx
         .with_module_state::<SettingsService, _>(|service| {
+            let mut former = Former::of(ImportTarget::User);
+            former.keep_named(service.registry(), &args.name);
             let outcome = if dry_run {
                 try_write(service.registry(), args, Source::User)?
             } else {
                 write(service, call, commands, args, Source::User)?
             };
             *result = written(service.registry(), &args.name, &outcome);
-            Ok::<_, CommandError>(outcome)
+            Ok::<_, CommandError>((outcome, former.way_back(service.registry())))
         })
         .map_err(|_| no_service())??;
+    say_way_back(way_back, ctx.site());
     for code in warnings_of(&outcome, &result.state) {
         ctx.site().warn(code);
     }
@@ -109,8 +115,8 @@ pub(crate) fn user_clear(
     let call = ctx.site().invocation();
     let commands = ctx.site().registry();
     let dry_run = ctx.site().dry_run();
-    let said;
-    (*result, said) = ctx
+    let (said, way_back);
+    (*result, said, way_back) = ctx
         .with_module_state::<SettingsService, _>(|service| {
             if dry_run {
                 let cleared = Cleared {
@@ -122,11 +128,14 @@ pub(crate) fn user_clear(
                     states: Vec::new(),
                     refused: Vec::new(),
                 };
-                return Ok((cleared, Said::default()));
+                return Ok::<_, CommandError>((cleared, Said::default(), None));
             }
-            clear(service, call, commands, args, Source::User)
+            let mut former = Former::of(ImportTarget::User);
+            let (cleared, said) = clear(service, call, commands, args, &mut former)?;
+            Ok((cleared, said, former.way_back(service.registry())))
         })
         .map_err(|_| no_service())??;
+    say_way_back(way_back, ctx.site());
     for code in said.codes() {
         ctx.site().warn(code);
     }
@@ -202,13 +211,21 @@ pub(crate) fn user_create(
             })
         })
         .map_err(|_| no_service())??;
+    ctx.site().undone_by(
+        crate::commands::set::commands::UserRemoveCommand::NAME,
+        &UserArgs {
+            profile: Some(args.profile.clone()),
+        },
+    );
     Ok(Prepared::Answered(Applied::Done))
 }
 
 /// `setting.save {to: user}`, prepared at S2: the values of the session written in the user
-/// source, and taken out of the session unless they stay.
+/// source, and taken out of the session unless they stay: the answer gives them, and names the
+/// call that gives the player's file its values back.
 pub(crate) fn save_to_user(
     args: &SaveArgs,
+    result: &mut FileWritten,
     ctx: &mut ControlCtx<'_>,
 ) -> Result<Prepared, CommandError> {
     let call = ctx.site().invocation();
@@ -245,7 +262,11 @@ pub(crate) fn save_to_user(
                 requests.push((name, request));
             }
             if dry_run {
-                return Ok((changes, Said::default()));
+                return Ok((changes, Said::default(), None));
+            }
+            let mut former = Former::of(ImportTarget::User);
+            for (name, _) in &requests {
+                former.keep_named(service.registry(), name);
             }
             let mut saved = 0_u32;
             let mut posed = Vec::with_capacity(requests.len());
@@ -253,6 +274,7 @@ pub(crate) fn save_to_user(
             let mut refused_keys: std::collections::HashSet<crate::index::SettingKey> =
                 std::collections::HashSet::new();
             for (name, request) in requests {
+                let value = request.value.clone();
                 match service.apply_call(call, commands, SettingsEntry::Write(request)) {
                     ReplyOutcome::Written(Ok(outcome)) => {
                         if outcome.status == WriteStatus::Done {
@@ -269,8 +291,16 @@ pub(crate) fn save_to_user(
                     _ => return Err(internal()),
                 }
                 if !args.keep_in_session
-                    && let Some(cleared) = clear_one(service, call, commands, name, Source::Session)
+                    && let Some(cleared) =
+                        clear_one(service, call, commands, name.clone(), Source::Session)
                 {
+                    if cleared.removed > 0 {
+                        result.left_session.extend(session_value(
+                            service.registry(),
+                            &name,
+                            &value,
+                        ));
+                    }
                     refused_keys
                         .extend(cleared.refused.iter().filter_map(|(_, _, error)| error.key));
                     service.note_refused(&cleared.refused);
@@ -294,10 +324,11 @@ pub(crate) fn save_to_user(
                     aim,
                 ))
             });
-            Ok((saved, said))
+            Ok((saved, said, former.way_back(registry)))
         })
         .map_err(|_| no_service())??;
-    let (saved, said) = saved;
+    let (saved, said, way_back) = saved;
+    say_way_back(way_back, ctx.site());
     for code in said.codes() {
         ctx.site().warn(code);
     }
@@ -326,6 +357,16 @@ pub(crate) struct UserWrite {
     /// The file as the job left it (written, or found the same): set by the job once its
     /// reads are answered, given to the registry at the end applied.
     origin: Option<FileOrigin>,
+    /// The hash of the file as the registry last read or wrote it; none when it never did.
+    held: Option<ContentHash>,
+    /// The settings marked `admin` the file says otherwise than the registry: written back as the
+    /// file says them, never from memory.
+    unapplied: Vec<SettingKey>,
+    /// Whether the call may set aside a file it cannot read: not while such an entry waits, but for
+    /// a caller with the scope `admin` who is not the service.
+    sets_aside: bool,
+    /// Whether the job found the file changed by another program.
+    overtaken: bool,
 }
 
 /// The copy of the user source of `profile` (`None`: the file of the user), as the registry
@@ -337,17 +378,7 @@ fn user_source(
     let registry = service.registry();
     match profile {
         None => Ok((
-            SourceSnapshot {
-                values: registry
-                    .user
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(at, entry)| {
-                        Some((crate::registry::key_at(at)?, entry.as_ref()?.clone()))
-                    })
-                    .collect::<Vec<(crate::index::SettingKey, SourceEntry)>>(),
-                ..SourceSnapshot::default()
-            },
+            registry.user_snapshot(),
             registry.user_refused_lists.clone(),
         )),
         Some(id) => {
@@ -397,6 +428,7 @@ pub(crate) fn user_save_prepare(
         return Ok(Prepared::Answered(Applied::Unchanged));
     }
     let published = published_place(ctx);
+    let admin = ctx.caller_grants().admin();
     let prepared = ctx
         .with_module_state::<SettingsService, _>(|service| {
             let own_call = call.source == service.save_source();
@@ -435,7 +467,13 @@ pub(crate) fn user_save_prepare(
                         return Err(error);
                     }
                 };
+                let layer = profile.map_or(FileLayer::User, FileLayer::UserProfile);
+                let unapplied: Vec<SettingKey> = service.unapplied_of(layer).collect();
                 Ok(Some(UserWrite {
+                    held: service.user_file_held(profile),
+                    sets_aside: unapplied.is_empty() || admin && !own_call,
+                    unapplied,
+                    overtaken: false,
                     profile,
                     generation,
                     path,
@@ -481,6 +519,36 @@ fn set_aside(ctx: &mut JobCtx<'_>, path: &StoragePath, suffix: &str) -> Result<(
     Ok(())
 }
 
+/// The refusal of a write over the file `path` that another program changed, noted for the end
+/// applied: the service then waits for a reading of the file.
+fn overtaken(ctx: &mut JobCtx<'_>, path: &StoragePath) -> CommandError {
+    if let Some(write) = ctx
+        .handed()
+        .and_then(|handed| handed.downcast_mut::<UserWrite>())
+    {
+        write.overtaken = true;
+    }
+    settings_file_error(&SettingsFileError::Conflict {
+        path: path.to_text().into_boxed_str(),
+    })
+}
+
+/// The copy `source` with each setting of `keys` as the file says it (`said`): posed, or absent.
+fn source_with(
+    source: &SourceSnapshot,
+    keys: &[SettingKey],
+    said: Option<&SourceSnapshot>,
+) -> SourceSnapshot {
+    let mut source = source.clone();
+    source.values.retain(|(key, _)| !keys.contains(key));
+    source.values.extend(
+        keys.iter()
+            .filter_map(|key| Some((*key, said?.get(*key)?.clone()))),
+    );
+    source.values.sort_unstable_by_key(|(key, _)| *key);
+    source
+}
+
 /// The job of `setting.user.save`: the file written from the copy, keeping what the file read
 /// holds that was not applied (unknown names, absent modules, refused values, the `meta`).
 pub(crate) fn user_save_run(
@@ -489,7 +557,7 @@ pub(crate) fn user_save_run(
 ) -> Result<JobStep, CommandError> {
     let index = catalog(ctx.registry())?.index();
     // What the job reads of the handed state besides the copy, taken once.
-    let (path, limits, suffix, layer) = ctx
+    let (path, limits, suffix, layer, sets_aside) = ctx
         .handed()
         .and_then(|handed| handed.downcast_ref::<UserWrite>())
         .map(|write| {
@@ -501,6 +569,7 @@ pub(crate) fn user_save_run(
                 write.limits,
                 write.suffix.clone(),
                 layer,
+                write.sets_aside,
             )
         })
         .ok_or_else(internal)?;
@@ -510,6 +579,9 @@ pub(crate) fn user_save_run(
         // A file that cannot be read (too big, not UTF-8) is set aside, as at the start
         // (`docs/specs/P1-coeur-du-moteur/001-socle-du-moteur-et-reglages/168-reglages-les-fichiers.md` §3.13, `001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 4), then written anew.
         Err(SettingsFileError::Invalid(_)) if !dry_run => {
+            if !sets_aside {
+                return Err(overtaken(ctx, &path));
+            }
             set_aside(ctx, &path, &suffix)?;
             None
         }
@@ -528,6 +600,8 @@ pub(crate) fn user_save_run(
         .handed()
         .and_then(|handed| handed.downcast_ref::<UserWrite>())
         .ok_or_else(internal)?;
+    // What the file says of the settings that wait for the scope `admin`, when there are some.
+    let mut said: Option<SourceSnapshot> = None;
     let (whole_refused, kept) = match &read {
         Some(read) => {
             let origin = FileOrigin {
@@ -543,7 +617,10 @@ pub(crate) fn user_save_run(
                 &limits,
                 &write.refused_lists,
             );
-            (parsed.whole_refused, kept)
+            let whole_refused = parsed.whole_refused;
+            said = (!write.unapplied.is_empty())
+                .then(|| prepare_source(&SourceSnapshot::default(), parsed).snapshot);
+            (whole_refused, kept)
         }
         None => (false, KeptEntries::default()),
     };
@@ -556,6 +633,9 @@ pub(crate) fn user_save_run(
     // A text that is no JSON gives no entry to copy back: written over, every choice it holds would
     // go with it. It is set aside like a file that cannot be read.
     if whole_refused && !dry_run {
+        if !sets_aside {
+            return Err(overtaken(ctx, &path));
+        }
         set_aside(ctx, &path, &suffix)?;
         read = None;
     }
@@ -571,12 +651,20 @@ pub(crate) fn user_save_run(
         .and_then(|(_, text)| serde_json::from_str::<String>(text).ok())
         .unwrap_or_default();
     let mut text = String::new();
-    write_player_file(index, &write.source, &kept, &game_version, &mut text)
+    let as_the_file_says = (!write.unapplied.is_empty())
+        .then(|| source_with(&write.source, &write.unapplied, said.as_ref()));
+    let source = as_the_file_says.as_ref().unwrap_or(&write.source);
+    let held = write.held;
+    write_player_file(index, source, &kept, &game_version, &mut text)
         .map_err(|error| settings_file_error(&error))?;
     // A file that already says it is kept as it is: no temporary, no copy kept
     // (`001-socle-du-moteur-et-reglages/193-reglages-decision-018-validation.md`, point 8).
     let (written, content) = match &read {
         Some(read) if read.text == text => (false, Some(read.content)),
+        // Another program changed it since the registry read it: what it says now would go.
+        Some(read) if held.is_some_and(|held| held != read.content) => {
+            return Err(overtaken(ctx, &path));
+        }
         _ => {
             let written = replace_unchanged(
                 ctx,
@@ -632,13 +720,19 @@ pub(crate) fn user_save_apply(
         profile,
         generation,
         origin,
+        path,
+        overtaken,
         ..
     } = *write;
     ctx.with_module_state::<SettingsService, _>(|service| {
         if let Some(origin) = origin.filter(|_| written) {
             service.user_file_written(origin);
         }
-        service.user_saved(profile, generation, written);
+        if overtaken {
+            service.user_file_overtaken(profile, &path.to_text());
+        } else {
+            service.user_saved(profile, generation, written);
+        }
     })
     .map_err(|_| no_service())?;
     Ok(JobStep::Done)

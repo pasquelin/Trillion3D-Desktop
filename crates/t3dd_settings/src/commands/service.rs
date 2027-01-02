@@ -9,6 +9,7 @@
 //! calls `free_released`, off the step.
 
 use t3dd_base::{NanoDuration, Nanos, TickIndex, TrackId};
+use t3dd_collections::ContentHash;
 use t3dd_reflect::value_as;
 
 use t3dd_command::{
@@ -173,6 +174,9 @@ pub struct UserSave {
     pub writing: bool,
     /// The count of changes the stop of the host last tried to write; 0 before it.
     tried_at_the_stop: u64,
+    /// Whether another program changed the file: nothing is written over it until the file is read
+    /// again (`setting.file.reload`).
+    overtaken: bool,
 }
 
 impl UserSave {
@@ -252,6 +256,9 @@ pub struct SettingsService {
     /// The facts a call simulates (`setting.fact.simulate`), each with the value of the
     /// machine it replaces, given back by `setting.fact.clear`.
     simulated: Vec<(Box<str>, FactValue)>,
+    /// The entries marked `admin` that a file says otherwise than the registry holds them: read for
+    /// a caller without the scope `admin`, they wait for it, and the file keeps them as written.
+    unapplied: Vec<(FileLayer, SettingKey)>,
 }
 
 impl SettingsService {
@@ -280,6 +287,44 @@ impl SettingsService {
             unkept_said: false,
             defaults: FileSettings::default(),
             simulated: Vec::new(),
+            unapplied: Vec::new(),
+        }
+    }
+
+    /// Whether the file of `layer` holds an entry that waits for the scope `admin`.
+    pub(crate) fn has_unapplied(&self, layer: FileLayer) -> bool {
+        self.unapplied_of(layer).next().is_some()
+    }
+
+    /// The entries of the file of `layer` that wait for the scope `admin`.
+    pub(crate) fn unapplied_of(&self, layer: FileLayer) -> impl Iterator<Item = SettingKey> + '_ {
+        self.unapplied
+            .iter()
+            .filter(move |(held, _)| *held == layer)
+            .map(|(_, key)| *key)
+    }
+
+    /// The file of `layer` was read: `keys` are its entries that wait for the scope `admin`.
+    pub(crate) fn say_unapplied(&mut self, layer: FileLayer, keys: &[SettingKey]) {
+        self.unapplied.retain(|(held, _)| *held != layer);
+        self.unapplied.extend(keys.iter().map(|key| (layer, *key)));
+    }
+
+    /// Node S2, the file of `profile` was changed by another program: its write waits until the file
+    /// is read again. Said once in the journal.
+    pub(crate) fn user_file_overtaken(&mut self, profile: Option<UserProfileId>, path: &str) {
+        let Some(save) = self.users.iter_mut().find(|save| save.profile == profile) else {
+            return;
+        };
+        save.writing = false;
+        save.due = STALLED;
+        if !core::mem::replace(&mut save.overtaken, true) {
+            t3dd_journal::journal!(
+                warn,
+                crate::CHANNEL,
+                "{}: another program changed it; the settings of the player are not written over it: call setting.file.reload, then write them again",
+                path
+            );
         }
     }
 
@@ -432,6 +477,9 @@ impl SettingsService {
     ) -> ReplyOutcome {
         self.open_pass();
         let user = user_target(&entry);
+        let named = (user.is_some() && !self.unapplied.is_empty())
+            .then(|| self.user_entry_named(&entry))
+            .flatten();
         let file = match &entry {
             SettingsEntry::SwapSource(prepared) => Some((
                 prepared.layer,
@@ -451,11 +499,13 @@ impl SettingsService {
                         || (written.status == WriteStatus::Unchanged
                             && self.registry.wrote_new_entry())) =>
             {
+                self.settle_unapplied(user, named);
                 if let Some(profiles) = user.filter(|_| marks_files) {
                     self.mark_users(profiles);
                 }
             }
             ReplyOutcome::Cleared(Ok(cleared)) if cleared.removed > 0 => {
+                self.settle_unapplied(user, named);
                 if let Some(profiles) = user.filter(|_| marks_files) {
                     self.mark_users(profiles);
                 }
@@ -776,7 +826,10 @@ impl SettingsService {
         match self.users.iter_mut().find(|save| save.profile == profile) {
             Some(save) => {
                 save.generation += 1;
-                save.due = due;
+                // Written over by another program: read again first, whatever changes here.
+                if !save.overtaken {
+                    save.due = due;
+                }
             }
             None => self.users.push(UserSave {
                 profile,
@@ -784,6 +837,7 @@ impl SettingsService {
                 generation: 1,
                 writing: false,
                 tried_at_the_stop: 0,
+                overtaken: false,
             }),
         }
     }
@@ -837,6 +891,7 @@ impl SettingsService {
                     generation: 0,
                     writing: true,
                     tried_at_the_stop: 0,
+                    overtaken: false,
                 });
                 true
             }
@@ -858,6 +913,7 @@ impl SettingsService {
     pub(crate) fn forget_user_change(&mut self, profile: Option<UserProfileId>) {
         if let Some(save) = self.users.iter_mut().find(|save| save.profile == profile) {
             save.generation = 0;
+            save.overtaken = false;
         }
     }
 
@@ -911,6 +967,18 @@ impl SettingsService {
                 ..SourceSnapshot::default()
             });
         }
+    }
+
+    /// The hash of the file of `profile` as the registry last read or wrote it; none when it did not.
+    pub(crate) fn user_file_held(&self, profile: Option<UserProfileId>) -> Option<ContentHash> {
+        let origin = match profile {
+            Some(id) => {
+                let ctx = self.registry.context_of(Address::User(id))?;
+                self.registry.context(ctx)?.own.origin.as_ref()
+            }
+            None => self.registry.user_origin.as_ref(),
+        };
+        origin.map(|origin| origin.content)
     }
 
     /// Node S2, the work that held the file of `profile` ended without removing it: the file
@@ -1002,6 +1070,24 @@ impl SettingsService {
         &self.simulated
     }
 
+    /// The value last given for the fact `name`: one that waits `setting.fact_settle_ms`, or the
+    /// one in force.
+    fn fact_given(&self, name: &str) -> &FactValue {
+        self.registry
+            .waiting_facts
+            .iter()
+            .find(|waiting| &*waiting.name == name)
+            .map_or_else(|| self.registry.facts().get(name), |waiting| &waiting.value)
+    }
+
+    /// The value a call simulates for the fact `name`; none for a fact of the machine.
+    pub(crate) fn simulated_value(&self, name: &str) -> Option<&FactValue> {
+        self.simulated
+            .iter()
+            .any(|(held, _)| **held == *name)
+            .then(|| self.fact_given(name))
+    }
+
     /// Node S2, `setting.fact.simulate`: `facts` replace those of the machine, in the pass; the
     /// values of the machine are kept, to give back: a value that waits
     /// `setting.fact_settle_ms` is the machine's (the simulation replaces it). A name the
@@ -1014,13 +1100,7 @@ impl SettingsService {
     ) -> ReplyOutcome {
         for (name, _) in facts.iter() {
             if !self.simulated.iter().any(|(held, _)| &**held == name) {
-                let registry = &self.registry;
-                let real = registry
-                    .waiting_facts
-                    .iter()
-                    .find(|waiting| &*waiting.name == name)
-                    .map_or_else(|| registry.facts().get(name), |waiting| &waiting.value)
-                    .clone();
+                let real = self.fact_given(name).clone();
                 self.simulated.push((Box::from(name), real));
             }
         }
@@ -1181,6 +1261,44 @@ impl SettingsService {
             );
         }
         self.waits.clear();
+    }
+
+    /// The setting of the file of the user that `entry` writes or clears, when it names one.
+    fn user_entry_named(&self, entry: &SettingsEntry) -> Option<SettingKey> {
+        let target = match entry {
+            SettingsEntry::Write(request) => &request.target,
+            SettingsEntry::Clear(request) => match &request.what {
+                ClearWhat::One(target) => target,
+                ClearWhat::Prefix(_) | ClearWhat::All => return None,
+            },
+            _ => return None,
+        };
+        match target {
+            SettingTarget::Ref(reference, _) => self.registry.key_of(*reference),
+            SettingTarget::Name(text) => match self
+                .registry
+                .decl_index()
+                .lookup(crate::address::bare_name(text))
+            {
+                crate::index::Lookup::Found { key, .. } => Some(key),
+                _ => None,
+            },
+        }
+    }
+
+    /// A setting marked `admin` written or cleared by its name was allowed by `admin` or by a person:
+    /// the registry is right again, over what the file of the user said. `named`: that setting; none
+    /// with `Every`: all of them.
+    fn settle_unapplied(&mut self, user: Option<UserTargets>, named: Option<SettingKey>) {
+        match user {
+            Some(UserTargets::One(None)) if named.is_some() => self
+                .unapplied
+                .retain(|(layer, key)| *layer != FileLayer::User || Some(*key) != named),
+            Some(UserTargets::Every) => self
+                .unapplied
+                .retain(|(layer, _)| *layer != FileLayer::User),
+            _ => {}
+        }
     }
 
     /// Marks the files of `profiles` to write.

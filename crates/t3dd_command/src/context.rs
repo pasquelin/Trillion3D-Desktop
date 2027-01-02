@@ -515,9 +515,25 @@ impl<'a> CallSite<'a> {
     /// one holds.
     pub fn undone_by(&mut self, command: &'static str, args: &dyn t3dd_reflect::Reflect) {
         match serde_json::to_value(t3dd_reflect::ValueToSerde(args)) {
-            Ok(args) => self.warnings.undone_by(command, args),
+            Ok(mut json) => {
+                // A value the caller writes as any JSON is said so, never as the text that holds it.
+                if let Ok(places) = crate::value::ValueSlots::of(args.type_desc()) {
+                    places.as_objects(&mut json);
+                }
+                self.warnings.undone_by(command, json);
+            }
             // A value JSON cannot say: the declaration still names the command.
             Err(_) => self.warnings.push(codes::INTERNAL),
+        }
+    }
+
+    /// Says that this call took nothing away: of a command whose answer names what undoes it
+    /// (`undone_by = result`), which would otherwise tell to look for it in the result. Copies kept
+    /// by the call, or a way back it names, win over it. A dry run takes nothing: it says nothing of
+    /// what the call would take, and its answer keeps the way back of the declaration.
+    pub fn took_nothing(&mut self) {
+        if !self.dry_run {
+            self.warnings.took_nothing();
         }
     }
 

@@ -454,9 +454,6 @@ pub(crate) enum ReloadOutlook {
         ty: Option<&'static str>,
         reason: RekeyRefusal,
     },
-    /// A graph is bound to the world (a running host): refused until a service of the host
-    /// gives the new keys (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md precision 79 point 4).
-    BindingOpen,
     /// The types kept and added.
     Rekeys { kept: u32, added: u32 },
 }
@@ -566,14 +563,16 @@ impl WorldCells {
                 .is_ok_and(|cell| cell.try_borrow().map_or(true, |store| store.len() > 0))
     }
 
-    /// Whether a graph is bound to the world: a running host.
-    pub(crate) fn binding_open(&self) -> bool {
-        self.bindings.load(Ordering::Acquire) > 0
+    /// Whether a holder of the storage other than the world lives: a binding, a share of a node
+    /// of a graph, or a share of upkeep. So it is in a running host, whose graphs are bound: new
+    /// keys then wait for its point of service (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md precision 79 point 4).
+    pub(crate) fn storage_held(&self) -> bool {
+        self.bindings.load(Ordering::Acquire) > 0 || self.shares_alive() > 0
     }
 
     /// What a reload of the types to `frozen` would do, read in shared mode, without a table
     /// made and without allocation, in the order of the call (`world.types.reload`): a running
-    /// pair, a graph bound, the comparison of the declarations, type by type
+    /// pair, the comparison of the declarations, type by type
     /// (`FrozenTypes::rekey_refusal`, the type named), and, for a type `frozen` forgets,
     /// whether the world still holds it (`refuse_held_gone`, the judgement of the reload). The
     /// archetypes and the records of the log are counted only by the reload itself.
@@ -584,9 +583,6 @@ impl WorldCells {
         }
         if self.pair_running() {
             return Ok(ReloadOutlook::PairRunning);
-        }
-        if self.binding_open() {
-            return Ok(ReloadOutlook::BindingOpen);
         }
         if let Some((ty, reason)) = types.rekey_refusal(frozen) {
             return Ok(ReloadOutlook::Refused {
@@ -2856,6 +2852,13 @@ impl World {
         self.cells.types_waiting()
     }
 
+    /// Whether a holder of the storage other than the world lives — a graph bound, a node kept —,
+    /// which refuses the exchange of the keys (`apply_rekey`): what the service looks at once it
+    /// let the graphs of the world go. Two atomic reads.
+    pub fn storage_held(&self) -> bool {
+        self.cells.storage_held()
+    }
+
     /// Keeps the outcome of the reload asked, done or refused, for `world.status` and for the
     /// event `world.types_reloaded` of the next boundary (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md precision 52 point
     /// 10 (d)); the asking is answered and nothing waits any more. Returns the outcome kept,
@@ -4779,7 +4782,9 @@ impl World {
     /// The first phase of `rekey`: every check, and every table at the keys of `types` made
     /// beside the world, without touching it (docs/specs/P1-coeur-du-moteur/004-monde-entites-et-composants/013-surface-de-commande.md precision 52 point 10 (b)). It
     /// reads the world only, so it is done while a graph is bound and a share lives too: the
-    /// refusals of `rekey` but `BindingOpen` and `SharesAlive`. Out of a frame: linear in the
+    /// refusals of `rekey` but `BindingOpen` and `SharesAlive`, the window of the going back open
+    /// included (`RollbackWindowOpen`): nothing is let go for new keys that window would refuse.
+    /// Out of a frame: linear in the
     /// types, the archetypes, the lanes and the records of the log.
     pub fn prepare_rekey(&self, types: &FrozenTypes) -> Result<PreparedRekey, EcsError> {
         let at = RekeyPoint::of(self)?;
@@ -4788,6 +4793,13 @@ impl World {
         }
         if self.step.is_some() {
             return Err(EcsError::StepOpen);
+        }
+        #[cfg(feature = "rollback")]
+        if self.rollback.active {
+            return Err(EcsError::RekeyRefused {
+                ty: None,
+                reason: RekeyRefusal::RollbackWindowOpen,
+            });
         }
         self.check_nothing_waits()?;
         let map = self.cells.types.key_map_to(types)?;

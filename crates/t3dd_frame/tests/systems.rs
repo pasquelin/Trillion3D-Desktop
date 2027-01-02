@@ -805,6 +805,7 @@ fn a_switch_waits_for_the_graph_of_a_new_mode_of_authority() {
                 step: Some(step),
                 service: None,
                 authority: Some(AuthorityCheck::Remote),
+                types: None,
             })),
         };
         let now = Nanos(bench.now);

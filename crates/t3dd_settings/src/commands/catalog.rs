@@ -114,6 +114,11 @@ impl SettingsCatalog {
         }
     }
 
+    /// The settings marked `admin`, in the order of the index.
+    pub(crate) fn marked_keys(&self) -> &[SettingKey] {
+        &self.marked
+    }
+
     /// The names of the settings marked `admin`, in the order of the index.
     pub(crate) fn marked_names(&self) -> impl Iterator<Item = &str> + '_ {
         self.marked.iter().map(|key| self.index.name(*key))

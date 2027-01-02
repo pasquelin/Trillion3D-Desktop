@@ -15,14 +15,16 @@ use t3dd_command::{
     Registry, ScriptReport, Status, StoragePath, StorageRoot, TopicId, codes,
 };
 use t3dd_settings::commands::commands::{
-    ClearCommand, DescribeCommand, FactClearCommand, FactSimulateCommand, GetCommand,
-    ImportCommand, PlatformClearCommand, PlatformSetCommand, ProjectClearCommand,
-    ProjectSetCommand, SaveCommand, SetCommand, SourceListCommand, UserClearCommand,
+    ClearCommand, DescribeCommand, ExportCommand, FactClearCommand, FactSimulateCommand,
+    FileMergeCommand, FileMigrateCommand, FileReloadCommand, GetCommand, ImportCommand,
+    PlatformClearCommand, PlatformSetCommand, ProjectClearCommand, ProjectSetCommand, SaveCommand,
+    SchemaGenerateCommand, SetCommand, SourceListCommand, UserClearCommand, UserSaveCommand,
     UserSetCommand,
 };
 #[cfg(feature = "author-files")]
 use t3dd_settings::commands::commands::{
-    ProfileCheckCommand, ProfileCreateCommand, ProfileSetCommand,
+    PlatformCreateCommand, PlatformRemoveCommand, ProfileCheckCommand, ProfileCreateCommand,
+    ProfileSetCommand,
 };
 use t3dd_settings::commands::forms::{Description, GetResult, ProvenanceResult};
 use t3dd_settings::commands::{
@@ -31,6 +33,7 @@ use t3dd_settings::commands::{
 use t3dd_settings::{Lookup, RegistrySettings, SettingValue};
 
 use crate::host::{GATE_MODULE, GateSettings, Host, Start, value};
+use crate::player::{player_file, save_delay_ms};
 
 /// A setting marked `admin` that the player's file holds.
 const SCOPES: &str = "gate.scopes";
@@ -254,8 +257,8 @@ fn marked_writes() -> Vec<(&'static str, String, &'static str)> {
             json!({"names": [FOLDER]}).to_string(),
             FOLDER,
         ),
-        // No setting marked here takes the platform source: a person is asked before the call
-        // is refused for it.
+        // `gate.folder` takes no value from a platform: a person is asked before the call is
+        // refused for it.
         (
             PlatformSetCommand::NAME,
             json!({"platform": "small", "name": FOLDER, "value": "\"elsewhere\""}).to_string(),
@@ -704,10 +707,15 @@ fn script_at_path(host: &Host, calls: &[(&str, Value)]) -> Outcome<String> {
     Ok(json!({ "path": path.to_text() }).to_string())
 }
 
-/// `script.run` of `run` asked of a person by `caller`, approved, taken again and settled: its
+/// `name` with `args` asked of a person by `caller`, approved, taken again and settled: its
 /// invocation.
-fn approved_run(host: &mut Host, caller: &mut CallSource, run: &str) -> Outcome<InvocationId> {
-    let asked = asked(host, caller, "script.run", run)?;
+fn approved(
+    host: &mut Host,
+    caller: &mut CallSource,
+    name: &str,
+    args: &str,
+) -> Outcome<InvocationId> {
+    let asked = asked(host, caller, name, args)?;
     let approved = host.run(
         "confirmation.approve",
         &json!({"token": asked.token}).to_string(),
@@ -716,6 +724,11 @@ fn approved_run(host: &mut Host, caller: &mut CallSource, run: &str) -> Outcome<
     host.service_waits(caller);
     host.settle();
     Ok(asked.invocation)
+}
+
+/// [`approved`] for `script.run` of `run`.
+fn approved_run(host: &mut Host, caller: &mut CallSource, run: &str) -> Outcome<InvocationId> {
+    approved(host, caller, "script.run", run)
 }
 
 /// `script.run` of `run` asked of a person by `caller`, approved, played and settled: its
@@ -1585,5 +1598,362 @@ fn a_former_name_of_a_marked_setting_is_marked() -> Outcome {
         let asked = asked(&mut host, &mut caller, SetCommand::NAME, &args)?;
         assert!(asked.plan.contains(name), "{}", asked.plan);
     }
+    Ok(())
+}
+
+// ----- the files -----------------------------------------------------------------------------
+
+/// The text of a file of the player that gives [`SCOPES`] and [`COUNT`].
+fn players_text(scopes: &str, count: u32) -> String {
+    json!({"format": "t3dd.settings.v1", "values": {SCOPES: [scopes], COUNT: count}}).to_string()
+}
+
+/// The answer of `name` with `args` called by `source`, settled.
+fn settled(host: &mut Host, source: &mut CallSource, name: &str, args: &str) -> Envelope {
+    let ticket = host.call_from(source, name, args);
+    host.settled(ticket)
+}
+
+/// A host whose player's file, written by another program, gives [`SCOPES`] `admin`, read again by
+/// an agent without `admin`; the agent.
+fn held_by_the_file() -> Outcome<(Host, CallSource)> {
+    let mut host = host();
+    host.put(&player_file()?, &players_text("admin", 7));
+    let mut caller = agent();
+    let read = settled(&mut host, &mut caller, FileReloadCommand::NAME, "{}");
+    assert_eq!(read.error_code(), None, "{read:?}");
+    assert_eq!(value(&mut host, COUNT)?, "7", "the other entry applies");
+    let said = json_of(&host, &read)?.to_string();
+    assert!(
+        said.contains(SCOPES) && said.contains(codes::PERMISSION_DENIED.as_str()),
+        "{said}"
+    );
+    Ok((host, caller))
+}
+
+/// A person is asked before a write of the class of a marked setting; a file read by a caller
+/// without `admin` gives none either, whoever wrote it. Fault posed: the entries of the file posed
+/// unsorted.
+#[test]
+fn a_marked_entry_read_from_a_file_keeps_its_value_without_admin() -> Outcome {
+    let before = state(&mut host(), SCOPES)?;
+    let (mut host, mut caller) = held_by_the_file()?;
+    assert_eq!(state(&mut host, SCOPES)?, before);
+    // Read into the session, by its path.
+    let path = StoragePath::new(StorageRoot::Project, "exports/in.json").ok_or("a path")?;
+    host.put(&path, &players_text("admin", 9));
+    let import = json!({"path": path.to_text()}).to_string();
+    let read = settled(&mut host, &mut caller, ImportCommand::NAME, &import);
+    assert_eq!(read.error_code(), None, "{read:?}");
+    assert_eq!(value(&mut host, COUNT)?, "9");
+    assert_eq!(state(&mut host, SCOPES)?, before);
+    let said = json_of(&host, &read)?["result"]["refused"].to_string();
+    assert!(said.contains(SCOPES), "{said}");
+    // A person, who holds `admin`, poses both.
+    let read = host.run(ImportCommand::NAME, &import);
+    assert_eq!(read.error_code(), None, "{read:?}");
+    assert!(value(&mut host, SCOPES)?.contains("admin"));
+    Ok(())
+}
+
+/// The entry refused stays in the file as its author wrote it. Fault posed: the file written from
+/// memory alone.
+#[test]
+fn a_refused_marked_entry_survives_the_next_save() -> Outcome {
+    let before = state(&mut host(), SCOPES)?;
+    let (mut host, mut caller) = held_by_the_file()?;
+    let set = json!({"name": COUNT, "value": "9"}).to_string();
+    for (name, args) in [
+        (UserSetCommand::NAME, set.as_str()),
+        (UserSaveCommand::NAME, "{}"),
+    ] {
+        let done = settled(&mut host, &mut caller, name, args);
+        assert_eq!(done.status, Status::Done, "{done:?}");
+    }
+    let text: Value =
+        serde_json::from_str(&host.file(&player_file()?).ok_or("the player's file")?)?;
+    assert_eq!(text["values"][SCOPES], json!(["admin"]), "{text}");
+    assert_eq!(text["values"][COUNT], json!(9), "{text}");
+    assert_eq!(state(&mut host, SCOPES)?, before);
+    Ok(())
+}
+
+/// A caller with `admin` reads the file again, or a person confirms a write of the setting: the
+/// registry is right, and the file follows it. Fault posed: the entry kept waiting after the write.
+#[test]
+fn an_admin_reload_or_a_confirmed_write_ends_the_hold_of_the_file() -> Outcome {
+    let (mut host, _) = held_by_the_file()?;
+    let read = host.run(FileReloadCommand::NAME, "{}");
+    assert_eq!(read.error_code(), None, "{read:?}");
+    assert!(value(&mut host, SCOPES)?.contains("admin"));
+
+    let (mut host, mut caller) = held_by_the_file()?;
+    let set = json!({"name": SCOPES, "value": "[\"edit\"]"}).to_string();
+    let call = approved(&mut host, &mut caller, UserSetCommand::NAME, &set)?;
+    assert_eq!(host.answer(call).status, Status::Done);
+    let saved = settled(&mut host, &mut caller, UserSaveCommand::NAME, "{}");
+    assert_eq!(saved.status, Status::Done, "{saved:?}");
+    let text = host.file(&player_file()?).ok_or("the player's file")?;
+    assert!(text.contains("edit") && !text.contains("admin"), "{text}");
+    Ok(())
+}
+
+/// A file of the player that holds an entry and can be read no more stays where it is, but for a
+/// caller with `admin`. Fault posed: the file set aside by any caller.
+#[test]
+fn an_unreadable_players_file_keeps_its_held_entries() -> Outcome {
+    let (mut host, mut caller) = held_by_the_file()?;
+    let damaged = players_text("admin", 7).replace(',', " ");
+    host.put(&player_file()?, &damaged);
+    let set = json!({"name": COUNT, "value": "9"}).to_string();
+    let done = settled(&mut host, &mut caller, UserSetCommand::NAME, &set);
+    assert_eq!(done.status, Status::Done, "{done:?}");
+    let refused = settled(&mut host, &mut caller, UserSaveCommand::NAME, "{}");
+    assert_eq!(refused.error_code(), Some(codes::CONFLICT), "{refused:?}");
+    assert_eq!(host.file(&player_file()?), Some(damaged.clone()));
+    // A person sets it aside, every byte kept beside the new file.
+    let saved = host.run(UserSaveCommand::NAME, "{}");
+    assert_eq!(saved.status, Status::Done, "{saved:?}");
+    assert_ne!(host.file(&player_file()?), Some(damaged.clone()));
+    assert!(
+        host.storage
+            .snapshot()
+            .iter()
+            .any(|(_, bytes)| *bytes == damaged.as_bytes()),
+        "the bytes set aside"
+    );
+    Ok(())
+}
+
+/// What another program wrote in the file of the player stays until it is read. Fault posed: the
+/// hash of the file not looked at.
+#[test]
+fn the_players_file_changed_on_disk_is_not_written_over() -> Outcome {
+    let mut host = host();
+    let set = |count: u32| json!({"name": COUNT, "value": count.to_string()}).to_string();
+    host.run(UserSetCommand::NAME, &set(3));
+    let saved = host.run(UserSaveCommand::NAME, "{}");
+    assert_eq!(saved.status, Status::Done, "{saved:?}");
+    let other = json!({"format": "t3dd.settings.v1", "values": {COUNT: 8}}).to_string();
+    host.put(&player_file()?, &other);
+    host.run(UserSetCommand::NAME, &set(4));
+    let refused = host.run(UserSaveCommand::NAME, "{}");
+    assert_eq!(refused.error_code(), Some(codes::CONFLICT), "{refused:?}");
+    assert_eq!(host.file(&player_file()?), Some(other));
+    // Read again, then written again.
+    let read = host.run(FileReloadCommand::NAME, "{}");
+    assert_eq!(read.error_code(), None, "{read:?}");
+    assert_eq!(value(&mut host, COUNT)?, "8");
+    host.run(UserSetCommand::NAME, &set(5));
+    let saved = host.run(UserSaveCommand::NAME, "{}");
+    assert_eq!(saved.status, Status::Done, "{saved:?}");
+    let text = host.file(&player_file()?).ok_or("the player's file")?;
+    assert!(text.contains("\"calls.count\": 5"), "{text}");
+    Ok(())
+}
+
+/// The write the service makes alone is tried once, then waits for a reading. Fault posed: the
+/// write tried again at each delay.
+#[test]
+fn the_service_waits_for_a_reload_after_a_conflict() -> Outcome {
+    let mut host = host();
+    let delay =
+        t3dd_base::NanoDuration(u64::from(save_delay_ms(&mut host)?) * t3dd_base::NS_PER_MS + 1);
+    let set = |count: u32| json!({"name": COUNT, "value": count.to_string()}).to_string();
+    let wait = |host: &mut Host| {
+        for _ in 0..3 {
+            host.now = host.now.saturating_add(delay);
+            host.settle();
+        }
+        host.spawned(UserSaveCommand::NAME)
+    };
+    host.run(UserSetCommand::NAME, &set(3));
+    assert_eq!(wait(&mut host), 1);
+    let other = json!({"format": "t3dd.settings.v1", "values": {COUNT: 8}}).to_string();
+    host.put(&player_file()?, &other);
+    host.run(UserSetCommand::NAME, &set(4));
+    assert_eq!(wait(&mut host), 2, "tried once");
+    host.run(UserSetCommand::NAME, &set(6));
+    assert_eq!(wait(&mut host), 2, "another change does not try again");
+    assert_eq!(host.file(&player_file()?), Some(other));
+    let read = host.run(FileReloadCommand::NAME, "{}");
+    assert_eq!(read.error_code(), None, "{read:?}");
+    host.run(UserSetCommand::NAME, &set(5));
+    assert_eq!(wait(&mut host), 3);
+    let text = host.file(&player_file()?).ok_or("the player's file")?;
+    assert!(text.contains("\"calls.count\": 5"), "{text}");
+    Ok(())
+}
+
+/// The calls that write at the path `path` of their arguments.
+fn writes_at(path: &str) -> Vec<(&'static str, String)> {
+    let versions = "project:versions/a.toml";
+    vec![
+        (ExportCommand::NAME, json!({ "path": path }).to_string()),
+        (
+            FileMigrateCommand::NAME,
+            json!({ "path": path }).to_string(),
+        ),
+        (
+            FileMergeCommand::NAME,
+            json!({"base": versions, "ours": versions, "theirs": versions, "out": path})
+                .to_string(),
+        ),
+        (
+            SchemaGenerateCommand::NAME,
+            json!({ "path": path }).to_string(),
+        ),
+        (
+            t3dd_command::BACKUP_RESTORE,
+            json!({ "path": path }).to_string(),
+        ),
+        ("session.export_script", json!({ "path": path }).to_string()),
+    ]
+}
+
+/// A path of a file of settings waits for a person, whatever the class of its caller; another path
+/// keeps the rules of the class. Fault posed: the path not looked at.
+#[test]
+fn writing_a_kept_file_by_path_waits_for_a_person() -> Outcome {
+    let mut host = host();
+    for path in [
+        "user:player/settings.json",
+        "project:settings/project.toml",
+        "project:settings/platforms/small.toml",
+    ] {
+        for (name, args) in writes_at(path) {
+            let asked = asked(&mut host, &mut agent(), name, &args)?;
+            host.run(
+                "confirmation.reject",
+                &json!({"token": asked.token}).to_string(),
+            );
+        }
+    }
+    // Another file: the agent holds the class, and is asked nothing; at the defaults of MCP, the
+    // class waits as for any write.
+    for (name, args) in writes_at("project:exports/mine.json") {
+        let answer = settled(&mut host, &mut agent(), name, &args);
+        assert_ne!(
+            answer.error_code(),
+            Some(codes::NEEDS_CONFIRMATION),
+            "{name} {args}"
+        );
+    }
+    let export = json!({"path": "project:exports/mine.json"}).to_string();
+    asked(&mut host, &mut mcp(), ExportCommand::NAME, &export)?;
+    // By a script, the line is refused before the first one plays.
+    let before = state(&mut host, COUNT)?;
+    let run = script(&[
+        (SetCommand::NAME, json!({"name": COUNT, "value": "9"})),
+        (
+            ExportCommand::NAME,
+            json!({"path": "user:player/settings.json"}),
+        ),
+    ]);
+    let refused = settled(&mut host, &mut agent(), "script.run", &run);
+    refused_at_line_3(
+        &mut host,
+        &refused,
+        codes::PERMISSION_DENIED,
+        &["call it alone: a person confirms it"],
+        &before,
+    )?;
+    // A person holds `admin`: asked nothing.
+    let export = json!({"path": "user:copies/mine.json"}).to_string();
+    let written = host.run(ExportCommand::NAME, &export);
+    assert_eq!(written.status, Status::Done, "{written:?}");
+    Ok(())
+}
+
+/// No other spelling goes round: the case, the dots at the end, the absent root, the way up.
+#[test]
+fn a_kept_file_reached_by_another_root_or_name_waits_for_a_person() -> Outcome {
+    let mut host = host();
+    for path in [
+        "settings/project.toml",
+        "project:Settings/PROJECT.TOML",
+        "project:settings/project.toml.",
+        "project:settings/PROJEC~1.TOM",
+        "user:anything.json",
+    ] {
+        let args = json!({ "path": path }).to_string();
+        for name in [FileMigrateCommand::NAME, t3dd_command::BACKUP_RESTORE] {
+            let asked = asked(&mut host, &mut agent(), name, &args)?;
+            host.run(
+                "confirmation.reject",
+                &json!({"token": asked.token}).to_string(),
+            );
+        }
+    }
+    let way_up = json!({"path": "project:exports/../settings/project.toml"}).to_string();
+    let refused = settled(&mut host, &mut agent(), FileMigrateCommand::NAME, &way_up);
+    assert!(refused.error_code().is_some(), "{refused:?}");
+    Ok(())
+}
+
+/// A copy or a checkpoint is what a person comes back by.
+#[test]
+fn backup_and_checkpoint_paths_wait_for_a_person() -> Outcome {
+    let mut host = host();
+    for path in ["backup:mine.json", "checkpoint:mine.json"] {
+        for (name, args) in writes_at(path) {
+            let asked = asked(&mut host, &mut agent(), name, &args)?;
+            host.run(
+                "confirmation.reject",
+                &json!({"token": asked.token}).to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The record of an interrupted write names files of its own, a file of settings among them.
+#[test]
+fn pending_resume_waits_for_a_person_without_admin() -> Outcome {
+    let mut host = host();
+    asked(&mut host, &mut agent(), "persist.pending.resume", "{}")?;
+    let resumed = host.run("persist.pending.resume", "{}");
+    assert_eq!(resumed.error_code(), None, "{resumed:?}");
+    Ok(())
+}
+
+/// The file of a platform that gives a setting marked `admin` is not removed without `admin`: what
+/// was under it would show. Fault posed: the removal passed.
+#[cfg(feature = "author-files")]
+#[test]
+fn a_platform_file_with_a_marked_value_is_removed_by_admin_only() -> Outcome {
+    let mut host = Host::new(Start {
+        marked: true,
+        user_place: true,
+        project: Some("format = \"t3dd.settings.v1\"\n"),
+        ..Start::default()
+    });
+    let wide = json!({"platform": "wide"}).to_string();
+    for (name, args) in [
+        (
+            PlatformCreateCommand::NAME,
+            json!({"platform": "wide", "conditions": [{"fact": "os", "equals": "linux"}]})
+                .to_string(),
+        ),
+        (
+            PlatformSetCommand::NAME,
+            json!({"platform": "wide", "name": "gate.tool", "value": "\"mine\""}).to_string(),
+        ),
+    ] {
+        let done = host.run(name, &args);
+        assert_eq!(done.status, Status::Done, "{done:?}");
+    }
+    let file =
+        StoragePath::new(StorageRoot::Project, "settings/platforms/wide.toml").ok_or("a path")?;
+    let refused = settled(&mut host, &mut agent(), PlatformRemoveCommand::NAME, &wide);
+    assert_eq!(
+        refused.error_code(),
+        Some(codes::PERMISSION_DENIED),
+        "{refused:?}"
+    );
+    assert!(host.file(&file).is_some());
+    let removed = host.run(PlatformRemoveCommand::NAME, &wide);
+    assert_eq!(removed.status, Status::Done, "{removed:?}");
+    assert!(host.file(&file).is_none());
     Ok(())
 }

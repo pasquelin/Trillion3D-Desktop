@@ -5,16 +5,15 @@
 //! by `WorkReturn`: the module (lot scene-L7) makes it an internal continuation, which the
 //! boundary of the track deposits for its scene node.
 
-use t3dd_base::{HasErrorCode, TrackId};
+use t3dd_base::TrackId;
 use t3dd_command::JobStep;
-use t3dd_ecs::CreationBatch;
 use t3dd_tasks::{SteppedJob, TaskContext};
 
+use crate::document::DocumentKey;
 use crate::load::LoadReport;
 use crate::project::ProjectionError;
-use crate::project::apply::FillOrder;
-use crate::project::plan::{BatchFill, FillInputs};
-use crate::project::resource::{FilledProjection, TrackWork};
+use crate::project::feed::{FillOrder, FillStep};
+use crate::project::resource::TrackWork;
 
 /// How the end of a job of the scene goes back to its track.
 pub trait WorkReturn: Send {
@@ -25,14 +24,22 @@ pub trait WorkReturn: Send {
     /// A loading for the track `track` ended before reaching it: refused with its report, or
     /// cancelled (`None`). Nothing reached the world; the command that asked it answers.
     fn failed(&mut self, track: TrackId, refusal: Option<(ProjectionError, LoadReport)>);
+
+    /// The filling for the track `track` waits for handles the node has not reserved yet: its
+    /// job ended with nothing to deposit, the node starts another (`SceneService::fill`).
+    fn parked(&mut self, track: TrackId) {
+        let _ = track;
+    }
 }
 
-/// The filling of the batch of a projection whose handles are reserved.
+/// The filling of the batch of a projection, from its first handles reserved.
 pub struct FillJob {
     track: TrackId,
+    document: DocumentKey,
+    /// The filling between two steps: the one under way has it, and a step that panics loses it.
     order: Option<FillOrder>,
-    batch: Option<CreationBatch>,
-    fill: BatchFill,
+    /// Whether its end is said.
+    ended: bool,
     back: Box<dyn WorkReturn>,
 }
 
@@ -41,55 +48,23 @@ impl FillJob {
     pub fn new(track: TrackId, order: FillOrder, back: Box<dyn WorkReturn>) -> Self {
         Self {
             track,
+            document: order.document(),
             order: Some(order),
-            batch: None,
-            fill: BatchFill::new(),
+            ended: false,
             back,
         }
     }
 
-    /// Gives back the handles of the order, unfilled: the node gives them back to the world.
+    /// Says, unless its end is said, that the filling does not go on: the node gives its handles
+    /// back to the world.
     fn fail(&mut self) {
-        if let Some(FillOrder { prepared, handles }) = self.order.take() {
-            let (document, slice) = (prepared.document, prepared.options.reserve_chunk);
-            // What it held goes before its word: the node then holds its versions alone, and
-            // changes them in place.
-            drop(prepared);
-            self.batch = None;
-            self.back.give(
-                self.track,
-                TrackWork::FillFailed {
-                    document,
-                    handles,
-                    slice,
-                },
-            );
+        // What it held goes before its word (`FillOrder::refused`).
+        self.order = None;
+        if !core::mem::replace(&mut self.ended, true) {
+            let document = self.document;
+            self.back
+                .give(self.track, TrackWork::FillFailed { document });
         }
-    }
-
-    /// One step: the batch begun, then objects filled until the scheduler asks to yield.
-    /// Whether the filling is done; an error ends it in fault.
-    fn advance(&mut self, ctx: &TaskContext<'_>) -> Result<bool, ProjectionError> {
-        let Some(order) = self.order.as_ref() else {
-            return Ok(true);
-        };
-        let prepared = &order.prepared;
-        let batch = match &mut self.batch {
-            Some(batch) => batch,
-            empty @ None => empty.insert(self.fill.begin(
-                &prepared.plan,
-                &prepared.types,
-                &order.handles,
-            )?),
-        };
-        let inputs = FillInputs {
-            plan: &prepared.plan,
-            handles: &order.handles,
-            resolution: &prepared.resolution,
-            sources: &*prepared.sources,
-            projected: prepared.projected.as_deref(),
-        };
-        self.fill.fill(&inputs, batch, &mut || ctx.should_yield())
     }
 }
 
@@ -99,36 +74,22 @@ impl SteppedJob for FillJob {
             self.fail();
             return JobStep::Done;
         }
-        match self.advance(ctx) {
-            Ok(false) => JobStep::Continue,
-            Ok(true) => {
-                if let (Some(order), Some(batch)) = (self.order.take(), self.batch.take()) {
-                    let FillOrder { prepared, handles } = order;
-                    // The entity of each object, known from the handles reserved in advance:
-                    // made here, off the frame.
-                    let made = prepared.plan.map_of(&handles);
-                    self.back.give(
-                        self.track,
-                        TrackWork::Filled(Box::new(FilledProjection {
-                            prepared,
-                            handles,
-                            batch,
-                            dangling: self.fill.dangling(),
-                            made,
-                        })),
-                    );
-                }
+        let Some(order) = self.order.take() else {
+            return JobStep::Done;
+        };
+        match order.advance(&mut || ctx.should_yield()) {
+            FillStep::Yielded(order) => {
+                self.order = Some(order);
+                JobStep::Continue
+            }
+            FillStep::Ended(work) => {
+                self.ended = true;
+                self.back.give(self.track, work);
                 JobStep::Done
             }
-            Err(error) => {
-                t3dd_journal::journal!(
-                    error,
-                    crate::CHANNEL,
-                    "{}: the filling of a projection for the track {} failed",
-                    error.code(),
-                    self.track
-                );
-                self.fail();
+            FillStep::Parked => {
+                self.ended = true;
+                self.back.parked(self.track);
                 JobStep::Done
             }
         }
@@ -140,8 +101,8 @@ impl SteppedJob for FillJob {
 }
 
 impl Drop for FillJob {
-    /// A job dropped before its end (the scheduler stopped, a step that panicked) gives back
-    /// the handles it was given: the node gives them back to the world.
+    /// A job dropped before its end (the scheduler stopped, a step that panicked) still says it
+    /// ended: the node that waits for it would wait for ever.
     fn drop(&mut self) {
         self.fail();
     }

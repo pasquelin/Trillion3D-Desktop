@@ -388,6 +388,16 @@ impl History {
             .map_or(Point::Empty(self.epoch), |step| Point::Edit(step.stamp))
     }
 
+    /// The stamp of the next step, for [`Self::stepped_since`].
+    pub(crate) fn next_stamp(&self) -> u64 {
+        self.next_stamp
+    }
+
+    /// Whether the step at the top was made, or its gesture went on, since the next stamp was `next`.
+    pub(crate) fn stepped_since(&self, next: u64) -> bool {
+        matches!(self.point(), Point::Edit(stamp) if stamp >= next)
+    }
+
     /// The state of the scene, when it has changes not saved: what a call that forgets them loses.
     pub(crate) fn unsaved_point(&self) -> Option<Point> {
         self.unsaved().then(|| self.point())

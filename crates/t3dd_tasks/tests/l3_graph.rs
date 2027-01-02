@@ -31,7 +31,7 @@ use l3_common::{
 use t3dd_base::{HasErrorCode, NanoDuration};
 use t3dd_tasks::test_support::{
     AlwaysPanics, BindPanics, IdleBlocks, WorkerRole, bound, compiled, current_worker_role,
-    installed, pose_wake_cost, pumped_until, reserved_slot,
+    installed, pose_wake_cost, pumped_until, reserved_slot, start_without_workers,
 };
 use t3dd_tasks::{
     AccessKey, AccessSet, AttachedRole, Band, BindError, BlockOutput, CoreOccupancy, Determinism,
@@ -2311,6 +2311,254 @@ fn a_panicking_binding_gives_the_graph_back() {
             in_journal("the binding of the node `binds` panicked: a binding fails"),
             "the panic of a binding is not in the journal"
         );
+    });
+}
+
+/// A graph of one node whose drop runs `on_drop`.
+fn falls(on_drop: fn()) -> GraphSpec {
+    GraphSpec::new(
+        "test",
+        vec![NodeSpec::new(
+            "falls",
+            TEST_MODULE,
+            NodeKind::Parallel(Box::new(IdleBlocks::counted(1, on_drop))),
+        )],
+    )
+}
+
+/// A destructor of the application that panics.
+fn falls_badly() {
+    panic!("a destructor fails");
+}
+
+/// A scheduler without workers, whose stop may wait.
+fn without_workers() -> t3dd_tasks::Scheduler {
+    start_without_workers(&one_level(1), Box::new(t3dd_tasks::NativeThreads))
+        .unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// The thread of the test, attached to `scheduler` as a participant.
+fn attached_participant(scheduler: &t3dd_tasks::Scheduler) -> t3dd_tasks::AttachedThread {
+    scheduler
+        .attach_current_thread(AttachedRole::Participant("test"), CoreOccupancy::Sleeping)
+        .unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// One call of `me`'s pump, which plays every task: whether a panic came out of it.
+fn pump_panics(me: &mut t3dd_tasks::AttachedThread) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = me.pump(NanoDuration(u64::MAX));
+    }))
+    .is_err()
+}
+
+/// R1: a graph replaced whose destructor panics in the task of retirement: the worker of service
+/// is taken up, the panic one of the application, counted, and a graph replaced after is freed.
+/// Fault posed: the thread not marked — a panic of the engine, and the worker leaves.
+#[test]
+fn a_retired_graph_that_panics_leaves_its_worker_and_the_next_is_freed() {
+    static FREED: AtomicU64 = AtomicU64::new(0);
+    within(|| {
+        let scheduler = t3dd_tasks::Scheduler::start(&config(0), &one_level(4))
+            .unwrap_or_else(|error| panic!("{error}"));
+        let slot = reserved_slot(&scheduler);
+        installed(&scheduler, slot, falls(falls_badly));
+        installed(
+            &scheduler,
+            slot,
+            falls(|| {
+                FREED.fetch_add(1, Ordering::AcqRel);
+            }),
+        );
+        let caught = || {
+            let status = scheduler.status();
+            (
+                status.worker_panics_application,
+                status.worker_panics_engine,
+            )
+        };
+        assert!(until(|| caught() != (0, 0)), "no worker caught the panic");
+        assert_eq!(caught(), (1, 0), "not taken as one of the application");
+        assert!(until(|| scheduler.status().graph_retire_panics == 1));
+        assert_eq!(scheduler.status().live_workers, 1, "the worker left");
+        installed(
+            &scheduler,
+            slot,
+            GraphSpec::new("test", vec![step_end("end")]),
+        );
+        assert!(
+            until(|| FREED.load(Ordering::Acquire) == 1),
+            "the graph replaced after the panic was never freed"
+        );
+    });
+}
+
+/// R2: graphs retired behind one whose destructor panics are freed by the next task of
+/// retirement, which the panic posts: nothing else is installed, nobody rests behind. Fault posed:
+/// no task posted on the unwinding — they wait in the list.
+#[test]
+fn the_graphs_behind_one_that_panics_are_freed_without_another_replacement() {
+    static FREED: AtomicU64 = AtomicU64::new(0);
+    within(|| {
+        let scheduler = without_workers();
+        let slot = reserved_slot(&scheduler);
+        installed(&scheduler, slot, falls(falls_badly));
+        for _ in 0..3 {
+            installed(
+                &scheduler,
+                slot,
+                falls(|| {
+                    FREED.fetch_add(1, Ordering::AcqRel);
+                }),
+            );
+        }
+        // Three graphs retired: the one that panics, then two; the last stays installed.
+        let mut me = attached_participant(&scheduler);
+        assert!(pump_panics(&mut me), "the pump gives the panic of its task");
+        assert_eq!(FREED.load(Ordering::Acquire), 0);
+        assert!(!pump_panics(&mut me));
+        assert_eq!(
+            FREED.load(Ordering::Acquire),
+            2,
+            "the graphs behind the one that panicked wait in the list"
+        );
+        assert_eq!(scheduler.status().graph_retire_panics, 1);
+    });
+}
+
+/// R3: more graphs that panic than the list of the retired ones has places: each gives its own
+/// back. Fault posed: the place kept on the unwinding — `task.graph_retired_full` at the third.
+#[test]
+fn a_retired_graph_that_panics_gives_its_place_back() {
+    const PLACES: u32 = 2;
+    within(|| {
+        let mut small = t3dd_tasks::SchedulerConfig::for_tests(0, 0);
+        small.graph.graphs_initial = PLACES;
+        small.graph.graphs_limit = PLACES;
+        let scheduler =
+            t3dd_tasks::Scheduler::start_with(&small, &one_level(1), Box::new(NoThreads))
+                .unwrap_or_else(|error| panic!("{error}"));
+        let mut me = attached_participant(&scheduler);
+        let slot = reserved_slot(&scheduler);
+        installed(&scheduler, slot, falls(falls_badly));
+        let more = 2 * u64::from(PLACES);
+        for done in 1..=more {
+            // Refused, `installed` panics with the refusal.
+            installed(&scheduler, slot, falls(falls_badly));
+            // The pump a panic cut short did not rest: the next one rests first, and the body falls
+            // in the one after.
+            assert!(until(|| pump_panics(&mut me)));
+            assert_eq!(scheduler.status().graph_retire_panics, done);
+        }
+        installed(
+            &scheduler,
+            slot,
+            GraphSpec::new("test", vec![step_end("end")]),
+        );
+        assert!(until(|| pump_panics(&mut me)));
+    });
+}
+
+/// R4: the stop frees the graphs retired on its own thread: those whose destructor panics are
+/// caught, counted and told, the others are freed, and the stop returns. Fault posed: no catch in
+/// the stop — the panic comes out of it.
+#[test]
+fn the_stop_frees_the_graphs_past_those_that_panic() {
+    static FREED: AtomicU64 = AtomicU64::new(0);
+    within(|| {
+        let scheduler = without_workers();
+        let slot = reserved_slot(&scheduler);
+        let freed: fn() = || {
+            FREED.fetch_add(1, Ordering::AcqRel);
+        };
+        for on_drop in [falls_badly, freed, falls_badly, freed] {
+            installed(&scheduler, slot, falls(on_drop));
+        }
+        installed(
+            &scheduler,
+            slot,
+            GraphSpec::new("test", vec![step_end("end")]),
+        );
+        assert_eq!(scheduler.status().graph_retire_panics, 0);
+        let _report = scheduler.stop_here();
+        assert_eq!(FREED.load(Ordering::Acquire), 2, "a graph was left");
+        assert_eq!(scheduler.status().graph_retire_panics, 2);
+        assert!(
+            in_journal("panicked as the stop freed it; the stop goes on: a destructor fails"),
+            "the panic is not in the journal"
+        );
+    });
+}
+
+/// The payload of a panic whose destructor panics with a text.
+struct BrittlePayload;
+
+impl Drop for BrittlePayload {
+    fn drop(&mut self) {
+        panic!("a payload fails");
+    }
+}
+
+/// R5: the destructor of a graph panics at the stop with a payload whose own destructor panics:
+/// that second panic is caught too, and the next graph is freed. Fault posed: the payload let go
+/// out of a catch — the second panic comes out of the stop.
+#[test]
+fn the_stop_survives_the_payload_of_a_retired_graph_that_panics() {
+    static FREED: AtomicU64 = AtomicU64::new(0);
+    within(|| {
+        let scheduler = without_workers();
+        let slot = reserved_slot(&scheduler);
+        installed(
+            &scheduler,
+            slot,
+            falls(|| std::panic::panic_any(BrittlePayload)),
+        );
+        installed(
+            &scheduler,
+            slot,
+            falls(|| {
+                FREED.fetch_add(1, Ordering::AcqRel);
+            }),
+        );
+        installed(
+            &scheduler,
+            slot,
+            GraphSpec::new("test", vec![step_end("end")]),
+        );
+        let _report = scheduler.stop_here();
+        assert_eq!(FREED.load(Ordering::Acquire), 1, "the next graph was left");
+        assert_eq!(scheduler.status().graph_retire_panics, 1);
+    });
+}
+
+/// R6: under `task.panic.on_system = stop`, a graph that panics as the stop frees it is a panic that
+/// stops the engine, with its message, so that the exit fails for it; under `suspend` it is not.
+/// Fault posed: the stop tells only the journal — the host finds no panic, and the exit succeeds.
+#[test]
+fn a_retired_graph_that_panics_at_the_stop_fails_the_exit_under_stop() {
+    within(|| {
+        for (policy, told) in [(PanicPolicy::Stop, 1), (PanicPolicy::Suspend, 0)] {
+            let mut config = t3dd_tasks::SchedulerConfig::for_tests(0, 0);
+            config.graph.panic_on_system = policy;
+            let threads = Box::new(t3dd_tasks::NativeThreads);
+            let scheduler = t3dd_tasks::Scheduler::start_with(&config, &one_level(1), threads)
+                .unwrap_or_else(|error| panic!("{error}"));
+            let slot = reserved_slot(&scheduler);
+            installed(&scheduler, slot, falls(falls_badly));
+            installed(
+                &scheduler,
+                slot,
+                GraphSpec::new("test", vec![step_end("end")]),
+            );
+            let _report = scheduler.stop_here();
+            assert_eq!(scheduler.stopping_worker_panic_count(), told, "{policy:?}");
+            let words = scheduler.stopping_worker_panic_since(&mut 0);
+            assert_eq!(
+                words.map(|words| words[t3dd_tasks::WORKER_PANIC_HEAD] != 0),
+                (told == 1).then_some(true),
+                "the head of the message of the panic"
+            );
+        }
     });
 }
 

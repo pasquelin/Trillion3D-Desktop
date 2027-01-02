@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use t3dd_alloc::{TrimReport, TrimScope};
 use t3dd_base::ThreadStopwatch;
-use t3dd_collections::{BitSet, BoundedQueue};
+use t3dd_collections::{BitSet, BoundedQueue, ContentHash, ContentHasher};
 use t3dd_reflect::{Reflect, value_as};
 
 use crate::deferred::lanes::{MOST_SECTIONS, local_handle, local_place};
@@ -35,6 +35,7 @@ use crate::entity::table::Location;
 use crate::entity::world::{
     STORAGE_ACCOUNT, World, WorldCells, WorldTally, arrive_adding, link_records, stage_companion,
 };
+use crate::fingerprint::hash_value;
 use crate::held::room_of;
 use crate::identity::StableIdentity;
 use crate::registry::archetype::EMPTY_ARCHETYPE;
@@ -299,6 +300,15 @@ impl BatchProgress {
     }
 }
 
+/// What one slice of the giving back of a batch did (`World::cancel_creation_batch_slice`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct BatchGivenBack {
+    /// The handles given back by this slice.
+    pub given_back: u32,
+    /// Whether the batch holds none any more.
+    pub done: bool,
+}
+
 /// Fixed (structure): the lists of handles that wait in an `Abandoned`. A batch dropped past
 /// them joins a list that waits already: nothing is lost, whatever their number.
 const LISTS_ABANDONED_MAX: NonZeroUsize = NonZeroUsize::MIN.saturating_add(63);
@@ -378,6 +388,9 @@ pub struct CreationBatch {
     pub(crate) local_references: bool,
     /// Whether the first application checked and fixed the batch.
     prepared: bool,
+    /// Whether the batch is given up and its reserved handles are on their way back, slice by
+    /// slice (`World::cancel_creation_batch_slice`): those its sections still hold are left.
+    given_up: bool,
     /// The types a world of arrival did not have, removed (`World::extract`).
     pub(crate) absent: Vec<&'static str>,
     /// Where the handles reserved for its rows go back when it is dropped: the world of its
@@ -406,7 +419,12 @@ impl Drop for CreationBatch {
         let left = reserved().map(|section| section.origin.len()).sum();
         let mut handles = Vec::with_capacity(left);
         for section in reserved() {
-            handles.extend(section.origin.iter().map(|&row| section.handle(row)));
+            if self.given_up {
+                // Given up half way: what its sections still hold, the world skipping those live.
+                handles.extend_from_slice(&section.handles);
+            } else {
+                handles.extend(section.origin.iter().map(|&row| section.handle(row)));
+            }
         }
         if !handles.is_empty() {
             world.give(handles);
@@ -431,6 +449,7 @@ impl CreationBatch {
             births: 0,
             local_references: false,
             prepared: false,
+            given_up: false,
             absent: Vec::new(),
             abandoned: None,
         }
@@ -497,7 +516,7 @@ impl CreationBatch {
         if self
             .sections
             .iter()
-            .any(|section| section.holds_reserved(self.prepared))
+            .any(|section| section.holds_reserved(self.prepared && !self.given_up))
         {
             return Err(EcsError::Reserved);
         }
@@ -741,6 +760,66 @@ impl CreationBatch {
         local_handle(section.0, row)
     }
 
+    /// The fingerprint of what the batch holds, before its first application: its sections by
+    /// the stable names of their types, each value by the reflection, its groups and its links,
+    /// in their order; its rows by their places, and a handle only where one was given. Two
+    /// batches of one fingerprint make the same entities in the same order: what a batch of a
+    /// cell promises (`BatchOrigin::Cell`).
+    pub fn fingerprint(&self) -> Result<ContentHash, EcsError> {
+        let mut hasher = ContentHasher::new();
+        let word = |hasher: &mut ContentHasher, value: u32| hasher.update(&value.to_le_bytes());
+        let count = |hasher: &mut ContentHasher, value: usize| {
+            hasher.update(&u64::try_from(value).unwrap_or(u64::MAX).to_le_bytes());
+        };
+        let values = |hasher: &mut ContentHasher, key, column: &dyn DetachedColumn| {
+            let name = self.types.decl(key)?.desc.stable_name;
+            count(hasher, name.len());
+            hasher.update(name.as_bytes());
+            word(hasher, column.len());
+            for value in (0..column.len()).filter_map(|row| column.row(row)) {
+                hash_value(hasher, value);
+            }
+            Ok::<(), EcsError>(())
+        };
+        count(&mut hasher, self.sections.len());
+        for section in &self.sections {
+            count(&mut hasher, section.keys.len());
+            for (&key, column) in section.keys.iter().zip(&section.columns) {
+                values(&mut hasher, key, &**column)?;
+            }
+            word(&mut hasher, section.rows_not_begun(self.prepared));
+            count(&mut hasher, section.handles.len());
+            for handle in &section.handles {
+                hasher.update(&handle.raw().to_word().to_le_bytes());
+            }
+        }
+        count(&mut hasher, self.groups.len());
+        for &(start, spans) in &self.groups {
+            word(&mut hasher, start);
+            word(&mut hasher, spans);
+        }
+        for span in &self.spans {
+            word(&mut hasher, span.section.raw());
+            word(&mut hasher, span.first);
+            word(&mut hasher, span.rows);
+        }
+        count(&mut hasher, self.links.len());
+        for link in &self.links {
+            let name = self.types.decl(link.relation)?.desc.stable_name;
+            count(&mut hasher, name.len());
+            hasher.update(name.as_bytes());
+            for place in [link.source, link.target] {
+                word(&mut hasher, place.0);
+                word(&mut hasher, place.1);
+            }
+            word(&mut hasher, link.payload);
+        }
+        for (key, column) in &self.payloads {
+            values(&mut hasher, *key, &**column)?;
+        }
+        Ok(hasher.finish())
+    }
+
     /// The count of sections.
     pub fn section_count(&self) -> usize {
         self.sections.len()
@@ -960,25 +1039,75 @@ impl World {
 
     /// Gives back the reserved handles of the rows of `batch` not applied (a loading
     /// cancelled, a cell that left the view): their generation moves on, and the batch is done.
-    /// Returns how many were given back.
+    /// Returns how many were given back. Its work grows with the batch: a node under a budget
+    /// gives a large one back by slices (`cancel_creation_batch_slice`).
     pub fn cancel_creation_batch(&mut self, batch: &mut CreationBatch) -> Result<u32, EcsError> {
+        let mut given_back = 0_u32;
+        loop {
+            let slice = self.cancel_creation_batch_slice(batch, u32::MAX)?;
+            given_back = given_back.saturating_add(slice.given_back);
+            if slice.done {
+                return Ok(given_back);
+            }
+        }
+    }
+
+    /// Gives up `batch` and gives back at most `slice` of its handles (one at the least), so
+    /// that a caller reads its clock between two slices. From the first slice on the batch
+    /// applies nothing more; it is emptied (`CreationBatch::clear`) once the last one is done,
+    /// and dropped before that, its world takes back the rest. A handle whose row was applied,
+    /// or refused, counts in the slice and stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// `Busy` while the entities are held elsewhere: nothing changed. Any other error is the
+    /// fault of one handle, which leaves the batch: the next slice goes on after it.
+    pub fn cancel_creation_batch_slice(
+        &mut self,
+        batch: &mut CreationBatch,
+        slice: u32,
+    ) -> Result<BatchGivenBack, EcsError> {
+        let abandoned = (!batch.given_up).then(|| Arc::clone(&self.cells.abandoned));
+        let mut entities = self.cells.entities_mut()?;
+        if abandoned.is_some() {
+            batch.abandoned = abandoned;
+            batch.given_up = true;
+            batch.next_group = batch.groups.len();
+            batch.links.clear();
+            // Done, even before its first application: called again, it gives an empty progress
+            // and is never prepared, so reserves nothing.
+            batch.prepared = true;
+        }
+        let mut room = slice.max(1);
         let mut given_back = 0_u32;
         for section in &mut batch.sections {
             if !section.reserved {
                 continue;
             }
-            // A row applied holds a live handle, a row refused `DANGLING`: neither is reserved,
-            // and `cancel_reserved` gives back only the reserved ones.
-            given_back = given_back.saturating_add(self.cancel_reserved(&section.handles)?);
-            section.handles.clear();
+            while room > 0
+                && let Some(handle) = section.handles.pop()
+            {
+                room -= 1;
+                // A row applied holds a live handle, a row refused `DANGLING`: neither is
+                // reserved.
+                if entities.locate(handle) == Err(EcsError::Reserved) {
+                    entities.release(handle)?;
+                    given_back += 1;
+                }
+            }
+            if !section.handles.is_empty() {
+                return Ok(BatchGivenBack {
+                    given_back,
+                    done: false,
+                });
+            }
             section.reserved = false;
         }
-        batch.next_group = batch.groups.len();
-        batch.links.clear();
-        // Done, even before its first application: called again, it gives an empty progress
-        // and is never prepared, so reserves nothing.
-        batch.prepared = true;
-        Ok(given_back)
+        batch.given_up = false;
+        Ok(BatchGivenBack {
+            given_back,
+            done: true,
+        })
     }
 
     /// The first application: the batch checked against the world, each section's count of

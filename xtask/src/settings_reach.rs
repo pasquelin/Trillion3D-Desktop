@@ -55,7 +55,7 @@ const TIME_UNITS: [&str; 4] = ["_NS", "_US", "_MS", "_S"];
 const NAME_CONSTANT: &str = "_NAME";
 
 /// Fixed (structure): what starts the name of a file or a folder of aids of tests.
-const TEST_AIDS_PREFIX: &str = "test_";
+pub(crate) const TEST_AIDS_PREFIX: &str = "test_";
 
 /// Fixed (structure): the folder of the shaders of a crate.
 const SHADERS_DIRECTORY: &str = "shaders";
@@ -106,7 +106,7 @@ fn said(attrs: &[Attribute]) -> String {
 /// What follows the word `word` among the arguments of an attribute `#[<path>(…)]` of `attrs`, the
 /// texts and what an argument holds within itself not looked at: `= "…"` for `domain` of
 /// `#[settings(domain = "…")]`.
-fn after_word(
+pub(crate) fn after_word(
     attrs: &[Attribute],
     path: &str,
     word: &str,

@@ -123,12 +123,18 @@ impl Warnings {
         self.way_back = Some(Box::new(GivenWayBack::Command { command, args }));
     }
 
+    /// Says that the call took nothing away, unless something says how it is undone.
+    pub(crate) fn took_nothing(&mut self) {
+        self.way_back
+            .get_or_insert_with(|| Box::new(GivenWayBack::Nothing));
+    }
+
     /// Says the group of the copies the call keeps, `file` one of its files: what undoes it, unless
     /// its handler says it itself.
     pub(crate) fn kept_in(&mut self, group: &CopyGroup, file: Option<&StoragePath>) {
         if matches!(
             self.way_back.as_deref(),
-            None | Some(GivenWayBack::Copies { .. })
+            None | Some(GivenWayBack::Copies { .. } | GivenWayBack::Nothing)
         ) {
             self.way_back = Some(Box::new(GivenWayBack::Copies {
                 group: group.to_string(),
@@ -144,12 +150,12 @@ impl Warnings {
             self.push(*code);
         }
         self.dropped = self.dropped.saturating_add(step.dropped);
-        let named = self
-            .way_back
-            .as_deref()
-            .is_some_and(|said| !matches!(said, GivenWayBack::Copies { .. }));
+        let named = self.way_back.as_deref().is_some_and(|said| {
+            !matches!(said, GivenWayBack::Copies { .. } | GivenWayBack::Nothing)
+        });
         match step.way_back.as_deref() {
             None => {}
+            Some(GivenWayBack::Nothing) if self.way_back.is_some() => {}
             Some(GivenWayBack::Copies { .. }) if named => {}
             Some(_) => self.way_back = step.way_back,
         }

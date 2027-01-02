@@ -36,6 +36,7 @@
 //!   outweighs its live room, alone, walking its own entries; before a save, each one with
 //!   dead room; the work buffers of the lookups and changes keep their capacity.
 
+mod absorb;
 mod change;
 mod compact;
 mod composition;

@@ -10,6 +10,7 @@ use t3dd_base::{FieldPath, RawHandle, StableId};
 use t3dd_ecs::{ComponentKey, DetachedColumn, FrozenTypes};
 use t3dd_reflect::{FieldDesc, Reflect, TypeDesc, TypeKind, ValueKind, resolve_mut};
 
+use crate::compose::resolution::final_id;
 use crate::document::values::{Level, ValueReader};
 use crate::document::{DocumentKey, OverrideTable};
 use crate::format::syntax::scalars::write_key;
@@ -17,7 +18,6 @@ use crate::format::syntax::tree::{ADD, COMPONENT, FIELD, PARENT, REMOVE, TARGET,
 use crate::format::syntax::value::{NodeKind, ROOT, ValueTree, WalkFrame};
 use crate::format::syntax::{SourceTree, TableKind};
 use crate::format::{ComponentWriter, EntityIds, KeptBlock, ObjectHead, RecordSink, SceneError};
-use crate::identity::derived_id;
 use crate::migrate::{BlockValue, MigrationRegistry};
 
 // No index: the one of the syntax tree.
@@ -195,8 +195,20 @@ pub(crate) fn read_override(table: OverrideTable<'_>) -> OverrideTexts<'_> {
     }
 }
 
+/// Reads the texts of the table `table` of an object a delta removes (`[[removed]]`).
+pub(crate) fn read_removal(table: OverrideTable<'_>) -> OverrideTexts<'_> {
+    OverrideTexts {
+        target: table.text(TARGET),
+        component: None,
+        field: None,
+        value: None,
+        kind: Some(OverrideKind::RemoveObject),
+    }
+}
+
 /// The final identity of the target `target` (`"<J>/<origin>"`) of an override whose instance
-/// lies at the end of `chain` (origin identities from the document resolved): `None` for a
+/// lies at the end of `chain` (origin identities from the document resolved), or under no
+/// instance, as those of a delta, for an empty chain: `None` for a
 /// text that is no chain of identities. `scratch` is a buffer of the caller.
 pub(crate) fn target_id(
     chain: &[StableId],
@@ -210,7 +222,7 @@ pub(crate) fn target_id(
         scratch.extend(last);
         last = Some(StableId::parse(part).ok()?);
     }
-    last.map(|origin| derived_id(scratch, origin))
+    last.map(|origin| final_id(scratch, origin))
 }
 
 /// The field `field` (names separated by `.`) of a value of `desc` as a block writes it,

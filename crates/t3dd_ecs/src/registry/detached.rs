@@ -32,6 +32,10 @@ pub trait DetachedColumn: Any + Send + Sync {
     /// (another thread). `WrongType` for a column of another type; nothing moved on a refusal.
     fn swap_remove_into(&mut self, row: u32, dest: &mut dyn DetachedColumn)
     -> Result<(), EcsError>;
+    /// Moves every row to the end of `dest`, a column of the same type, in order, none copied nor
+    /// dropped: this one is left empty. `WrongType` for a column of another type, `Full` past the
+    /// rows a column holds; nothing moved on a refusal.
+    fn append_to(&mut self, dest: &mut dyn DetachedColumn) -> Result<(), EcsError>;
     /// Removes every row in one call, keeping the capacity: a column used again is emptied
     /// without a call per row.
     fn clear(&mut self);
@@ -207,6 +211,15 @@ impl<T: Reflected> DetachedColumn for DetachedVec<T> {
         }
         let value = self.take_row(row)?;
         dest.rows.push(value);
+        Ok(())
+    }
+
+    fn append_to(&mut self, dest: &mut dyn DetachedColumn) -> Result<(), EcsError> {
+        let dest = Self::of(dest)?;
+        if u32::try_from(dest.rows.len().saturating_add(self.rows.len())).is_err() {
+            return Err(EcsError::Full);
+        }
+        dest.rows.append(&mut self.rows);
         Ok(())
     }
 

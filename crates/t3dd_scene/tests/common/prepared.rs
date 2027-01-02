@@ -9,7 +9,8 @@ use t3dd_scene::compose::{Resolution, ResolveContext, ResolveLimits, Resolver};
 use t3dd_scene::load::LoadReport;
 use t3dd_scene::migrate::MigrationRegistry;
 use t3dd_scene::project::{
-    PlanOptions, PreparedProjection, ProjectionOptions, ProjectionPlan, ProjectionSources,
+    FillOrder, FillStep, PlanOptions, PreparedProjection, ProjectionOptions, ProjectionPlan,
+    ProjectionSources, TrackWork,
 };
 
 use t3dd_scene::test_support::open_document;
@@ -35,6 +36,7 @@ pub fn prepared(
             migrations: &migrations,
             limits: ResolveLimits::default(),
             expanded: &[],
+            delta: None,
         },
         &mut resolution,
     )?;
@@ -61,4 +63,14 @@ pub fn prepared(
         revision: None,
         report: LoadReport::default(),
     }))
+}
+
+/// `order` filled on the thread of the test as far as its handles go, as the job of the filling
+/// would: the work its track receives; `None` while it waits for more handles.
+#[must_use]
+pub fn filled(order: FillOrder) -> Option<TrackWork> {
+    match order.advance(&mut || false) {
+        FillStep::Ended(work) => Some(work),
+        FillStep::Yielded(_) | FillStep::Parked => None,
+    }
 }

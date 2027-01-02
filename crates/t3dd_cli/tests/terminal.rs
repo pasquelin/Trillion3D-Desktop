@@ -963,3 +963,63 @@ fn the_configuration_of_a_client_of_mcp_is_given() -> Outcome {
     );
     Ok(())
 }
+
+/// A build setting configured in the project, over a configuration that exists: the file comes back
+/// as it was by the way back the answer names. A value outside its bounds, a setting of run time and
+/// an option of a crate are refused, and write nothing. Faults this test is made to see: the
+/// configuration written without its copy; a number out of bounds written.
+#[test]
+fn build_setting_set_restores_from_its_copy() -> Outcome {
+    const NAME: &str = "profiling.zone_text_max_bytes";
+    let folder = TestFolder::new("cli-build-setting");
+    let file = folder.path().join("project/.cargo/config.toml");
+    std::fs::create_dir_all(file.parent().ok_or("a folder")?)?;
+    let before = "# The build of the castle.\n[build]\njobs = 2\n";
+    std::fs::write(&file, before)?;
+    let call = |name: &str, args: Value| -> Outcome<Value> {
+        let output = t3dd(
+            folder.path(),
+            &["call", name, "--json", "--args", &args.to_string()],
+            b"",
+        )?;
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    for (name, value) in [
+        (NAME, "0"),
+        (NAME, "many"),
+        ("math.deterministic", "1"),
+        ("setting.list_page_size", "50"),
+        ("no.such_setting", "1"),
+    ] {
+        let answer = call(
+            "project.build_setting.set",
+            serde_json::json!({"name": name, "value": value}),
+        )?;
+        assert_eq!(answer["status"], "failed", "{name}={value}: {answer}");
+    }
+    assert_eq!(std::fs::read_to_string(&file)?, before);
+    let answer = call(
+        "project.build_setting.set",
+        serde_json::json!({"name": NAME, "value": "512"}),
+    )?;
+    assert_eq!(answer["status"], "done", "{answer}");
+    let written = std::fs::read_to_string(&file)?;
+    assert!(written.starts_with(before), "{written}");
+    assert!(
+        written.contains("T3DD_PROFILING_ZONE_TEXT_MAX_BYTES = \"512\""),
+        "{written}"
+    );
+    let listed = call("project.build_setting.list", serde_json::json!({}))?;
+    let row = listed["result"]["settings"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["name"] == NAME))
+        .ok_or_else(|| format!("no row: {listed}"))?;
+    assert_eq!(row["configured"], "512", "{row}");
+    let way_back = &answer["way_back"];
+    let command = way_back["command"].as_str().ok_or("a way back")?;
+    assert_eq!(command, t3dd_command::BACKUP_RESTORE);
+    let restored = call(command, way_back["args"].clone())?;
+    assert_eq!(restored["status"], "done", "{restored}");
+    assert_eq!(std::fs::read_to_string(&file)?, before);
+    Ok(())
+}

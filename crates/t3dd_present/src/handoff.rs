@@ -251,6 +251,17 @@ impl WindowEntry {
         self.loan.end_home(None);
     }
 
+    /// Gives back the case alone, the hold let go first: the window could not be read, the loop
+    /// writing it. The next batch, asked by the caller, finds no hold, parks one and wakes the
+    /// thread, its write done; a hold parked again would leave it nothing to do, and the thread
+    /// asleep. The holders are written again even when it parks none, the thread ended meanwhile.
+    pub(crate) fn give_case_back(&self, hold: WindowKeepAlive) {
+        let _parked = self.hold.locked();
+        drop(hold);
+        self.holders_changed();
+        self.loan.end_home(None);
+    }
+
     /// The holders of the window changed without a change of the state of its surface: a
     /// surface made on the thread of presentation holds the window now, the hold it was made from
     /// let go. A batch that wrote the state while the surface was being made read the holders of
@@ -850,9 +861,6 @@ impl Handoff {
             }
             held_now = hold.is_some();
         }
-        if held_now && !held_before {
-            entry.wake_presenter();
-        }
         let now = match state {
             LoanState::None => SurfaceState::None,
             _ if wanted_back => SurfaceState::Releasing,
@@ -865,6 +873,10 @@ impl Handoff {
             windows.set_surface(window, now);
         } else {
             entry.write_surface(windows, now);
+        }
+        // After the write: the thread woken reads the window, and crosses it less often.
+        if held_now && !held_before {
+            entry.wake_presenter();
         }
         state == LoanState::None
     }

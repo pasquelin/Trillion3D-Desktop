@@ -509,7 +509,7 @@ fn the_guard_reads_whether_the_editor_asks_for_the_federation() {
 
 /// The files whose texts are not the words of the window, each with its reason: the guard of the
 /// texts shown reads every other source of the editor.
-const TEXTS_ASIDE: [(&str, &str); 15] = [
+const TEXTS_ASIDE: [(&str, &str); 16] = [
     (
         "command/object_tests.rs",
         "the tests of the commands of the objects: the arguments they call them with",
@@ -517,6 +517,10 @@ const TEXTS_ASIDE: [(&str, &str); 15] = [
     (
         "command/scene_tests.rs",
         "the tests of the commands of the scene: what they look for in the world",
+    ),
+    (
+        "command/way_back_tests.rs",
+        "the tests of what undoes a command: the arguments they call them with",
     ),
     (
         "engine_settings/profile_tests.rs",

@@ -418,6 +418,34 @@ impl DocumentReading {
         }
     }
 
+    /// The reading of one slice of a file of `shards` shard files, apart from the others.
+    pub(crate) fn of_slice(shards: usize) -> Self {
+        Self {
+            shard_count: to_u32(shards),
+            ..Self::new()
+        }
+    }
+
+    /// Whether nothing read here waits for the end of the document: no identity twice, no value
+    /// its column refused.
+    pub(crate) fn stands_alone(&self) -> bool {
+        self.twins.is_empty() && self.refused.is_empty() && !self.texts_full
+    }
+
+    /// Takes the reading `slice` of the blocks that follow those read here, whose objects are in
+    /// the document: a slice that stands alone.
+    pub(crate) fn absorb(&mut self, slice: &mut Self) {
+        self.parents.append(&mut slice.parents);
+        self.spots.append(&mut slice.spots);
+        self.remarks.absorb(&slice.remarks);
+        // A slice whose shard file begins there forgets the object read before it.
+        if slice.last_object.is_some() || slice.shard != self.shard {
+            self.last_object = slice.last_object;
+            self.last_twin = 0;
+        }
+        self.shard = slice.shard;
+    }
+
     /// Forgets where the last reading was, keeping the room.
     fn clear(&mut self) {
         self.open = NONE;

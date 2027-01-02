@@ -11,6 +11,7 @@ use t3dd_ecs::{AuthorityCheck, EcsRules, FrozenTypes, ReservedWorldId, World};
 use t3dd_settings::PreparedSource;
 use t3dd_settings::commands::SettingsService;
 
+use super::rekey::CompiledTypes;
 use super::template::{CompiledService, ServiceBindRefused};
 use crate::clock::SimStep;
 use crate::conductor::{TrackClockSettings, TrackGraphs};
@@ -32,6 +33,10 @@ pub struct CompiledTrackGraphs {
     /// The mode of authority they were compiled for, when it is one the world waits for:
     /// node S6 sets it on the world before it binds them.
     pub authority: Option<AuthorityCheck>,
+    /// The types they were compiled for, when they are those of a reload the world waits for:
+    /// node S6 prepares the new keys, and the conductor exchanges the graphs with them. Both
+    /// graphs come then.
+    pub types: Option<CompiledTypes>,
 }
 
 impl CompiledTrackGraphs {

@@ -32,9 +32,9 @@ use t3dd_base::{
 };
 use t3dd_collections::{ContentHash, drawn_bits, install_hash_seed, unseeded_tables};
 use t3dd_command::{
-    BoundaryReads, CallSource, Capabilities, Effect, Grants, HostFacts as CommandHostFacts,
-    NoDocuments, PlayerTable, RegistryBuilder, ShippedOutput, StorageBackend, StoragePath,
-    StorageRoot,
+    BoundaryReads, CallSource, Capabilities, Effect, FilesGuard, Grants,
+    HostFacts as CommandHostFacts, NoDocuments, PlayerTable, RegistryBuilder, ShippedOutput,
+    StorageBackend, StoragePath, StorageRoot,
 };
 use t3dd_ecs::{FrozenTypes, TypeRegistry};
 use t3dd_journal::{IdleWakerHold, hold_idle_waker};
@@ -85,6 +85,7 @@ use crate::tasks::{
 use crate::working::working_folder;
 use t3dd_base::KnownModule;
 use t3dd_frame::commands::StatusBoard;
+use t3dd_frame::service::ServiceNode;
 use t3dd_module::{BuildMark, ModuleHost, PresentModule};
 
 /// What the program of a host gives the facade at launch.
@@ -164,6 +165,9 @@ pub(crate) struct ConductorLaunch {
     /// The values the program offers the modules that take them, each under its name
     /// (`EngineBuilder::host_offer`); none by default.
     pub(crate) host_offers: Vec<(&'static str, Box<dyn core::any::Any + Send>)>,
+    /// The nodes the program lays in the graph of service of every track
+    /// (`EngineBuilder::service_node`); none by default.
+    pub(crate) service_nodes: Vec<Arc<dyn ServiceNode>>,
 }
 
 impl ConductorLaunch {
@@ -773,6 +777,9 @@ struct Frozen {
     declared: crate::host::DeclaredSettings,
     /// What the files of settings hold that is refused, each with its file.
     files_refused: Box<[FileRefused]>,
+    /// The files the launch names, which give settings or facts: kept as those of the settings
+    /// are (`FilesGuard`).
+    launch_files: Vec<StoragePath>,
 }
 
 /// The declarations of the types of the world a host with a conductor publishes with the
@@ -1124,6 +1131,14 @@ fn freeze(
         }
         None => (None, None),
     };
+    let launch_files = launched
+        .read
+        .files
+        .iter()
+        .map(|file| &*file.path)
+        .chain(Some(file_settings.facts_override.as_str()).filter(|path| !path.is_empty()))
+        .filter_map(|given| session_path(given, working))
+        .collect();
     Ok(Frozen {
         clock,
         host,
@@ -1144,6 +1159,7 @@ fn freeze(
                 why: refused.why,
             })
             .collect(),
+        launch_files,
     })
 }
 
@@ -1252,6 +1268,8 @@ pub(crate) struct StartParts {
     pub(crate) followed: Option<Arc<[&'static SettingSetDecl]>>,
     /// Whether the main track starts paused (`EngineBuilder::paused`).
     pub(crate) paused: bool,
+    /// The nodes the program lays in the graph of service of every track.
+    pub(crate) service_nodes: Vec<Arc<dyn ServiceNode>>,
 }
 
 /// The start common to every host up to the values of the commands in force, for a host with the
@@ -1298,6 +1316,7 @@ fn common_start(
         world_types,
         declared,
         files_refused,
+        launch_files,
     } = freeze(launch, with_modules, storage_of, &mut steps)?;
     let memory_facts = rule_facts(registry.facts(), &machine.memory);
     if memory_facts.allowed_bytes < BUDGET_BYTES_LOWEST {
@@ -1448,7 +1467,9 @@ fn common_start(
                     .map(|(module, lists)| (*module, lists.as_slice())),
             ),
     )?;
-    builder.with_storage(storage_of(storage_roots(early, &commands_values)));
+    let roots = storage_roots(early, &commands_values);
+    let guard = FilesGuard::of(&roots, &launch_files);
+    builder.with_storage(storage_of(roots));
     // One origin per host: the registry reads its deadlines on the clock of the freeze.
     builder.with_clock(clock);
     builder.project(&project_name(&project));
@@ -1457,6 +1478,7 @@ fn common_start(
     let mut published: Vec<Box<dyn core::any::Any + Send + Sync>> = vec![
         Box::new(catalog),
         Box::new(search),
+        Box::new(guard),
         Box::new(SchedulerHandle::new(&scheduler)),
         Box::new(HostStateHandle(Arc::clone(&state))),
         Box::new(code_table),
@@ -1627,6 +1649,7 @@ fn common_start(
         threads: Arc::new(Mutex::new(Vec::new())),
         followed: None,
         paused: false,
+        service_nodes: Vec::new(),
     })
 }
 
@@ -1667,6 +1690,7 @@ fn without_track(launch: HostLaunch, parts: StartParts) -> Result<RunningHost, E
         threads,
         followed: _,
         paused: _,
+        service_nodes: _,
     } = parts;
     // The main track, without a world, when the facade holds it; the program opens its own
     // otherwise, before any server.

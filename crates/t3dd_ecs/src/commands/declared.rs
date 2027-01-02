@@ -22,11 +22,11 @@ mod set {
         SwitchResult, TypesReloadResult, ValueResult, ValueSetResult, WorldStatusResult,
     };
     use crate::commands::reach::{read_cells, type_of, write_world};
-    use crate::commands::{moving, observe, values, write};
+    use crate::commands::{moving, observe, values, way_back, write};
     use crate::registry::error::codes::{
-        BINDING_OPEN, BUSY, DUPLICATE_COMPONENT, FULL, IDENTITY_TAKEN, NO_COMPONENT, NOT_COPYABLE,
-        NOT_RELATION, NOT_TOGGLE, PAIR_RUNNING, PARENT_REFUSED, QUERY_REFUSED, REKEY_REFUSED,
-        STEP_OPEN, UNKNOWN_TYPE, WRONG_TYPE,
+        BUSY, DUPLICATE_COMPONENT, FULL, IDENTITY_TAKEN, NO_COMPONENT, NOT_COPYABLE, NOT_RELATION,
+        NOT_TOGGLE, PAIR_RUNNING, PARENT_REFUSED, QUERY_REFUSED, REKEY_REFUSED, STEP_OPEN,
+        UNKNOWN_TYPE, WRONG_TYPE,
     };
     use crate::spatial::HierarchyStatus;
 
@@ -146,6 +146,7 @@ mod set {
     #[command(
         name = "entity.move",
         effect = control,
+        undone_by = result,
         scope = global,
         lends_tracks("from_track", "to_track"),
         errors(UNKNOWN_TYPE, NOT_RELATION, QUERY_REFUSED, PAIR_RUNNING, IDENTITY_TAKEN, FULL, BUSY),
@@ -163,6 +164,7 @@ mod set {
         let worlds = ctx.lent_worlds(from, to).map_err(moving::not_lent)?;
         let result = moving::entity_move(worlds, args, limit)?;
         moving::tell_moved(registry, call, args, &result);
+        way_back::entity_move(args, ctx.site());
         Ok(result)
     }
 
@@ -184,6 +186,7 @@ mod set {
     #[command(
         name = "entity.destroy",
         effect = control,
+        no_way_back(reason = "the entities of the running world with their components and links; the document of the scene keeps its own"),
         errors(BUSY, STEP_OPEN),
         example(args = r#"{"entities":["17v3"],"recursive":true}"#),
     )]
@@ -214,6 +217,7 @@ mod set {
     #[command(
         name = "entity.set_parent",
         effect = control,
+        undone_by = result,
         errors(PARENT_REFUSED, NO_COMPONENT, UNKNOWN_TYPE, BUSY),
         example(args = r#"{"entity":"17v3","parent":"4v1","keep_global":true}"#),
     )]
@@ -221,7 +225,9 @@ mod set {
         args: &SetParentArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<SetParentResult, CommandError> {
-        write::entity_set_parent(write_world(ctx.world()?)?, args)
+        let result = write::entity_set_parent(write_world(ctx.world()?)?, args)?;
+        way_back::set_parent(args, &result, ctx.site());
+        Ok(result)
     }
 
     /// The parent and the rank `entity.set_parent` would give.
@@ -242,6 +248,7 @@ mod set {
     #[command(
         name = "entity.relation.add",
         effect = control,
+        undone_by = result,
         errors(UNKNOWN_TYPE, NOT_RELATION, NOT_COPYABLE, BUSY),
         example(args = r#"{"type":"game.follows","source":"17v3","target":"4v1"}"#),
     )]
@@ -249,7 +256,9 @@ mod set {
         args: &RelationAddArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<RelationResult, CommandError> {
-        write::relation_add(write_world(ctx.world()?)?, args)
+        let result = write::relation_add(write_world(ctx.world()?)?, args)?;
+        way_back::relation_add(args, &result, ctx.site());
+        Ok(result)
     }
 
     /// The pair `entity.relation.add` would make, and the one it would replace.
@@ -268,6 +277,7 @@ mod set {
     #[command(
         name = "entity.relation.remove",
         effect = control,
+        undone_by = result,
         errors(UNKNOWN_TYPE, NOT_RELATION, BUSY),
         example(args = r#"{"type":"game.follows","source":"17v3","target":"4v1"}"#),
     )]
@@ -275,7 +285,9 @@ mod set {
         args: &RelationArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<RelationResult, CommandError> {
-        write::relation_remove(write_world(ctx.world()?)?, args)
+        let result = write::relation_remove(write_world(ctx.world()?)?, args)?;
+        way_back::relation_remove(args, &result, ctx.site());
+        Ok(result)
     }
 
     /// The pair `entity.relation.remove` would undo.
@@ -375,6 +387,7 @@ mod set {
     #[command(
         name = "component.set",
         effect = control,
+        undone_by = result,
         errors(UNKNOWN_TYPE, WRONG_TYPE, NO_COMPONENT, NOT_COPYABLE, IDENTITY_TAKEN, BUSY),
         example(args = r#"{"entity":"17v3","type":"spatial.placement","field":"/position","value":[0.0,2.0,0.0]}"#),
     )]
@@ -382,7 +395,9 @@ mod set {
         args: &ComponentSetArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<ValueSetResult, CommandError> {
-        values::component_set(write_world(ctx.world()?)?, args)
+        let result = values::component_set(write_world(ctx.world()?)?, args)?;
+        way_back::component_set(args, &result, ctx.site());
+        Ok(result)
     }
 
     /// The value `component.set` would replace, and the one it would leave.
@@ -402,14 +417,17 @@ mod set {
     #[command(
         name = "component.add",
         effect = control,
-        errors(UNKNOWN_TYPE, WRONG_TYPE, NOT_COPYABLE, IDENTITY_TAKEN, FULL, BUSY),
+        undone_by = result,
+        errors(UNKNOWN_TYPE, WRONG_TYPE, NOT_COPYABLE, NOT_TOGGLE, IDENTITY_TAKEN, FULL, BUSY),
         example(args = r#"{"entity":"17v3","type":"spatial.placement","value":{"position":[0.0,1.0,0.0]}}"#),
     )]
     fn component_add(
         args: &ComponentAddArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<ComponentAddResult, CommandError> {
-        values::component_add(write_world(ctx.world()?)?, args)
+        let result = values::component_add(write_world(ctx.world()?)?, args)?;
+        way_back::component_add(args, &result, ctx.site());
+        Ok(result)
     }
 
     /// What `component.add` would add or replace.
@@ -427,6 +445,7 @@ mod set {
     #[command(
         name = "component.remove",
         effect = control,
+        undone_by = result,
         errors(UNKNOWN_TYPE, WRONG_TYPE, NO_COMPONENT, BUSY),
         example(args = r#"{"entity":"17v3","type":"spatial.placement"}"#),
     )]
@@ -434,7 +453,9 @@ mod set {
         args: &ComponentRemoveArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<ComponentRemoveResult, CommandError> {
-        values::component_remove(write_world(ctx.world()?)?, args)
+        let result = values::component_remove(write_world(ctx.world()?)?, args)?;
+        way_back::component_remove(args, &result, ctx.site());
+        Ok(result)
     }
 
     /// The value `component.remove` would take away.
@@ -562,6 +583,7 @@ mod set {
     #[command(
         name = "world.resource.set",
         effect = control,
+        undone_by = result,
         errors(UNKNOWN_TYPE, NO_COMPONENT, NOT_COPYABLE, BUSY),
         example(args = r#"{"type":"game.score","value":{"points":10}}"#),
     )]
@@ -569,7 +591,9 @@ mod set {
         args: &ResourceSetArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<ValueSetResult, CommandError> {
-        values::resource_set(write_world(ctx.world()?)?, args)
+        let result = values::resource_set(write_world(ctx.world()?)?, args)?;
+        way_back::resource_set(args, &result, ctx.site());
+        Ok(result)
     }
 
     /// The value `world.resource.set` would replace, and the one it would leave.
@@ -748,6 +772,7 @@ mod set {
     #[command(
         name = "world.random.set",
         effect = control,
+        undone_by = result,
         errors(BUSY),
         example(args = r#"{"seed":"2a"}"#),
     )]
@@ -755,7 +780,9 @@ mod set {
         args: &RandomSetArgs,
         ctx: &mut ControlCtx<'_>,
     ) -> Result<RandomSetResult, CommandError> {
-        write::random_set(write_world(ctx.world()?)?, args)
+        let result = write::random_set(write_world(ctx.world()?)?, args)?;
+        way_back::random_set(&result, ctx.site());
+        Ok(result)
     }
 
     /// The seed `world.random.set` would replace.
@@ -771,15 +798,17 @@ mod set {
     ///
     /// What a reload of the code of the game does to the world: each type keeps its rows,
     /// its chunks, its marks and its version under its new key; nothing is copied, no entity
-    /// moves. Refused while a graph is bound to the world, in a running host
-    /// (`ecs.binding_open`), until its service gives the new keys out of the frame; refused
-    /// too while the world is one side of a running pair (`world.pair_running`), a step is
-    /// open, a share of its storage lives or a deferred change waits (`ecs.rekey_refused`,
-    /// `ecs.step_open`), and for a type whose shape changed: the world is then as it was.
+    /// moves. In a running host, whose graphs are bound to the world, the answer says
+    /// `scheduled`: the track builds its graphs again beside the frame, then gives the new keys
+    /// at its point of service, between two steps. The event `world.types_reloaded` and
+    /// `world.status` say the end, a refusal included. Refused at once while the world is one
+    /// side of a running pair (`world.pair_running`), while a step is open (`ecs.step_open`),
+    /// and, where no graph is bound, while a deferred change waits or for a type whose shape
+    /// changed (`ecs.rekey_refused`): the world is then as it was.
     #[command(
         name = "world.types.reload",
         effect = control,
-        errors(REKEY_REFUSED, PAIR_RUNNING, STEP_OPEN, BINDING_OPEN, BUSY),
+        errors(REKEY_REFUSED, PAIR_RUNNING, STEP_OPEN, BUSY),
         example(args = "{}"),
     )]
     fn world_types_reload(
@@ -787,7 +816,8 @@ mod set {
         ctx: &mut ControlCtx<'_>,
     ) -> Result<TypesReloadResult, CommandError> {
         let freeze = write::declared_freeze(ctx.registry())?;
-        write::types_reload(write_world(ctx.world()?)?, &freeze)
+        let invocation = ctx.site().invocation();
+        write::types_reload(write_world(ctx.world()?)?, &freeze, invocation)
     }
 
     /// What `world.types.reload` would give new keys to: nothing to change, the refusal of a

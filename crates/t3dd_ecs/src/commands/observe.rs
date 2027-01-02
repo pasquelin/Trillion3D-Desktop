@@ -1132,11 +1132,8 @@ pub(crate) fn types_reload_plan(
                 reason.remedy()
             )
         }
-        ReloadOutlook::BindingOpen => String::from(
-            "refused: a graph is bound to the world (ecs.binding_open), the host running; reload the types where no graph is bound",
-        ),
         ReloadOutlook::Rekeys { kept, added } => format!(
-            "the {kept} types kept would take their new keys and {added} types would be added; the archetypes and the records of the log are counted by the reload",
+            "the {kept} types kept would take their new keys and {added} types would be added, at the point of service of the track while the host runs (`world.types_reloaded` says the end); the archetypes and the records of the log are counted by the reload",
         ),
     };
     Ok(Plan {

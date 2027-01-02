@@ -26,6 +26,7 @@ mod catalog;
 mod declared;
 pub(crate) mod edit;
 mod files;
+mod former;
 pub mod forms;
 mod observe;
 mod player;

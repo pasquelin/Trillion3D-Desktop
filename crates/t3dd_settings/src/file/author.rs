@@ -31,7 +31,7 @@ use crate::index::{DeclIndex, Lookup, SettingKey};
 use crate::own::{LIST_ITEMS_MOST, RegistrySettings};
 use crate::source::{
     ConditionTest, EntryValue, FileCondition, FileEntry, FileError, FileLayer, FileLimit,
-    FileOrigin, InlineWriting, KeptEntry, ParsedSettingsFile, ProfileDef,
+    FileOrigin, InlineWriting, KeptEntry, ParsedSettingsFile, ProfileDef, SourceSnapshot,
 };
 use crate::value::{EXACT_FLOAT_INTEGER, SettingValue};
 
@@ -1664,6 +1664,60 @@ pub fn new_settings_file(
         apply(&mut document, edit, &mut values, &tables)?;
     }
     Ok(new_file_text(&document))
+}
+
+/// The text of a file of the author that says what `source` holds: its values, its profiles, its
+/// conditions, its limits and its order, in the form of a new file, without the directive of the
+/// schema. What a reading of the file again keeps of the version it replaces.
+pub(crate) fn author_source_text(
+    source: &SourceSnapshot,
+    index: &DeclIndex,
+) -> Result<String, SettingsFileError> {
+    let mut edits: Vec<FileEdit> = Vec::new();
+    edits.extend(source.values.iter().map(|(key, entry)| FileEdit::Set {
+        section: FileSection::of_value(index, *key),
+        key: *key,
+        value: entry.value.clone(),
+    }));
+    for profile in &source.profiles {
+        edits.push(FileEdit::SetProfileLinks {
+            selector: profile.selector,
+            name: profile.name,
+            extends: profile.extends,
+            after: profile.after.clone(),
+        });
+        edits.extend(profile.values.iter().map(|entry| FileEdit::Set {
+            section: FileSection::Profile {
+                selector: profile.selector,
+                name: profile.name,
+            },
+            key: entry.key,
+            value: entry.value.clone(),
+        }));
+    }
+    edits.extend(
+        source
+            .conditions
+            .iter()
+            .map(|condition| FileEdit::SetCondition {
+                fact: condition.fact.clone(),
+                test: condition.test.clone(),
+            }),
+    );
+    edits.extend(source.limits.iter().map(|limit| FileEdit::SetLimit {
+        key: limit.key,
+        min: limit.min.clone(),
+        max: limit.max.clone(),
+    }));
+    edits.extend(
+        source
+            .platform_order
+            .as_ref()
+            .map(|order| FileEdit::SetOrder {
+                order: order.clone(),
+            }),
+    );
+    new_settings_file(None, &edits, index)
 }
 
 /// The document of a new file of the author: the format, and on the first line the directive of

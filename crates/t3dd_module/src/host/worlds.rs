@@ -11,7 +11,7 @@ use core::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use t3dd_base::{EngineError, TrackId};
-use t3dd_ecs::{AuthorityCheck, SystemDecl, WorldId};
+use t3dd_ecs::{AuthorityCheck, FrozenTypes, SystemDecl, WorldId};
 use t3dd_frame::step::{OwnedStepSettings, OwnedStepTarget};
 use t3dd_settings::{Address, SettingKey, SettingType, SettingsRegistry, TrackName};
 
@@ -30,6 +30,15 @@ use crate::codes;
 /// place —, never while it is out; the oldest is overwritten only past these five.
 const MODES_KEPT: usize = 5;
 
+/// A recipe out, and what its graphs bring once they come in force.
+struct Built {
+    id: RecipeId,
+    /// The mode of authority it was built for.
+    mode: AuthorityCheck,
+    /// The types of the reload it was built for, if any.
+    types: Option<Arc<FrozenTypes>>,
+}
+
 /// A world whose graph of steps the host builds.
 pub(super) struct HeldWorld {
     /// Its track; `None` for the main world, whose track node S3 is lent.
@@ -46,8 +55,11 @@ pub(super) struct HeldWorld {
     pub(super) said: bool,
     /// Where its waits stand.
     pub(super) round: Round,
-    /// The recipes out, with the mode of authority each was built for.
-    built: [Option<(RecipeId, AuthorityCheck)>; MODES_KEPT],
+    /// The types of a reload its world waits for (`ModuleHost::reload_types`): each recipe filled
+    /// from now on is built for them, until graphs of these types come in force or are refused.
+    next_types: Option<Arc<FrozenTypes>>,
+    /// The recipes out, with what each was built for.
+    built: [Option<Built>; MODES_KEPT],
     /// The mode of authority of its last recipe built.
     built_mode: AuthorityCheck,
     /// The last recipe filled when it was held: its own recipes come after (`holds_world_of`),
@@ -72,7 +84,8 @@ impl HeldWorld {
             own: false,
             said: false,
             round: Round::default(),
-            built: [None; MODES_KEPT],
+            next_types: None,
+            built: [const { None }; MODES_KEPT],
             held_since,
             check: false,
         }
@@ -121,36 +134,55 @@ impl HeldWorld {
         self.built_mode
     }
 
-    /// Notes `recipe` built for the mode `mode`, out from now on: in a free place, else in the
-    /// place of the oldest, which only more recipes out than `MODES_KEPT` would reach.
+    /// Whether `types` are those of the reload it still waits for.
+    fn awaits_types(&self, types: &Arc<FrozenTypes>) -> bool {
+        self.next_types
+            .as_ref()
+            .is_some_and(|next| Arc::ptr_eq(next, types))
+    }
+
+    /// Takes the types of the reload `recipe`, still out, was built for.
+    fn built_types(&mut self, recipe: RecipeId) -> Option<Arc<FrozenTypes>> {
+        self.built
+            .iter_mut()
+            .flatten()
+            .find(|built| built.id == recipe)
+            .and_then(|built| built.types.take())
+    }
+
+    /// Its world has the keys of `types`: it waits for them no more.
+    fn take_types(&mut self, types: Arc<FrozenTypes>) {
+        if self.awaits_types(&types) {
+            self.next_types = None;
+        }
+        self.base.types = types;
+    }
+
+    /// Notes `recipe` built for the mode `mode` and the types it waits for, out from now on: in a
+    /// free place, else in the place of the oldest, which only more recipes out than `MODES_KEPT`
+    /// would reach.
     fn note_built(&mut self, recipe: RecipeId, mode: AuthorityCheck) {
         self.built_mode = mode;
         // `None` orders first: the first free place, else the oldest.
         if let Some(place) = self
             .built
             .iter_mut()
-            .min_by_key(|place| place.map(|(id, _)| id))
+            .min_by_key(|place| place.as_ref().map(|built| built.id))
         {
-            *place = Some((recipe, mode));
+            *place = Some(Built {
+                id: recipe,
+                mode,
+                types: self.next_types.clone(),
+            });
         }
     }
 
-    /// The mode of authority `recipe` was built for, while it is out.
-    fn mode_of(&self, recipe: RecipeId) -> Option<AuthorityCheck> {
+    /// `recipe` is out no more, its fate known: what it was built for, while it was out.
+    fn forget(&mut self, recipe: RecipeId) -> Option<Built> {
         self.built
-            .iter()
-            .flatten()
-            .find(|(id, _)| *id == recipe)
-            .map(|&(_, mode)| mode)
-    }
-
-    /// `recipe` is out no more: its fate is known.
-    fn forget(&mut self, recipe: RecipeId) {
-        for place in &mut self.built {
-            if place.is_some_and(|(id, _)| id == recipe) {
-                *place = None;
-            }
-        }
+            .iter_mut()
+            .find(|place| place.as_ref().is_some_and(|built| built.id == recipe))
+            .and_then(Option::take)
     }
 }
 
@@ -295,17 +327,19 @@ impl ModuleHost {
     }
 
     /// The graphs of `recipe` are in force on the track of its world: the world runs the mode
-    /// of authority that recipe was built for; for the main world, a mode it waited for is
-    /// reached.
+    /// of authority that recipe was built for, and holds its types; for the main world, a mode it
+    /// waited for is reached.
     pub(super) fn world_takes_mode(&mut self, recipe: RecipeId) {
         let Some(world) = self.world_of_recipe(recipe) else {
             return;
         };
-        let Some(mode) = world.mode_of(recipe) else {
+        let Some(Built { mode, types, .. }) = world.forget(recipe) else {
             return;
         };
-        world.forget(recipe);
         world.base.authority = mode;
+        if let Some(types) = types {
+            world.take_types(types);
+        }
         if world.track.is_none() {
             if self.board.authority_waited() == Some(mode) {
                 self.board.authority_reached();
@@ -329,19 +363,71 @@ impl ModuleHost {
 
     /// The graphs of `recipe` were refused, or the recipe dropped: when it held the waits of its
     /// world, they stay, and the next recipe built holds them. With `due`, a recipe is due again
-    /// for them (a recipe dropped); none for a refusal, which would be refused again.
+    /// for them (a recipe dropped); none for a refusal, which would be refused again. So for the
+    /// types of a reload: the next recipe is built for them, or the reload is over, refused.
     pub(super) fn world_released(&mut self, recipe: RecipeId, due: bool) {
         let Some(world) = self.world_of_recipe(recipe) else {
             return;
         };
-        world.forget(recipe);
-        if !world.round.released(recipe) {
+        let types = world.forget(recipe).and_then(|built| built.types);
+        let reloads = types.is_some_and(|types| world.awaits_types(&types));
+        if reloads && !due {
+            world.next_types = None;
+        }
+        if !world.round.released(recipe) && !reloads {
             return;
         }
         if due {
             world.due = true;
             self.board.wake();
         }
+    }
+
+    /// The world of `track` (`None`: the main world) waits for the new keys of a reload to `types`
+    /// (`world.types.reload`): the recipes built from the next pass of node S3 are for them, and
+    /// their graphs carry them (`CompiledTrackGraphs::types`) to the point of service of the track,
+    /// which gives the keys. The world keeps its types for the host until those graphs are in force.
+    /// By the facade. `false` for a world the host does not hold: nothing is built.
+    pub fn reload_types(&mut self, track: Option<TrackId>, types: Arc<FrozenTypes>) -> bool {
+        let Some(at) = self.world_at(track) else {
+            return false;
+        };
+        let world = &mut self.worlds[at];
+        world.next_types = Some(types);
+        world.due = true;
+        self.board.wake();
+        true
+    }
+
+    /// The world has the keys of the reload the graphs of `recipe` were compiled for, those graphs
+    /// not in force: its next recipes are for these types, whatever comes of this one. Nothing once
+    /// the graphs came in force.
+    pub fn recipe_types_in_force(&mut self, recipe: RecipeId) {
+        if let Some(world) = self.world_of_recipe(recipe)
+            && let Some(types) = world.built_types(recipe)
+        {
+            world.take_types(types);
+        }
+    }
+
+    /// The world refused the types of the reload the graphs of `recipe` were compiled for, or a
+    /// graph was missing: the reload is over, its graphs gone. What else the recipe held — the
+    /// waits of its world, a set of modules not in force yet, of generation `generation` — is built
+    /// again for the types the world keeps.
+    pub fn recipe_types_refused(&mut self, generation: u64, recipe: RecipeId) {
+        if let Some(world) = self.world_of_recipe(recipe) {
+            let types = world.built_types(recipe);
+            if types.is_some_and(|types| world.awaits_types(&types)) {
+                world.next_types = None;
+            }
+            if generation > self.board.generation_in_force()
+                && let Some(main) = self.main_world()
+            {
+                main.due = true;
+                self.board.wake();
+            }
+        }
+        self.recipe_dropped(recipe);
     }
 
     /// Fills `recipe` for the world at `at`: for the main world, the generation and the modules
@@ -395,7 +481,8 @@ impl ModuleHost {
         recipe.authority = asked.or((wanted != running).then_some(wanted));
         let target = &mut recipe.target;
         target.world = world.base.world;
-        target.types = Arc::clone(&world.base.types);
+        target.types = Arc::clone(world.next_types.as_ref().unwrap_or(&world.base.types));
+        recipe.reloads_types = world.next_types.is_some();
         target.authority = wanted;
         target.settings.index = Arc::clone(&world.base.settings.index);
         target.settings.counts.clear();

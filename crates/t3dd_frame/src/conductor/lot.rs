@@ -37,7 +37,7 @@ use crate::idle::ImagesWanted;
 use crate::interp::DisplayInstant;
 use crate::publish::{FeedReport, FreeTask, PublishCursor};
 use crate::ring::{FrameRing, FrameSlot, JoinRoom, RingOrder};
-use crate::service::{BornTrack, ServiceHook, SettingsFanout};
+use crate::service::{BornTrack, RekeyLoad, ServiceHook, SettingsFanout};
 use crate::step::{CLOCK_RELOADS, ClockWaits, TrackBoundary, Waiting};
 use crate::track::{DatedQueue, FrameError, GROUP_TRACKS, GroupCheck};
 
@@ -109,6 +109,9 @@ pub struct TrackLot {
     /// still waits for, or with a graph of steps kept: its service is asked again, but leaves
     /// only once the retry of the track is due.
     pub(crate) wait_retry: bool,
+    /// Whether the facade was told the reload of the types its world waits for: node 1 asks a lot of
+    /// service for a reload the facade does not know yet, once.
+    pub(crate) types_told: bool,
     /// What a service lot carries; empty in a lot of steps.
     pub service: ServiceLoad,
     /// The state of the boundary of the track: the table of its commands, the history of its
@@ -204,6 +207,7 @@ impl TrackLot {
             sleep: SleepRequest::Awake,
             wants_service: false,
             wait_retry: false,
+            types_told: false,
             service: ServiceLoad::default(),
             boundary,
             publish_from: None,
@@ -442,6 +446,12 @@ pub struct ServiceLoad {
     /// The reserve anew of the rings of the history of the track the conductor asks: node S6
     /// reserves them (`docs/specs/P1-coeur-du-moteur/002-boucle-d-image/014-decoupage-en-lots.md` A67.8).
     pub(crate) history_reserve: Option<HistoryReserve>,
+    /// The graphs of the track beside its graph of steps and its graph of service, as the lot
+    /// leaves: a reload of the types brings each of them again.
+    pub(crate) more_graphs: usize,
+    /// The new keys node S6 prepared for the reload its world waits for, and what the lot of rekey
+    /// exchanges and binds; none in any other lot.
+    pub(crate) rekey: Option<Box<RekeyLoad>>,
 }
 
 impl ServiceLoad {

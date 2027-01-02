@@ -22,6 +22,7 @@ mod play;
 mod reach;
 mod reads;
 mod values;
+mod way_back;
 mod write;
 
 /// The set of the commands of the world (`SET`), and the marker of each: its name (`NAME`) and

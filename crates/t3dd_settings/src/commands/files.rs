@@ -18,6 +18,7 @@ use t3dd_command::{
 
 use crate::address::Address;
 use crate::codes;
+use crate::commands::admin_writes::{class_admits, keep_marked_values};
 use crate::commands::answer::{
     ValueTexts, argument_failure, catalog, failure, no_service, position_text, read_value,
     settings_file_error,
@@ -26,11 +27,13 @@ use crate::commands::edit::{
     AbsentSource, AuthorWork, FileChange, FileWork, FileWriter, place_of_same, project_path_fits,
     replace_unchanged, storage_path, stored,
 };
+use crate::commands::former::{Former, say_way_back};
 use crate::commands::forms::{
     CheckResult, ConflictRow, DiffArgs, DiffResult, DiffSide, ExportArgs, ExportInclude,
     ExportResult, Exported, FileWritten, Finding, GetArgs, GetResult, ImportArgs, ImportResult,
-    MachineCheck, MachineCheckArgs, MachineRow, MergeArgs, MergeResult, MigrateResult,
-    MigratedEntry, PLATFORM_SOURCE, PathArgs, RefusedEntry, SchemaGenerateArgs, SchemaWritten,
+    ImportTarget, MachineCheck, MachineCheckArgs, MachineRow, MergeArgs, MergeResult,
+    MigrateResult, MigratedEntry, NamesArgs, PLATFORM_SOURCE, PathArgs, RefusedEntry,
+    SchemaGenerateArgs, SchemaWritten,
 };
 use crate::commands::observe::{self, ProfileCheckWork, differences};
 use crate::commands::search::NameOrder;
@@ -476,27 +479,29 @@ pub(crate) fn export_run(
     Ok(Applied::Done)
 }
 
-/// Whether `setting.export` reads only: without `path`, the class `observe` is enough.
+/// The scopes of `setting.export`: without `path` it reads only, the class `observe` is enough.
 pub(crate) fn export_check(
-    _registry: &t3dd_command::Registry,
+    registry: &t3dd_command::Registry,
     args: &ExportArgs,
     grants: t3dd_command::Grants,
 ) -> Result<bool, CommandError> {
-    class_check(args.path.is_some(), grants)
+    path_check(registry, args.path.as_deref(), grants)
 }
 
-/// The grants a call whose class follows from its arguments needs: `persist` when it writes a
-/// file, `observe` otherwise; whether a person must confirm.
-pub(crate) fn class_check(
-    writes: bool,
+/// The scopes of a call that writes the file `path`, when it gives one: `persist`, and a person for
+/// a file of settings (`t3dd_command::FilesGuard`); `observe` otherwise. Whether a person must
+/// confirm.
+fn path_check(
+    registry: &t3dd_command::Registry,
+    path: Option<&str>,
     grants: t3dd_command::Grants,
 ) -> Result<bool, CommandError> {
-    let effect = if writes {
-        t3dd_command::Effect::Persist
-    } else {
-        t3dd_command::Effect::Observe
-    };
-    crate::commands::admin_writes::class_admits(effect, grants)
+    match path {
+        Some(path) => {
+            t3dd_command::write_waits_at(registry, t3dd_command::Effect::Persist, path, grants)
+        }
+        None => class_admits(t3dd_command::Effect::Observe, grants),
+    }
 }
 
 // ----- setting.import ----------------------------------------------------------------------
@@ -512,10 +517,16 @@ pub(crate) fn import_prepare(
     let commands = ctx.site().registry();
     let dry_run = ctx.site().dry_run();
     if let Some(path) = &args.path {
-        if !args.values.is_empty() {
+        if !args.values.is_empty() || !args.clear.is_empty() {
             return Err(failure(
                 t3dd_command::codes::INVALID_ARGUMENTS,
-                String::from("give a `path` or `values`, not both"),
+                String::from("give a `path`, or `values` and `clear`, not both"),
+            ));
+        }
+        if args.to != ImportTarget::Session {
+            return Err(failure(
+                t3dd_command::codes::INVALID_ARGUMENTS,
+                String::from("a file is read into the session: leave `to` out"),
             ));
         }
         let path = storage_path(path)?;
@@ -531,40 +542,123 @@ pub(crate) fn import_prepare(
             prepared: None,
         })));
     }
-    *result = ctx
+    let way_back;
+    (*result, way_back) = ctx
         .with_module_state::<SettingsService, _>(|service| {
-            let mut result = ImportResult::default();
-            for given in &args.values {
-                let set = crate::commands::forms::SetArgs {
-                    name: given.name.clone(),
-                    value: given.value.clone(),
-                };
-                let outcome = if dry_run {
-                    crate::commands::session::try_write(service.registry(), &set, Source::Session)
-                } else {
-                    crate::commands::session::write(service, call, commands, &set, Source::Session)
-                };
-                match outcome {
-                    Ok(outcome) => {
-                        if outcome.status == WriteStatus::Done {
-                            result.posed += 1;
-                        }
-                    }
-                    Err(error) => result.refused.push(RefusedEntry {
-                        name: given.name.clone(),
-                        code: error.code().to_string(),
-                        message: error.to_string(),
-                    }),
-                }
+            let mut former = Former::of(args.to);
+            for name in args
+                .values
+                .iter()
+                .map(|given| &given.name)
+                .chain(&args.clear)
+            {
+                former.keep_named(service.registry(), name);
             }
-            result
+            let result = pose_given(service, (call, commands), args, dry_run);
+            (result, former.way_back(service.registry()))
         })
         .map_err(|_| no_service())?;
-    Ok(Prepared::Answered(if result.posed == 0 {
-        Applied::Unchanged
+    say_way_back(way_back, ctx.site());
+    Ok(Prepared::Answered(
+        if result.posed == 0 && result.cleared == 0 {
+            Applied::Unchanged
+        } else {
+            Applied::Done
+        },
+    ))
+}
+
+/// Poses the values of an import and removes those it clears, each refused alone. One the check of
+/// its set refuses is tried again once another entry went through: values tied to one another are
+/// given in any order, and the way back of a call is one of them.
+fn pose_given(
+    service: &mut SettingsService,
+    (call, commands): (t3dd_command::InvocationId, &t3dd_command::Registry),
+    args: &ImportArgs,
+    dry_run: bool,
+) -> ImportResult {
+    let source = args.to.source();
+    let mut result = ImportResult::default();
+    let mut entries: Vec<(&str, Option<&str>)> = args
+        .values
+        .iter()
+        .map(|given| (given.name.as_str(), Some(given.value.as_str())))
+        .chain(args.clear.iter().map(|name| (name.as_str(), None)))
+        .collect();
+    loop {
+        let waiting = entries.len();
+        result.refused.clear();
+        entries.retain(|&(name, value)| {
+            let (count, outcome) = match value {
+                Some(value) => (
+                    &mut result.posed,
+                    pose_one(service, (call, commands), (name, value), source, dry_run),
+                ),
+                None => (
+                    &mut result.cleared,
+                    clear_named(service, (call, commands), name, args.to, dry_run),
+                ),
+            };
+            match outcome {
+                Ok(changed) => {
+                    *count += changed;
+                    false
+                }
+                Err(error) => {
+                    result.refused.push(RefusedEntry {
+                        name: String::from(name),
+                        code: error.code().to_string(),
+                        message: error.to_string(),
+                    });
+                    true
+                }
+            }
+        });
+        if entries.is_empty() || entries.len() == waiting {
+            return result;
+        }
+    }
+}
+
+/// Poses one value of an import: how many entries changed.
+fn pose_one(
+    service: &mut SettingsService,
+    (call, commands): (t3dd_command::InvocationId, &t3dd_command::Registry),
+    (name, value): (&str, &str),
+    source: Source,
+    dry_run: bool,
+) -> Result<u32, CommandError> {
+    let set = crate::commands::forms::SetArgs {
+        name: String::from(name),
+        value: String::from(value),
+    };
+    let outcome = if dry_run {
+        crate::commands::session::try_write(service.registry(), &set, source)
     } else {
-        Applied::Done
-    }))
+        crate::commands::session::write(service, call, commands, &set, source)
+    }?;
+    Ok(u32::from(outcome.status == WriteStatus::Done))
+}
+
+/// Removes one value for an import: how many entries went.
+fn clear_named(
+    service: &mut SettingsService,
+    (call, commands): (t3dd_command::InvocationId, &t3dd_command::Registry),
+    name: &str,
+    target: ImportTarget,
+    dry_run: bool,
+) -> Result<u32, CommandError> {
+    let names = NamesArgs {
+        names: vec![String::from(name)],
+        ..NamesArgs::default()
+    };
+    if dry_run {
+        return crate::commands::session::clear_count(service.registry(), &names, target.source());
+    }
+    // The import says itself what the whole call changed: this reading goes.
+    let mut former = Former::of(target);
+    crate::commands::session::clear(service, call, commands, &names, &mut former)
+        .map(|(cleared, _)| cleared.removed)
 }
 
 /// What an import of a file carries: the reading, then the source the job made of it.
@@ -576,10 +670,12 @@ pub(crate) struct ImportRead {
 /// The job of `setting.import {path}`: the file read as the session; the swap of the end
 /// applied says what it posed and refused.
 pub(crate) fn import_run(
-    _result: &mut ImportResult,
+    result: &mut ImportResult,
     ctx: &mut JobCtx<'_>,
 ) -> Result<JobStep, CommandError> {
-    let index = catalog(ctx.registry())?.index();
+    let catalog = catalog(ctx.registry())?;
+    let index = catalog.index();
+    let admin = ctx.caller_grants().admin();
     let (named, limits) = ctx
         .handed()
         .and_then(|handed| handed.downcast_ref::<ImportRead>())
@@ -604,9 +700,20 @@ pub(crate) fn import_run(
         text.content,
         (index, &import.read.own, &limits),
     )?;
-    // The swap of the end applied answers every refusal, the reading's included: none is said
-    // here, none twice.
-    import.prepared = Some(Box::new(prepare_source(&SourceSnapshot::default(), parsed)));
+    let mut prepared = prepare_source(&SourceSnapshot::default(), parsed);
+    // An import takes nothing away: only the values the file gives are judged, the one refusal
+    // said here; the swap of the end applied answers every other.
+    result.refused.clear();
+    if !admin {
+        keep_marked_values(
+            catalog,
+            &mut prepared,
+            &SourceSnapshot::default(),
+            &[],
+            &mut result.refused,
+        );
+    }
+    import.prepared = Some(Box::new(prepared));
     Ok(JobStep::Done)
 }
 
@@ -664,25 +771,31 @@ pub(crate) fn import_apply(
     };
     let call = ctx.site().invocation();
     let commands = ctx.site().registry();
-    ctx.with_module_state::<SettingsService, _>(|service| {
-        // The file swapped in: its answer gives what it posed, counted by the swap itself, and
-        // every refusal, the reading's and the registry's, once each.
-        let ReplyOutcome::Swapped(swapped) =
-            service.apply_call(call, commands, SettingsEntry::SwapSource(prepared))
-        else {
-            return Err(internal());
-        };
-        let index = service.registry().decl_index();
-        result.posed = swapped.posed;
-        for error in &swapped.errors {
-            push_refused_entries(index, error, &mut result.refused);
-        }
-        result
-            .refused
-            .extend(swapped.refused.iter().map(|line| refused_line(index, line)));
-        Ok(())
-    })
-    .map_err(|_| no_service())??;
+    let way_back = ctx
+        .with_module_state::<SettingsService, _>(|service| {
+            let mut former = Former::of(ImportTarget::Session);
+            for (key, _) in &prepared.snapshot.values {
+                former.keep(service.registry(), *key, Address::Common);
+            }
+            // The file swapped in: its answer gives what it posed, counted by the swap itself, and
+            // every refusal, the reading's and the registry's, once each.
+            let ReplyOutcome::Swapped(swapped) =
+                service.apply_call(call, commands, SettingsEntry::SwapSource(prepared))
+            else {
+                return Err(internal());
+            };
+            let index = service.registry().decl_index();
+            result.posed = swapped.posed;
+            for error in &swapped.errors {
+                push_refused_entries(index, error, &mut result.refused);
+            }
+            result
+                .refused
+                .extend(swapped.refused.iter().map(|line| refused_line(index, line)));
+            Ok(former.way_back(service.registry()))
+        })
+        .map_err(|_| no_service())??;
+    say_way_back(way_back, ctx.site());
     Ok(JobStep::Done)
 }
 
@@ -1248,11 +1361,11 @@ fn conflict_rows(_merged: &crate::commands::work::FileMerge) -> Vec<ConflictRow>
 
 /// Whether `setting.file.merge` reads only: without `out`, the class `observe` is enough.
 pub(crate) fn merge_check(
-    _registry: &t3dd_command::Registry,
+    registry: &t3dd_command::Registry,
     args: &MergeArgs,
     grants: t3dd_command::Grants,
 ) -> Result<bool, CommandError> {
-    class_check(args.out.is_some(), grants)
+    path_check(registry, args.out.as_deref(), grants)
 }
 
 // ----- setting.file.migrate and setting.file.reload ----------------------------------------
@@ -1279,12 +1392,10 @@ fn known_files(
         }
         // The path wanted is in hand: it is not read again from the text.
         if let Some(path) = only.cloned().or_else(|| path_of(snapshot)) {
-            files.push(FileWork::of(
-                layer,
-                path,
-                Some(snapshot),
-                FileChange::Reload,
-            ));
+            files.push(
+                FileWork::of(layer, path, Some(snapshot), FileChange::Reload)
+                    .remembering(snapshot.clone()),
+            );
         }
     };
     for (layer, snapshot) in author_files(registry) {
@@ -1300,7 +1411,8 @@ fn known_files(
     if let Ok(path) = crate::commands::edit::all_projects_place(registry)
         && only.is_none_or(|only| *only == path)
     {
-        files.push(FileWork::all_projects(registry, path, FileChange::Reload));
+        let held = registry.all_projects.clone();
+        files.push(FileWork::all_projects(registry, path, FileChange::Reload).remembering(held));
     }
     if let Some(place) = place.filter(|place| only.is_none_or(|only| only == place.file())) {
         let mut user = FileWork::of(
@@ -1323,7 +1435,7 @@ fn known_files(
             .enumerate()
             .filter_map(|(at, entry)| entry.as_ref().and(crate::registry::key_at(at)))
             .collect();
-        files.push(user);
+        files.push(user.remembering(registry.user_snapshot()));
     }
     // A file of the player whose profile has a change not written yet: the registry holds
     // more than the file says, an equal hash (or a file absent both times) proves nothing.
@@ -1366,6 +1478,16 @@ pub(crate) fn reload_work(
         return Err(crate::commands::edit::no_file_read(&wanted.to_text()));
     }
     Ok(AuthorWork::new(service, files).or_known(wanted, known, absent))
+}
+
+/// The scopes of `setting.file.migrate`: `persist`, and a person for a file of settings.
+pub(crate) fn migrate_check(
+    registry: &t3dd_command::Registry,
+    args: &PathArgs,
+    grants: t3dd_command::Grants,
+) -> Result<bool, CommandError> {
+    let path = args.path.as_deref().unwrap_or_default();
+    t3dd_command::write_waits_at(registry, t3dd_command::Effect::Persist, path, grants)
 }
 
 /// `setting.file.migrate`, prepared at S2: the file migrated; taken in by the registry when it
@@ -1836,6 +1958,21 @@ pub(crate) fn profile_check_run(
 /// The place `setting.schema.generate` writes the schema at, chosen at node S2: the path the
 /// call names, or `setting.schema_path` of the moment, which the job then holds.
 pub(crate) struct SchemaPlace(String);
+
+/// The scopes of `setting.schema.generate`: `persist`, and a person for a file of settings. The place
+/// of `setting.schema_path` is not read here: a setting, written by who may write it.
+pub(crate) fn schema_generate_check(
+    registry: &t3dd_command::Registry,
+    args: &SchemaGenerateArgs,
+    grants: t3dd_command::Grants,
+) -> Result<bool, CommandError> {
+    match args.path.as_deref() {
+        Some(path) => {
+            t3dd_command::write_waits_at(registry, t3dd_command::Effect::Persist, path, grants)
+        }
+        None => class_admits(t3dd_command::Effect::Persist, grants),
+    }
+}
 
 /// The preparation of `setting.schema.generate` at node S2: the path the call names, or the
 /// setting `setting.schema_path` read on the service, handed to the job.

@@ -1,6 +1,6 @@
 {
   "name": "frame.conductor_entry",
-  "fingerprint": 9115098514139960563,
+  "fingerprint": 3873062976319628566,
   "schema": {
     "type": "object",
     "properties": {
@@ -311,6 +311,16 @@
         "x-t3dd-int": "u64"
       },
       "lend_held_ns_max": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "rekeys": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64"
+      },
+      "rekey_pause_ns_max": {
         "type": "string",
         "pattern": "^[0-9]{1,20}$",
         "x-t3dd-int": "u64"
@@ -753,6 +763,18 @@
         "x-t3dd-int": "u64",
         "description": "The longest a track was held for a loan, from the lot that asked for its world to the\nreturn of the one that had it, in nanoseconds: no step of it is played meanwhile, those\ndue are caught up after."
       },
+      "rekeys": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The reloads of the types given to the world of a track at its point of service."
+      },
+      "rekey_pause_ns_max": {
+        "type": "string",
+        "pattern": "^[0-9]{1,20}$",
+        "x-t3dd-int": "u64",
+        "description": "The longest a track played no step for the new keys of its types, from the return of the\nlot of service that prepared them to the installation of its graphs, in nanoseconds:\nthe steps due are caught up after."
+      },
       "stages_added": {
         "type": "string",
         "pattern": "^[0-9]{1,20}$",
@@ -893,6 +915,8 @@
       "lend_wanted": "54",
       "lend_holds": "55",
       "lend_held_ns_max": "56",
+      "rekeys": "57",
+      "rekey_pause_ns_max": "58",
       "stages_added": "41",
       "stages_removed": "42",
       "stage_names_not_kept": "48",
@@ -957,6 +981,8 @@
       "lend_wanted": "0",
       "lend_holds": "0",
       "lend_held_ns_max": "0",
+      "rekeys": "0",
+      "rekey_pause_ns_max": "0",
       "stages_added": "0",
       "stages_removed": "0",
       "stage_names_not_kept": "0",

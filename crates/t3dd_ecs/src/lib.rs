@@ -80,10 +80,10 @@ pub use deferred::values::{
     ReferenceJudgments, each_entity_reference, each_entity_reference_under, map_entity_references,
 };
 pub use deferred::{
-    ApplyNodes, ApplyPoint, ApplyReport, AuthorityCheck, BatchProgress, CreationBatch,
-    DeferredWriter, EntityTarget, ExtractMode, ExtractReport, ExtractSelection, PendingRange,
-    QueryFilter, RecordCheck, ReduceInOrder, RemovedRowSink, SystemId, TrimNodes, WriterId,
-    apply_nodes, trim_nodes,
+    ApplyNodes, ApplyPoint, ApplyReport, AuthorityCheck, BatchGivenBack, BatchProgress,
+    CreationBatch, DeferredWriter, EntityTarget, ExtractMode, ExtractReport, ExtractSelection,
+    PendingRange, QueryFilter, RecordCheck, ReduceInOrder, RemovedRowSink, SystemId, TrimNodes,
+    WriterId, apply_nodes, trim_nodes,
 };
 pub use entity::observer::{
     AppliedFrom, BatchOrigin, StructureKind, StructureObserver, StructureRecord,

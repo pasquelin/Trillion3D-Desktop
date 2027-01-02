@@ -11,40 +11,47 @@
 #[path = "common/prepared.rs"]
 mod prepared;
 
+use core::num::NonZeroUsize;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use t3dd_base::test_support::allocations_of;
 
 use t3dd_base::sync::MutexThroughPoison;
-use t3dd_base::{HasErrorCode, NanoDuration, RawHandle, StableId, TrackId};
+use t3dd_base::{HasErrorCode, NanoDuration, RawHandle, StableId, TickIndex, TrackId};
+use t3dd_collections::{CONTENT_HASH_TEXT_BYTES, ContentHash};
 use t3dd_command::JobPriority;
 use t3dd_ecs::spatial::{
     GlobalPlacement, HierarchyDepth, HierarchyLinks, ParentLink, SPATIAL_RESOURCES, SPATIAL_TYPES,
 };
 use t3dd_ecs::test_support::test_rules;
 use t3dd_ecs::{
-    Component, ComponentDecl, ComponentKey, ComponentSet, EntityHandle, FingerprintForm,
-    FrozenTypes, OnTargetDestroyed, RelationDecl, RelationTargets, Role, TypeRegistry, World,
+    BatchOrigin, CellKey, Component, ComponentDecl, ComponentKey, ComponentSet, EntityHandle,
+    FingerprintForm, FrozenTypes, OnTargetDestroyed, RelationDecl, RelationTargets, Role,
+    TypeRegistry, World,
 };
-use t3dd_frame::service::{ServicePlace, ServiceTemplate};
+use t3dd_frame::clock::SimClock;
+use t3dd_frame::service::{ServiceNode, ServicePlace, ServiceTemplate};
+use t3dd_frame::step::STEP_RESOURCES;
 use t3dd_reflect::value_as;
 use t3dd_scene::compose::ResolveLimits;
 use t3dd_scene::document::{
     Document, DocumentKey, DocumentLimits, DocumentRead, DocumentReading, DocumentWriter,
 };
-use t3dd_scene::format::syntax::{Blocks, SceneText, cut_scene_text};
+use t3dd_scene::format::syntax::{Blocks, CellBase, CellFingerprint, SceneText, cut_scene_text};
 use t3dd_scene::format::{ReadReport, RecordReader, codes as format_codes};
 use t3dd_scene::load::{
-    IssueDocument, LoadAdmission, LoadJob, LoadReport, LoadRequest, ModulesNotHosted, estimate_peak,
+    DecodeSlices, IssueDocument, LoadAdmission, LoadJob, LoadReport, LoadRequest, ModulesNotHosted,
+    estimate_peak,
 };
 use t3dd_scene::migrate::{
     BlockValue, MigrationError, MigrationRegistry, MigrationStep, StepAction,
 };
 use t3dd_scene::project::{
-    AddRequest, ApplyProgress, BatchFill, FillInputs, FillJob, FillOrder, FilledProjection,
+    AddRequest, ApplyProgress, CellContext, CellDelta, CellSource, FillJob, FillOrder,
     ProjectionError, ProjectionFinished, ProjectionMode, ProjectionOptions, SCENE_NODE,
-    SCENE_RESOURCES, SceneNode, SceneService, TrackWork, WorkNumber, WorkReturn, apply_pending,
-    deposit, entity_of, has_work, install, projected_len, with_document, with_scene_node,
+    SCENE_RESOURCES, SceneNode, SceneService, SliceRecord, TrackWork, WorkNumber, WorkReturn,
+    apply_pending, deposit, entity_of, has_work, install, project_cell, projected_len,
+    record_slices, with_document,
 };
 use t3dd_scene::settings::{
     OnError, Resume, Reveal, SceneLoadSettingSets, SceneLoadSettings, StableIds,
@@ -55,7 +62,7 @@ use t3dd_tasks::{
 };
 use t3dd_topology::CpuTopology;
 
-use prepared::prepared;
+use prepared::{filled, prepared};
 use t3dd_scene::test_support::open_document;
 
 use t3dd_base::test_support::{Lift, Outcome, TEST_PAUSE, TEST_WAIT_LIMIT, held_until};
@@ -112,6 +119,36 @@ impl Component for Tie {
 static LINK_TYPES: ComponentSet = ComponentSet {
     module: "test",
     components: &[Tie::DECL],
+};
+
+/// Whether making a `Fragile` panics, as the code of a game in fault would.
+static FRAGILE_BREAKS: AtomicBool = AtomicBool::new(false);
+
+/// A component of a game whose starting value panics once asked to (`FRAGILE_BREAKS`).
+#[derive(Clone, Debug, PartialEq, t3dd_reflect::Reflect)]
+#[reflect(name = "test.fragile")]
+struct Fragile {
+    level: u32,
+}
+
+impl Default for Fragile {
+    fn default() -> Self {
+        assert!(
+            !FRAGILE_BREAKS.load(Ordering::Acquire),
+            "a component of the test breaks"
+        );
+        Self { level: 1 }
+    }
+}
+
+impl Component for Fragile {
+    const DECL: &'static ComponentDecl =
+        &ComponentDecl::of_cloneable::<Fragile>().with_role(Role::Authored);
+}
+
+static FRAGILE_TYPES: ComponentSet = ComponentSet {
+    module: "test",
+    components: &[Fragile::DECL],
 };
 
 static RENDER_TYPES: ComponentSet = ComponentSet {
@@ -307,6 +344,8 @@ struct Heard {
 struct Inline {
     done: Mutex<Vec<ProjectionFinished>>,
     heard: Mutex<Heard>,
+    /// How many times a filling was started, or started again.
+    fills: AtomicU32,
     /// Whether the next fillings fail, as a job in fault would.
     fail_fill: AtomicBool,
     /// Whether the next preparations are stopped as soon as they are started.
@@ -325,6 +364,7 @@ impl Inline {
         Ok(Self {
             done: Mutex::new(Vec::new()),
             heard: Mutex::new(Heard::default()),
+            fills: AtomicU32::new(0),
             fail_fill: AtomicBool::new(false),
             stop_prepare: AtomicBool::new(false),
             spawner: scheduler.job_spawner(),
@@ -369,44 +409,12 @@ impl SceneService for Inline {
     }
 
     fn fill(&self, _track: TrackId, order: FillOrder) {
-        let FillOrder { prepared, handles } = order;
         if self.fail_fill.load(Ordering::Acquire) {
-            self.kept.back.locked().push(TrackWork::FillFailed {
-                document: prepared.document,
-                handles,
-                slice: prepared.options.reserve_chunk,
-            });
+            self.kept.back.locked().push(order.refused());
             return;
         }
-        let mut fill = BatchFill::new();
-        let filled = fill
-            .begin(&prepared.plan, &prepared.types, &handles)
-            .and_then(|mut batch| {
-                let inputs = FillInputs {
-                    plan: &prepared.plan,
-                    handles: &handles,
-                    resolution: &prepared.resolution,
-                    sources: &*prepared.sources,
-                    projected: prepared.projected.as_deref(),
-                };
-                fill.fill(&inputs, &mut batch, &mut || false).map(|_| batch)
-            });
-        let made = prepared.plan.map_of(&handles);
-        let work = match filled {
-            Ok(batch) => TrackWork::Filled(Box::new(FilledProjection {
-                prepared,
-                handles,
-                batch,
-                dangling: fill.dangling(),
-                made,
-            })),
-            Err(_) => TrackWork::FillFailed {
-                document: prepared.document,
-                slice: prepared.options.reserve_chunk,
-                handles,
-            },
-        };
-        self.kept.back.locked().push(work);
+        self.fills.fetch_add(1, Ordering::AcqRel);
+        self.kept.back.locked().extend(filled(order));
     }
 
     fn finished(&self, _track: TrackId, finished: &ProjectionFinished, _report: &LoadReport) {
@@ -997,6 +1005,34 @@ fn every_end_is_said() -> Outcome {
     assert_eq!(service.finished().len(), 1);
     assert_eq!(world.status()?.reserved, 0);
     assert_eq!(world.status()?.entities, 0);
+    Ok(())
+}
+
+/// A batch filled and then cancelled gives its handles back by slices, one passage of a spent
+/// budget after the other, never all of them in one.
+#[test]
+fn a_cancelled_batch_goes_back_by_slices() -> Outcome {
+    let service = Inline::new()?;
+    let mut world = tight(world()?)?;
+    let mut small = options(ProjectionMode::Edit);
+    small.reserve_chunk = *SceneLoadSettings::RESERVE_CHUNK_RANGE.start();
+    let number = queue(&mut world, &many(200), small)?;
+    // Four slices of 64 reserve the 200 handles; the last passage has the batch filled.
+    for _ in 0..4 {
+        apply_pending(TRACK, &mut world, NONE, &service)?;
+    }
+    assert_eq!(world.status()?.reserved, 200);
+    deposit(&mut world, TrackWork::Cancel(number))?;
+    for work in service.take_back() {
+        deposit(&mut world, work)?;
+    }
+    let mut left = Vec::new();
+    while has_work(&world) && left.len() < PASSAGES_MOST {
+        apply_pending(TRACK, &mut world, NONE, &service)?;
+        left.push(world.status()?.reserved);
+    }
+    left.dedup();
+    assert_eq!(left, [136, 72, 8, 0]);
     Ok(())
 }
 
@@ -1725,6 +1761,7 @@ fn a_loading_cancelled_between_two_stages_says_it_ended() -> Outcome {
         options: options(ProjectionMode::Play),
         on_error: OnError::Fail,
         max_reported_errors: SceneLoadSettings::MAX_REPORTED_ERRORS_DEFAULT,
+        slices: None,
         not_hosted: Arc::new(ModulesNotHosted::new()),
         admission: None,
         partial: None,
@@ -1769,14 +1806,14 @@ fn a_link_type_is_left_out_and_counted() -> Outcome {
 #[test]
 fn scene_node_follows_the_modules_and_precedes_the_trim() -> Outcome {
     let service: Arc<dyn SceneService> = Arc::new(Inline::new()?);
-    let node = SceneNode::new(
+    let node: Arc<dyn ServiceNode> = Arc::new(SceneNode::new(
         service,
         Arc::new(t3dd_scene::project::PendingFlags::new()),
         Arc::new(AtomicBool::new(true)),
-    );
+    ));
     let modules = t3dd_tasks::test_support::exclusive_task(|_, _| Ok(ExclusiveOutcome::Continue));
     // The node of the modules is placed after the scene's, at rank 0: the ranks order them.
-    let template = with_scene_node(ServiceTemplate::track(), node).with_node(
+    let template = ServiceTemplate::track().with_nodes(&[node]).with_node(
         ServicePlace::BeforeTrim(0),
         "module.service",
         t3dd_base::ModuleName("module"),
@@ -1928,6 +1965,10 @@ impl WorkReturn for Kept {
         self.failed.locked().push(error);
         self.ended();
     }
+
+    fn parked(&mut self, _track: TrackId) {
+        self.ended();
+    }
 }
 
 /// The host of a loading on a scheduler: the fillings are jobs in steps.
@@ -2018,6 +2059,15 @@ fn load_admitted(
         options: options(mode),
         on_error,
         max_reported_errors: SceneLoadSettings::MAX_REPORTED_ERRORS_DEFAULT,
+        slices: Some(DecodeSlices {
+            // One slice per block: each object crosses from one document to the other.
+            chunk_bytes: 1,
+            ..DecodeSlices::from_settings(
+                &SceneLoadSettings::default(),
+                scheduler.job_spawner(),
+                JobPriority::Normal,
+            )
+        }),
         not_hosted: Arc::new(ModulesNotHosted::new()),
         admission,
         partial: None,
@@ -2043,6 +2093,297 @@ fn load_admitted(
         std::thread::sleep(TEST_PAUSE);
     }
     Err("the loading never ended".into())
+}
+
+/// A delta of the cell of `ROOM`, written against `base`: a field of the box changed, its name
+/// given to no object that is not there, the lamp removed, a plank added under the box.
+fn room_delta(base: CellFingerprint) -> String {
+    let mut hex = [0_u8; CONTENT_HASH_TEXT_BYTES];
+    base.0.write_text(&mut hex);
+    format!(
+        r#"format = "t3dd.cell_delta.v1"
+cell = "L3:12,-4,0"
+base = "{}"
+
+[[override]]
+target = "dddd000000000000-0000000000000011"
+component = "test.crate@1"
+field = "mass"
+value = 7.5
+
+[[override]]
+target = "dddd000000000000-0000000000000099"
+component = "test.crate@1"
+field = "mass"
+value = 1.0
+
+[[removed]]
+target = "dddd000000000000-0000000000000012"
+
+[[object]]
+id = "dddd000000000000-0000000000000050"
+name = "Plank"
+parent = "dddd000000000000-0000000000000011"
+order = "a0"
+
+[object."test.crate@1"]
+label = "plank"
+mass = 0.25
+target = "dddd000000000000-0000000000000010"
+"#,
+        core::str::from_utf8(&hex).unwrap_or_default()
+    )
+}
+
+/// A cell projected twice, by one thread or by several at once, gives the same bytes and the
+/// same version; its batch applied makes the cell with its delta; a delta written against
+/// another content is left aside whole.
+#[test]
+fn cell_projection_is_pure() -> Outcome {
+    let mut world = world()?;
+    let types = world.types().clone();
+    let migrations = MigrationRegistry::new();
+    let (cell, _) = open_document(&(ROOM.to_owned() + &crates(300)), &types, &migrations)?;
+    let source = CellSource {
+        document: &cell,
+        fingerprint: CellFingerprint(ContentHash::of(b"the cooked cell")),
+    };
+    let context = CellContext {
+        types: &types,
+        migrations: &migrations,
+        limits: ResolveLimits::default(),
+    };
+    let read = |base: &[u8]| {
+        CellDelta::read(
+            &room_delta(CellFingerprint(ContentHash::of(base))),
+            &DocumentRead {
+                types: &types,
+                migrations: &migrations,
+                limits: DocumentLimits::default(),
+            },
+            &mut RecordReader::new(),
+            &mut ReadReport::new(),
+        )
+    };
+    let delta = read(b"the cooked cell")?;
+    let mut first = project_cell(source, Some(&delta), context)?;
+    let bytes = first.batch.fingerprint()?;
+    // Made again by this thread, then by several at once.
+    for threads in [1, 4] {
+        std::thread::scope(|scope| -> Outcome {
+            let works: Vec<_> = (0..threads)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let again = project_cell(source, Some(&delta), context)?;
+                        Ok::<_, ProjectionError>((again.batch.fingerprint()?, again.version))
+                    })
+                })
+                .collect();
+            for work in works {
+                let again = work.join().map_err(|_| "a thread of the test")?;
+                assert_eq!(again?, (bytes, first.version));
+            }
+            Ok(())
+        })?;
+    }
+    assert_eq!(first.delta, Some(CellBase::Matches));
+    assert_eq!(
+        first.delta_left, 1,
+        "the change of an object that is not there"
+    );
+    // The box named the lamp, removed.
+    assert_eq!(first.dangling, 1);
+
+    // Another content of the cell: the delta is left aside, the cell comes as it is cooked.
+    let cooked = project_cell(source, None, context)?;
+    assert_ne!(cooked.batch.fingerprint()?, bytes);
+    assert_ne!(cooked.version, first.version);
+    let stale = read(b"the cell before")?;
+    let aside = project_cell(source, Some(&stale), context)?;
+    assert_eq!(aside.delta, Some(CellBase::Changed));
+    assert_eq!(aside.batch.fingerprint()?, cooked.batch.fingerprint()?);
+    assert_eq!(aside.version, cooked.version);
+
+    // The batch applied, by counts as every batch of a cell.
+    let origin = BatchOrigin::Cell {
+        cell: CellKey::new(3, 12, -4, 0)?,
+        version: first.version,
+    };
+    for _ in 0..PASSAGES_MOST {
+        if world.apply_creation_batch(&mut first.batch, origin)?.done() {
+            break;
+        }
+    }
+    let found = |of: u64| world.find_stable(id(of));
+    let crate_box = found(0x11).ok_or("the box")?;
+    let plank = found(0x50).ok_or("the plank")?;
+    assert_eq!(
+        crate_of(&world, crate_box)?.mass.to_bits(),
+        7.5_f32.to_bits()
+    );
+    assert_eq!(
+        crate_of(&world, plank)?.target,
+        found(0x10).map(EntityHandle::raw)
+    );
+    assert_eq!(found(0x12), None, "the lamp is removed");
+    assert_eq!(world.status()?.entities, 303);
+    let parent = world.types().key_of::<ParentLink>().ok_or("the parents")?;
+    let link = world.read_reflected(plank, parent)?;
+    assert_eq!(
+        value_as::<ParentLink>(&*link).map(|link| link.parent),
+        Some(crate_box)
+    );
+    Ok(())
+}
+
+/// A filling whose step panics (the code of a component of the game in fault) still says its end:
+/// the node gives back the handles it reserved and says the failure, never waiting for ever.
+#[test]
+fn a_filling_that_panics_says_it_ended() -> Outcome {
+    let scheduler = Scheduler::start(
+        &SchedulerConfig::for_tests(1, 1),
+        &CpuTopology::given_one_level(t3dd_topology::test_support::TEST_CORES)?,
+    )?;
+    let kept = Kept::default();
+    let service = Scheduled {
+        spawner: scheduler.job_spawner(),
+        kept: kept.clone(),
+        done: Mutex::new(Vec::new()),
+    };
+    let mut world = world_of(&[&FRAGILE_TYPES])?;
+    let text = "format = \"t3dd.scene.v1\"\nid = \"dddd000000000000-0000000000000001\"\n\n[[object]]\nid = \"dddd000000000000-0000000000000010\"\n\n[object.\"test.fragile@1\"]\nlevel = 2\n";
+    queue(&mut world, text, options(ProjectionMode::Edit))?;
+    FRAGILE_BREAKS.store(true, Ordering::Release);
+    apply_pending(TRACK, &mut world, AMPLE, &service)?;
+    assert_eq!(world.status()?.reserved, 1);
+    assert!(
+        t3dd_base::test_support::until_within(TEST_WAIT_LIMIT, TEST_PAUSE, &mut || !kept.running()),
+        "the filling never said its end"
+    );
+    for work in kept.back.locked().drain(..) {
+        deposit(&mut world, work)?;
+    }
+    apply_pending(TRACK, &mut world, AMPLE, &service)?;
+    assert!(matches!(
+        kept.failed.locked().as_slice(),
+        [Some(ProjectionError::Unfilled)]
+    ));
+    assert_eq!(world.status()?.reserved, 0);
+    assert!(!has_work(&world));
+    Ok(())
+}
+
+/// Each passage of the node that did something keeps one record: the last step the track played
+/// before it, and what it did. A passage that did nothing keeps none.
+#[test]
+fn each_slice_is_recorded_with_its_step() -> Outcome {
+    let mut registry = TypeRegistry::new();
+    registry.declare(&SPATIAL_TYPES);
+    registry.declare(&TEST_TYPES);
+    registry.declare_resources(&SPATIAL_RESOURCES);
+    registry.declare_resources(&SCENE_RESOURCES);
+    registry.declare_resources(&STEP_RESOURCES);
+    let mut world = tight(World::new(&registry.freeze()?, &test_rules())?)?;
+    install(&mut world)?;
+    world.insert_resource(SimClock::default())?;
+    let slices = record_slices(
+        &mut world,
+        NonZeroUsize::new(PASSAGES_MOST).ok_or("a room")?,
+    )?;
+
+    let service = Inline::new()?;
+    let mut small = options(ProjectionMode::Edit);
+    small.reserve_chunk = *SceneLoadSettings::RESERVE_CHUNK_RANGE.start();
+    queue(&mut world, &many(100), small)?;
+    let mut expected = Vec::new();
+    for step in 1..u64::try_from(PASSAGES_MOST)? {
+        world.resource_mut::<SimClock>()?.tick = TickIndex(step);
+        for work in service.take_back() {
+            deposit(&mut world, work)?;
+        }
+        if !has_work(&world) {
+            break;
+        }
+        let done = apply_pending(TRACK, &mut world, NONE, &service)?;
+        if done.work() > 0 {
+            expected.push(SliceRecord {
+                tick: TickIndex(step),
+                reserved: done.reserved,
+                groups: done.groups,
+                destroyed: done.destroyed,
+                finished: done.finished,
+            });
+        }
+    }
+    // At rest: nothing more is written.
+    apply_pending(TRACK, &mut world, NONE, &service)?;
+    let mut kept = Vec::new();
+    let read = slices.read_after(0, |_, record| kept.push(record));
+    assert_eq!(read.missed, 0);
+    assert_eq!(kept, expected);
+    let sums = kept.iter().fold((0, 0, 0), |sums, record| {
+        (
+            sums.0 + record.reserved,
+            sums.1 + record.groups,
+            sums.2 + record.finished,
+        )
+    });
+    assert_eq!(sums, (100, 100, 1));
+    Ok(())
+}
+
+/// The filling begins with the first slice of handles and follows the reservation one slice
+/// behind: it never waits for all of them, and the world is the one a single slice gives. An
+/// object that names one further on waits for its slice.
+#[test]
+fn the_filling_follows_the_reservation_one_slice_behind() -> Outcome {
+    let by_slices = |chunk: u32, text: &str| -> Outcome<(World, Vec<u32>)> {
+        let mut options = options(ProjectionMode::Play);
+        options.reserve_chunk = chunk;
+        let mut world = world()?;
+        let service = Inline::new()?;
+        queue(&mut world, text, options)?;
+        let mut fills = Vec::new();
+        for _ in 0..PASSAGES_MOST {
+            for work in service.take_back() {
+                deposit(&mut world, work)?;
+            }
+            if !has_work(&world) {
+                break;
+            }
+            if apply_pending(TRACK, &mut world, NONE, &service)?.reserved > 0 {
+                fills.push(service.fills.load(Ordering::Acquire));
+            }
+        }
+        assert_eq!(service.finished().len(), 1);
+        assert_eq!(world.status()?.reserved, 0);
+        Ok((world, fills))
+    };
+    let text = many(200);
+    let (whole, fills) = by_slices(1_024, &text)?;
+    assert_eq!(fills, [1]);
+    let (sliced, fills) = by_slices(64, &text)?;
+    assert_eq!(fills, [1, 2, 3, 4], "started again with each slice");
+    assert_eq!(
+        whole.fingerprint(FingerprintForm::Content)?,
+        sliced.fingerprint(FingerprintForm::Content)?
+    );
+    // The first object names the last, by the order of the siblings (`a99`): the filling starts
+    // again once, with the last slice.
+    let last = format!("dddd000000000000-{:016x}", 0x1000 + 99);
+    let named = text.replacen(
+        "mass = 0.0\n",
+        &format!("mass = 0.0\ntarget = \"{last}\"\n"),
+        1,
+    );
+    let (world, fills) = by_slices(64, &named)?;
+    assert_eq!(fills, [1, 1, 1, 2]);
+    let first = world.find_stable(id(0x1000)).ok_or("the first")?;
+    assert_eq!(
+        crate_of(&world, first)?.target,
+        world.find_stable(id(0x1000 + 99)).map(EntityHandle::raw)
+    );
+    Ok(())
 }
 
 #[test]

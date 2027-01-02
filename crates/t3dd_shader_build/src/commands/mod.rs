@@ -778,6 +778,15 @@ pub mod shader_build {
         })
     }
 
+    /// The scopes of a write at the path given: its class, and a person for a file of settings.
+    fn artifact_export_check(
+        registry: &t3dd_command::Registry,
+        args: &ExportArgs,
+        grants: t3dd_command::Grants,
+    ) -> Result<bool, CommandError> {
+        t3dd_command::write_waits_at(registry, t3dd_command::Effect::Persist, &args.path, grants)
+    }
+
     /// Write the compiled bytes of one variant of a recipe to a file.
     ///
     /// `values` gives its axes, each `axis=value`; an axis left out is 0. A variant of several
@@ -786,6 +795,7 @@ pub mod shader_build {
     #[command(
         name = "shader_build.artifact.export",
         effect = persist,
+        checked_by = artifact_export_check,
         undone_by = t3dd_command::BACKUP_RESTORE,
         phase = background,
         scope = global,

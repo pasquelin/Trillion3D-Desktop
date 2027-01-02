@@ -710,6 +710,15 @@ pub(crate) mod tool_commands {
         Ok(utcp_manual(&host.catalog(), &endpoints)?.into_bytes())
     }
 
+    /// The scopes of a write at the path given: its class, and a person for a file of settings.
+    fn export_manual_check(
+        registry: &t3dd_command::Registry,
+        args: &ExportManualArgs,
+        grants: t3dd_command::Grants,
+    ) -> Result<bool, CommandError> {
+        t3dd_command::write_waits_at(registry, t3dd_command::Effect::Persist, &args.path, grants)
+    }
+
     /// Write the manual of UTCP of the catalogue the tool serves to a file.
     ///
     /// `path` is a logical path, `root:relative`; a file that exists is replaced, its version
@@ -717,6 +726,7 @@ pub(crate) mod tool_commands {
     #[command(
         name = "utcp.export_manual",
         effect = persist,
+        checked_by = export_manual_check,
         undone_by = t3dd_command::BACKUP_RESTORE,
         scope = global,
         undo = recoverable,
